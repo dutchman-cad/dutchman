@@ -101,6 +101,40 @@ pub fn estimate_text_with_bands(estimate: Estimate) -> String {
     )
 }
 
+/// Describe the complete duration, or explicitly disclose an unestimated check.
+pub fn estimate_text_for_options(estimate: Estimate, check: Option<Estimate>) -> String {
+    match check {
+        None => estimate_text_with_bands(estimate),
+        Some(check) if check.seconds == 0 || check.time_band.is_none() => format!(
+            "{}, conversion {}; SolidCraft check duration cannot be estimated",
+            memory_text(estimate, true),
+            time_text(estimate, true)
+        ),
+        Some(_) => format!(
+            "{}, about {} minutes, including the SolidCraft check",
+            memory_text(estimate, true),
+            estimate.seconds.div_ceil(60).max(1)
+        ),
+    }
+}
+
+/// Format an estimate in the context of the requested verification.
+pub fn conversion_estimate_text(
+    input: &Path,
+    options: &crate::ConvertOptions,
+    estimate: Estimate,
+) -> String {
+    let check = if !options.no_verify && options.to == crate::OutputFormat::Solidcraft {
+        Some(history_check_estimate(input, options).unwrap_or(Estimate {
+            seconds: 0,
+            ..estimate
+        }))
+    } else {
+        None
+    };
+    estimate_text_for_options(estimate, check)
+}
+
 fn memory_text(estimate: Estimate, band: bool) -> String {
     if estimate.peak_bytes < 100_000_000 {
         "under 0.1 GB".to_owned()
@@ -420,6 +454,9 @@ pub struct DesktopEstimate {
 /// stage contributes its displayed upper bound and keeps the total an upper bound.
 /// Raw estimates and JSON retain fractional seconds and their usual rounding.
 pub fn desktop_estimate_text(parts: DesktopEstimate) -> String {
+    if parts.check.is_some() {
+        return estimate_text_for_options(parts.total, parts.check);
+    }
     let stages = match parts.split {
         Some(split) => [Some(split.read), Some(split.convert), parts.check],
         None => [Some(parts.conversion), None, parts.check],
@@ -1205,7 +1242,12 @@ mod cached_estimate_tests {
                 check,
                 total,
             };
-            assert_eq!(desktop_estimate_text(parts), expected);
+            if check.is_some() {
+                assert!(desktop_estimate_text(parts)
+                    .contains("SolidCraft check duration cannot be estimated"));
+            } else {
+                assert_eq!(desktop_estimate_text(parts), expected);
+            }
             // Presentation must leave the raw memory and fractional timing intact.
             assert_eq!(parts.total, total);
             if check.is_none() {
@@ -1295,5 +1337,40 @@ mod cached_estimate_tests {
             ..options.clone()
         };
         assert_eq!(desktop_estimate(sizes, &off, true), Some(unchecked));
+    }
+}
+
+#[cfg(test)]
+mod check_duration_text_tests {
+    use super::*;
+    #[test]
+    fn checking_is_included_or_explicitly_unknown() {
+        let estimate = calculate(
+            Sizes {
+                format: Format::Step,
+                bytes: 1024,
+                members: 0,
+            },
+            &Choices::of(Preset::Fast),
+        )
+        .unwrap();
+        assert!(!estimate_text_for_options(estimate, None).contains("SolidCraft"));
+        assert!(estimate_text_for_options(
+            estimate,
+            Some(Estimate {
+                seconds: 0,
+                ..estimate
+            })
+        )
+        .contains("cannot be estimated"));
+        assert!(estimate_text_for_options(
+            estimate,
+            Some(Estimate {
+                seconds: 60,
+                time_band: Some(0.2),
+                ..estimate
+            })
+        )
+        .contains("including the SolidCraft check"));
     }
 }

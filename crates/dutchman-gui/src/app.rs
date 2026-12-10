@@ -2228,7 +2228,18 @@ impl App {
             } else {
                 subject
             };
-            format!("{subject} {memory} of memory at peak and {time} in total to convert.")
+            if estimates.iter().any(|(path, _)| {
+                self.sizes
+                    .iter()
+                    .find(|(input, _)| input == *path)
+                    .and_then(|(_, sizes)| *sizes)
+                    .and_then(|sizes| self.desktop_parts(sizes))
+                    .is_some_and(|parts| parts.check.is_some())
+            }) {
+                format!("{subject} {memory} of memory at peak; see each file’s estimate for the SolidCraft check duration.")
+            } else {
+                format!("{subject} {memory} of memory at peak and {time} in total to convert.")
+            }
         };
         let mut hover = "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.".to_owned();
         for sentence in sentences {

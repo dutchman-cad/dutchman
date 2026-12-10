@@ -80,7 +80,12 @@ pub fn measured() -> &'static str {
 }
 
 pub fn running(step: &RunningStep) -> String {
-    running_text(step, true)
+    let text = running_text(step, true);
+    if step.kind.is_check() {
+        format!("{text}; checking the design in SolidCraft; --no-verify skips this step")
+    } else {
+        text
+    }
 }
 
 /// The part bar already identifies the target; keep just the step and elapsed time.
@@ -233,7 +238,7 @@ mod tests {
                 consequence: Some(consequence.into()),
                 feature: None,
             };
-            assert_eq!(running(&step), format!("Bracket took longer than the 2 min check limit: {expected}."));
+            assert_eq!(running(&step), format!("Bracket took longer than the 2 min check limit: {expected}.; checking the design in SolidCraft; --no-verify skips this step"));
         }
     }
 
@@ -259,7 +264,7 @@ mod tests {
         };
         assert_eq!(
             event.to_string(),
-            "Still checking Bracket: 1 min 1 s; 261 of 264 designs read; 1 min 1 s elapsed"
+            "Still checking Bracket: 1 min 1 s; checking the design in SolidCraft; --no-verify skips this step; 261 of 264 designs read; 1 min 1 s elapsed"
         );
         event.elapsed_ms = 120_000;
         assert_eq!(total_elapsed(event.elapsed_ms), "2 min elapsed");
@@ -326,7 +331,7 @@ mod tests {
             consequence: Some(history_limit(false, true).into()),
             feature: None,
         };
-        assert_eq!(running(&step), "Checking Bracket: 12 s");
+        assert_eq!(running(&step), "Checking Bracket: 12 s; checking the design in SolidCraft; --no-verify skips this step");
         step.elapsed_ms = 60_000;
         assert!(!running(&step).starts_with("Still"));
         step.elapsed_ms = 60_001;
@@ -334,6 +339,6 @@ mod tests {
         step.elapsed_ms = 119_999;
         assert!(running(&step).starts_with("Still checking"));
         step.elapsed_ms = 120_000;
-        assert_eq!(running(&step), "Bracket took longer than the 2 min check limit: the check stopped, and the history is kept unverified and hidden beside the imported geometry.");
+        assert_eq!(running(&step), "Bracket took longer than the 2 min check limit: the check stopped, and the history is kept unverified and hidden beside the imported geometry.; checking the design in SolidCraft; --no-verify skips this step");
     }
 }
