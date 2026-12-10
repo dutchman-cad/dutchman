@@ -977,7 +977,7 @@ impl App {
         self.onshape_locale = locale;
         self.onshape.locale = locale;
         self.onshape.min_interval = 2.5;
-        self.onshape.link = "Synthetic bracket".into();
+        self.onshape.link.clear();
         self.onshape.open = !batch;
         if batch {
             self.intake.active = true; // Hold the queue; never fetch synthetic links.
@@ -1373,9 +1373,10 @@ impl App {
                             ("calls", &calls.to_string()),
                             (
                                 "seconds",
-                                &format!(
-                                    "{:.1}",
-                                    f64::from(calls.saturating_sub(1)) * self.intake.min_interval
+                                &i18n::decimal(
+                                    locale,
+                                    f64::from(calls.saturating_sub(1)) * self.intake.min_interval,
+                                    1..=1,
                                 ),
                             ),
                         ],

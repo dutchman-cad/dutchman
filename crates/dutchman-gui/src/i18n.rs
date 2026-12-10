@@ -941,6 +941,28 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
+/// Formats a decimal with the UI's precision rules and language's decimal separator.
+/// Callers pass numeric values only; this does not alter catalog or user text.
+pub(crate) fn decimal(
+    locale: Locale,
+    value: f64,
+    decimals: std::ops::RangeInclusive<usize>,
+) -> String {
+    let text = eframe::egui::emath::format_with_decimals_in_range(value, decimals);
+    match locale {
+        Locale::En => text,
+        Locale::De => text.replace('.', ","),
+    }
+}
+
+/// Accepts the locale's decimal separator when editing a numeric control.
+pub(crate) fn parse_decimal(locale: Locale, text: &str) -> Option<f64> {
+    match locale {
+        Locale::En => text.trim().parse().ok(),
+        Locale::De => text.trim().replace(',', ".").parse().ok(),
+    }
+}
+
 /// Explicit app language override; LANG does not select Dutchman's UI language.
 pub(crate) fn current_locale() -> Locale {
     if std::env::var("DUTCHMAN_LANGUAGE").is_ok_and(|v| v == "de" || v == "de-DE") {
@@ -993,6 +1015,22 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    #[test]
+    fn onshape_pacing_decimals_follow_the_language() {
+        for (locale, seconds, interval) in [
+            (Locale::En, "57.5", "2.5"),
+            (Locale::De, "57,5", "2,5"),
+        ] {
+            assert_eq!(decimal(locale, 57.5, 1..=1), seconds);
+            assert_eq!(decimal(locale, 2.5, 0..=3), interval);
+            assert_eq!(parse_decimal(locale, interval), Some(2.5));
+        }
+        assert_eq!(decimal(Locale::De, 0.0, 1..=1), "0,0");
+        assert_eq!(decimal(Locale::De, 600.0, 0..=3), "600");
+        assert_eq!(parse_decimal(Locale::De, "2.5"), Some(2.5));
+        assert_eq!(parse_decimal(Locale::De, "keine Zahl"), None);
+    }
 
     fn en() -> BTreeMap<String, String> {
         serde_json::from_str(EN).unwrap()

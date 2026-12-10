@@ -398,7 +398,11 @@ impl Panel {
                 ui.add(
                     egui::DragValue::new(&mut self.min_interval)
                         .range(0.0..=600.0)
-                        .speed(0.1),
+                        .speed(0.1)
+                        .custom_formatter(move |value, decimals| {
+                            i18n::decimal(locale, value, decimals)
+                        })
+                        .custom_parser(move |text| i18n::parse_decimal(locale, text)),
                 );
             });
             link_field_ui(
