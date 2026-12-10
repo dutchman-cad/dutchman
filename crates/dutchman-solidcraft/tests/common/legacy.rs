@@ -10,6 +10,9 @@
 //! that decoded such a document would state them.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[path = "../../../dutchman-core/src/test_products/joints.rs"]
+mod joints;
+
 use std::collections::BTreeMap;
 
 use cadmpeg_ir::CadIr;
@@ -25,6 +28,17 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 /// [`dutchman_core::ir_wire::from_value`] for a document whose history is stated as model rows.
 pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     to_design(&mut wire);
+    let scope = wire
+        .pointer("/design/scopes/0/definition")
+        .and_then(Value::as_str)
+        .unwrap_or(SCOPE)
+        .to_owned();
+    let timeline = wire
+        .pointer("/design/scopes/0/roots/0")
+        .and_then(Value::as_str)
+        .unwrap_or(TIMELINE)
+        .to_owned();
+    joints::legacy_joints_to_design(&mut wire, &scope, &timeline);
     let mut last = String::new();
     for _ in 0..64 {
         match dutchman_core::ir_wire::from_value(wire.clone()) {
@@ -114,14 +128,38 @@ fn to_design(wire: &mut Value) {
             .unwrap_or_default();
         let ctx = Ctx::new(&rows, &sketches);
         let design_features: Vec<Value> = rows.iter().map(|row| ctx.feature(row)).collect();
-        let members: Vec<Value> = rows
-            .iter()
-            .map(|row| json!({"kind": "feature", "value": row["id"]}))
-            .collect();
-        design["scopes"] = json!([{"definition": scope, "roots": [timeline], "active_arrangements": [],
-            "occurrences": {}, "current": [], "unproduced": []}]);
-        design["containers"] = json!([{"kind": "ordered", "value": {"id": timeline, "kind": "timeline",
-            "members": members, "folders": [], "rollback": {"kind": "end"}}}]);
+        // Product-owned history must remain in that product's design scope. Collapsing
+        // all rows into the first scope makes component sketches look like root sketches.
+        let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        for row in &rows {
+            let owner = row["product_definition"].as_str().unwrap_or(&scope);
+            groups
+                .entry(owner.to_owned())
+                .or_default()
+                .push(json!({"kind": "feature", "value": row["id"]}));
+        }
+        groups.entry(scope.clone()).or_default();
+        let mut scopes = Vec::new();
+        let mut containers = Vec::new();
+        for (index, (owner, members)) in groups.into_iter().enumerate() {
+            let container = if owner == scope {
+                timeline.clone()
+            } else {
+                format!("{timeline}/product{index}")
+            };
+            scopes.push(
+                json!({"definition": owner, "roots": [container], "active_arrangements": [],
+                "occurrences": {}, "current": [], "unproduced": []}),
+            );
+            containers.push(
+                json!({"kind": "ordered", "value": {"id": container, "kind": "timeline",
+                "members": members, "folders": [], "rollback": {"kind": "end"}}}),
+            );
+        }
+        // Keep the default scope first: callers add legacy joints to its timeline.
+        scopes.sort_by_key(|row| row["definition"] != scope);
+        design["scopes"] = json!(scopes);
+        design["containers"] = json!(containers);
         design["features"] = Value::Array(design_features);
         design["sketches"] = Value::Array(
             sketches
@@ -239,6 +277,9 @@ impl Ctx {
     fn feature(&self, row: &Value) -> Value {
         let mut out = json!({"id": row["id"], "name": row["name"],
             "definition": {"operation": operation(&row["definition"]["value"])}});
+        if row["name"].is_null() {
+            out.as_object_mut().unwrap().remove("name");
+        }
         if let Some(state) = row["suppressed"].as_bool() {
             out["suppressed"] = lit(json!(state));
         }
@@ -275,6 +316,7 @@ fn operation(op: &Value) -> Value {
         "revolve" => revolve(value),
         "hole" => hole(value),
         "cosmetic_thread" => cosmetic_thread(value),
+        "native" => value["kind"].as_str().map(native),
         _ => None,
     };
     converted.unwrap_or_else(|| native(kind))
@@ -477,6 +519,7 @@ fn entity(row: &Value) -> Value {
             }
             json!({"kind": "ellipse", "value": value})
         }
+        Some("nurbs") => json!({"kind": "nurbs", "value": geometry["curve"]}),
         Some(other) => json!({"kind": other, "value": geometry}),
         None => json!({"kind": "unknown", "value": {}}),
     };
@@ -900,4 +943,50 @@ fn cosmetic_thread(value: &Value) -> Option<Value> {
 #[allow(dead_code)]
 fn unused() -> String {
     feature_id(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn product_history_stays_in_its_own_scope() {
+        let mut wire = json!({"model": {"features": [
+            {"id": "root", "definition": {"value": {"kind": "native", "value": {"kind": "Root"}}}},
+            {"id": "child", "product_definition": "component", "definition": {
+                "value": {"kind": "native", "value": {"kind": "Child"}}}}
+        ]}});
+        to_design(&mut wire);
+        let scopes = wire["design"]["scopes"].as_array().unwrap();
+        assert_eq!(scopes.len(), 2);
+        assert_eq!(scopes[0]["definition"], SCOPE);
+        let component = scopes
+            .iter()
+            .find(|row| row["definition"] == "component")
+            .unwrap();
+        let container = wire["design"]["containers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["value"]["id"] == component["roots"][0])
+            .unwrap();
+        assert_eq!(
+            container["value"]["members"],
+            json!([{"kind": "feature", "value": "child"}])
+        );
+        assert_eq!(
+            wire["design"]["features"][1]["definition"]["operation"]["value"]["kind"],
+            "test:Child"
+        );
+    }
+
+    #[test]
+    fn spline_payload_contains_only_the_curve_fields() {
+        let curve = json!({"degree": 2, "knots": [0., 0., 0., 1., 1., 1.],
+            "poles": {"kind": "polynomial", "points": [
+                {"u": 0., "v": 0.}, {"u": 1., "v": 2.}, {"u": 2., "v": 0.}]}, "periodic": false});
+        let row = entity(&json!({"id": "spline", "sketch": "sketch",
+            "geometry": {"kind": "nurbs", "curve": curve}}));
+        assert_eq!(row["definition"]["value"]["value"], curve);
+    }
 }

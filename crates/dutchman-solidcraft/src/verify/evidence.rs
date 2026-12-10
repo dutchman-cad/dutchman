@@ -765,7 +765,7 @@ mod tests {
     }
 
     fn set_expression(row: &mut Value, expression: &str) {
-        row["definition"]["value"]["tokens"][0]["value"] = json!(expression);
+        row["definition"]["value"]["value"]["tokens"][0]["value"] = json!(expression);
     }
 
     #[test]

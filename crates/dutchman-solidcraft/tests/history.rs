@@ -194,7 +194,15 @@ fn loft_history(top: f64, change: impl FnOnce(&mut Value)) -> Model {
         {"id": "f3d:model:feature#2", "ordinal": 2, "name": "Block", "suppressed": false, "dependencies": ["f3d:model:feature#1", "f3d:model:feature#3"], "outputs": ["synthetic:cube:body#0"], "definition": {"kind": "operation", "value": definition}, "source_properties": {}, "source_content": []},
     ]);
     // The extrude's length parameter has no feature to own it now.
-    model["parameters"] = json!([model["parameters"][1].clone()]);
+    model["parameters"] = Value::Array(
+        model["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["id"] == "f3d:model:parameter#2")
+            .cloned()
+            .collect(),
+    );
     Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base
@@ -232,7 +240,15 @@ fn sweep_history(change: impl FnOnce(&mut Value)) -> Model {
         {"id": "f3d:model:feature#3", "ordinal": 1, "name": "Path sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": PATH}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []},
         {"id": "f3d:model:feature#2", "ordinal": 2, "name": "Block", "suppressed": false, "dependencies": ["f3d:model:feature#1", "f3d:model:feature#3"], "outputs": ["synthetic:cube:body#0"], "definition": {"kind": "operation", "value": definition}, "source_properties": {}, "source_content": []},
     ]);
-    model["parameters"] = json!([model["parameters"][1].clone()]);
+    model["parameters"] = Value::Array(
+        model["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["id"] == "f3d:model:parameter#2")
+            .cloned()
+            .collect(),
+    );
     Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base
@@ -330,7 +346,15 @@ fn spatial_sweep_history(change: impl FnOnce(&mut Vec<Value>, &mut Value)) -> Mo
         {"id": "f3d:model:feature#3", "ordinal": 1, "name": "Rail sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "spatial_sketch", "value": {"sketch": SPATIAL}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []},
         {"id": "f3d:model:feature#2", "ordinal": 2, "name": "Block", "suppressed": false, "dependencies": ["f3d:model:feature#1", "f3d:model:feature#3"], "outputs": ["synthetic:cube:body#0"], "definition": {"kind": "operation", "value": definition}, "source_properties": {}, "source_content": []},
     ]);
-    model["parameters"] = json!([model["parameters"][1].clone()]);
+    model["parameters"] = Value::Array(
+        model["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["id"] == "f3d:model:parameter#2")
+            .cloned()
+            .collect(),
+    );
     Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base
