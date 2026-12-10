@@ -40,9 +40,10 @@ pub(crate) fn map(
         .iter()
         .filter_map(|p| Some((p.owner.as_ref()?.as_str(), p.owner_name.as_deref()?)))
         .collect();
-    // Spreadsheet cells are not read through the design layer yet: no parameter is named by a
-    // cell address.
-    let cells: BTreeMap<&str, String> = BTreeMap::new();
+    let cells: BTreeMap<&str, String> = parameters
+        .iter()
+        .filter_map(|p| Some((p.id.as_str(), p.cell.clone()?)))
+        .collect();
     let mut ordered: Vec<&DesignParameter> = parameters.iter().collect();
     ordered.sort_by_key(|p| (p.owner.is_some(), p.ordinal));
     // Text and empty spreadsheet cells are layout, not lost design parameters.
@@ -915,7 +916,7 @@ mod map_tests {
     use serde_json::json;
 
     use super::*;
-    use crate::testing::{cube, with};
+    use crate::testing::{cube, design_parameter, with, Amount};
 
     fn parameter(key: u32, name: &str, expression: &str, value: Value, owned: bool) -> Value {
         let mut row = json!({"id": format!("f3d:model:parameter#{key}"), "ordinal": key, "name": name, "expression": expression, "value": value, "dependencies": [], "properties": {}});
@@ -1224,6 +1225,176 @@ mod map_tests {
             renamed.detail,
             "renamed to p_pi: SolidCraft cannot use that name"
         );
+    }
+
+    /// The cube with a design whose first feature is a spreadsheet: every parameter owned by
+    /// it is a cell, in the order given, from `A1`, and a second feature, `Pad`, follows.
+    fn sheets(parameters: Vec<Value>) -> dutchman_core::Model {
+        use crate::testing::{
+            design_feature, design_sheet, designed, native_operation, sheet_operation,
+        };
+        let owned = json!({"kind": "feature", "value": "test:design:feature#1"});
+        let cells: Vec<(String, u32)> = parameters
+            .iter()
+            .filter(|p| p["owner"] == owned)
+            .enumerate()
+            .map(|(i, p)| {
+                let key = p["id"].as_str().unwrap().rsplit('#').next().unwrap();
+                (format!("A{}", i + 1), key.parse().unwrap())
+            })
+            .collect();
+        let cells: Vec<(&str, u32)> = cells.iter().map(|(a, k)| (a.as_str(), *k)).collect();
+        designed(
+            cube(),
+            vec![
+                design_feature(1, "Sheet", sheet_operation(1)),
+                design_feature(2, "Pad", native_operation()),
+            ],
+            parameters,
+            vec![design_sheet(1, &cells)],
+        )
+    }
+
+    fn cell(key: u32, name: &str, expression: &str, amount: Amount) -> Value {
+        design_parameter(key, Some(name), expression, amount, Some(1))
+    }
+
+    #[test]
+    fn qualified_sheet_references_keep_aliases_and_formula_only_cells_live() {
+        let depth = design_parameter(
+            4,
+            Some("Length"),
+            "Sheet.width / 2 + Sheet.A2",
+            Amount::Length(20.0),
+            Some(2),
+        );
+        let model = sheets(vec![
+            cell(1, "width", "=20 mm", Amount::Length(20.0)),
+            cell(2, "A2", "=width / 2", Amount::None),
+            cell(3, "label", "'Width", Amount::Text("Width".into())),
+            depth,
+        ]);
+        let mut report = Report::default();
+        let (params, names) = map(&model, &mut report);
+        assert_eq!(
+            params
+                .iter()
+                .map(|p| (&p["name"], &p["expr"]))
+                .collect::<Vec<_>>(),
+            vec![
+                (&json!("width"), &json!("20 mm")),
+                (&json!("Sheet_A2"), &json!("width / 2")),
+                (&json!("Length"), &json!("width / 2 + Sheet_A2"))
+            ]
+        );
+        assert_eq!(params[0]["model"], false);
+        assert_eq!(params[1]["unit"], "mm");
+        assert!(report.names().contains("Sheet_A2"));
+        assert!(!names.contains_key("test:design:parameter#3"));
+        assert!(
+            report
+                .losses()
+                .iter()
+                .all(|loss| loss.severity == Severity::Info),
+            "{:?}",
+            report.losses()
+        );
+    }
+
+    #[test]
+    fn a_cell_with_no_alias_is_named_by_its_address_and_its_sheet() {
+        let unnamed = design_parameter(1, None, "=20 mm", Amount::Length(20.0), Some(1));
+        let model = sheets(vec![unnamed]);
+        let mut report = Report::default();
+        let (params, _) = map(&model, &mut report);
+        assert_eq!(params.len(), 1, "{:?}", report.losses());
+        assert_eq!(params[0]["name"], "Sheet_A1");
+        assert_eq!(params[0]["expr"], "20 mm");
+        assert!(report.losses().iter().any(|loss| loss
+            .detail
+            .contains("renamed to Sheet_A1: spreadsheet cell name includes its sheet")));
+    }
+
+    #[test]
+    fn qualified_properties_do_not_bind_to_an_unrelated_global_name() {
+        let model = sheets(vec![
+            cell(1, "width", "=10 mm", Amount::Length(10.0)),
+            cell(2, "result", "Other.width / 2", Amount::Length(10.0)),
+        ]);
+        let mut report = Report::default();
+        let (params, _) = map(&model, &mut report);
+        assert_eq!(params[1]["expr"], "10 mm");
+        assert!(report.losses().iter().any(|loss| loss
+            .detail
+            .contains("reference to object Other not converted")));
+    }
+
+    #[test]
+    fn unavailable_formula_only_dependencies_are_not_written_as_dangling_references() {
+        let model = sheets(vec![
+            cell(1, "a", "=cbrt(8)", Amount::None),
+            cell(2, "b", "=a * 2", Amount::None),
+            cell(3, "c", "=b * 2", Amount::Real(8.0)),
+        ]);
+        let mut report = Report::default();
+        let (params, names) = map(&model, &mut report);
+        assert_eq!(params.len(), 1);
+        assert_eq!(params[0]["expr"], "8");
+        assert_eq!(names.len(), 1);
+        assert_eq!(
+            report
+                .losses()
+                .iter()
+                .filter(|l| l.severity == Severity::Dropped)
+                .count(),
+            2
+        );
+        assert!(report
+            .losses()
+            .iter()
+            .any(|l| l.detail.ends_with("reference to parameter b not converted")));
+    }
+
+    #[test]
+    fn text_and_empty_cells_are_silent() {
+        let model = sheets(vec![
+            cell(1, "caption", "'Width", Amount::Text("Width".into())),
+            cell(2, "other", "Height", Amount::None),
+            cell(3, "text_formula", "='caption'", Amount::None),
+            cell(4, "empty", "", Amount::None),
+        ]);
+        let mut report = Report::default();
+        let (params, names) = map(&model, &mut report);
+        assert!(params.is_empty());
+        assert!(names.is_empty());
+        assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn feature_property_references_keep_their_owner_identity() {
+        let depth = design_parameter(
+            2,
+            Some("Length"),
+            "Sheet.width / 2",
+            Amount::Length(10.0),
+            Some(2),
+        );
+        let model = sheets(vec![
+            cell(1, "width", "=20 mm", Amount::Length(10.0)),
+            depth,
+            cell(3, "result", "Pad.Length * 2", Amount::Length(10.0)),
+        ]);
+        let mut report = Report::default();
+        let (params, _) = map(&model, &mut report);
+        let expr = |name: &str| {
+            params
+                .iter()
+                .find(|p| p["name"] == name)
+                .map(|p| p["expr"].clone())
+        };
+        assert_eq!(expr("Length"), Some(json!("width / 2")));
+        assert_eq!(expr("result"), Some(json!("Length * 2")));
+        assert!(report.losses().iter().all(|l| l.severity == Severity::Info));
     }
 
     #[test]
