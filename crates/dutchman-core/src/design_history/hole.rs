@@ -599,12 +599,7 @@ fn extent(
         Some("through_all") => Ok(ends("through_all")),
         Some("amount") => {
             let length = binder.number(payload(limit))?;
-            if length < 0.0 {
-                return Err(
-                    "its extent runs against its drilling direction, which is not projected yet"
-                        .to_owned(),
-                );
-            }
+            // A length the row cannot drill is left for the mapper to refuse with its own reason.
             Ok((Some(json!({"kind": "blind", "length": length})), None))
         }
         Some("at_origin") => Err("its extent has no length".to_owned()),
