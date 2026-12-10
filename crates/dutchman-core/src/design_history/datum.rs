@@ -56,66 +56,13 @@ pub fn read(
                 }
                 continue;
             }
-            bounded(feature)?;
-            let typed: cadmpeg_ir::design::ops::datum::Datum =
-                serde_json::from_value(payload(operation).clone())
-                    .map_err(|error| format!("the datum is not completely readable: {error}"))?;
-            let _ = typed;
-            if feature.get("unstated").is_some()
-                || feature.get("placement").is_some()
-                || feature.get("driven_by").is_some()
-                || feature.pointer("/definition/assembly").is_some()
-            {
-                return Err("datum overrides are not supported yet".into());
-            }
-            let datum = payload(operation);
-            if datum.get("link").is_some()
-                || datum
-                    .get("native_options")
-                    .and_then(Value::as_object)
-                    .is_none_or(|v| !v.is_empty())
-            {
-                return Err("datum links or native options are not supported yet".into());
-            }
-            let element = datum.get("element").ok_or("a datum element is missing")?;
-            let name = kind(element).ok_or("a datum kind is missing")?;
-            let constructions: Vec<&Value> = if name == "points" {
-                payload(element)
-                    .as_array()
-                    .filter(|v| !v.is_empty())
-                    .ok_or("its datum points are not resolved")?
-                    .iter()
-                    .collect()
-            } else {
-                vec![payload(element)]
-            };
-            let mut resolved = Vec::new();
-            for construction in constructions {
-                if construction
-                    .get("resolved_in")
-                    .and_then(Value::as_object)
-                    .is_none_or(|v| !v.is_empty())
-                {
-                    return Err("datum configurations are not supported yet".into());
-                }
-                resolved.push(
-                    construction
-                        .get("resolved")
-                        .filter(|v| !v.is_null())
-                        .ok_or("its plane origin is not resolved")?
-                        .clone(),
-                );
-            }
+            let datum = row(feature)?;
             requests.push(Request {
                 feature: id.clone(),
                 input: position(id, "before"),
                 result: position(id, "after"),
             });
-            rows.push(Datum {
-                feature: (*feature).clone(),
-                element: name.to_owned(),
-                resolved,
-            });
+            rows.push(datum);
         }
         if !requests.is_empty() {
             let states = stored_state::read(view, definition, None, &requests, Vec::new);
@@ -128,6 +75,107 @@ pub fn read(
         }
         Ok(rows)
     })
+}
+
+/// Reads one datum feature completely from its own record: its typed operation, no overrides,
+/// and every construction resolved. It states nothing about the stored states around the
+/// feature, which [`read`] checks on top.
+pub(super) fn row(feature: &Value) -> Result<Datum, String> {
+    let operation = feature
+        .pointer("/definition/operation")
+        .ok_or("a datum operation is missing")?;
+    bounded(feature)?;
+    let typed: cadmpeg_ir::design::ops::datum::Datum =
+        serde_json::from_value(payload(operation).clone())
+            .map_err(|error| format!("the datum is not completely readable: {error}"))?;
+    let _ = typed;
+    if feature.get("unstated").is_some()
+        || feature.get("placement").is_some()
+        || feature.get("driven_by").is_some()
+        || feature.pointer("/definition/assembly").is_some()
+    {
+        return Err("datum overrides are not supported yet".into());
+    }
+    let datum = payload(operation);
+    if datum.get("link").is_some()
+        || datum
+            .get("native_options")
+            .and_then(Value::as_object)
+            .is_none_or(|v| !v.is_empty())
+    {
+        return Err("datum links or native options are not supported yet".into());
+    }
+    let element = datum.get("element").ok_or("a datum element is missing")?;
+    let name = kind(element).ok_or("a datum kind is missing")?;
+    let constructions: Vec<&Value> = if name == "points" {
+        payload(element)
+            .as_array()
+            .filter(|v| !v.is_empty())
+            .ok_or("its datum points are not resolved")?
+            .iter()
+            .collect()
+    } else {
+        vec![payload(element)]
+    };
+    let mut resolved = Vec::new();
+    for construction in constructions {
+        if construction
+            .get("resolved_in")
+            .and_then(Value::as_object)
+            .is_none_or(|v| !v.is_empty())
+        {
+            return Err("datum configurations are not supported yet".into());
+        }
+        resolved.push(
+            construction
+                .get("resolved")
+                .filter(|v| !v.is_null())
+                .ok_or("its plane origin is not resolved")?
+                .clone(),
+        );
+    }
+    Ok(Datum {
+        feature: feature.clone(),
+        element: name.to_owned(),
+        resolved,
+    })
+}
+
+/// The model-history operation of a datum feature: a plane, an axis or a point, as the
+/// model layer states them, from what the design resolved. The construction that placed it
+/// is not carried; the mapper reads the resolved placement.
+pub(super) fn project(feature: &Value) -> Result<Value, String> {
+    let datum = row(feature)?;
+    let first = datum.resolved.first().unwrap_or(&Value::Null);
+    match datum.element.as_str() {
+        "plane" => Ok(json!({"kind": "datum_plane", "value": {"frame": {
+            "origin": placed(first, "origin", "plane origin")?,
+            "normal": placed(first, "normal", "plane normal")?,
+            "u_axis": placed(first, "x_axis", "plane axis")?,
+        }}})),
+        // The model layer nests the axis under `axis` (`FeatureOperation::DatumAxis { axis }`).
+        "axis" => Ok(json!({"kind": "datum_axis", "value": {"axis": {
+            "origin": placed(first, "origin", "axis origin")?,
+            "direction": placed(first, "direction", "axis direction")?,
+            "inputs": [], "native_options": {}, "source_settings": {},
+        }}})),
+        "points" if datum.resolved.len() == 1 => Ok(json!({"kind": "datum_point", "value": {
+            "position": point(first, "point")?,
+        }})),
+        "points" => Err("a datum of several points is not projected yet".to_owned()),
+        other => Err(format!("a datum {other} is not projected yet")),
+    }
+}
+
+/// A resolved coordinate triple as a model-history point or vector.
+fn point(value: &Value, what: &str) -> Result<Value, String> {
+    super::json::vector(value)
+        .map(super::json::xyz)
+        .ok_or_else(|| format!("its datum {what} is not resolved"))
+}
+
+fn placed(resolved: &Value, key: &str, what: &str) -> Result<Value, String> {
+    point(resolved.get(key).unwrap_or(&Value::Null), what)
 }
 
 fn position(id: &str, side: &str) -> Value {

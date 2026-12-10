@@ -216,6 +216,15 @@ When the run finishes, download its `screenshots-<number or ref>` artifact from 
 (or `gh run download <run id>`), then attach the images to the pull request yourself. The
 workflow posts nothing.
 
+### Flaky and known-failing tests
+
+CI runs the workspace tests with cargo-nextest and retries a failed test once. A test that
+passed only on the retry does not fail the run, but it is listed in the job summary under
+"Flaky (passed on retry)" and in the `flaky-tests-<job>` artifact, and it must be fixed that
+week. `scripts/known-failing.txt` lists tests that are red on main (one `crate::module::tests::name`
+per line, with the reason in a comment); they do not eject a pull request from the merge queue,
+though pull request runs still fail on them. Remove the line when the test is fixed.
+
 ### Use CI-built binaries instead of building locally
 
 Pull requests and pushes to main build the debug profile and run the tests, which is what

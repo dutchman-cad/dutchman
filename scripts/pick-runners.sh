@@ -10,10 +10,14 @@
 #   flyer=true  fewer jobs than FLYER_SLOTS (default 6) are running on, or waiting for, a flyer runner
 #   flyer_spare=true  at least four of those slots are free (pull requests use flyer only then, so
 #               the merge queue and main always find a free slot)
+# Both flyer answers also need flyer runners that are online and idle now: the repo variable
+# FLYER_ONLINE (written every two minutes by flyer-online-sync) must be at least 1 for flyer and
+# at least 4 for flyer_spare. Unset or not a number counts as none online, so an offline flyer
+# never queues a job.
 # Writes those three lines to $GITHUB_OUTPUT (or stdout outside Actions).
 #
 # Env: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID (this run's own jobs are not counted),
-#      FLYER_SLOTS (optional).
+#      FLYER_SLOTS (optional), FLYER_ONLINE (online, idle flyer runners; unset = none).
 set -u
 
 out="${GITHUB_OUTPUT:-/dev/stdout}"
@@ -68,4 +72,8 @@ flyer=false
 [ "$flyer_jobs" -lt "$slots" ] && flyer=true
 flyer_spare=false
 [ $((flyer_jobs + 4)) -le "$slots" ] && flyer_spare=true
-pick "$mac" "$flyer" "$flyer_spare" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs of $slots"
+online="${FLYER_ONLINE:-}"
+[[ "$online" =~ ^[0-9]+$ ]] || online=0
+[ "$online" -ge 1 ] || flyer=false
+[ "$online" -ge 4 ] || flyer_spare=false
+pick "$mac" "$flyer" "$flyer_spare" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs of $slots, $online flyer runners online and idle"
