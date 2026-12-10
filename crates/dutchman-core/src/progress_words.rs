@@ -16,7 +16,9 @@ pub fn summary(event: &ProgressEvent) -> String {
     let checking = event
         .running
         .as_ref()
-        .map_or(event.stage == Stage::SolidCraft, |step| step.kind.is_check());
+        .map_or(event.stage == Stage::SolidCraft, |step| {
+            step.kind.is_check()
+        });
     if checking {
         let mut text = event.running_line();
         let stopped = event.running.as_ref().is_some_and(check_stopped);
@@ -310,7 +312,10 @@ mod tests {
         );
         event.designs_total = None;
         event.designs_read = 0;
-        assert_eq!(event.to_string(), "Still checking Bracket in SolidCraft: 1 min 1 s (--no-verify skips this step)");
+        assert_eq!(
+            event.to_string(),
+            "Still checking Bracket in SolidCraft: 1 min 1 s (--no-verify skips this step)"
+        );
         if let Some(step) = &mut event.running {
             step.elapsed_ms = 120_000;
             step.limit_ms = Some(120_000);
@@ -383,7 +388,10 @@ mod tests {
             consequence: Some(history_limit(false, true).into()),
             feature: None,
         };
-        assert_eq!(running(&step), "Checking Bracket in SolidCraft: 12 s (--no-verify skips this step)");
+        assert_eq!(
+            running(&step),
+            "Checking Bracket in SolidCraft: 12 s (--no-verify skips this step)"
+        );
         step.elapsed_ms = 60_000;
         assert!(!running(&step).starts_with("Still"));
         step.elapsed_ms = 60_001;
