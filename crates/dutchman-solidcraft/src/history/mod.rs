@@ -1926,6 +1926,7 @@ fn map_into(
                         subject: describe(feature),
                         edges: Vec::new(),
                         angle_chamfer: false,
+                        curvature: false,
                         square_faces: false,
                         unequal: None,
                         face: Some(proof),
