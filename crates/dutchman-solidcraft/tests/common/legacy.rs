@@ -20,6 +20,9 @@ use serde_json::{json, Map, Value};
 
 use super::{feature_id, lit, xyz, SCOPE, TIMELINE};
 
+#[path = "legacy_body.rs"]
+mod body;
+
 #[path = "legacy_primitives.rs"]
 mod primitives;
 
@@ -371,7 +374,7 @@ fn native(kind: &str) -> Value {
 fn operation(op: &Value) -> Value {
     let kind = op["kind"].as_str().unwrap_or("unknown");
     let value = &op["value"];
-    let converted = match kind {
+    let converted = body::operation(kind, value).or_else(|| match kind {
         "sketch" => match (
             value.pointer("/sketch/kind").and_then(Value::as_str),
             value.pointer("/sketch/sketch").and_then(Value::as_str),
@@ -413,7 +416,7 @@ fn operation(op: &Value) -> Value {
         }
         "native" => value["kind"].as_str().map(native),
         _ => None,
-    };
+    });
     converted.unwrap_or_else(|| native(kind))
 }
 
