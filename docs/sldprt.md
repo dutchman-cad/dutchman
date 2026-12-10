@@ -238,3 +238,8 @@ source result before the feature is kept editable. Missing or incomplete input
 geometry, unsupported curve bounds, and unverified results keep the original
 geometry. Final geometry alone cannot identify the next face in an earlier
 feature's input.
+
+When SolidCraft is available, the geometry import check reports body counts that
+differ from the decoded source and volumes that cannot be measured as finite.
+This check compares against decoded geometry; it cannot establish that decoding
+preserved the native file's shape.
