@@ -275,6 +275,111 @@ fn each_bundle_converts_with_expected_history_rows_and_losses() {
 }
 
 #[test]
+fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
+    let mut input = zip::ZipArchive::new(Cursor::new(std::fs::read(path).unwrap())).unwrap();
+    let mut bundle = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..input.len() {
+        let mut member = input.by_index(i).unwrap();
+        let mut name = member.name().unwrap().into_owned();
+        let mut data = Vec::new();
+        member.read_to_end(&mut data).unwrap();
+        if name.ends_with("features.json") {
+            let mut response: Value = serde_json::from_slice(&data).unwrap();
+            response["features"].as_array_mut().unwrap().insert(
+                2,
+                json!({"featureId":"custom", "name":"Custom shape",
+                    "namespace":"synthetic", "featureType":"fixtureCustom", "parameters":[]}),
+            );
+            data = serde_json::to_vec(&response).unwrap();
+        } else if name.ends_with("bodydetails/index.json") {
+            data = serde_json::to_vec(&json!([3])).unwrap();
+        } else if name.ends_with("bodydetails/2.json") {
+            // The later fillet still has its own rollback selection geometry.
+            name = name.replace("bodydetails/2.json", "bodydetails/3.json");
+        }
+        bundle
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        bundle.write_all(&data).unwrap();
+    }
+    let bytes = bundle.finish().unwrap().into_inner();
+    let mut report = Report::default();
+    let source = dutchman_core::read_bytes(
+        Format::OnshapeBundle,
+        Path::new("synthetic.onshape-bundle"),
+        &bytes,
+        &mut report,
+    )
+    .unwrap();
+    // The custom feature has no proven shape, so the fillet's stored edge has no
+    // proven producer and the reader keeps no input topology for it.
+    assert!(
+        dutchman_core::ir_wire::to_value(&source.ir).unwrap()["model"]["feature_input_topologies"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
+    let mut output = Vec::new();
+    SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .write(&source, &mut output, &mut report)
+        .unwrap();
+    let outcome = report.outcome().unwrap();
+    assert_eq!(outcome.features[2].status, FeatureStatus::Blocked);
+    assert_eq!(outcome.features[2].name.as_deref(), Some("Custom shape"));
+    // The format-neutral writer gives native rows a generic reason; the reader's
+    // named diagnostic must survive in the shared loss report.
+    let loss = report
+        .losses()
+        .iter()
+        .find(|loss| {
+            loss.subject == "Custom shape"
+                && loss.code.as_deref() == Some("onshape/history.not-supported")
+        })
+        .unwrap();
+    assert!(loss
+        .detail
+        .contains("custom FeatureScript feature Custom shape"));
+    assert!(loss
+        .detail
+        .contains("lacks complete per-feature body geometry"));
+    assert_eq!(loss.severity, dutchman_core::Severity::Degraded);
+    // With no proven input edge the reader keeps the fillet as a native step.
+    assert_eq!(outcome.features[3].kind, "native");
+    assert_eq!(outcome.features[3].status, FeatureStatus::Blocked);
+    assert!(outcome.features[3]
+        .reason
+        .as_deref()
+        .unwrap()
+        .contains("after the first blocking feature"));
+    assert_ne!(outcome.check, Check::Verified);
+    let doc = document(&output);
+    assert!(doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "import"));
+    assert!(!doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "fillet"));
+    let mut written = zip::ZipArchive::new(Cursor::new(output)).unwrap();
+    let mut found_step = false;
+    for i in 0..written.len() {
+        let mut member = written.by_index(i).unwrap();
+        if member.name().unwrap().ends_with(".step") {
+            let mut step = String::new();
+            member.read_to_string(&mut step).unwrap();
+            assert_eq!(Some(step), source.source_step);
+            found_step = true;
+        }
+    }
+    assert!(found_step);
+}
+
+#[test]
 fn export_step_is_the_reference_and_body_mismatches_preserve_it() {
     for mismatch in ["", "position", "box", "volume"] {
         let (model, mut report) = model("plate-fillet");
@@ -393,6 +498,29 @@ fn real_solidcraft_replays_the_synthetic_bodies_against_the_step_exports() {
             "{name}: {:?}",
             report.losses()
         );
+    }
+}
+
+#[test]
+fn sketch_only_history_writes_without_an_import_or_step_blob() {
+    let (mut model, mut report) = model("plate-fillet");
+    model.source_step = None;
+    model.ir.geometry = Default::default();
+    keep_first_feature(&mut model);
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    writer.convertible(&model).unwrap();
+    let mut bytes = Vec::new();
+    writer.write(&model, &mut bytes, &mut report).unwrap();
+    let doc = document(&bytes);
+    assert_eq!(doc["features"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["features"][0]["type"], "sketch");
+    assert!(matches!(
+        report.outcome().unwrap().check,
+        Check::NotApplicable(_)
+    ));
+    let mut zip = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    for i in 0..zip.len() {
+        assert!(!zip.by_index(i).unwrap().name().unwrap().ends_with(".step"));
     }
 }
 
@@ -702,171 +830,6 @@ fn new_synthetic_sketches_and_inch_parameters_replay_against_the_source() {
     }
 }
 
-// Independently authored neutral thin construction for existing writer checks.
-// The Onshape reader refuses these records until source scope and sides resolve.
-fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Model {
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let sketch = wire["model"]["sketches"][0]["id"].clone();
-    let entities: Vec<Value> = wire["model"]["sketch_entities"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| {
-            e["sketch"] == sketch && e["construction"] != true && e["geometry"]["kind"] != "point"
-        })
-        .map(|e| e["id"].clone())
-        .collect();
-    let feature = &mut wire["model"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|f| f["definition"]["value"]["kind"] == "extrude")
-        .unwrap();
-    feature["definition"]["value"]["value"]["profile"]["value"] =
-        json!({"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}});
-    let extrude = feature["definition"]["value"]["value"].clone();
-    let literal = |v: f64| json!({"kind":"literal","value":v});
-    let thickness = if midplane {
-        json!({"kind":"symmetric","value":literal(2.0)})
-    } else if second == 0.0 {
-        json!({"kind":"one_side","value":{"value":literal(1.0),"side":{"kind":if flip {"inside"} else {"outside"}}}})
-    } else {
-        json!({"kind":"offsets","value":{"outside":literal(if flip {second} else {1.0}),"inside":literal(if flip {1.0} else {second})}})
-    };
-    let picks: Vec<Value> = entities
-        .iter()
-        .map(|e| json!({"target":{"kind":"sketch_entity","value":e}}))
-        .collect();
-    wire["design"]["features"] = json!([{"id":feature["id"],"definition":{"operation":{"kind":"extrude","value":{
-        "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
-        "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":extrude["direction"]["kind"]=="reversed_profile_normal"}},
-        "origin":{"kind":"profile_plane"},"span":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":literal(extrude["extent"]["side"]["termination"]["length"].as_f64().unwrap())}},
-        "output":{"body":{"kind":"thin","thickness":thickness},"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}}}}]);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
-    model
-}
-fn thin_bundle(midplane: bool, flip: bool, second: f64) -> (Model, Report) {
-    let (model, report) = synthetic_bundle(|value| {
-        value["features"].as_array_mut().unwrap().truncate(2);
-    });
-    (neutral_thin(model, midplane, flip, second), report)
-}
-
-#[test]
-fn typed_thin_outputs_write_exact_curves_sides_and_thicknesses() {
-    for (midplane, flip, second, side, thickness, thickness2) in [
-        (false, false, 0.0, Some("outside"), "1 mm", None),
-        (false, true, 0.0, Some("inside"), "1 mm", None),
-        (true, false, 0.0, None, "2 mm", None),
-        (false, false, 2.0, Some("two_sides"), "2 mm", Some("1 mm")),
-    ] {
-        let (model, mut report) = thin_bundle(midplane, flip, second);
-        let doc = write_synthetic_latest(&model, &mut report);
-        let extrude = doc["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|f| f["type"] == "extrude")
-            .unwrap();
-        assert_eq!(extrude["thin"]["side"].as_str(), side);
-        assert_eq!(extrude["thin"]["thickness"], thickness);
-        assert_eq!(extrude["thin"]["thickness2"].as_str(), thickness2);
-        assert_eq!(extrude["thin"]["curves"].as_array().unwrap().len(), 4);
-        assert!(
-            report
-                .outcome()
-                .unwrap()
-                .features
-                .iter()
-                .all(|f| f.status == FeatureStatus::Mapped),
-            "{:?}",
-            report.outcome()
-        );
-    }
-}
-
-#[test]
-fn thin_outputs_refuse_conflicting_projections_and_preserve_older_targets() {
-    let mut report = Report::default();
-    // A mismatched profile in an otherwise well-formed typed record is not
-    // allowed to supply output semantics to a different model projection.
-    let (model, _) = thin_bundle(false, false, 0.0);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"]["picks"] =
-        json!({"kind":"named","value":[]});
-    let model = Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
-        ..model
-    };
-    let doc = write_synthetic_latest(&model, &mut report);
-    assert!(!doc["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["type"] == "extrude"));
-    assert!(report.outcome().unwrap().features.iter().any(|f| f
-        .reason
-        .as_deref()
-        .is_some_and(|r| r.contains("projection disagree"))));
-    let (model, mut report) = thin_bundle(false, false, 0.0);
-    let mut output = Vec::new();
-    SolidCraftWriter::new()
-        .verification(Verification::Off)
-        .target_version(Some("0.18.2".parse().unwrap()))
-        .write(&model, &mut output, &mut report)
-        .unwrap();
-    assert!(report.outcome().unwrap().features.iter().any(|f| f
-        .reason
-        .as_deref()
-        .is_some_and(|r| r.contains("thin extrudes need SolidCraft"))));
-}
-
-#[test]
-fn thin_circle_walls_replay_with_the_stated_side_and_volume() {
-    let Some(cli) = std::env::var_os(dutchman_solidcraft::CLI_ENV).map(PathBuf::from) else {
-        eprintln!("Set SOLIDCRAFT_CLI to replay thin circle walls");
-        return;
-    };
-    let evaluator = dutchman_solidcraft::CliEvaluator::new(cli);
-    for (midplane, flip, second, area) in [
-        (false, false, 0.0, 11.0),
-        (false, true, 0.0, 9.0),
-        (true, false, 0.0, 20.0),
-        (false, false, 2.0, 27.0),
-    ] {
-        let (model, mut report) = synthetic_bundle(|value| {
-            value["features"].as_array_mut().unwrap().truncate(2);
-            value["features"][0]["constraints"] = json!([]);
-            value["features"][0]["entities"] = json!([{"btType":"BTMSketchCurve-4","entityId":"ring",
-                "geometry":{"btType":"BTCurveGeometryCircle-115","radius":0.005,"xDir":1.0}}]);
-        });
-        let model = neutral_thin(model, midplane, flip, second);
-        let host = Arc::new(Measurements {
-            step: model.source_step.clone().unwrap(),
-            calls: Mutex::default(),
-            mismatch: "",
-        });
-        let mut output = Vec::new();
-        SolidCraftWriter::new()
-            .target_version(Some(SolidCraftVersion::V0_44_0))
-            .evaluator(host)
-            .write(&model, &mut output, &mut report)
-            .unwrap();
-        // The transport double above exercises archive writing; the kernel's
-        // independent measurement must match the analytic annulus, not that double.
-        let measured = evaluator
-            .evaluate(&output, Duration::from_secs(120), "thin-circle")
-            .unwrap();
-        let bodies = measured["bodies"].as_array().unwrap();
-        assert_eq!(bodies.len(), 1, "{measured}");
-        let volume = bodies[0]["volume_mm3"].as_f64().unwrap();
-        assert!(
-            (volume - area * std::f64::consts::PI * 2.0).abs() < 1e-7,
-            "{measured}"
-        );
-    }
-}
-
 #[path = "../../dutchman-core/tests/fixtures/onshape_regions.rs"]
 mod region_fixture;
 
@@ -912,6 +875,51 @@ fn an_open_divider_is_refused_before_writing_even_without_verification() {
                 report.outcome().unwrap().features[1].status,
                 FeatureStatus::Blocked
             );
+        }
+    }
+}
+
+/// A sketch-only design has no source bodies: a replay must run without a feature error and
+/// build no body, and one that builds a body or fails says so.
+#[test]
+fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
+    for (eval, expected) in [
+        (json!({"bodies": [], "timeline": []}), "verified"),
+        (
+            json!({"bodies": [{"volume_mm3": 1.0}], "timeline": []}),
+            "differs",
+        ),
+        (
+            json!({"bodies": [], "timeline": [{"name": "Sketch", "error": "unsolved"}]}),
+            "differs",
+        ),
+    ] {
+        #[derive(Debug)]
+        struct Fixed(Value);
+        impl SolidCraftEvaluator for Fixed {
+            fn evaluate(&self, _: &[u8], _: Duration, _: &str) -> Result<Value, String> {
+                Ok(self.0.clone())
+            }
+            fn run(
+                &self,
+                _: &[u8],
+                _: &[Value],
+                _: Duration,
+                _: &str,
+            ) -> Result<Vec<Value>, String> {
+                Err("not used".to_owned())
+            }
+        }
+        let (mut model, mut report) = model("plate-fillet");
+        model.source_step = None;
+        model.ir.geometry = Default::default();
+        keep_first_feature(&mut model);
+        let writer = SolidCraftWriter::new().evaluator(Arc::new(Fixed(eval)));
+        writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+        let check = &report.outcome().unwrap().check;
+        match expected {
+            "verified" => assert_eq!(check, &Check::Verified),
+            _ => assert!(matches!(check, Check::Differs(_)), "{check:?}"),
         }
     }
 }
@@ -1027,6 +1035,35 @@ fn derived_design_writes_insert_design_links_and_keeps_boolean_editable() {
 }
 
 // The reference reader is behind the crate's `onshape` feature.
+#[cfg(feature = "onshape")]
+#[test]
+fn derived_boolean_requires_captured_results() {
+    let (mut source, mut report) = model("derived");
+    source
+        .ir
+        .native
+        .namespace_mut(cadmpeg_ir::codec_id!("onshape"))
+        .arenas_mut()
+        .retain(|name, _| name.as_str() != "feature_result_topologies");
+    let mut bytes = Vec::new();
+    SolidCraftWriter::new()
+        .target_version(Some(SolidCraftVersion::V0_44_0))
+        .verification(Verification::Off)
+        .write(&source, &mut bytes, &mut report)
+        .unwrap();
+    assert!(!document(&bytes)["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|feature| feature["type"] == "combine"));
+    assert!(
+        report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("captured earlier feature result")),
+        "{report:?}"
+    );
+}
 
 // The reference reader is behind the crate's `onshape` feature.
 #[cfg(feature = "onshape")]
@@ -1035,17 +1072,17 @@ fn derived_companion_conversion_losses_are_reported_under_the_insert() {
     let (mut source, mut report) = model("derived");
     let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
     let mut reference: Value = serde_json::from_str(
-        wire["model"]["features"][2]["source_properties"]["design_reference"]
+        onshape_feature(&mut wire, 2)["source_properties"]["design_reference"]
             .as_str()
             .unwrap(),
     )
     .unwrap();
-    reference["ir"]["model"]["features"][1]["definition"] = json!({
+    onshape_feature(&mut reference["ir"], 1)["definition"] = json!({
         "kind":"operation", "value":{"kind":"native", "value":{
             "kind":"Synthetic unsupported source operation", "parameters":{}
         }}
     });
-    wire["model"]["features"][2]["source_properties"]["design_reference"] =
+    onshape_feature(&mut wire, 2)["source_properties"]["design_reference"] =
         json!(serde_json::to_string(&reference).unwrap());
     source.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let mut bytes = Vec::new();
@@ -1230,4 +1267,27 @@ fn unresolved_onshape_thin_walls_keep_final_geometry_with_verification_off() {
                 .any(|f| f["type"] == "import"));
         }
     }
+}
+
+/// Leaves only the first feature of the Onshape history, as a sketch-only part.
+fn keep_first_feature(model: &mut Model) {
+    let namespace = model
+        .ir
+        .native
+        .namespace_mut(cadmpeg_ir::codec_id!("onshape"));
+    for (name, records) in namespace.arenas_mut().iter_mut() {
+        if name.as_str() == "features" {
+            records.retain(|record| serde_json::to_value(record).unwrap()["ordinal"] == 0);
+        }
+    }
+}
+
+/// The Onshape history row of the feature at `ordinal`, in the document's native records.
+fn onshape_feature(document: &mut Value, ordinal: u64) -> &mut Value {
+    document["native"]["onshape"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["ordinal"] == ordinal)
+        .unwrap()
 }

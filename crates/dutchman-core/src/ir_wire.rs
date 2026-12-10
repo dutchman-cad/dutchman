@@ -22,6 +22,7 @@ pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
             model.extend(rows);
         }
     }
+    onshape_history(&mut document);
     let joints = design_joints(&document);
     if let (Some(model), false) = (
         document.get_mut("model").and_then(Value::as_object_mut),
@@ -31,6 +32,38 @@ pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
     }
     Ok(document)
 }
+
+/// The history arenas of the Onshape bundle reader. It builds its own model-history rows from
+/// the REST records, and the document keeps them in its `onshape` native namespace; the JSON
+/// view states them as model rows, where the history mappers read them.
+fn onshape_history(document: &mut Value) {
+    let Some(namespace) = document
+        .pointer("/native/onshape")
+        .and_then(Value::as_object)
+        .cloned()
+    else {
+        return;
+    };
+    let Some(model) = document.get_mut("model").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for name in HISTORY_ARENAS {
+        if let (Some(rows), false) = (namespace.get(name), model.contains_key(name)) {
+            model.insert(name.to_owned(), rows.clone());
+        }
+    }
+}
+
+/// The names of the model-history arenas the Onshape reader keeps in its native namespace.
+pub(crate) const HISTORY_ARENAS: [&str; 7] = [
+    "features",
+    "sketches",
+    "sketch_entities",
+    "sketch_constraints",
+    "parameters",
+    "feature_input_topologies",
+    "feature_result_topologies",
+];
 
 /// The joint rows the assembly mappers read, from each scope the design layer states completely.
 /// A scope it cannot state completely contributes none.
@@ -68,7 +101,7 @@ pub fn to_string(ir: &CadIr) -> Result<String, serde_json::Error> {
 /// The document `value` states, read as `CadIr::from_json` reads it.
 pub fn from_value(mut value: Value) -> Result<CadIr, String> {
     if let Some(model) = value.get_mut("model").and_then(Value::as_object_mut) {
-        for projected in ["features", "sketches", "sketch_entities", "assembly_joints"] {
+        for projected in HISTORY_ARENAS.into_iter().chain(["assembly_joints"]) {
             model.remove(projected);
         }
     }

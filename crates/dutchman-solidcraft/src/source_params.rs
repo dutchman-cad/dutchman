@@ -63,6 +63,66 @@ pub(crate) struct DesignParameter {
 
 /// The model's design parameters, in the order the design layer states them.
 pub(crate) fn of(model: &Model) -> Vec<DesignParameter> {
+    let mut parameters = design(model);
+    parameters.extend(onshape(model));
+    parameters
+}
+
+/// The parameters an Onshape bundle's variables and sketch dimensions state, which the reader
+/// keeps with its model-history rows.
+fn onshape(model: &Model) -> Vec<DesignParameter> {
+    let rows = crate::onshape_rows::rows(model, "parameters");
+    if rows.is_empty() {
+        return Vec::new();
+    }
+    let names: BTreeMap<String, String> = crate::onshape_rows::rows(model, "features")
+        .iter()
+        .filter_map(|feature| {
+            Some((
+                feature.get("id")?.as_str()?.to_owned(),
+                feature.get("name")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect();
+    rows.iter()
+        .filter_map(|row| {
+            let id = row.get("id")?.as_str()?.to_owned();
+            let owner = row.get("owner").and_then(|v| v.as_str()).map(str::to_owned);
+            let amount = row.pointer("/value/value")?.as_f64()?;
+            let value = match row.pointer("/value/kind")?.as_str()? {
+                "length" => ParameterValue::Length(Real(amount)),
+                "angle" => ParameterValue::Angle(Real(amount)),
+                _ => ParameterValue::Real(Real(amount)),
+            };
+            Some(DesignParameter {
+                owner_name: owner.as_ref().and_then(|owner| names.get(owner).cloned()),
+                owner: owner.map(Id),
+                id: Id(id),
+                ordinal: u32::try_from(row.get("ordinal")?.as_u64()?).unwrap_or(u32::MAX),
+                name: row.get("name")?.as_str()?.to_owned(),
+                expression: row.get("expression")?.as_str()?.to_owned(),
+                value: Some(value),
+                dependencies: row
+                    .get("dependencies")
+                    .and_then(|v| v.as_array())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|v| v.as_str())
+                    .map(|v| Id(v.to_owned()))
+                    .collect(),
+                properties: row
+                    .get("properties")
+                    .and_then(|v| v.as_object())
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_owned())))
+                    .collect(),
+            })
+        })
+        .collect()
+}
+
+fn design(model: &Model) -> Vec<DesignParameter> {
     dutchman_core::design_history::parameters(&model.ir)
         .into_iter()
         .enumerate()
