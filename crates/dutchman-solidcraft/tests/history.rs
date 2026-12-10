@@ -24852,6 +24852,20 @@ fn failed_rebuilds_keep_the_final_shape_and_name_the_feature_even_without_source
         let reason = blocked.reason.as_ref().unwrap();
         assert!(reason.contains(blocked.name.as_ref().unwrap()), "{reason}");
         assert!(reason.contains("Synthetic rebuild refusal"), "{reason}");
+        // The dropped feature's command is kept for a written replay, noting the refusal.
+        let command = report
+            .refused_command()
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert_eq!(command["command"], "solid.extrude");
+        assert!(command["params"].is_object());
+        assert!(command["note"]
+            .as_str()
+            .unwrap()
+            .starts_with("refused by SolidCraft: "));
+        assert!(command["note"]
+            .as_str()
+            .unwrap()
+            .contains("Synthetic rebuild refusal"));
     }
 }
 
