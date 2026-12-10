@@ -12,8 +12,9 @@ Where cadmpeg projects it, Dutchman writes the features it can map as editable h
 the origin point, axes and principal planes, and extrusions, including one whose depth is
 driven by a parameter (the parameter's name is kept on the feature as a source property).
 The history stops at the first feature it can't map, and the rest of the part comes across
-as geometry. When the model can't be read at all, the report names this output loss as
-`alibre/history.not-supported`. Keep the original Alibre file for history edits; the
+as geometry, with a loss for each feature that stopped it. When no history rows are written
+because the model can't be read at all, the report names this output loss as
+`alibre/history.not-supported`; it is not reported when rows are written. Keep the original Alibre file for history edits; the
 converted geometry can be edited in SolidCraft.
 
 If the file cannot be read or has no usable ACIS body, export STEP from Alibre
