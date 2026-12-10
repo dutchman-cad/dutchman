@@ -579,6 +579,23 @@ fn side_end(side: &Value) -> Option<Value> {
     }
 }
 
+fn swept_profile(value: &Value) -> Option<Value> {
+    let value = if value["kind"] == "planar" {
+        &value["value"]
+    } else {
+        value
+    };
+    if matches!(value["kind"].as_str(), Some("historical_faces" | "faces")) {
+        let ids = if value["kind"] == "historical_faces" {
+            &value["value"]["faces"]
+        } else {
+            &value["value"]
+        };
+        return body::selection(&json!({"kind":"faces","value":ids}), "face");
+    }
+    Some(profile(&whole_sketch(value)?))
+}
+
 fn extrude(value: &Value) -> Option<Value> {
     let known = ["profile", "direction", "start", "extent", "op", "solid"];
     if value
@@ -588,7 +605,7 @@ fn extrude(value: &Value) -> Option<Value> {
     {
         return None;
     }
-    let sketch = whole_sketch(&value["profile"])?;
+    let selected = swept_profile(&value["profile"])?;
     let reversed = match value["direction"]["kind"].as_str()? {
         "profile_normal" => false,
         "reversed_profile_normal" => true,
@@ -620,7 +637,7 @@ fn extrude(value: &Value) -> Option<Value> {
     };
     let output = output(&value["op"], value["solid"].as_bool().or(Some(true)))?;
     Some(json!({"kind": "extrude", "value": {
-        "profile": profile(&sketch),
+        "profile": selected,
         "direction": {"kind": "profile_normal", "reversed": lit(json!(reversed))},
         "origin": origin, "span": span, "output": output,
         "native_options": {}, "source_settings": {}}}))
@@ -632,7 +649,7 @@ fn revolve(value: &Value) -> Option<Value> {
         return None;
     }
     let body = &construction["value"];
-    let sketch = whole_sketch(&body["profile"])?;
+    let selected = swept_profile(&body["profile"])?;
     let angle = |termination: &Value| -> Option<Value> {
         match termination["kind"].as_str()? {
             "angle" => Some(amount(termination["angle"].as_f64()?)),
@@ -650,7 +667,7 @@ fn revolve(value: &Value) -> Option<Value> {
     };
     let output = output(&value["op"], body["solid"].as_bool().or(Some(true)))?;
     Some(json!({"kind": "revolve", "value": {
-        "profile": profile(&sketch),
+        "profile": selected,
         "axis": {"inputs": [], "after": [], "resolved_in": {},
             "resolved": {"origin": body["axis"]["origin"], "direction": body["axis"]["direction"]}},
         "span": span, "output": output,
@@ -857,7 +874,7 @@ fn hole(value: &Value) -> Option<Value> {
         out.insert("direction".to_owned(), resolved(direction));
     }
     if let Some(face) = value.get("face").filter(|face| !face.is_null()) {
-        out.insert("start".to_owned(), face_pick(face_ids(face)?)?);
+        out.insert("start".to_owned(), body::selection(face, "face")?);
     }
     let shape = &value["shape"];
     if shape.get("exit_kind").is_some_and(|kind| !kind.is_null()) {

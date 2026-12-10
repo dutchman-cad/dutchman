@@ -37,3 +37,35 @@ fn translation_preserves_coordinates() {
 fn split_refuses_unstated_kept_pieces_and_methods() {
     assert!(normalize(&json!({"kind":"split","value":{"native_options":{},"source_settings":{},"mode":{"kind":"mutual"}}})).is_err());
 }
+
+#[test]
+fn resolved_picks_preserve_identity_and_refuse_instance_options() {
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}});
+    assert_eq!(
+        named(Some(&selection), "body").unwrap(),
+        ["test:model:body#1"]
+    );
+    assert!(named(Some(&selection), "face").is_err());
+    selection["picks"]["value"][0]["context"] = json!({"occurrence":"instance"});
+    assert!(named(Some(&selection), "body").is_err());
+}
+
+#[test]
+fn resolved_face_profiles_require_input_membership() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}], "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"face","value":"test:brep:face#1"}]}]}});
+    assert!(historical(Some(&selection), "consumer", &plan).is_err());
+    plan.input_topologies =
+        vec![json!({"id":"input","input_of":"consumer","faces":["test:brep:face#1"]})];
+    assert_eq!(
+        historical(Some(&selection), "consumer", &plan).unwrap()["value"]["faces"],
+        json!(["test:brep:face#1"])
+    );
+    plan.input_topologies[0]["faces"] = json!([]);
+    assert!(historical(Some(&selection), "consumer", &plan).is_err());
+}
