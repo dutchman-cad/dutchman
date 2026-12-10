@@ -30,11 +30,23 @@ fn row(feature: &Value) -> Result<Datum, String> {
         return Err("datum overrides are not supported yet".into());
     }
     let datum = payload(operation);
+    // A frame's native options name the records of its picks (`f3d:reference:N` record
+    // indexes): provenance only, its placement is fully resolved.
+    let frame = datum
+        .get("element")
+        .and_then(kind)
+        .is_some_and(|name| name == "frame");
     if datum.get("link").is_some()
         || datum
             .get("native_options")
             .and_then(Value::as_object)
-            .is_none_or(|v| !v.is_empty())
+            .is_none_or(|options| {
+                options.iter().any(|(key, value)| {
+                    !(frame
+                        && key.starts_with("f3d:reference:")
+                        && value.get("kind").and_then(Value::as_str) == Some("integer"))
+                })
+            })
     {
         return Err("datum links or native options are not supported yet".into());
     }
@@ -178,8 +190,14 @@ mod tests {
     fn a_frame_is_projected_from_its_resolved_axes() {
         let frame = json!({"origin":{"x":1.0,"y":2.0,"z":3.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0},
             "y_axis":{"x":0.0,"y":1.0,"z":0.0},"z_axis":{"x":0.0,"y":0.0,"z":1.0}});
-        let projected = project(&feature("frame", frame)).unwrap();
+        let mut wire = feature("frame", frame);
+        wire["definition"]["operation"]["value"]["native_options"] =
+            json!({"f3d:reference:0": {"kind": "integer", "value": 12}});
+        let projected = project(&wire).unwrap();
         assert_eq!(projected["kind"], "datum_frame");
+        wire["definition"]["operation"]["value"]["native_options"] =
+            json!({"f3d:other": {"kind": "integer", "value": 12}});
+        assert!(project(&wire).is_err());
         assert_eq!(projected["value"]["frame"]["origin"]["z"], 3.0);
         assert_eq!(projected["value"]["frame"]["z_axis"]["z"], 1.0);
     }
