@@ -6665,21 +6665,39 @@ mod tests {
 
     /// The model with a feature at each ordinal naming the joint with that key, as cadmpeg
     /// binds a joint to the timeline step that made it.
-    fn with_joint_features(model: Model, bound: &[(u64, &str)]) -> Model {
+    fn with_joint_features(mut model: Model, bound: &[(u64, &str)]) -> Model {
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let features = wire["model"]["features"].as_array_mut().unwrap();
-        for (ordinal, joint) in bound {
-            features.push(json!({
-                "id": format!("f3d:model:feature#joint{ordinal}"), "ordinal": ordinal,
-                "suppressed": false,
-                "definition": {"kind": "operation", "value": {"kind": "assembly_joint", "value": {"joint": joint}}},
-                "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [],
-            }));
+        // Joint features already live in the design timeline. Reorder those members
+        // directly rather than appending model-view rows that the document drops.
+        let order: BTreeMap<_, _> = bound.iter().map(|(at, id)| (*id, *at)).collect();
+        let positions: BTreeMap<_, _> = wire["design"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|feature| {
+                let at = order.get(feature["name"].as_str()?)?;
+                Some((feature["id"].as_str()?.to_owned(), *at))
+            })
+            .collect();
+        for container in wire["design"]["containers"].as_array_mut().unwrap() {
+            let Some(members) = container["value"]["members"].as_array_mut() else {
+                continue;
+            };
+            let mut joints: Vec<_> = members
+                .iter()
+                .filter(|member| positions.contains_key(member["value"].as_str().unwrap()))
+                .cloned()
+                .collect();
+            joints.sort_by_key(|member| positions[member["value"].as_str().unwrap()]);
+            let mut joints = joints.into_iter();
+            for member in members {
+                if positions.contains_key(member["value"].as_str().unwrap()) {
+                    *member = joints.next().unwrap();
+                }
+            }
         }
-        Model {
-            ir: crate::test_products::read(&wire),
-            ..model
-        }
+        model.ir.design = serde_json::from_value(wire["design"].take()).unwrap();
+        model
     }
 
     fn ids(rows: &[&Value]) -> Vec<String> {
