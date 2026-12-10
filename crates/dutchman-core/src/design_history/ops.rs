@@ -3,6 +3,7 @@
 use serde_json::{json, Map, Value};
 
 use super::json::{kind, literal, number, payload, vector, xyz};
+use super::parameters::Binder;
 use super::sketch::Sketches;
 use super::{extent, Plan};
 
@@ -16,10 +17,11 @@ pub(super) fn project(
     feature: &str,
     plan: &Plan,
     sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
 ) -> Projection {
     match kind(operation) {
-        Some("extrude") => extrude(payload(operation), feature, plan, sketches),
-        Some("revolve") => revolve(payload(operation), feature, plan, sketches),
+        Some("extrude") => extrude(payload(operation), feature, plan, sketches, binder),
+        Some("revolve") => revolve(payload(operation), feature, plan, sketches, binder),
         Some(kind @ ("fillet" | "chamfer")) => {
             blend(kind, payload(operation), feature, &plan.input_topologies)
         }
@@ -198,7 +200,13 @@ pub(super) const REVOLVE_KEYS: &[&str] = &[
     "source_settings",
 ];
 
-fn extrude(operation: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_>) -> Projection {
+fn extrude(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+) -> Projection {
     refuse_stated(
         operation,
         EXTRUDE_KEYS,
@@ -244,7 +252,7 @@ fn extrude(operation: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_
             row.insert("start".to_owned(), json!({"kind": "profile_plane"}));
         }
         Some(origin) if kind(origin) == Some("offset") => {
-            let offset = number(payload(origin))?;
+            let offset = binder.number(payload(origin))?;
             row.insert(
                 "start".to_owned(),
                 json!({"kind": "offset_profile_plane", "offset": offset}),
@@ -258,7 +266,7 @@ fn extrude(operation: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_
         }
     }
     if let Some(span) = operation.get("span") {
-        let (extent, against) = extent::extrude(span)?;
+        let (extent, against) = extent::extrude(span, binder)?;
         row.insert("extent".to_owned(), extent);
         if against {
             let Some(state) = reversed else {
@@ -296,7 +304,13 @@ fn extrude(operation: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_
     ))
 }
 
-fn revolve(operation: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_>) -> Projection {
+fn revolve(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+) -> Projection {
     refuse_stated(
         operation,
         REVOLVE_KEYS,
@@ -327,7 +341,7 @@ fn revolve(operation: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_
         }
     }
     if let Some(span) = operation.get("span") {
-        construction.insert("extent".to_owned(), extent::revolve(span)?);
+        construction.insert("extent".to_owned(), extent::revolve(span, binder)?);
     }
     if let Some(solid) = solid(output)? {
         construction.insert("solid".to_owned(), json!(solid));
