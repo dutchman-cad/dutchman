@@ -1094,3 +1094,66 @@ fn document_view_keeps_parameter_rows_when_a_fixture_edits_its_history() {
     let again = crate::ir_wire::from_value(view.clone()).unwrap();
     assert_eq!(crate::ir_wire::to_value(&again).unwrap(), view);
 }
+
+/// The typed Solid Edge first-solid shape, without reading a native file.
+fn unread_join() -> Value {
+    json!({"kind":"apply", "op":{"kind":"join"},
+        "targets":{"at":{"kind":"input"},"picks":{"kind":"unread"}}})
+}
+
+#[test]
+fn unread_join_targets_create_the_first_solid() {
+    // An explicit sketch feature precedes the first solid; its named pick,
+    // profile normal, profile plane and blind span must all survive projection.
+    let mut ir = design_only(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(
+                2,
+                "First solid",
+                extrude(1, Some(blind(5.0)), unread_join()),
+            ),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let written = project(&mut ir, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 0);
+    let projected = rows(&ir);
+    let op = operation(projected.last().unwrap());
+    assert_eq!(op["kind"], "extrude");
+    assert_eq!(op["value"]["op"], "new_body");
+    assert_eq!(
+        op["value"]["profile"]["value"],
+        json!({"kind":"sketch","value":sketch_id(1)})
+    );
+    assert_eq!(op["value"]["direction"]["kind"], "profile_normal");
+    assert_eq!(op["value"]["start"]["kind"], "profile_plane");
+    assert_eq!(op["value"]["extent"]["side"]["termination"]["length"], 5.0);
+}
+
+#[test]
+fn unread_join_targets_after_a_possible_body_are_refused_by_name() {
+    for preceding in [
+        extrude(1, Some(blind(5.0)), new_body()),
+        native("test:unknown"),
+    ] {
+        let mut ir = design_only(
+            vec![
+                feature(1, "Earlier", preceding),
+                feature(2, "Join", extrude(2, Some(blind(3.0)), unread_join())),
+            ],
+            vec![square_sketch(1, 1), square_sketch(2, 2)],
+            None,
+        );
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        assert_eq!(operation(rows(&ir).last().unwrap())["kind"], "native");
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(CODE_FEATURE)
+                && loss.subject == "Join"
+                && loss.detail.contains("unread join targets")));
+    }
+}
