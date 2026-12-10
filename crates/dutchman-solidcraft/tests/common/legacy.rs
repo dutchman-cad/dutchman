@@ -612,7 +612,16 @@ fn extent_faces(value: &Value) -> Option<Value> {
 
 fn extent_plane(value: &Value) -> Value {
     let plane = &value["plane"];
-    resolved(json!({"origin":plane["origin"],"normal":plane["normal"],"x_axis":plane["u_axis"]}))
+    let mut construction = resolved(
+        json!({"origin":plane["origin"],"normal":plane["normal"],"x_axis":plane["u_axis"]}),
+    );
+    if value["source"] == "face_surface" {
+        if let Some(selection) = body::selection(&value["face"], "face") {
+            construction["inputs"] = json!([{"role":{"subject":"whole","relation":{"kind":"coincident"}},
+                "reference":{"kind":"picks","value":selection}}]);
+        }
+    }
+    construction
 }
 
 fn side_end(side: &Value) -> Option<Value> {

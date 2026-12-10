@@ -12930,6 +12930,17 @@ fn extrude_ending_at_plane(z: f64, source: Option<&str>) -> Model {
     });
     if let Some(source) = source {
         termination["source"] = json!(source);
+        if source == "face_surface" {
+            termination["face"] = json!({"kind":"faces","value":["synthetic:cube:face#top"]});
+        }
+    }
+    if source == Some("face_surface") {
+        wire["model"]["feature_input_topologies"] = json!([{
+            "id":"synthetic:plane-input:state#0", "input_of":"f3d:model:feature#3",
+            "faces":["synthetic:cube:face#top"], "edges":[], "bodies":[],
+            "face_owners":[], "face_geometry":[], "edge_geometry":[],
+            "body_writers":[], "vertices":[]
+        }]);
     }
     wire["model"]["features"][2]["definition"]["value"]["value"]["extent"]["side"]["termination"] =
         termination;
