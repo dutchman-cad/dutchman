@@ -1598,6 +1598,12 @@ that does not say whether its holes are plated offers only Plated holes and
 Unplated holes. Tscircuit boards take no mapping.
 An older electronics module must be updated before we can offer these choices.
 
+Before you convert in the desktop app, a short note below **Convert** explains what
+to expect for selected Fusion files and Onshape bundles or pasted links. Fusion
+linked components need a .f3z export; Dutchman converts one Onshape Part Studio at a
+time and does not convert Onshape assemblies yet. Each note links to the export
+guide.
+
 ### Missing linked components
 
 The result card puts missing linked components first, with the Fusion export fix. It lists
