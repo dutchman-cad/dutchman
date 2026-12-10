@@ -14,6 +14,14 @@
 //! `source_properties.projected_from = "design"`, and the report says the history came from the
 //! design layer.
 //!
+//! A design of several scopes (one per product definition) or a scope that states each
+//! feature's component projects every component's own history: each row names its owner in
+//! `product_definition`, the component the design states or the definition of its scope, and a
+//! sketch a component uses that another component builds is read from the design wherever it
+//! is built. The rows of a component come after those of every component whose sketches it
+//! uses. A design of one scope that states no component leaves the rows unowned, as the root's
+//! history is.
+//!
 //! A datum feature (a plane, an axis or a point) is projected from what the design resolved, so
 //! the mapper reads its placement and a later feature can use it. A dimension bound to a
 //! parameter is projected as the value the design resolved the parameter to, and the row names
@@ -100,6 +108,38 @@ pub fn sketch_owners(ir: &CadIr) -> BTreeMap<String, String> {
     owners
 }
 
+/// One scope's history: its features in the order the source states them.
+pub(crate) struct ScopeHistory {
+    /// The product definition whose design the scope is.
+    pub definition: String,
+    pub members: Vec<String>,
+    /// The members the source rolled back.
+    pub rolled_back: BTreeSet<String>,
+}
+
+/// The history of every scope of `design`, scope by scope in the design's own order, or `None`
+/// when the design states no history it can order.
+pub(crate) fn histories(design: &cadmpeg_ir::document::Design) -> Option<Vec<ScopeHistory>> {
+    let history = cadmpeg_ir::document::Design {
+        scopes: design.scopes.clone(),
+        containers: design.containers.clone(),
+        configurations: design.configurations.clone(),
+        ..Default::default()
+    };
+    let order = timeline::order(&serde_json::to_value(&history).ok()?).ok()?;
+    Some(
+        order
+            .scopes
+            .into_iter()
+            .map(|scope| ScopeHistory {
+                definition: scope.definition,
+                members: scope.members,
+                rolled_back: scope.rolled_back,
+            })
+            .collect(),
+    )
+}
+
 /// The boolean a dimension states as a literal.
 pub(crate) fn literal_bool(dimension: &Value) -> Option<bool> {
     json::literal(dimension).and_then(Value::as_bool)
@@ -176,23 +216,45 @@ struct Plan {
     owned: BTreeMap<String, Vec<String>>,
     /// Timeline position of each feature, for input-state selection checks.
     positions: BTreeMap<String, usize>,
+    /// The product definition that owns each timeline feature: the component the design states,
+    /// else the definition of the scope whose timeline holds it when the design states several
+    /// scopes. A feature of a design of one scope that states no component has none, as the
+    /// root's history has none.
+    owners: BTreeMap<String, Option<String>>,
 }
 
 impl Plan {
     fn new(design: &Value) -> Result<Self, String> {
-        let order = timeline::order(design)?;
+        let mut order = timeline::order(design)?;
         let features: BTreeMap<String, Value> = json::rows(design, "features")
             .filter_map(|feature| Some((text(feature, "id")?.to_owned(), feature.clone())))
             .collect();
-        let in_timeline: BTreeSet<&str> = order.members.iter().map(String::as_str).collect();
-        let mut sketch_features = BTreeMap::new();
         for id in &order.members {
-            let Some(feature) = features.get(id) else {
+            if !features.contains_key(id) {
                 return Err(format!(
                     "the timeline names a feature that is not stated ({id})"
                 ));
-            };
-            if let Some(sketch) = sketch_of(feature) {
+            }
+        }
+        sort_scopes(design, &features, &mut order)?;
+        let several = order.scopes.len() > 1;
+        let mut owners = BTreeMap::new();
+        for scope in &order.scopes {
+            for id in &scope.members {
+                let component = features
+                    .get(id)
+                    .and_then(|feature| text(feature, "component"))
+                    .map(str::to_owned);
+                owners.insert(
+                    id.clone(),
+                    component.or_else(|| several.then(|| scope.definition.clone())),
+                );
+            }
+        }
+        let in_timeline: BTreeSet<&str> = order.members.iter().map(String::as_str).collect();
+        let mut sketch_features = BTreeMap::new();
+        for id in &order.members {
+            if let Some(sketch) = features.get(id).and_then(sketch_of) {
                 sketch_features.insert(sketch.to_owned(), id.clone());
             }
         }
@@ -224,6 +286,7 @@ impl Plan {
             features,
             sketch_features,
             owned,
+            owners,
         })
     }
 
@@ -261,6 +324,7 @@ impl Plan {
                     rolled_back,
                     native_ref: None,
                     bound: Vec::new(),
+                    owner: self.owners.get(id).cloned().flatten(),
                 },
                 built,
                 report,
@@ -280,6 +344,7 @@ impl Plan {
             rolled_back,
             native_ref: text(feature, "native_ref").map(str::to_owned),
             bound: Vec::new(),
+            owner: self.owners.get(id).cloned().flatten(),
         };
         if let Some(sketch) = sketch_of(feature) {
             let built = match refusal {
@@ -308,6 +373,77 @@ impl Plan {
     }
 }
 
+/// Orders the scopes so that a scope comes after every scope that builds a sketch one of its
+/// features uses (designing in the context of an assembly), keeping the design's own order
+/// otherwise, and rewrites the flat order to match. Scopes that use each other's sketches have
+/// no order, and the history is declined.
+fn sort_scopes(
+    design: &Value,
+    features: &BTreeMap<String, Value>,
+    order: &mut timeline::Order,
+) -> Result<(), String> {
+    if order.scopes.len() < 2 {
+        return Ok(());
+    }
+    // The scope that builds each sketch: the one whose timeline holds the sketch's feature, or
+    // its owner.
+    let mut builder: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut scope_of: BTreeMap<&str, usize> = BTreeMap::new();
+    for (index, scope) in order.scopes.iter().enumerate() {
+        for id in &scope.members {
+            scope_of.insert(id, index);
+            if let Some(sketch) = features.get(id).and_then(sketch_of) {
+                builder.insert(sketch, index);
+            }
+        }
+    }
+    for sketch in json::rows(design, "sketches") {
+        if let (Some(id), Some(owner)) = (text(sketch, "id"), text(sketch, "owner")) {
+            if let Some(index) = scope_of.get(owner) {
+                builder.entry(id).or_insert(*index);
+            }
+        }
+    }
+    let mut needs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); order.scopes.len()];
+    for (index, scope) in order.scopes.iter().enumerate() {
+        for id in &scope.members {
+            let Some(feature) = features.get(id) else {
+                continue;
+            };
+            let mut refs = Vec::new();
+            crate::assembly::strings(feature.get("definition").unwrap_or(&Value::Null), &mut refs);
+            needs[index].extend(
+                refs.into_iter()
+                    .filter_map(|id| builder.get(id).copied())
+                    .filter(|there| *there != index),
+            );
+        }
+    }
+    let mut done: BTreeSet<usize> = BTreeSet::new();
+    let mut sorted = Vec::new();
+    while sorted.len() < order.scopes.len() {
+        let next = (0..order.scopes.len())
+            .find(|index| !done.contains(index) && needs[*index].is_subset(&done))
+            .ok_or("the components' histories use each other's sketches, so they have no order")?;
+        done.insert(next);
+        sorted.push(next);
+    }
+    let mut scopes: Vec<Option<timeline::ScopeOrder>> = std::mem::take(&mut order.scopes)
+        .into_iter()
+        .map(Some)
+        .collect();
+    order.scopes = sorted
+        .into_iter()
+        .filter_map(|index| scopes[index].take())
+        .collect();
+    order.members = order
+        .scopes
+        .iter()
+        .flat_map(|scope| scope.members.iter().cloned())
+        .collect();
+    Ok(())
+}
+
 fn sketch_operation(sketch: &str) -> Value {
     json!({"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": sketch}}})
 }
@@ -320,7 +456,7 @@ fn sketch_of(feature: &Value) -> Option<&str> {
 
 /// The id of the feature row that carries a sketch no timeline feature carries: its owner's id
 /// and the sketch's key, so the same document gives the same ids on every decode.
-fn synthetic(owner: &str, sketch: &str) -> String {
+pub(crate) fn synthetic(owner: &str, sketch: &str) -> String {
     let key = sketch.split_once('#').map_or(sketch, |(_, key)| key);
     format!("{owner}/sketch/{key}")
 }
@@ -340,7 +476,6 @@ fn suppressed(feature: &Value) -> Result<Option<bool>, String> {
 fn unsupported_envelope(feature: &Value) -> Option<String> {
     for (key, what) in [
         ("placement", "a placement of its result"),
-        ("component", "a component other than the root"),
         ("driven_by", "a driving feature"),
     ] {
         if feature.get(key).is_some() {
@@ -369,6 +504,8 @@ struct Header {
     native_ref: Option<String>,
     /// The names of the parameters the feature's dimensions are bound to.
     bound: Vec<String>,
+    /// The product definition that owns the feature.
+    owner: Option<String>,
 }
 
 type BuiltSketch = Result<(Value, Value, Vec<Value>, bool), String>;
@@ -399,6 +536,9 @@ impl Rows {
             }
             if let Some(native_ref) = &header.native_ref {
                 object.insert("native_ref".to_owned(), json!(native_ref));
+            }
+            if let Some(owner) = &header.owner {
+                object.insert("product_definition".to_owned(), json!(owner));
             }
         }
         row
