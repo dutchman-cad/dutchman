@@ -191,8 +191,7 @@ mod tests {
         let frame = json!({"origin":{"x":1.0,"y":2.0,"z":3.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0},
             "y_axis":{"x":0.0,"y":1.0,"z":0.0},"z_axis":{"x":0.0,"y":0.0,"z":1.0}});
         let mut wire = feature("frame", frame);
-        wire["definition"]["operation"]["value"]["native_options"] =
-            json!({"f3d:reference:0": {"kind": "integer", "value": 12}});
+        wire["definition"]["operation"]["value"]["native_options"] = json!({"f3d:reference:0": {"kind": "integer", "value": {"kind": "literal", "value": 12}}});
         let projected = project(&wire).unwrap();
         assert_eq!(projected["kind"], "datum_frame");
         wire["definition"]["operation"]["value"]["native_options"] =

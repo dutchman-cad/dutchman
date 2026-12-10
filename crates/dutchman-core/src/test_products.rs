@@ -137,7 +137,7 @@ fn design_connector(connector: &Value) -> Value {
     json!({"kind": "frame", "after": [], "resolved_in": {},
         "resolved": {"x_axis": column(0), "y_axis": column(1), "z_axis": column(2), "origin": column(3)},
         "inputs": [{"reference": {"kind": "picks", "value": {"at": {"kind": "current"},
-            "picks": {"kind": "named", "value": [{"target": {"kind": "principal", "value": "frame"},
+            "picks": {"kind": "named", "value": [{"target": {"kind": "principal", "value": {"entity": "frame"}},
                 "context": {"kind": "occurrence", "value": [
                     {"occurrence": occurrence}]}}]}}}}]})
 }
