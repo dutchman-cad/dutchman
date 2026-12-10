@@ -101,6 +101,8 @@ fn onshape(model: &Model) -> Vec<DesignParameter> {
                 owner: owner.map(Id),
                 id: Id(id),
                 ordinal: u32::try_from(row.get("ordinal")?.as_u64()?).unwrap_or(u32::MAX),
+                // An Onshape variable is never a spreadsheet cell.
+                cell: None,
                 name: row.get("name")?.as_str()?.to_owned(),
                 expression: row.get("expression")?.as_str()?.to_owned(),
                 value: Some(value),
