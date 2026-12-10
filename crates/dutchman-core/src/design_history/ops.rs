@@ -339,6 +339,19 @@ fn extrude(
         Some(origin) if kind(origin) == Some("profile_plane") => {
             row.insert("start".to_owned(), json!({"kind": "profile_plane"}));
         }
+        Some(origin) if kind(origin) == Some("faces") => {
+            refuse_stated(origin, &["kind", "faces", "offset"], &[])?;
+            let face = super::body::historical(origin.get("faces"), feature, plan)?;
+            let offset = origin
+                .get("offset")
+                .map(|v| binder.number(v))
+                .transpose()?
+                .unwrap_or(0.0);
+            row.insert(
+                "start".to_owned(),
+                json!({"kind":"from_face","face":face,"offset":offset}),
+            );
+        }
         Some(origin) if kind(origin) == Some("offset") => {
             let offset = binder.number(payload(origin))?;
             row.insert(
@@ -354,7 +367,9 @@ fn extrude(
         }
     }
     if let Some(span) = operation.get("span") {
-        let (extent, against) = extent::extrude(span, binder)?;
+        let (extent, against) = extent::extrude_selected(span, binder, |selection| {
+            super::body::historical(Some(selection), feature, plan)
+        })?;
         row.insert("extent".to_owned(), extent);
         if against {
             let Some(state) = reversed else {
@@ -779,5 +794,49 @@ mod blend_tests {
                 .unwrap_err()
                 .contains("parameter"));
         }
+    }
+}
+
+#[cfg(test)]
+mod face_extent_tests {
+    use super::super::tests::{feature_id, sketch_id, square_sketch};
+    use super::*;
+
+    #[test]
+    fn face_origins_and_limits_preserve_historical_operands() {
+        let (sketch, entities) = square_sketch(1, 1);
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"extrude","value":{}}}}],
+            "sketches":[sketch],"sketch_entities":entities});
+        let mut plan = Plan::new(&d).unwrap();
+        plan.input_topologies =
+            vec![json!({"id":"input","input_of":feature_id(2),"faces":["test:brep:face#1"]})];
+        let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"face","value":"test:brep:face#1"}}]}});
+        let operation = json!({"profile":super::super::tests::whole_sketch(1),
+            "direction":{"kind":"profile_normal"},
+            "origin":{"kind":"faces","faces":faces,"offset":{"kind":"literal","value":2.0}},
+            "span":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"to_geometry","value":{
+                "target":faces,"offset":{"kind":"translated","value":{"kind":"literal","value":3.0}}}}},
+            "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}}});
+        let run = |op: &Value, plan: &Plan| {
+            extrude(
+                op,
+                &feature_id(2),
+                plan,
+                &Sketches::new(&d),
+                &Binder::new(&d),
+            )
+        };
+        let (row, dependencies) = run(&operation, &plan).unwrap();
+        assert_eq!(row["value"]["start"]["kind"], "from_face");
+        assert_eq!(row["value"]["start"]["offset"], 2.0);
+        assert_eq!(row["value"]["extent"]["side"]["termination"]["offset"], 3.0);
+        assert_eq!(row["value"]["start"]["face"]["value"]["state"], "input");
+        assert_eq!(dependencies, vec![feature_id(1)]);
+        plan.input_topologies.clear();
+        assert!(run(&operation, &plan).unwrap_err().contains("topology"));
     }
 }

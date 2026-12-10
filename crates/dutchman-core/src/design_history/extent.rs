@@ -91,6 +91,50 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
     }
 }
 
+/// Object limits retain historical face identities for the existing mapper's geometry proof.
+pub(super) fn extrude_selected(
+    span: &Value,
+    binder: &Binder<'_>,
+    resolve: impl Fn(&Value) -> Result<Value, String>,
+) -> Result<(Value, bool), String> {
+    let start = span.get("start").unwrap_or(&Value::Null);
+    let stop = span.get("end").unwrap_or(&Value::Null);
+    if kind(start) != Some("to_geometry") && kind(stop) != Some("to_geometry") {
+        return extrude(span, binder);
+    }
+    if kind(span) != Some("between") {
+        return Err("its object span is malformed".into());
+    }
+    let side = |limit: &Value| -> Result<Value, String> {
+        if kind(limit) != Some("to_geometry") {
+            return match end(limit, binder)? {
+                End::Amount(n) if n > 0.0 => Ok(blind(n)),
+                End::ThroughAll => Ok(through_all()),
+                _ => Err("this object span end is not supported yet".into()),
+            };
+        }
+        let body = payload(limit);
+        super::ops::refuse_stated(body, &["target", "offset"], &[])?;
+        let face = resolve(body.get("target").ok_or("its limit target is missing")?)?;
+        let offset = match body.get("offset") {
+            None => 0.0,
+            Some(offset) if kind(offset) == Some("translated") => binder.number(payload(offset))?,
+            Some(_) => return Err("its object offset is not supported yet".into()),
+        };
+        Ok(json!({"termination":{"kind":"to_face","face":face,"offset":offset}}))
+    };
+    if kind(start) == Some("at_origin") {
+        Ok((json!({"kind":"one_sided","side":side(stop)?}), false))
+    } else if kind(stop) == Some("at_origin") {
+        Ok((json!({"kind":"one_sided","side":side(start)?}), true))
+    } else {
+        Ok((
+            json!({"kind":"two_sided","first":side(stop)?,"second":side(start)?}),
+            false,
+        ))
+    }
+}
+
 /// The extent of a revolution. A positive angle turns right-handed about the axis; the mapper
 /// proves which side that is, so a negative angle is not projected.
 pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String> {
@@ -138,5 +182,35 @@ mod tests {
         let binder = Binder::new(&design);
         assert!(extrude(&span, &binder).unwrap_err().contains("too large"));
         assert!(revolve(&span, &binder).unwrap_err().contains("too large"));
+    }
+}
+
+#[cfg(test)]
+mod object_tests {
+    use super::*;
+    #[test]
+    fn object_limits_keep_side_direction_and_refuse_unhandled_options() {
+        let d = json!({});
+        let binder = Binder::new(&d);
+        let object = json!({"kind":"to_geometry","value":{"target":{"face":"synthetic"}}});
+        for reversed in [false, true] {
+            let origin = json!({"kind":"at_origin"});
+            let span = if reversed {
+                json!({"kind":"between","start":object,"end":origin})
+            } else {
+                json!({"kind":"between","start":origin,"end":object})
+            };
+            let (row, against) = extrude_selected(&span, &binder, |v| Ok(v.clone())).unwrap();
+            assert_eq!(against, reversed);
+            assert_eq!(
+                row["side"]["termination"]["face"],
+                json!({"face":"synthetic"})
+            );
+        }
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":{
+            "kind":"to_geometry","value":{"target":{},"far":true}}});
+        assert!(extrude_selected(&span, &binder, |v| Ok(v.clone()))
+            .unwrap_err()
+            .contains("far"));
     }
 }

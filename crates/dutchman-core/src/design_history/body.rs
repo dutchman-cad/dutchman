@@ -181,7 +181,11 @@ pub(super) fn project(
     };
     Ok((row, Vec::new()))
 }
-fn historical(selection: Option<&Value>, feature: &str, plan: &Plan) -> Result<Value, String> {
+pub(super) fn historical(
+    selection: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Value, String> {
     let faces = named(selection, "face")?;
     let mut states = plan
         .input_topologies
