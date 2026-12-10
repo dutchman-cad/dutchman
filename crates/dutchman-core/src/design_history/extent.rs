@@ -279,7 +279,9 @@ pub(super) fn extrude_selected(
                 json!({"kind":"to_vertex", "vertex":vertex})
             };
             if face_surface {
-                termination["source"] = json!("face_surface");
+                if let Some(object) = termination.as_object_mut() {
+                    object.insert("source".into(), json!("face_surface"));
+                }
             }
             return Ok(json!({"termination":termination}));
         }

@@ -724,7 +724,10 @@ fn extent(
                 if kind(offset) != Some("translated") {
                     return Err("its face offset is not supported yet".into());
                 }
-                end["offset"] = json!(binder.number(payload(offset))?);
+                let offset = json!(binder.number(payload(offset))?);
+                if let Some(object) = end.as_object_mut() {
+                    object.insert("offset".into(), offset);
+                }
             }
             Ok((Some(end), Some(face)))
         }
