@@ -122,7 +122,6 @@ fn region_picks(
 ) -> Option<Vec<Value>> {
     let sketch: cadmpeg_ir::design::ids::SketchId =
         serde_json::from_value(profile["value"]["sketch"].clone()).ok()?;
-    let arrangement = cadmpeg_ir::design::regions::Arrangement::new(entities, &sketch).ok()?;
     let boundary = |v: &Value| -> Option<Vec<Boundary>> {
         v.as_array()?
             .iter()
@@ -137,6 +136,7 @@ fn region_picks(
     };
     profile["value"]["regions"].as_array()?.iter().map(|r| {
         let region = if r["kind"] == "trimmed" {
+            let arrangement = cadmpeg_ir::design::regions::Arrangement::new(entities, &sketch).ok()?;
             let outer = boundary(r.get("outer_boundary")?)?;
             let holes: Option<Vec<_>> = r.get("hole_boundaries")?.as_array()?.iter().map(boundary).collect();
             serde_json::to_value(arrangement.region(&outer, &holes?).ok()?).ok()?

@@ -286,12 +286,44 @@ pub(super) const REVOLVE_KEYS: &[&str] = &[
 ];
 
 /// Face profiles retain their input membership proof; sketch profiles retain their carrier.
+// Preserve an explicitly native profile as a refusal operand, rather than losing
+// the entire extrude and the stored-body fallback diagnostics with it.
+fn native_profile(selection: &Value) -> Option<Value> {
+    if selection.pointer("/at/kind")?.as_str()? != "input" || selection.get("native").is_some() {
+        return None;
+    }
+    let picks = selection.get("picks")?;
+    if kind(picks) != Some("named") {
+        return None;
+    }
+    let picks = payload(picks).as_array()?;
+    if picks.len() != 1 {
+        return None;
+    }
+    let pick = picks.first()?;
+    if pick.as_object()?.len() != 1 {
+        return None;
+    }
+    let target = pick.get("target")?;
+    if kind(target) != Some("native") {
+        return None;
+    }
+    let name = payload(target).get("value")?;
+    if kind(name) != Some("text") {
+        return None;
+    }
+    Some(json!({"kind":"native","value":payload(name).as_str()?}))
+}
+
 fn swept_profile(
     selection: Option<&Value>,
     feature: &str,
     plan: &Plan,
     sketches: &Sketches<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    if let Some(native) = selection.and_then(native_profile) {
+        return Ok((native, Vec::new()));
+    }
     if selection
         .and_then(|v| v.pointer("/picks/value"))
         .and_then(Value::as_array)
@@ -864,5 +896,22 @@ mod face_extent_tests {
         plan.input_topologies.clear();
         assert!(run(&face_profile, &plan).unwrap_err().contains("topology"));
         assert!(run(&operation, &plan).unwrap_err().contains("topology"));
+    }
+}
+
+#[cfg(test)]
+mod native_profile_tests {
+    use super::*;
+    #[test]
+    fn native_profiles_remain_refusal_operands_without_accepting_contexts() {
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{"codec":"test","value":{"kind":"text","value":"synthetic:profile#1"}}}
+        }]}});
+        assert_eq!(
+            native_profile(&selection).unwrap(),
+            json!({"kind":"native","value":"synthetic:profile#1"})
+        );
+        selection["picks"]["value"][0]["instance"] = json!("unresolved");
+        assert!(native_profile(&selection).is_none());
     }
 }

@@ -440,6 +440,10 @@ fn operation(op: &Value) -> Value {
             _ => None,
         },
         "datum_plane" => datum_plane(value),
+        "datum_offset_plane" => {
+            let reference = &value["reference"];
+            (reference["kind"] == "resolved_plane").then(|| offset_datum(value)).flatten()
+        },
         "datum_axis" => {
             let axis = &value["axis"];
             Some(datum(
@@ -494,6 +498,27 @@ fn datum_plane(value: &Value) -> Option<Value> {
     Some(datum(
         "plane",
         json!({"origin": frame["origin"], "normal": frame["normal"], "x_axis": frame["u_axis"]}),
+    ))
+}
+
+fn offset_datum(value: &Value) -> Option<Value> {
+    let frame = &value["reference"]["frame"];
+    let mut origin = frame["origin"].clone();
+    let normal = &frame["normal"];
+    let norm = normal["x"]
+        .as_f64()?
+        .hypot(normal["y"].as_f64()?)
+        .hypot(normal["z"].as_f64()?);
+    if norm == 0.0 || !norm.is_finite() {
+        return None;
+    }
+    let distance = value["distance"].as_f64()?;
+    for axis in ["x", "y", "z"] {
+        origin[axis] = json!(origin[axis].as_f64()? + distance * normal[axis].as_f64()? / norm);
+    }
+    Some(datum(
+        "plane",
+        json!({"origin":origin,"normal":normal,"x_axis":frame["u_axis"]}),
     ))
 }
 
@@ -571,6 +596,21 @@ fn side_end(side: &Value) -> Option<Value> {
     match termination["kind"].as_str() {
         Some("blind") => Some(amount(termination["length"].as_f64()?)),
         Some("through_all") => Some(json!({"kind": "through_all"})),
+        Some("to_plane") => {
+            let frame = &termination["plane"];
+            Some(json!({"kind":"to_plane","value":resolved(json!({
+                "origin":frame["origin"], "normal":frame["normal"], "x_axis":frame["u_axis"]
+            }))}))
+        }
+        Some("to_vertex") => {
+            let vertex = &termination["vertex"];
+            let point = if vertex["kind"] == "point" {
+                vertex["value"].clone()
+            } else {
+                Value::Null
+            };
+            Some(json!({"kind":"to_point","value":resolved(point)}))
+        }
         Some("to_face") => Some(json!({"kind":"to_geometry","value":{
             "target":body::selection(&termination["face"], "face")?,
             "offset":{"kind":"translated","value":lit(termination["offset"].clone())}
@@ -592,6 +632,13 @@ fn swept_profile(value: &Value) -> Option<Value> {
             &value["value"]
         };
         return body::selection(&json!({"kind":"faces","value":ids}), "face");
+    }
+    if value["kind"] == "native" {
+        return Some(
+            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"native","value":{"codec":"test","value":{"kind":"text","value":value["value"]}}}
+            }]}}),
+        );
     }
     Some(profile(&whole_sketch(value)?))
 }
@@ -1230,5 +1277,35 @@ mod face_extent_schema_tests {
             let _: cadmpeg_ir::design::feature::FeatureOperation =
                 serde_json::from_value(operation).unwrap();
         }
+    }
+}
+
+#[cfg(test)]
+mod block_operand_tests {
+    use super::*;
+
+    #[test]
+    fn plane_and_unresolved_vertex_ends_use_typed_limits() {
+        for end in [
+            json!({"kind":"to_plane","plane":{"origin":{"x":0,"y":0,"z":10},
+                "normal":{"x":0,"y":0,"z":-2},"u_axis":{"x":1,"y":0,"z":0}}}),
+            json!({"kind":"to_vertex","vertex":{"kind":"native","value":"synthetic vertex"}}),
+        ] {
+            let row = side_end(&json!({"termination":end})).unwrap();
+            let _: cadmpeg_ir::design::ops::shared::Limit<cadmpeg_ir::scalar::Length> =
+                serde_json::from_value(row).unwrap();
+        }
+    }
+
+    #[test]
+    fn offset_datum_uses_signed_distance_along_the_unit_normal() {
+        let row = offset_datum(&json!({"reference":{"kind":"resolved_plane","frame":{
+            "origin":{"x":9,"y":0,"z":0},"normal":{"x":2,"y":0,"z":0},
+            "u_axis":{"x":0,"y":3,"z":0}}},"distance":-5}))
+        .unwrap();
+        assert_eq!(
+            row["value"]["element"]["value"]["resolved"]["origin"]["x"],
+            4.0
+        );
     }
 }
