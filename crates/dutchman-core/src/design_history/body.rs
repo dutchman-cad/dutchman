@@ -35,6 +35,24 @@ pub(super) fn project(
                     .get("tool")
                     .ok_or("its splitting tool is not resolved")?;
                 let tool = match kind(tool) {
+                    Some("plane") => {
+                        let id = tool
+                            .pointer("/value/plane")
+                            .and_then(Value::as_str)
+                            .ok_or("its splitting datum identity is missing")?;
+                        let datum = plan
+                            .features
+                            .get(id)
+                            .ok_or("its splitting datum is missing")?;
+                        if datum
+                            .pointer("/definition/operation/kind")
+                            .and_then(Value::as_str)
+                            != Some("datum")
+                        {
+                            return Err("its splitting feature is not a datum plane".into());
+                        }
+                        tool.clone()
+                    }
                     Some("body") => {
                         json!({"kind":"body","value":{"kind":"bodies","value":selection(Some(payload(tool)))?}})
                     }
@@ -149,7 +167,16 @@ pub(super) fn project(
             };
             json!({"kind":"delete_face","value":{"faces":historical(value.get("faces"), feature, plan)?,"heal":heal}})
         }
-        "replace_faces" => return Err("a replace_face is not mapped yet".into()),
+        "replace_faces" => {
+            super::ops::refuse_stated(
+                value,
+                &["faces", "replacement", "native_options", "source_settings"],
+                &[],
+            )?;
+            json!({"kind":"replace_face","value":{
+                "faces":historical(value.get("faces"), feature, plan)?,
+                "replacement":historical(value.get("replacement"), feature, plan)?}})
+        }
         _ => return Err(format!("a {label} is not projected yet")),
     };
     Ok((row, Vec::new()))
@@ -333,6 +360,13 @@ fn normalize(operation: &Value) -> Result<Value, String> {
     let tool = match tool_kind {
         "body" => json!({"kind":"body","value":selection}),
         "face" => json!({"kind":"faces","value":selection}),
+        "feature_result" => {
+            let planes = named(Some(selection), "feature_result")?;
+            if planes.len() != 1 {
+                return Err("multiple splitting datum planes are not supported yet".into());
+            }
+            json!({"kind":"plane","value":{"plane":planes.first()}})
+        }
         "sketch" => {
             let sketches = named(Some(selection), "sketch")?;
             if sketches.len() != 1 {

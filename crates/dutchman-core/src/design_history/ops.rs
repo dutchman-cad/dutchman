@@ -61,6 +61,37 @@ pub(super) fn project(
         Some("sheet_metal") => {
             super::sheet::project(payload(operation), feature, plan, sketches, binder)
         }
+        Some("stored") => {
+            let value = payload(operation);
+            refuse_stated(
+                value,
+                &[
+                    "bodies",
+                    "tessellations",
+                    "origin",
+                    "native_options",
+                    "source_settings",
+                ],
+                &[],
+            )?;
+            if value
+                .get("tessellations")
+                .and_then(Value::as_array)
+                .is_none_or(|v| !v.is_empty())
+            {
+                return Err("stored tessellations are not supported yet".into());
+            }
+            let bodies = match value.get("bodies") {
+                Some(bodies) => {
+                    json!({"kind":"resolved","value":{"bodies":bodies,"native":"design stored bodies"}})
+                }
+                None => json!({"kind":"unresolved"}),
+            };
+            Ok((
+                json!({"kind":"base_feature","value":{"bodies":bodies}}),
+                Vec::new(),
+            ))
+        }
         Some("primitive") => super::primitive::project(payload(operation), binder),
         Some(
             "move_faces" | "delete_faces" | "replace_faces" | "transform_bodies" | "split"
