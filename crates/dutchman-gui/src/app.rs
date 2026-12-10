@@ -1383,8 +1383,12 @@ impl App {
                     ));
                 }
                 ui.horizontal(|ui| {
-                    go = ui.button(i18n::text(locale, Text::OnshapeBatchContinue)).clicked();
-                    cancel = ui.button(i18n::text(locale, Text::OnshapeBatchCancel)).clicked();
+                    go = ui
+                        .button(i18n::text(locale, Text::OnshapeBatchContinue))
+                        .clicked();
+                    cancel = ui
+                        .button(i18n::text(locale, Text::OnshapeBatchCancel))
+                        .clicked();
                 });
             });
         if cancel {

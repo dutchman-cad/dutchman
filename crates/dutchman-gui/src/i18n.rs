@@ -1018,10 +1018,9 @@ mod tests {
 
     #[test]
     fn onshape_pacing_decimals_follow_the_language() {
-        for (locale, seconds, interval) in [
-            (Locale::En, "57.5", "2.5"),
-            (Locale::De, "57,5", "2,5"),
-        ] {
+        for (locale, seconds, interval) in
+            [(Locale::En, "57.5", "2.5"), (Locale::De, "57,5", "2,5")]
+        {
             assert_eq!(decimal(locale, 57.5, 1..=1), seconds);
             assert_eq!(decimal(locale, 2.5, 0..=3), interval);
             assert_eq!(parse_decimal(locale, interval), Some(2.5));
