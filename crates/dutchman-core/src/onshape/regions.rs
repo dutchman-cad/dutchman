@@ -241,7 +241,20 @@ pub(super) fn profile(
             };
             let line_trim = edge.get("disambiguationData").is_some()
                 && entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("line");
-            if edge.get("disambiguationData").is_some() && !line_trim {
+            let circle_trim = edge.get("disambiguationData").is_some()
+                && entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("circle");
+            if circle_trim {
+                let range =
+                    circle_interval(edge, native, source_id, model, inputs, &mut recovery.budget)?;
+                let geometry = entity
+                    .get_mut("geometry")
+                    .and_then(Value::as_object_mut)
+                    .ok_or("the sketch-region circle geometry is missing")?;
+                geometry.insert("kind".into(), json!("arc"));
+                geometry.insert("start_angle".into(), json!(range[0]));
+                geometry.insert("end_angle".into(), json!(range[1]));
+            }
+            if edge.get("disambiguationData").is_some() && !line_trim && !circle_trim {
                 let range = ellipse_interval(edge, native, source_id, inputs)?;
                 entity
                     .get_mut("geometry")
@@ -412,6 +425,119 @@ fn line_crossing(line: &Edge, other: &Edge) -> Mapping<f64> {
         }
     }
     Ok(parameters[0])
+}
+
+/// A full circle becomes an arc only when each stored vertex proves one crossing.
+fn circle_interval(
+    edge: &Value,
+    native: &str,
+    source: &str,
+    model: &History,
+    inputs: &topology::Inputs<'_>,
+    budget: &mut Budget,
+) -> Mapping<[f64; 2]> {
+    let clockwise = super::boolean_field(
+        inputs
+            .sketch_entity(native, source)?
+            .get("geometry")
+            .unwrap_or(&Value::Null),
+        "clockwise",
+    )?;
+    circle_interval_in_model(edge, native, source, model, clockwise, budget)
+}
+
+fn circle_interval_in_model(
+    edge: &Value,
+    native: &str,
+    source: &str,
+    model: &History,
+    clockwise: bool,
+    budget: &mut Budget,
+) -> Mapping<[f64; 2]> {
+    let refused = "the circle trim needs two distinct, uniquely resolved INTERSECT vertices with opposite sides; this boundary is not supported yet";
+    let [data] = rows(edge, "disambiguationData")? else {
+        return Err(refused.into());
+    };
+    if text(data, "disambiguationType")? != "TOPOLOGY" {
+        return Err(refused.into());
+    }
+    let [first, second] = rows(data, "entities")? else {
+        return Err(refused.into());
+    };
+    let lookup = |name: &str| -> Mapping<Edge> {
+        let key = id("entity", &format!("{native}/{name}"));
+        let entity = model
+            .sketch_entities
+            .iter()
+            .find(|e| e.id().as_str() == key)
+            .ok_or("a circle trimming partner has no solved geometry")?;
+        Edge::new(key, entity)
+    };
+    let mut start = None;
+    let mut end = None;
+    for entry in [first, second] {
+        let [vertex, side] = entry.as_array().map(Vec::as_slice).ok_or(refused)? else {
+            return Err(refused.into());
+        };
+        kind(vertex, "VERTEX", "INTERSECT")?;
+        if operation(vertex, ".imprint")? != native {
+            return Err(refused.into());
+        }
+        let [a, b] = rows(vertex, "derivedFrom")? else {
+            return Err(refused.into());
+        };
+        for curve in [a, b] {
+            kind(curve, "EDGE", "SKETCH_ENTITY")?;
+            if operation(curve, ".wireOp")? != native {
+                return Err(refused.into());
+            }
+        }
+        let (a, b) = (text(a, "sketchEntityId")?, text(b, "sketchEntityId")?);
+        let partner = if a == source && b != source {
+            b
+        } else if b == source && a != source {
+            a
+        } else {
+            return Err(refused.into());
+        };
+        budget.work(
+            model
+                .sketch_entities
+                .len()
+                .checked_mul(2)
+                .ok_or(BUDGET_LOSS)?,
+        )?;
+        let mut pair = [lookup(source)?, lookup(partner)?];
+        attach_tangencies(&mut pair, model, budget)?;
+        let [circle, other] = &pair;
+        if text(&circle.geometry, "kind")? != "circle" {
+            return Err(refused.into());
+        }
+        let points = intersections(circle, other)?;
+        let [point] = points.as_slice() else {
+            return Err("the circle trim vertex has zero or multiple solved crossings; an explicit crossing order is not supported yet".into());
+        };
+        let center = circle.geometry.get("center").ok_or(refused)?;
+        let angle = (point[1] - super::number(center, "v")?)
+            .atan2(point[0] - super::number(center, "u")?)
+            .rem_euclid(std::f64::consts::TAU);
+        let target = match (side.as_i64(), clockwise) {
+            (Some(1), false) | (Some(-1), true) => &mut start,
+            (Some(-1), false) | (Some(1), true) => &mut end,
+            _ => return Err(refused.into()),
+        };
+        if target.replace(angle).is_some() {
+            return Err(refused.into());
+        }
+    }
+    let (start, mut end) = (start.ok_or(refused)?, end.ok_or(refused)?);
+    if end < start {
+        end += std::f64::consts::TAU;
+    }
+    if end == start {
+        return Err(refused.into());
+    }
+    Ok([start, end])
 }
 
 fn ellipse_interval(
@@ -2042,5 +2168,69 @@ mod closed_form_tests {
         assert!(intersections(&line, &circle)
             .unwrap_err()
             .contains("contradicts"));
+    }
+}
+
+#[cfg(test)]
+mod circle_trim_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+
+    #[test]
+    fn circle_trim_uses_unique_segment_crossings_and_stored_tangency() {
+        let native = "synthetic-sketch";
+        let entity = |name: &str, geometry: Value| json!({"id":id("entity", &format!("{native}/{name}")), "geometry":geometry});
+        let mut model = History::default();
+        model.sketch_entities = vec![
+            entity(
+                "round",
+                json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":2.0}),
+            ),
+            entity(
+                "contact",
+                json!({"kind":"circle","center":{"u":3.0,"v":0.0},"radius":1.0}),
+            ),
+            entity(
+                "cut",
+                json!({"kind":"line","start":{"u":0.0,"v":1.0},"end":{"u":0.0,"v":3.0}}),
+            ),
+        ];
+        model
+            .sketch_constraints
+            .push(json!({"definition":{"kind":"tangent",
+            "first":id("entity", &format!("{native}/round")),
+            "second":id("entity", &format!("{native}/contact"))}}));
+        let source = |name| json!({"entityType":"EDGE","historyType":"CREATION","queryType":"SKETCH_ENTITY","operationId":[format!("{native}.wireOp")],"sketchEntityId":name});
+        let vertex = |partner, side| json!([{"entityType":"VERTEX","historyType":"CREATION","queryType":"INTERSECT","operationId":[format!("{native}.imprint")],"derivedFrom":[source("round"), source(partner)]},side]);
+        let edge = json!({"disambiguationData":[{"disambiguationType":"TOPOLOGY","entities":[vertex("contact",1),vertex("cut",-1)]}]});
+        let resolve = |edge: &Value, model: &History, clockwise| {
+            circle_interval_in_model(
+                edge,
+                native,
+                "round",
+                model,
+                clockwise,
+                &mut Recovery::default().budget,
+            )
+        };
+        let range = resolve(&edge, &model, false).unwrap();
+        assert!(range[0].abs() < 1e-12);
+        assert!((range[1] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        let reversed = resolve(&edge, &model, true).unwrap();
+        assert!((reversed[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((reversed[1] - std::f64::consts::TAU).abs() < 1e-12);
+        let mut equal = edge.clone();
+        equal["disambiguationData"][0]["entities"][1][1] = json!(1);
+        assert!(resolve(&equal, &model, false).is_err());
+        let mut one = edge.clone();
+        one["disambiguationData"][0]["entities"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert!(resolve(&one, &model, false).is_err());
+        model.sketch_entities[2]["geometry"]["start"]["v"] = json!(-3.0);
+        assert!(resolve(&edge, &model, false)
+            .unwrap_err()
+            .contains("multiple solved crossings"));
     }
 }
