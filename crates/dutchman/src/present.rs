@@ -1186,7 +1186,7 @@ mod tests {
             {"name": "part.f3d: Extrude 1", "kind": "extrude", "status": "mapped", "reapplied": true}
         ]}});
         let text = outcome(&report);
-        assert!(text.starts_with("Partial editable history, 43 of 235 features rebuilt, 76 kept, and re-applied to the final body; the rest is one imported body."), "{text}");
+        assert!(text.starts_with("Partial editable history, 43 of 235 features rebuilt, 76 kept and re-applied to the final body; the rest is one imported body."), "{text}");
         assert!(text.ends_with("Base Feature 1 holds the body as the design ends. The features after it are kept but re-apply to that body, so editing them may not change the shape."), "{text}");
         let plain = serde_json::json!({"ok": true, "mode": "partial_history",
             "history": {"rebuilt": 3, "needing": 4, "reapplied": 0, "features": []}});

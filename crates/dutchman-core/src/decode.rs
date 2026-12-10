@@ -2540,7 +2540,7 @@ mod tests {
                 && loss.stage == Stage::Project
                 && loss
                     .to_string()
-                    .contains("sketches and parameters are left out")
+                    .contains("sketches, and parameters are left out")
                 && loss.to_string().contains("HoleOffset")
         }));
     }
