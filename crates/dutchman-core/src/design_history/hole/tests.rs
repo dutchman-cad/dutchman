@@ -429,3 +429,40 @@ fn an_axis_position_with_additional_steps_is_refused() {
         .unwrap_err()
         .contains("additional constraints"));
 }
+
+#[test]
+fn native_and_offset_face_limits_keep_their_meaning() {
+    let native = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}});
+    for offset in [None, Some(1.0)] {
+        let operation = hole(bore(4.0), |v| {
+            v["extent"] = json!({"kind":"to_geometry","value":{"target":native}});
+            if let Some(offset) = offset {
+                v["extent"]["value"]["offset"] =
+                    json!({"kind":"translated","value":lit(json!(offset))});
+            }
+        });
+        let row = hole_row(operation);
+        let extent = &row["value"]["extent"];
+        assert_eq!(extent["kind"], "to_face");
+        assert_eq!(extent["face"]["kind"], "native");
+        if let Some(offset) = offset {
+            assert_eq!(extent["offset"], offset);
+        }
+    }
+}
+
+#[test]
+fn geometric_threads_keep_the_native_geometry_refusal() {
+    let operation = hole(bore(4.0), |v| {
+        v["thread"] = json!({"major_diameter":lit(json!(6.0)),"pitch":lit(json!(1.0)),"modeled":lit(json!(true))});
+    });
+    assert!(refusal(operation).contains("a hole with native thread geometry is not mapped yet"));
+}
+
+#[test]
+fn exit_chamfers_are_preserved_for_the_mapper_to_refuse() {
+    let row = hole_row(hole(bore(4.0), |v| {
+        v["shape"]["far_chamfer"] = json!({"diameter":lit(json!(6.0)),"angle":lit(json!(1.5))});
+    }));
+    assert_eq!(row["value"]["shape"]["exit_kind"]["kind"], "chamfer");
+}

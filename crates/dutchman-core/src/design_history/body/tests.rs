@@ -125,3 +125,12 @@ fn boolean_projection_keeps_both_operands() {
         assert_eq!(row["value"]["keep_tools"], keep);
     }
 }
+
+#[test]
+fn native_face_picks_keep_the_named_refusal() {
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}});
+    assert_eq!(
+        named(Some(&selection), "face").unwrap_err(),
+        "a native face reference is not supported yet"
+    );
+}

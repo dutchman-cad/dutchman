@@ -6,6 +6,15 @@ fn pick(value: &Value) -> Option<Value> {
     if let Some(sketch) = whole_sketch(value) {
         return Some(profile(&sketch));
     }
+    if value.get("kind")?.as_str()? == "edges" {
+        // No edge identities were recovered, but the source still states an edge rail.
+        if value.get("value")?.as_array()?.is_empty() {
+            return Some(
+                json!({"at":{"kind":"input"},"picks":{"kind":"unread"},"native":["topological-edge rail"]}),
+            );
+        }
+        return None;
+    }
     let spatial = value.get("kind")?.as_str()? == "spatial_sketch_curves";
     let body = value.get("value")?;
     let ids = body
