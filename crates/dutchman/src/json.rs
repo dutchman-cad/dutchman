@@ -2681,20 +2681,36 @@ mod compact_loss_tests {
         }
         fn records(mut model: Model, keys: &[u32]) -> Model {
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-            wire["model"]["features"] =
-                json!(keys.iter().map(|key| json!({
-                "id": format!("synthetic:model:feature#{key}"), "ordinal": key,
-                "name": format!("Plane{key}"), "suppressed": false,
-                "definition": {"kind": "operation", "value": {
-                    "kind": "datum_principal_plane", "value": {"plane": "top"}}},
-                "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
-            })).collect::<Vec<_>>());
-            wire["model"]["parameters"] = json!(keys
+            let scope = "synthetic:design:product-definition#1";
+            let timeline = "synthetic:design:container#1";
+            let resolved = json!({"origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0}, "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0}});
+            let features: Vec<_> = keys
+                .iter()
+                .map(|key| {
+                    json!({"id": format!("synthetic:design:feature#{key}"), "name": format!("Plane{key}"),
+                        "definition": {"operation": {"kind": "datum", "value": {
+                            "element": {"kind": "plane", "value": {"inputs": [], "after": [],
+                                "resolved_in": {}, "resolved": resolved}},
+                            "native_options": {}, "source_settings": {}}}}})
+                })
+                .collect();
+            let design = &mut wire["design"];
+            design["scopes"] = json!([{"definition": scope, "roots": [timeline], "active_arrangements": [],
+                "occurrences": {}, "current": [], "unproduced": []}]);
+            design["containers"] = json!([{"kind": "ordered", "value": {"id": timeline, "kind": "timeline",
+                "members": features.iter().map(|f| json!({"kind": "feature", "value": f["id"]})).collect::<Vec<_>>(),
+                "folders": [], "rollback": {"kind": "end"}}}]);
+            design["features"] = json!(features);
+            design["parameters"] = json!(keys
                 .iter()
                 .map(|key| json!({
-                    "id": format!("synthetic:model:parameter#{key}"), "ordinal": key,
-                    "name": format!("length{key}"), "expression": "7 mm",
-                    "dependencies": [], "properties": {}
+                    "id": format!("synthetic:design:parameter#{key}"), "scope": scope,
+                    "name": format!("length{key}"),
+                    "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+                    "unit": [{"symbol": "mm", "power": 1}], "definition": {"kind": "driven"},
+                    "value": {"kind": "number", "value": 7.0},
+                    "native_options": {}, "source_settings": {}
                 }))
                 .collect::<Vec<_>>());
             model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
