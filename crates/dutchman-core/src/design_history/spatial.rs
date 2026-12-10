@@ -4,18 +4,41 @@ use serde_json::{json, Value};
 use std::collections::BTreeSet;
 
 pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Vec<Value>), String> {
- let matches: Vec<_> = super::json::rows(design, "spatial_sketches").filter(|r| text(r,"id") == Some(id)).collect();
- let [sketch] = matches.as_slice() else { return Err("spatial sketch identities are ambiguous or missing".into()); };
- if sketch.get("profiles").is_some_and(|v| v.as_array().is_none_or(|v| !v.is_empty())) { return Err("spatial region winding and frame are not supported yet".into()); }
- let entities: Vec<_> = super::json::rows(design,"spatial_sketch_entities").filter(|r| text(r,"sketch") == Some(id)).collect();
- if entities.len() > 100_000 { return Err("too many spatial entities".into()); }
- let ids: BTreeSet<_> = entities.iter().filter_map(|r| text(r,"id")).collect();
- if ids.len() != entities.len() { return Err("spatial entity identities are ambiguous".into()); }
- let rows = entities.iter().map(|e| entity_row(e,id,&ids)).collect::<Result<Vec<_>,_>>()?;
- let constraints = super::json::rows(design,"spatial_sketch_constraints").filter(|r| text(r,"sketch") == Some(id)).map(|r| constraint_row(r,id,&ids)).collect::<Result<Vec<_>,_>>()?;
- let mut row = json!({"id":id,"profiles":[]});
- if let (Some(name), Some(o)) = (text(sketch,"name"),row.as_object_mut()) { o.insert("name".into(),json!(name)); }
- Ok((row,rows,constraints))
+    let matches: Vec<_> = super::json::rows(design, "spatial_sketches")
+        .filter(|r| text(r, "id") == Some(id))
+        .collect();
+    let [sketch] = matches.as_slice() else {
+        return Err("spatial sketch identities are ambiguous or missing".into());
+    };
+    if sketch
+        .get("profiles")
+        .is_some_and(|v| v.as_array().is_none_or(|v| !v.is_empty()))
+    {
+        return Err("spatial region winding and frame are not supported yet".into());
+    }
+    let entities: Vec<_> = super::json::rows(design, "spatial_sketch_entities")
+        .filter(|r| text(r, "sketch") == Some(id))
+        .collect();
+    if entities.len() > 100_000 {
+        return Err("too many spatial entities".into());
+    }
+    let ids: BTreeSet<_> = entities.iter().filter_map(|r| text(r, "id")).collect();
+    if ids.len() != entities.len() {
+        return Err("spatial entity identities are ambiguous".into());
+    }
+    let rows = entities
+        .iter()
+        .map(|e| entity_row(e, id, &ids))
+        .collect::<Result<Vec<_>, _>>()?;
+    let constraints = super::json::rows(design, "spatial_sketch_constraints")
+        .filter(|r| text(r, "sketch") == Some(id))
+        .map(|r| constraint_row(r, id, &ids))
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut row = json!({"id":id,"profiles":[]});
+    if let (Some(name), Some(o)) = (text(sketch, "name"), row.as_object_mut()) {
+        o.insert("name".into(), json!(name));
+    }
+    Ok((row, rows, constraints))
 }
 fn entity_row(entity: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result<Value, String> {
     let id = text(entity, "id").ok_or("a spatial entity has no id")?;
@@ -199,7 +222,6 @@ fn curve(curve: &Value) -> Result<Value, String> {
         None => Err("a spatial curve has no kind".into()),
     }
 }
-
 
 #[cfg(test)]
 mod tests;

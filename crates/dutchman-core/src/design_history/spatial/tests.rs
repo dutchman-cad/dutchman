@@ -10,7 +10,10 @@ fn design() -> Value {
 #[test]
 fn preserves_solved_line_coordinates() {
     let (_, entities, constraints) = project(&design(), "s").unwrap();
-    assert_eq!(entities[0]["geometry"]["start"], json!({"x":1.0,"y":2.0,"z":3.0}));
+    assert_eq!(
+        entities[0]["geometry"]["start"],
+        json!({"x":1.0,"y":2.0,"z":3.0})
+    );
     assert!(constraints.is_empty());
 }
 
@@ -21,11 +24,16 @@ fn refuses_regions_unknown_construction_and_unresolved_include() {
         match case {
             "region" => design["spatial_sketches"][0]["profiles"] = json!([{}]),
             "construction" => design["spatial_sketch_entities"][0]["construction"] = Value::Null,
-            "include" => design["spatial_sketch_entities"][0]["definition"] = json!({"kind":"include"}),
+            "include" => {
+                design["spatial_sketch_entities"][0]["definition"] = json!({"kind":"include"})
+            }
             "roles" => design["spatial_sketch_entities"][0]["roles"] = json!([{}]),
             _ => {
                 let entity = design["spatial_sketch_entities"][0].clone();
-                design["spatial_sketch_entities"].as_array_mut().unwrap().push(entity);
+                design["spatial_sketch_entities"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(entity);
             }
         }
         assert!(project(&design, "s").is_err(), "{case}");

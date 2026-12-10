@@ -31,17 +31,17 @@
 pub(crate) mod configuration;
 mod datum;
 mod extent;
-mod hole;
-mod sweep;
-mod loft;
 mod helix;
-mod spatial;
+mod hole;
 mod json;
+mod loft;
 mod ops;
 mod parameters;
 mod pattern;
 mod sketch;
+mod spatial;
 pub mod states;
+mod sweep;
 pub(crate) mod timeline;
 
 #[cfg(test)]
@@ -373,13 +373,21 @@ impl Plan {
         };
         if kind(operation) == Some("spatial_sketch") {
             let built = refusal.map_or_else(
-                || payload(operation).as_str().ok_or_else(|| "the 3D sketch it binds is not resolved".to_owned()).and_then(|id| spatial::project(&self.design, id)),
+                || {
+                    payload(operation)
+                        .as_str()
+                        .ok_or_else(|| "the 3D sketch it binds is not resolved".to_owned())
+                        .and_then(|id| spatial::project(&self.design, id))
+                },
                 Err,
             );
             match built {
                 Ok((sketch, entities, constraints)) => {
                     let mut row = out.row(&header);
-                    set_operation(&mut row, json!({"kind":"spatial_sketch","value":{"sketch":payload(operation)}}));
+                    set_operation(
+                        &mut row,
+                        json!({"kind":"spatial_sketch","value":{"sketch":payload(operation)}}),
+                    );
                     out.features.push(row);
                     out.spatial_sketches.push(sketch);
                     out.spatial_entities.extend(entities);
