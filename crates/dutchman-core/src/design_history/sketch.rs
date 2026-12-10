@@ -9,6 +9,7 @@ use super::json::{kind, payload, rows, text, vector, xyz};
 /// The planar sketches of a design, projected on demand.
 pub(super) struct Sketches<'a> {
     sketches: BTreeMap<&'a str, &'a Value>,
+    regions: BTreeMap<&'a str, Vec<&'a Value>>,
     entities: BTreeMap<&'a str, Vec<&'a Value>>,
 }
 
@@ -27,7 +28,33 @@ impl<'a> Sketches<'a> {
                 entities.entry(sketch).or_default().push(entity);
             }
         }
-        Self { sketches, entities }
+        let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+        for feature in rows(design, "features") {
+            if let Some(picks) = feature
+                .pointer("/definition/operation/value/profile/picks/value")
+                .and_then(Value::as_array)
+            {
+                for pick in picks {
+                    let target = pick.get("target").unwrap_or(&Value::Null);
+                    if kind(target) == Some("sketch_region") {
+                        if let (Some(sketch), Some(region)) = (
+                            text(payload(target), "sketch"),
+                            payload(target).get("region"),
+                        ) {
+                            let list = regions.entry(sketch).or_default();
+                            if !list.contains(&region) {
+                                list.push(region);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            sketches,
+            entities,
+            regions,
+        }
     }
 
     /// The sketch a sketch entity belongs to.
@@ -59,7 +86,7 @@ impl<'a> Sketches<'a> {
                 .is_none();
             rows.push(entity_row(entity, sketch)?);
         }
-        let mut row = json!({"id": sketch, "placement": placement(record), "profiles": []});
+        let mut row = json!({"id": sketch, "placement": placement(record), "profiles": self.regions.get(sketch).into_iter().flatten().map(|region| boundary(region)).collect::<Vec<_>>()});
         if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
             object.insert("name".to_owned(), json!(name));
         }
@@ -194,4 +221,70 @@ fn curve(curve: &Value) -> Result<Value, String> {
         Some(other) => Err(format!("a {other} curve is not projected yet")),
         None => Err("a curve is malformed".to_owned()),
     }
+}
+
+fn boundary(region: &Value) -> Value {
+    json!(region
+        .get("outer")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|edge| json!({"entity": edge.get("entity"), "reversed": false}))
+        .collect::<Vec<_>>())
+}
+
+impl Sketches<'_> {
+    pub(super) fn selected(&self, selection: &Value, sketch: &str) -> Value {
+        let indices: Vec<usize> = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|pick| {
+                let region = pick.pointer("/target/value/region")?;
+                self.regions
+                    .get(sketch)?
+                    .iter()
+                    .position(|candidate| *candidate == region)
+            })
+            .collect();
+        if indices.is_empty() {
+            json!({"kind": "sketch", "value": sketch})
+        } else {
+            json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": indices}})
+        }
+    }
+}
+
+/// Relations whose operands have a direct counterpart in the mapper's planar rows.
+pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
+    rows(design, "sketch_constraints").filter_map(|row| {
+        let sketch = text(row, "sketch")?;
+        if !sketches.iter().any(|s| text(s, "id") == Some(sketch)) { return None; }
+        let relation = row.get("relation")?;
+        let v = payload(relation);
+        let entity = |key: &str| v.get(key).and_then(|o| payload(o).as_str());
+        let parameter = || v.pointer("/value/value").and_then(Value::as_str);
+        let definition = match kind(relation)? {
+            k @ ("horizontal" | "vertical") => json!({"kind": k, "entity": entity("a")?}),
+            k @ ("parallel" | "perpendicular" | "concentric" | "collinear" | "tangent") =>
+                json!({"kind": k, "first": entity("a")?, "second": entity("b")?}),
+            "fixed" => json!({"kind": "fixed", "entity": entity("of")?}),
+            "equal" => {
+                let members = v.get("members")?.as_array()?;
+                let [a, b] = members.as_slice() else { return None };
+                json!({"kind": "equal", "first": payload(a), "second": payload(b)})
+            }
+            "length" => json!({"kind": "distance", "entities": v.get("of")?, "parameter": parameter()?}),
+            "radial" => json!({"kind": text(v, "measure")?, "entity": v.get("of")?, "parameter": parameter()?}),
+            "angle" => {
+                let operands = v.pointer("/between/value")?.as_array()?;
+                let [a, b] = operands.as_slice() else { return None };
+                json!({"kind": "angle", "first": payload(a), "second": payload(b), "parameter": parameter()?})
+            }
+            _ => json!({"kind": "native", "native_kind": text(v, "kind").unwrap_or("design relation"),
+                "entities": [], "operands": [], "native_properties": {}}),
+        };
+        Some(json!({"id": row.get("id")?, "sketch": sketch, "definition": definition}))
+    }).collect()
 }

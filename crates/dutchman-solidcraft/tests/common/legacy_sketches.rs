@@ -1,0 +1,219 @@
+//! Planar relations and boundary-based profile picks from synthetic model rows.
+use serde_json::{json, Value};
+
+fn operand(id: &Value) -> Value {
+    json!({"kind": "entity", "value": id})
+}
+
+pub(super) fn translate(source: &Value, wire: &mut Value) {
+    stored_outputs(source, wire);
+    if let Some(rows) = source
+        .pointer("/model/sketch_constraints")
+        .and_then(Value::as_array)
+    {
+        wire["design"]["sketch_constraints"] =
+            json!(rows.iter().map(constraint).collect::<Vec<_>>());
+    }
+    let Some(features) = wire
+        .pointer_mut("/design/features")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for feature in features {
+        let Some(row) = source
+            .pointer("/model/features")
+            .and_then(Value::as_array)
+            .and_then(|rows| rows.iter().find(|row| row["id"] == feature["id"]))
+        else {
+            continue;
+        };
+        let op = &row["definition"]["value"];
+        let (body, kind) = match op["kind"].as_str() {
+            Some("extrude") => (&op["value"], "extrude"),
+            Some("revolve") => (&op["value"]["construction"]["value"], "revolve"),
+            _ => continue,
+        };
+        let mut profile = &body["profile"];
+        if profile["kind"] == "planar" {
+            profile = &profile["value"];
+        }
+        if profile["kind"] != "sketch_profiles" {
+            continue;
+        }
+        let sketch = &profile["value"]["sketch"];
+        let Some(sketch_row) = source
+            .pointer("/model/sketches")
+            .and_then(Value::as_array)
+            .and_then(|rows| rows.iter().find(|row| row["id"] == *sketch))
+        else {
+            continue;
+        };
+        let Some(indices) = profile["value"]["profiles"].as_array() else {
+            continue;
+        };
+        let picks: Option<Vec<Value>> = indices
+            .iter()
+            .map(|index| {
+                let boundary = sketch_row["profiles"]
+                    .get(usize::try_from(index.as_u64()?).ok()?)?
+                    .as_array()?;
+                let outer: Vec<Value> = boundary
+                    .iter()
+                    .map(|edge| json!({"entity": edge["entity"]}))
+                    .collect();
+                Some(
+                    json!({"target": {"kind": "sketch_region", "value": {"sketch": sketch,
+                "region": {"outer": outer, "holes": []}}}}),
+                )
+            })
+            .collect();
+        let Some(picks) = picks else { continue };
+        // Reuse the established extent/direction conversion, replacing only its profile.
+        let mut normalized = op["value"].clone();
+        let whole = json!({"kind": "sketch", "value": sketch});
+        let converted = if kind == "extrude" {
+            normalized["profile"] = json!({"kind": "planar", "value": whole});
+            super::extrude(&normalized)
+        } else {
+            normalized["construction"]["value"]["profile"] = whole;
+            super::revolve(&normalized)
+        };
+        if let Some(mut converted) = converted {
+            converted["value"]["profile"] =
+                json!({"at": {"kind": "input"}, "picks": {"kind": "named", "value": picks}});
+            feature["definition"]["operation"] = converted;
+        }
+    }
+}
+
+fn constraint(row: &Value) -> Value {
+    let d = &row["definition"];
+    let kind = d["kind"].as_str().unwrap_or("unknown");
+    let pair = || json!({"a": operand(&d["first"]), "b": operand(&d["second"])});
+    let (kind, value) = match kind {
+        "horizontal" | "vertical" => (kind, json!({"a": operand(&d["entity"])})),
+        "parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" => (kind, pair()),
+        "equal" => (
+            kind,
+            json!({"members": [operand(&d["first"]), operand(&d["second"])]}),
+        ),
+        "fixed" => (kind, json!({"of": operand(&d["entity"])})),
+        "distance" => (
+            "length",
+            json!({"of": d["entities"], "value": {"kind": "parameter", "value": d["parameter"]}}),
+        ),
+        "angle" => (
+            kind,
+            json!({"between": {"kind": "between", "value": [operand(&d["first"]), operand(&d["second"])]},
+            "value": {"kind": "parameter", "value": d["parameter"]}}),
+        ),
+        "radius" | "diameter" => (
+            "radial",
+            json!({"of": d["entity"], "measure": kind,
+            "value": {"kind": "parameter", "value": d["parameter"]}}),
+        ),
+        _ => (
+            "native",
+            json!({"kind": d["native_kind"].as_str().unwrap_or(kind),
+            "operands": d["entities"].as_array().into_iter().flatten().map(operand).collect::<Vec<_>>(), "values": []}),
+        ),
+    };
+    json!({"id": row["id"], "sketch": row["sketch"], "relation": {"kind": kind, "value": value},
+        "native_options": {}, "source_settings": {}})
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dimensions_bind_parameters_instead_of_copying_solved_values() {
+        let row = constraint(&json!({"id": "c", "sketch": "s", "definition": {
+            "kind": "distance", "entities": ["line"], "parameter": "width"}}));
+        assert_eq!(
+            row["relation"],
+            json!({"kind": "length", "value": {
+            "of": ["line"], "value": {"kind": "parameter", "value": "width"}}})
+        );
+    }
+
+    #[test]
+    fn perpendicular_uses_typed_operands() {
+        let row = constraint(&json!({"id": "c", "sketch": "s", "definition": {
+            "kind": "perpendicular", "first": "a", "second": "b"}}));
+        assert_eq!(
+            row["relation"]["value"],
+            json!({
+            "a": {"kind": "entity", "value": "a"}, "b": {"kind": "entity", "value": "b"}})
+        );
+    }
+}
+
+fn stored_outputs(source: &Value, wire: &mut Value) {
+    let Some(features) = source.pointer("/model/features").and_then(Value::as_array) else {
+        return;
+    };
+    let mut evaluations = wire
+        .pointer("/design/evaluations")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    for feature in features {
+        let Some(outputs) = feature["outputs"].as_array().filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        let scope = wire
+            .pointer("/design/scopes/0/definition")
+            .cloned()
+            .unwrap_or_else(|| json!(super::SCOPE));
+        let mut records = source["geometry"].clone();
+        if let Some(fields) = records.as_object_mut() {
+            fields.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "bodies"
+                        | "regions"
+                        | "shells"
+                        | "faces"
+                        | "loops"
+                        | "coedges"
+                        | "edges"
+                        | "vertices"
+                        | "surfaces"
+                        | "curves"
+                        | "pcurves"
+                        | "points"
+                )
+            });
+        }
+        let history = source
+            .pointer("/model/history_bodies")
+            .and_then(Value::as_array)
+            .and_then(|rows| rows.iter().find(|row| row["produced_by"] == feature["id"]));
+        if let Some(history) = history {
+            records = history["topology"].clone();
+            let body = records["body"].take();
+            if let Some(fields) = records.as_object_mut() {
+                fields.remove("body");
+            }
+            records["bodies"] = json!([body]);
+        } else if let Some(bodies) = records["bodies"].as_array_mut() {
+            if bodies.iter().any(|body| !outputs.contains(&body["id"])) {
+                continue;
+            }
+        }
+        if records["bodies"].as_array().is_none_or(Vec::is_empty) {
+            continue;
+        }
+        let mut delta = serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default())
+            .unwrap_or_else(|_| json!({}));
+        delta["records"] = records;
+        evaluations
+            .retain(|evaluation| evaluation["of"]["value"]["value"]["value"] != feature["id"]);
+        evaluations.push(json!({"id": format!("test:evaluation:{}", feature["id"].as_str().unwrap_or("output")),
+            "scope": scope, "of": {"kind": "state", "value": {"kind": "after", "value": {"kind": "feature", "value": feature["id"]}}},
+            "status": "current", "content": {"base": {"kind": "empty"}, "delta": delta}}));
+    }
+    wire["design"]["evaluations"] = json!(evaluations);
+}

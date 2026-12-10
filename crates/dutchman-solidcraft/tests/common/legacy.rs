@@ -23,6 +23,9 @@ use super::{feature_id, lit, xyz, SCOPE, TIMELINE};
 #[path = "legacy_primitives.rs"]
 mod primitives;
 
+#[path = "legacy_sketches.rs"]
+mod sketches;
+
 /// [`dutchman_core::ir_wire::from_str`] for a document whose history is stated as model rows.
 pub fn from_str(text: &str) -> Result<CadIr, String> {
     from_value(serde_json::from_str(text).map_err(|e| e.to_string())?)
@@ -30,7 +33,9 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 
 /// [`dutchman_core::ir_wire::from_value`] for a document whose history is stated as model rows.
 pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
+    let legacy = wire.clone();
     to_design(&mut wire);
+    sketches::translate(&legacy, &mut wire);
     let scope = wire
         .pointer("/design/scopes/0/definition")
         .and_then(Value::as_str)
