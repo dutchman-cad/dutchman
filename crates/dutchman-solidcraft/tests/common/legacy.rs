@@ -630,12 +630,6 @@ fn side_end(side: &Value) -> Option<Value> {
         Some("to_plane") => Some(json!({"kind":"to_plane","value":extent_plane(termination)})),
         Some("blind") => Some(amount(termination["length"].as_f64()?)),
         Some("through_all") => Some(json!({"kind": "through_all"})),
-        Some("to_plane") => {
-            let frame = &termination["plane"];
-            Some(json!({"kind":"to_plane","value":resolved(json!({
-                "origin":frame["origin"], "normal":frame["normal"], "x_axis":frame["u_axis"]
-            }))}))
-        }
         Some("to_vertex") => {
             let vertex = &termination["vertex"];
             let point = if vertex["kind"] == "point" {
@@ -934,7 +928,7 @@ fn hole(value: &Value) -> Option<Value> {
         return None;
     }
     let mut out = Map::new();
-    let mut direction = unit3(&value["direction"]);
+    let direction = unit3(&value["direction"]);
     if value.get("direction").is_some_and(|d| !d.is_null()) && direction.is_none() {
         return None;
     }
