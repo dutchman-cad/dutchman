@@ -1389,7 +1389,12 @@ fn describe_feature(
     let wire = wire.get("model").unwrap_or(&Value::Null);
     let mut rows: Vec<&Value> = wire["features"].as_array().into_iter().flatten().collect();
     rows.sort_by_key(|row| row["ordinal"].as_u64());
-    let Some(row) = rows.get(feature).copied() else {
+    // Features are numbered from 1 in the history, as `--stop-at-feature` counts them.
+    let Some(row) = feature
+        .checked_sub(1)
+        .and_then(|position| rows.get(position))
+        .copied()
+    else {
         return (None, None);
     };
     let name = row["name"].as_str().map(str::to_owned);

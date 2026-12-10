@@ -166,6 +166,31 @@ impl SolidCraftWriter {
         if ir.design.features.is_empty() && ir.design.parameters.is_empty() {
             return;
         }
+        // The container's timeline still lists the records its sub-assemblies own; drop them
+        // too, or the timeline names features that are no longer there and nothing reads.
+        if let Ok(mut wire) = dutchman_core::ir_wire::to_value(&ir) {
+            for container in wire
+                .pointer_mut("/design/containers")
+                .and_then(Value::as_array_mut)
+                .into_iter()
+                .flatten()
+            {
+                if let Some(members) = container
+                    .pointer_mut("/value/members")
+                    .and_then(Value::as_array_mut)
+                {
+                    members.retain(|member| {
+                        member["kind"] != "feature"
+                            || !member["value"]
+                                .as_str()
+                                .is_some_and(|id| features.contains(id))
+                    });
+                }
+            }
+            if let Ok(pruned) = dutchman_core::ir_wire::from_value(wire) {
+                ir = pruned;
+            }
+        }
         let mut own = Model {
             ir,
             fidelity: None,
