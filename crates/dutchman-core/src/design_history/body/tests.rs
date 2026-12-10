@@ -106,3 +106,22 @@ fn split_dispatch_uses_resolved_topology_instead_of_the_producer() {
         "resolved":[{"kind":"body","value":"test:model:body#1"},{"kind":"face","value":"test:model:face#1"}]});
     assert!(selection_kind(&ambiguous).is_none());
 }
+
+#[test]
+fn boolean_projection_keeps_both_operands() {
+    let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let plan = Plan::new(&d).unwrap();
+    let sketches = Sketches::new(&d);
+    let binder = Binder::new(&d);
+    let pick = |id: &str| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"test:design:feature#1"},"resolved":[{"kind":"body","value":id}]}]}});
+    for keep in [true, false] {
+        let op = json!({"kind":"combine","value":{"target":pick("target"),"tools":pick("tool"),"op":{"kind":"cut"},"tools_after":if keep {"kept"} else {"consumed"},"native_options":{},"source_settings":{}}});
+        let row = project(&op, "f", &plan, &sketches, &binder).unwrap().0;
+        assert_eq!(
+            row["value"]["operands"]["target"]["value"],
+            json!(["target"])
+        );
+        assert_eq!(row["value"]["operands"]["tools"]["value"], json!(["tool"]));
+        assert_eq!(row["value"]["keep_tools"], keep);
+    }
+}

@@ -21,6 +21,15 @@ pub(super) fn selection(v: &Value, kind: &str) -> Option<Value> {
             }]}}),
         );
     }
+    if v.get("kind")?.as_str()? == "resolved_set" {
+        let ids: Option<Vec<Value>> = v
+            .pointer("/value/members")?
+            .as_array()?
+            .iter()
+            .map(|member| member.get("body").cloned())
+            .collect();
+        return Some(pick(kind, &ids?));
+    }
     let ids = match v.get("kind")?.as_str()? {
         "bodies" | "faces" => v.get("value")?.as_array()?,
         "resolved" => v
@@ -131,6 +140,22 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resolved_sets_keep_body_identities() {
+        let selected = selection(
+            &json!({"kind":"resolved_set","value":{"members":[
+            {"body":"test:model:body#1","native":"body:1"}]}}),
+            "body",
+        )
+        .unwrap();
+        assert_eq!(
+            selected["picks"]["value"][0]["resolved"],
+            json!([{"kind":"body","value":"test:model:body#1"}])
+        );
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(selected).unwrap();
+    }
 
     #[test]
     fn body_fixtures_use_typed_design_operations() {

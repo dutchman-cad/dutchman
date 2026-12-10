@@ -82,6 +82,8 @@ with reason "changes no geometry in the source"; later features can keep editabl
 
 If a reader supplies only CADIR v11 design history, the final geometry is kept and
 the report says its ordered selections and evaluation states are not mapped yet.
+Typed design sketches retain NURBS curves and selected sketch curves used by revolves.
+Unresolved revolve operands and unsupported revolve ends keep specific refusal reasons.
 See [the port audit](cadir-v11.md) for the pinned reader contract.
 
 Local Onshape bundles (`.onshape-bundle`) convert through the same command:
