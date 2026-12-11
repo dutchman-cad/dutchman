@@ -474,6 +474,10 @@ Appearance or attribute bindings for one placed instance or an evaluation state 
 left out with a specific loss: Dutchman has no per-occurrence override for them.
 Definition-level appearance bindings still color every placement of that definition.
 
+We retry unresolved face appearance points with a finer bounded surface-parameter grid,
+including thin rims around holes. We keep points on the exact surface and check them
+against the trim loops and boundary clearance; unresolved faces still report a loss.
+
 A Dropped definition-level appearance binding names its body or face target.
 “Its target is absent from the decoded model” means no decoded geometry can receive it; “its target exists in the decoded
 model but has no placed component geometry” means the target was decoded but is not placed.

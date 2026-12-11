@@ -425,56 +425,67 @@ fn pick(ctx: &Context, face: &Value, geometry: &Value, phase: f64) -> Option<V3>
     let mut best = None;
     let mut clearance = 0.0;
     let period = std::f64::consts::TAU / scale[0];
-    for u in 1..32 {
-        for v in 1..32 {
-            let p = [f64::from(u) / 32.0, f64::from(v) / 32.0];
-            let covered = if periodic_ray {
-                periodic_inside(&normalized, p, period)
-                    && (!torus_band || {
-                        let winding = periodic_winding(&normalized, p, period);
-                        match face.get("sense").and_then(Value::as_str) {
-                            Some("forward") => winding > 0,
-                            Some("reversed") => winding < 0,
-                            _ => false,
-                        }
-                    })
-            } else {
-                normalized.iter().filter(|ring| inside(ring, p)).count() % 2 == 1
-            };
-            if !covered {
-                continue;
-            }
-            let mut distance = f64::INFINITY;
-            for ring in &normalized {
-                for (a, b) in ring
-                    .iter()
-                    .zip(ring.iter().cycle().skip(1))
-                    .take(ring.len())
-                {
-                    let (mut a, mut b) = (*a, *b);
-                    if periodic_ray {
-                        b[0] += ((a[0] - b[0]) / period).round() * period;
-                        let offset = ((p[0] - (a[0] + b[0]) / 2.0) / period).round() * period;
-                        a[0] += offset;
-                        b[0] += offset;
-                    }
-                    let d = [b[0] - a[0], b[1] - a[1]];
-                    let length = d[0] * d[0] + d[1] * d[1];
-                    let t = if length > 0.0 {
-                        (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / length).clamp(0.0, 1.0)
-                    } else {
-                        0.0
-                    };
-                    distance = distance.min((p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1]));
+    // Keep existing picks stable. Only refine when the coarse grid cannot
+    // resolve an interior with its usual clearance (for example a thin rim).
+    for divisions in [32, 128] {
+        if clearance > 0.01 {
+            break;
+        }
+        for u in 1..divisions {
+            for v in 1..divisions {
+                let p = [
+                    f64::from(u) / f64::from(divisions),
+                    f64::from(v) / f64::from(divisions),
+                ];
+                let covered = if periodic_ray {
+                    periodic_inside(&normalized, p, period)
+                        && (!torus_band || {
+                            let winding = periodic_winding(&normalized, p, period);
+                            match face.get("sense").and_then(Value::as_str) {
+                                Some("forward") => winding > 0,
+                                Some("reversed") => winding < 0,
+                                _ => false,
+                            }
+                        })
+                } else {
+                    normalized.iter().filter(|ring| inside(ring, p)).count() % 2 == 1
+                };
+                if !covered {
+                    continue;
                 }
-            }
-            if distance > clearance {
-                clearance = distance;
-                best = Some(p);
+                let mut distance = f64::INFINITY;
+                for ring in &normalized {
+                    for (a, b) in ring
+                        .iter()
+                        .zip(ring.iter().cycle().skip(1))
+                        .take(ring.len())
+                    {
+                        let (mut a, mut b) = (*a, *b);
+                        if periodic_ray {
+                            b[0] += ((a[0] - b[0]) / period).round() * period;
+                            let offset = ((p[0] - (a[0] + b[0]) / 2.0) / period).round() * period;
+                            a[0] += offset;
+                            b[0] += offset;
+                        }
+                        let d = [b[0] - a[0], b[1] - a[1]];
+                        let length = d[0] * d[0] + d[1] * d[1];
+                        let t = if length > 0.0 {
+                            (((p[0] - a[0]) * d[0] + (p[1] - a[1]) * d[1]) / length).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        distance =
+                            distance.min((p[0] - a[0] - t * d[0]).hypot(p[1] - a[1] - t * d[1]));
+                    }
+                }
+                if distance > clearance {
+                    clearance = distance;
+                    best = Some(p);
+                }
             }
         }
     }
-    let p = best.filter(|_| clearance > 0.01)?;
+    let p = best.filter(|_| clearance > 1e-8)?;
     let point = xyz(
         &surface,
         [min[0] + p[0] * scale[0], min[1] + p[1] * scale[1] - phase],
@@ -561,6 +572,52 @@ mod tests {
         }
         let face = json!({"surface":"s","loops":{"loops":(0..rings.len()).map(|n|format!("l{n}")).collect::<Vec<_>>()}});
         (model, face)
+    }
+
+    #[test]
+    fn thin_rims_recover_exact_appearance_points_without_entering_holes() {
+        let surfaces = [
+            json!({"kind":"plane","origin":{"x":0,"y":0,"z":0},"normal":{"x":0,"y":0,"z":1},"ref_direction":{"x":1,"y":0,"z":0}}),
+            json!({"kind":"cylinder","origin":{"x":0,"y":0,"z":0},"axis":{"x":0,"y":0,"z":1},"ref_direction":{"x":1,"y":0,"z":0},"radius":2}),
+            json!({"kind":"cone","origin":{"x":0,"y":0,"z":0},"axis":{"x":0,"y":0,"z":1},"ref_direction":{"x":1,"y":0,"z":0},"radius":2,"ratio":1,"half_angle":0.5_f64.atan()}),
+            json!({"kind":"torus","center":{"x":0,"y":0,"z":0},"axis":{"x":0,"y":0,"z":1},"ref_direction":{"x":1,"y":0,"z":0},"major_radius":3,"minor_radius":1}),
+        ];
+        for surface in surfaces.into_iter().map(Some).chain(std::iter::once(None)) {
+            let (mut model, face) = patch(true, true);
+            if let Some(surface) = surface {
+                model["surfaces"][0]["geometry"]["value"] = surface;
+            }
+            // A square hole leaves a rim narrower than the coarse grid spacing.
+            for row in model["pcurves"].as_array_mut().unwrap().iter_mut().skip(4) {
+                for axis in ["u", "v"] {
+                    let origin = row["geometry"]["origin"][axis].as_f64().unwrap();
+                    row["geometry"]["origin"][axis] =
+                        json!(if origin < 0.5 { 0.012 } else { 0.988 });
+                    let direction = row["geometry"]["direction"][axis].as_f64().unwrap();
+                    row["geometry"]["direction"][axis] = json!(direction * 0.976 / 0.5);
+                }
+            }
+            // Keep spatial endpoints consistent with each synthetic support.
+            let support: SurfaceGeometry =
+                serde_json::from_value(model["surfaces"][0]["geometry"].clone()).unwrap();
+            for n in 0..8 {
+                let origin = &model["pcurves"][n]["geometry"]["origin"];
+                let p = xyz(
+                    &support,
+                    [origin["u"].as_f64().unwrap(), origin["v"].as_f64().unwrap()],
+                )
+                .unwrap();
+                model["points"][n]["position"] = json!({"x":p[0],"y":p[1],"z":p[2]});
+            }
+            let ctx = Context::testing(&model);
+            let geometry = &model["surfaces"][0]["geometry"];
+            let p = point(&ctx, &face, geometry).unwrap();
+            let surface: SurfaceGeometry = serde_json::from_value(geometry.clone()).unwrap();
+            let (uv, residual) = parameters(&surface, p).unwrap();
+            assert!(residual < 1e-7);
+            assert!(uv.iter().all(|v| *v > 0.0 && *v < 1.0));
+            assert!(uv.iter().any(|v| *v < 0.012 || *v > 0.988), "{uv:?}");
+        }
     }
 
     #[test]
