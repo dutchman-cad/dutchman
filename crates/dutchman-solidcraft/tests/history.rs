@@ -28764,7 +28764,7 @@ fn unordered_snapshots_import_bodies_and_keep_reference_sketches() {
     );
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["design"]["containers"][0] = json!({"kind": "unordered", "value": {
-        "id": "se:design:container#1", "kind": "group", "members": [], "folders": []
+        "id": "se:design:container#1", "kind": "group", "members": []
     }});
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     dutchman_core::design_history::project(&mut model.ir, &mut Report::default()).unwrap();

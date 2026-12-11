@@ -1032,7 +1032,7 @@ fn unordered_snapshots_keep_sketches_without_inventing_a_timeline() {
     );
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["containers"][0] = json!({"kind": "unordered", "value": {
-        "id": TIMELINE, "kind": "group", "members": [], "folders": []
+        "id": TIMELINE, "kind": "group", "members": []
     }});
     ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
     let bodies = ir.geometry.bodies.clone();
