@@ -684,6 +684,36 @@ fn read_studio(
         std::collections::BTreeMap::new()
     };
     let mut history = History::default();
+    let variable_path = format!("{prefix}/variables.json");
+    if bundle.contains(&variable_path) {
+        match bundle
+            .json(&variable_path)
+            .map_err(|e| e.to_string())
+            .and_then(expression::imported_parameters)
+        {
+            Ok(parameters) => {
+                ctx.charge_entities(parameters.len() as u64, "Onshape imported variables")
+                    .map_err(crate::decode::onshape_failure)?;
+                reserve_history(ctx, &mut history.parameters, parameters.len())?;
+                if !parameters.is_empty() {
+                    report.push_coded(crate::Severity::Degraded, "Imported Variable Studio",
+                        "onshape/history.variable-evaluated",
+                        "Same-document or version-pinned imported variables use their stored evaluated values; the external Variable Studio expressions remain outside the editable history");
+                }
+                history
+                    .parameters
+                    .extend(parameters.into_iter().map(Into::into));
+            }
+            Err(reason) => loss(
+                report,
+                "Imported Variable Studio",
+                &reason,
+                model.source_step.is_some(),
+                "onshape/history.not-supported",
+            ),
+        }
+    }
+
     let mut seen = std::collections::BTreeSet::new();
     let mut unresolved_variables = std::collections::BTreeSet::new();
     for (ordinal, feature) in features.iter().enumerate() {
