@@ -1680,11 +1680,25 @@ pub fn solidcraft_notice(report: &Value) -> Option<String> {
             "SolidCraft {found} is newer than this Dutchman knows. Designs are written for {target} and open fine in {found}."
         )),
         "older_than_target" => dutchman_solidcraft::target_version_notice(
-            target.parse().ok()?, report.pointer("/solidcraft/found")?.as_str()?),
+            report_target_version(target)?,
+            report.pointer("/solidcraft/found")?.as_str()?,
+        ),
         "too_old" => Some(format!("SolidCraft {found} is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
         "older_loses_history" => Some(format!("Designs are written for SolidCraft {target}, the version you have. A newer SolidCraft keeps more of their history.")),
         _ => None,
     }
+}
+
+/// The report states its target as a minor (`0.60`) or a full version (`0.60.1`).
+fn report_target_version(target: &str) -> Option<dutchman_solidcraft::SolidCraftVersion> {
+    if let Ok(version) = target.parse() {
+        return Some(version);
+    }
+    let (major, minor) = target.split_once('.')?;
+    Some(dutchman_solidcraft::SolidCraftVersion::from_minor(
+        major.parse().ok()?,
+        minor.parse().ok()?,
+    ))
 }
 
 /// Add the pre-read estimate and choices, including Standard's actual history decision.
@@ -1958,6 +1972,14 @@ mod tests {
             solidcraft_notice(&report).as_deref(),
             Some(expected.as_str())
         );
+    }
+
+    #[test]
+    fn older_than_target_notice_reads_a_minor_target() {
+        let report = json!({"solidcraft": {
+            "target": "0.60", "found": "0.52.0", "status": "older_than_target"
+        }});
+        assert!(solidcraft_notice(&report).is_some(), "report={report}");
     }
 
     #[test]
