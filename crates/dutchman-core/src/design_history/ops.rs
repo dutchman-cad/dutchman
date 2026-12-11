@@ -120,6 +120,7 @@ pub(super) fn profile<'a>(
     sketches: &Sketches<'_>,
 ) -> Result<(&'a str, &'a str), String> {
     let selection = selection.ok_or("it states no profile")?;
+    // Native annotations are informative; named picks still need input-state membership.
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
         return Err("its profile is read in a state other than its input".to_owned());
     }
@@ -791,10 +792,9 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         return Ok(selection.clone());
     }
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || selection.get("native").is_some()
         || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
     {
-        return Err("its blend selection has no resolved historical input topology; native or final-body edge picks are not projected yet".to_owned());
+        return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
     let picks = selection
         .pointer("/picks/value")
@@ -862,6 +862,22 @@ mod blend_tests {
             row["value"]["groups"][0]["edges"]["value"]["state"],
             "input"
         );
+    }
+
+    #[test]
+    fn named_blend_edges_resolve_even_with_informative_native_text() {
+        let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":"edge"}}]}});
+        let expected = blend_edges(&selection, "blend", std::slice::from_ref(&state)).unwrap();
+        selection["native"] = json!("synthetic source annotation");
+        assert_eq!(
+            blend_edges(&selection, "blend", std::slice::from_ref(&state)).unwrap(),
+            expected
+        );
+        selection["picks"]["value"][0]["target"]["value"] = json!("missing");
+        assert!(blend_edges(&selection, "blend", &[state])
+            .unwrap_err()
+            .contains("not in"));
     }
 
     #[test]
