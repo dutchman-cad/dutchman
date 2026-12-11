@@ -36,7 +36,7 @@ class PluginPackage(unittest.TestCase):
     def test_icon_ships_in_unversioned_and_release_archives(self):
         # Component assembly is tested separately. Isolate the packaging step with
         # a synthetic wasm-tools stand-in; no compiler or CAD files are needed.
-        with tempfile.TemporaryDirectory(dir=ROOT / ".lane") as directory:
+        with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             core = folder / "core.wasm"
             core.write_bytes(b"\0asm\1\0\0\0")
