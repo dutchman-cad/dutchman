@@ -1,3 +1,3 @@
-### Formats
-- We recover face appearances on thin trimmed rims with a finer interior-point fallback while respecting holes and surface boundaries.
-- We document face appearance fallback and remaining losses in docs/guide.md.
+### History
+
+- Keep the color of faces that are thin rims around holes, which used to lose it because no point inside them was found.
