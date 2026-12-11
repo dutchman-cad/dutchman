@@ -233,7 +233,29 @@ fn to_design(wire: &mut Value) {
             .cloned()
             .unwrap_or_default();
         let ctx = Ctx::new(&rows, &sketches);
-        let design_features: Vec<Value> = rows.iter().map(|row| ctx.feature(row)).collect();
+        let design_features: Vec<Value> = rows
+            .iter()
+            .map(|row| {
+                let mut feature = ctx.feature(row);
+                // A fixture edit to one row must not erase the operands of its
+                // unchanged neighbours through this intentionally partial adapter.
+                let previous = original_view
+                    .as_ref()
+                    .and_then(|view| view.pointer("/model/features"))
+                    .and_then(Value::as_array)
+                    .and_then(|rows| rows.iter().find(|old| old["id"] == row["id"]));
+                if previous.is_some_and(|old| old["definition"] == row["definition"]) {
+                    if let Some(original) = original_design
+                        .get("features")
+                        .and_then(Value::as_array)
+                        .and_then(|rows| rows.iter().find(|old| old["id"] == row["id"]))
+                    {
+                        feature["definition"] = original["definition"].clone();
+                    }
+                }
+                feature
+            })
+            .collect();
         // Product-owned history must remain in that product's design scope. Collapsing
         // all rows into the first scope makes component sketches look like root sketches.
         let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
@@ -565,8 +587,8 @@ fn output(op: &Value, solid: Option<bool>) -> Option<Value> {
     let mut out = Map::new();
     if solid == Some(true) {
         out.insert("body".to_owned(), json!({"kind": "solid"}));
-    } else if solid.is_some() {
-        return None;
+    } else if solid == Some(false) {
+        out.insert("body".to_owned(), json!({"kind": "sheet"}));
     }
     match op.as_str() {
         Some("new_body") => {
@@ -689,7 +711,15 @@ fn swept_profile(value: &Value) -> Option<Value> {
 }
 
 fn extrude(value: &Value) -> Option<Value> {
-    let known = ["profile", "direction", "start", "extent", "op", "solid"];
+    let known = [
+        "profile",
+        "direction",
+        "start",
+        "extent",
+        "op",
+        "solid",
+        "feature_input",
+    ];
     if value
         .as_object()?
         .keys()
@@ -1028,6 +1058,12 @@ fn hole(value: &Value) -> Option<Value> {
     };
     match form["kind"].as_str()? {
         "simple" => {}
+        "unresolved" => {
+            bore.insert(
+                "head".to_owned(),
+                json!({"kind":"native","value":form["form"]}),
+            );
+        }
         "simple_drilled" => {
             bore.insert("bottom".to_owned(), drill(&form["drill_point_angle"])?);
         }
@@ -1138,6 +1174,9 @@ fn hole(value: &Value) -> Option<Value> {
         Some("to_shape") => Some(
             json!({"kind":"to_plane","value":json!({"inputs":[],"after":[],"resolved_in":{}})}),
         ),
+        Some("offset_from_face") => Some(json!({"kind":"to_geometry","value":{
+            "target":body::selection(&extent["face"], "face")?,
+            "offset":{"kind":"translated","value":lit(extent["offset"].clone())}}})),
         Some("to_face") => {
             let mut limit = json!({"kind":"to_geometry","value":{"target":body::selection(&extent["face"], "face")?}});
             if let Some(offset) = extent.get("offset").filter(|v| !v.is_null()) {
@@ -1277,6 +1316,14 @@ fn unused() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn surface_outputs_keep_the_sheet_body_kind() {
+        assert_eq!(
+            output(&json!("new_body"), Some(false)).unwrap()["body"],
+            json!({"kind":"sheet"})
+        );
+    }
 
     #[test]
     fn product_history_stays_in_its_own_scope() {

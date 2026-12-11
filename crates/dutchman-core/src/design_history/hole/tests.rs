@@ -466,3 +466,15 @@ fn exit_chamfers_are_preserved_for_the_mapper_to_refuse() {
     }));
     assert_eq!(row["value"]["shape"]["exit_kind"]["kind"], "chamfer");
 }
+
+#[test]
+fn a_native_recess_keeps_the_hole_with_an_unresolved_entry_form() {
+    let mut shape = bore(4.0);
+    shape["head"] = json!({"kind":"native","value":"chamfer"});
+    let row = hole_row(hole(shape, |_| {}));
+    assert_eq!(row["kind"], "hole");
+    assert_eq!(
+        row["value"]["shape"]["construction"]["value"]["kind"]["kind"],
+        "unresolved"
+    );
+}

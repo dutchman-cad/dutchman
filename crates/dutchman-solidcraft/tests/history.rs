@@ -28571,3 +28571,23 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
+
+#[test]
+fn editing_a_neighbour_preserves_a_typed_feature_definition() {
+    let model = holed_cube(4.0, |_| {});
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let before = wire["design"]["features"].clone();
+    // Force the arena through the legacy adapter without editing the hole.
+    wire["model"]["features"][0]["name"] = json!("Renamed sketch");
+    let ir = common::legacy::from_value(wire).unwrap();
+    let after = dutchman_core::ir_wire::to_value(&ir).unwrap();
+    for feature in before.as_array().unwrap() {
+        let preserved = after["design"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature["id"])
+            .unwrap();
+        assert_eq!(preserved["definition"], feature["definition"]);
+    }
+}

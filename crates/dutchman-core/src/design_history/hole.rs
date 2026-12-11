@@ -681,7 +681,7 @@ fn form(bore: &Value, drill: &Drill, binder: &Binder<'_>) -> Result<Value, Strin
         "countersink" => cone(body, "countersink"),
         "counterdrill" => Ok(json!({"kind": "counterdrill"})),
         "spotface" => Err("a spotface is not projected yet".to_owned()),
-        "native" => Err("a native recess is not projected yet".to_owned()),
+        "native" => Ok(json!({"kind": "unresolved", "form": body.as_str().unwrap_or("native")})),
         _ => Err("its head is malformed".to_owned()),
     }
 }
