@@ -2,8 +2,19 @@
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
+/// What [`repair`] did to the loops of one model.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Repair {
+    /// Loops whose coedge order or senses were changed to run vertex to vertex.
+    pub(super) reordered: usize,
+    /// Loops of two or more coedges with an edge that states no end vertices. Their
+    /// endpoints would come from evaluating the edge's curve over the coedge's parameter
+    /// range, which is not done here, so their order is left as decoded.
+    pub(super) endpoints_unstated: usize,
+}
+
 /// Repair only uniquely connected closed rings; leave ambiguous junctions untouched.
-pub(super) fn repair(wire: &mut Value) -> Option<usize> {
+pub(super) fn repair(wire: &mut Value) -> Option<Repair> {
     let geometry = wire.get_mut("geometry")?;
     let rows = |key: &str| -> Option<BTreeMap<String, Value>> {
         Some(
@@ -36,6 +47,7 @@ pub(super) fn repair(wire: &mut Value) -> Option<usize> {
     let coedges = rows("coedges")?;
     let mut changes = BTreeMap::new();
     let mut count = 0;
+    let mut endpoints_unstated = 0;
     for lp in geometry.get_mut("loops")?.as_array_mut()? {
         let Some(ids) = lp
             .pointer_mut("/boundary/coedges")
@@ -65,7 +77,18 @@ pub(super) fn repair(wire: &mut Value) -> Option<usize> {
                 ))
             })
             .collect();
-        let Some(uses) = uses else { continue };
+        let Some(uses) = uses else {
+            let lacks_ends = |id: &Value| {
+                id.as_str()
+                    .and_then(|id| coedges.get(id))
+                    .and_then(|coedge| edges.get(coedge.get("edge")?.as_str()?))
+                    .is_some_and(|edge| edge.pointer("/ends/start").is_none())
+            };
+            if ids.iter().any(lacks_ends) {
+                endpoints_unstated += 1;
+            }
+            continue;
+        };
         let Some(first) = uses.first() else { continue };
         let mut used = BTreeSet::from([first.0.clone()]);
         let mut ordered = vec![Value::String(first.0.clone())];
@@ -107,7 +130,10 @@ pub(super) fn repair(wire: &mut Value) -> Option<usize> {
             }
         }
     }
-    Some(count)
+    Some(Repair {
+        reordered: count,
+        endpoints_unstated,
+    })
 }
 
 #[cfg(test)]
@@ -125,7 +151,7 @@ mod tests {
                 {"id":"b","edge":"b","sense":"forward"}],
             "loops":[{"boundary":{"coedges":["a","b"]}}]}});
         let before = wire.clone();
-        assert_eq!(repair(&mut wire), Some(0));
+        assert_eq!(repair(&mut wire).map(|r| r.reordered), Some(0));
         assert_eq!(wire, before);
     }
 
@@ -141,7 +167,7 @@ mod tests {
                 {"id":"b","edge":"b","sense":"forward"},
                 {"id":"c","edge":"c","sense":"forward"}],
             "loops":[{"boundary":{"coedges":["a","c","b"]}}]}});
-        assert_eq!(repair(&mut wire), Some(1));
+        assert_eq!(repair(&mut wire).map(|r| r.reordered), Some(1));
         assert_eq!(
             wire.pointer("/geometry/loops/0/boundary/coedges"),
             Some(&json!(["a", "b", "c"]))
@@ -150,6 +176,31 @@ mod tests {
             wire.pointer("/geometry/coedges/1/sense"),
             Some(&json!("reversed"))
         );
-        assert_eq!(repair(&mut wire), Some(0));
+        assert_eq!(repair(&mut wire).map(|r| r.reordered), Some(0));
+    }
+
+    #[test]
+    fn a_loop_with_an_edge_that_states_no_vertices_is_counted_and_left_alone() {
+        let mut wire = json!({"geometry": {
+            "edges": [
+                {"id":"a","ends":{"start":"0","end":"1"}},
+                {"id":"b"},
+                {"id":"c","ends":{"start":"2","end":"0"}}],
+            "coedges": [
+                {"id":"a","edge":"a","sense":"forward"},
+                {"id":"b","edge":"b","sense":"forward"},
+                {"id":"c","edge":"c","sense":"forward"}],
+            "loops":[{"boundary":{"coedges":["a","c","b"]}},
+                     {"boundary":{"coedges":["b"]}}]}});
+        let before = wire.clone();
+        let done = repair(&mut wire).unwrap();
+        assert_eq!(
+            done,
+            Repair {
+                reordered: 0,
+                endpoints_unstated: 1
+            }
+        );
+        assert_eq!(wire, before);
     }
 }

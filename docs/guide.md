@@ -1635,3 +1635,8 @@ sketch planes outside the length range are omitted with a history loss reason.
 STEP restatement orders uniquely connected coedge rings before export, including exact
 coincident vertex positions. Ambiguous or disconnected rings retain their original topology.
 The conversion report counts faces omitted from the written STEP so incomplete shells are visible.
+
+Before a design is imported, the conversion report also names any closed shell in the written
+STEP that has an edge bounding one face or more than two, because such a solid imports open or
+as separate bodies. A face bound that uses an edge with no stated end vertices keeps its decoded
+coedge order, and the report notes how many bounds did.

@@ -48,7 +48,7 @@ pub(crate) fn restatable(model: &Model) -> Result<(), Error> {
 }
 
 /// cadmpeg's plan for restating the model as STEP, refused when it carries no geometry.
-fn plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, Error> {
+fn plan(model: &Model) -> Result<(cadmpeg_ir::codec::write::ExportPlan, order::Repair), Error> {
     if crate::sketches_only(model) {
         let subject = if model
             .source_file
@@ -78,13 +78,15 @@ pub(crate) fn geometry_restatable(model: &Model) -> Result<(), Error> {
     })
 }
 
-fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, Error> {
+fn geometry_plan(
+    model: &Model,
+) -> Result<(cadmpeg_ir::codec::write::ExportPlan, order::Repair), Error> {
     // With no bodies at all, cadmpeg plans an empty file rather than saying so. Without a face,
     // cadmpeg writes what is left (wire edges, points), none of it a solid or a surface.
     if model.ir.geometry.bodies.is_empty() || model.ir.geometry.faces.is_empty() {
         return Err(no_geometry());
     }
-    let repaired = ordered_ir(model)?;
+    let (repaired, order) = ordered_ir(model)?;
     let ir = repaired.as_ref().unwrap_or(&model.ir);
     let input =
         EncodeInput::new(ir, model.fidelity.as_ref()).with_target(TargetRequest::Explicit(SCHEMA));
@@ -123,18 +125,19 @@ fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, 
             "SolidWorks solid regions with voids that STEP cannot write as closed shells are not supported yet: STEP fallback cannot preserve their solid/void relationship; export STEP from the source application and convert that instead".to_owned(),
         ));
     }
-    Ok(plan)
+    Ok((plan, order))
 }
 
 /// Work on a decoded copy so export normalization never alters native history.
-fn ordered_ir(model: &Model) -> Result<Option<cadmpeg_ir::CadIr>, Error> {
+fn ordered_ir(model: &Model) -> Result<(Option<cadmpeg_ir::CadIr>, order::Repair), Error> {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir)
         .map_err(|err| Error::Restate(format!("cannot prepare STEP topology: {err}")))?;
-    if order::repair(&mut wire).unwrap_or(0) == 0 {
-        return Ok(None);
+    let done = order::repair(&mut wire).unwrap_or_default();
+    if done.reordered == 0 {
+        return Ok((None, done));
     }
     dutchman_core::ir_wire::from_str(&wire.to_string())
-        .map(Some)
+        .map(|ir| (Some(ir), done))
         .map_err(|err| Error::Restate(format!("cannot prepare ordered STEP topology: {err}")))
 }
 
@@ -171,7 +174,18 @@ fn no_geometry() -> Error {
 }
 
 fn restate_unguarded(model: &Model, report: &mut Report) -> Result<String, Error> {
-    let plan = plan(model)?;
+    let (plan, order) = plan(model)?;
+    if order.endpoints_unstated > 0 {
+        report.push_at(
+            Stage::Write,
+            Severity::Info,
+            "geometry",
+            format!(
+                "{} face bound(s) use an edge with no stated end vertices: their coedge order is kept as decoded, because endpoints are not evaluated from the edge's curve",
+                order.endpoints_unstated
+            ),
+        );
+    }
     report.extend_from_cadmpeg_export(&plan.report().losses);
     let reduced = plan
         .report()
@@ -228,7 +242,79 @@ fn restate_unguarded(model: &Model, report: &mut Report) -> Result<String, Error
             model.ir.geometry.faces.len() - written_faces, model.ir.geometry.faces.len()
         ));
     }
+    let (shells, edges) = open_closed_shells(&text);
+    if shells > 0 {
+        report.push_at(
+            Stage::Write,
+            Severity::Degraded,
+            "geometry",
+            format!(
+                "{shells} closed shell(s) in the STEP restatement leave {edges} edge(s) bounding one face or more than two, so they import open or as separate bodies; check the source geometry and convert again"
+            ),
+        );
+    }
     Ok(name_unnamed_product(text, &model.name))
+}
+
+/// The closed shells of written STEP text in which some edge is not used by exactly two
+/// oriented edges of the shell's faces, and how many edges that is in all.
+fn open_closed_shells(text: &str) -> (usize, usize) {
+    use std::collections::HashMap;
+    fn refs(args: &str) -> impl Iterator<Item = u64> + '_ {
+        args.split('#').skip(1).filter_map(|part| {
+            let end = part
+                .find(|c: char| !c.is_ascii_digit())
+                .unwrap_or(part.len());
+            part[..end].parse().ok()
+        })
+    }
+    let mut rows: HashMap<u64, (&str, &str)> = HashMap::new();
+    for line in text.lines() {
+        let Some((id, rest)) = line.split_once('=') else {
+            continue;
+        };
+        let (Some(id), Some((kind, args))) = (
+            id.trim().strip_prefix('#').and_then(|id| id.parse().ok()),
+            rest.trim_start().split_once('('),
+        ) else {
+            continue;
+        };
+        rows.insert(id, (kind.trim(), args));
+    }
+    let of_kind = |id: u64, kinds: &[&str]| {
+        rows.get(&id)
+            .filter(|(kind, _)| kinds.contains(kind))
+            .map(|(_, args)| *args)
+    };
+    let (mut shells, mut edges) = (0, 0);
+    for (kind, args) in rows.values() {
+        if *kind != "CLOSED_SHELL" {
+            continue;
+        }
+        let mut uses: HashMap<u64, usize> = HashMap::new();
+        for face in refs(args) {
+            let Some(face) = of_kind(face, &["ADVANCED_FACE"]) else {
+                continue;
+            };
+            for bound in
+                refs(face).filter_map(|id| of_kind(id, &["FACE_BOUND", "FACE_OUTER_BOUND"]))
+            {
+                for lp in refs(bound).filter_map(|id| of_kind(id, &["EDGE_LOOP"])) {
+                    for oriented in refs(lp).filter_map(|id| of_kind(id, &["ORIENTED_EDGE"])) {
+                        for edge in refs(oriented) {
+                            *uses.entry(edge).or_default() += 1;
+                        }
+                    }
+                }
+            }
+        }
+        let bad = uses.values().filter(|&&n| n != 2).count();
+        if bad > 0 {
+            shells += 1;
+            edges += bad;
+        }
+    }
+    (shells, edges)
 }
 
 /// What the procedural surfaces cadmpeg could not restate are, said plainly: a coil's helix
@@ -380,6 +466,44 @@ mod tests {
         );
         assert_eq!(import_name("#1=PRODUCT('unfinished"), None);
         assert_eq!(import_name("#1=MANIFOLD_SOLID_BREP('',#2);"), None);
+    }
+
+    /// A tetrahedron's STEP faces: `drop` leaves the named face out of the closed shell.
+    fn tetrahedron(drop: Option<usize>) -> String {
+        let faces = [(10, 20), (11, 21), (12, 22), (13, 23)];
+        let mut text = String::new();
+        // Edges 1..=6; each face is a loop of three oriented edges.
+        let loops = [[1, 2, 3], [1, 4, 5], [2, 5, 6], [3, 4, 6]];
+        for (i, (face, lp)) in faces.iter().enumerate() {
+            text += &format!("#{} = ADVANCED_FACE('',(#{}),#90,.T.);\n", face, lp + 100);
+            text += &format!("#{} = FACE_OUTER_BOUND('',#{},.T.);\n", lp + 100, lp);
+            let edges: Vec<String> = loops[i]
+                .iter()
+                .enumerate()
+                .map(|(k, e)| {
+                    text += &format!(
+                        "#{} = ORIENTED_EDGE('',*,*,#{},.T.);\n",
+                        lp * 10 + k as i32,
+                        e
+                    );
+                    format!("#{}", lp * 10 + k as i32)
+                })
+                .collect();
+            text += &format!("#{} = EDGE_LOOP('',({}));\n", lp, edges.join(","));
+        }
+        let listed: Vec<String> = faces
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| Some(*i) != drop)
+            .map(|(_, (face, _))| format!("#{face}"))
+            .collect();
+        text + &format!("#99 = CLOSED_SHELL('',({}));\n", listed.join(","))
+    }
+
+    #[test]
+    fn a_closed_shell_missing_a_face_is_counted_by_its_unpaired_edges() {
+        assert_eq!(open_closed_shells(&tetrahedron(None)), (0, 0));
+        assert_eq!(open_closed_shells(&tetrahedron(Some(3))), (1, 3));
     }
 
     #[test]
