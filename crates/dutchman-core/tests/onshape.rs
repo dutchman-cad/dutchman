@@ -2850,3 +2850,54 @@ fn repeated_region_ids_require_the_same_resolved_boundary() {
         }
     }
 }
+
+#[test]
+fn repeated_general_picks_select_one_rollback_entity() {
+    for duplicate_definition in [false, true] {
+        let bytes = changed(&fixture("plate-fillet"), |path, value| {
+            if path.ends_with("features.json") {
+                let parameters = value["features"][2]["parameters"].as_array_mut().unwrap();
+                let entities = parameters
+                    .iter_mut()
+                    .find(|p| p["parameterId"] == "entities")
+                    .unwrap();
+                let queries = entities["queries"].as_array_mut().unwrap();
+                let mut repeated = queries[0].clone();
+                let ids = repeated["deterministicIds"].as_array_mut().unwrap();
+                ids.push(ids[0].clone());
+                queries.push(repeated);
+            }
+            if path.ends_with("bodydetails/2.json") && duplicate_definition {
+                let edges = value["bodies"][0]["edges"].as_array_mut().unwrap();
+                let mut conflicting = edges[0].clone();
+                conflicting["curve"]["radius"] = json!(0.004);
+                edges.push(conflicting);
+            }
+        });
+        let (model, report) = read(&bytes).unwrap();
+        assert_eq!(
+            kinds(&model).last().unwrap(),
+            if duplicate_definition {
+                "native"
+            } else {
+                "fillet"
+            },
+            "{:?}",
+            report.losses()
+        );
+        if duplicate_definition {
+            assert!(report
+                .losses()
+                .iter()
+                .any(|l| l.detail.contains("repeats an edge id")));
+        } else {
+            let wire = timeline(&model);
+            // The complete feature comparison also guards the historical selection shape.
+            let (original, _) = read(&fixture("plate-fillet")).unwrap();
+            assert_eq!(
+                wire["model"]["features"][2],
+                timeline(&original)["model"]["features"][2]
+            );
+        }
+    }
+}

@@ -816,7 +816,7 @@ impl State {
     }
 
     pub(super) fn selection(&self, feature: &Value, key: &str, kind: &str) -> Mapping<Value> {
-        let mut selected = BTreeSet::new();
+        let mut selected = BTreeMap::new();
         for query in queries(feature, key)? {
             let ids = rows(query, "deterministicIds")?;
             if ids.is_empty() {
@@ -824,18 +824,24 @@ impl State {
             }
             for entry in ids {
                 let native = entry.as_str().ok_or("a deterministic id is not a string")?;
-                let exists = if kind == "edges" {
-                    self.edges.contains_key(native)
+                // The rollback table rejects duplicate entity definitions while loading.
+                // Resolve each occurrence in that same state before comparing picks.
+                let entity = if kind == "edges" {
+                    self.edges.get(native)
                 } else {
-                    self.faces.contains_key(native)
-                };
-                if !exists {
-                    return Err(format!(
-                        "deterministic {kind} id {native} is absent at this feature's rollback index"
-                    ));
+                    self.faces.get(native)
                 }
-                if !selected.insert(native) {
-                    return Err("a deterministic selection repeats an id".into());
+                .ok_or_else(|| {
+                    format!(
+                    "deterministic {kind} id {native} is absent at this feature's rollback index"
+                )
+                })?;
+                if super::query::new_selection(
+                    selected.get(native).copied(),
+                    entity,
+                    "a deterministic selection repeats an id with different resolved entities",
+                )? {
+                    selected.insert(native, entity);
                 }
             }
         }
@@ -843,7 +849,7 @@ impl State {
         value
             .as_object_mut()
             .ok_or("selection is missing")?
-            .insert(kind.into(), json!(selected));
+            .insert(kind.into(), json!(selected.keys().collect::<Vec<_>>()));
         Ok(json!({"kind": "historical", "value": value}))
     }
     pub(super) fn tangent_chain(&self, selection: &Value) -> Mapping<Value> {

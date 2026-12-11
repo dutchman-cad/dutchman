@@ -307,10 +307,11 @@ pub(super) fn profile(
             }
             region(edges)?
         };
-        if let Some(previous) = picks.get(pick) {
-            if regions.get(*previous) != Some(&region) {
-                return Err("the sketch-region selection repeats a deterministic id with different resolved boundaries".into());
-            }
+        if !query::new_selection(
+            picks.get(pick).and_then(|index| regions.get(*index)),
+            &region,
+            "the sketch-region selection repeats a deterministic id with different resolved boundaries",
+        )? {
             continue;
         }
         picks.insert(pick, regions.len());
