@@ -82,3 +82,7 @@ and the rules in cadmpeg's [AGENTS.md](https://github.com/cadmpeg/cadmpeg/blob/m
 Work on <URL>
 Read AGENTS.md and docs/agents/solidworks.md, then follow the issue brief.
 ```
+
+Synthetic history fixtures that edit the legacy model view must translate captured input
+states into design evaluations after generating output snapshots. Generated fixture snapshots
+may be rebuilt after edits; explicitly captured design evaluations remain authoritative.

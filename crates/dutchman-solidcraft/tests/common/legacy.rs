@@ -53,6 +53,9 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     let legacy = wire.clone();
     to_design(&mut wire);
     outputs::translate(&mut wire, &legacy);
+    if let Some(inputs) = legacy.pointer("/model/feature_input_topologies") {
+        states::translate(&mut wire, inputs.clone());
+    }
     sketches::translate(&legacy, &mut wire);
     sweeps::spatial_arenas(&mut wire);
     let scope = wire
