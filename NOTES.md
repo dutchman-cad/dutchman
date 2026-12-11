@@ -65,8 +65,55 @@ chamfer cut does not retain its refused command. Without that evidence,
 changing the writer or asserting a SolidCraft limitation would be speculative.
 No production code was changed.
 
-The requested public destination is outside the lane's permitted write
-locations; the first rule permits output only inside this worktree and the
-build spool. No attempt was made to write there. Even with access to that
-destination, no synthetic artifact is ready for publication: attribution and
-a structurally justified synthetic reproduction are still outstanding.
+## Round 3
+
+Attribution remains **blocked for both files**, not established as a SolidCraft
+bug. No writer fix or public synthetic repro is claimed. Round 3 permits
+synthetic output under `repro/blend-limits/`; destination access is no longer
+a blocker.
+
+### Source comparison
+
+- File 1: source edge identity, adjacent faces, convexity, side/direction,
+  and the two distances or distance/angle remain unavailable for comparison.
+  The retained verified replay contains no chamfer command. Its successful
+  replay is therefore not evidence that the refused chamfer works.
+- File 2: the previous decoded length/radius agreement remains evidence only
+  for size and units. Edge identity, adjacency, convexity and direction have
+  not been established. A refused fillet command is retained in the replay.
+
+The released `contents --help` offers summaries, not a decoded CADIR export.
+The inspected implementation in `crates/dutchman-core/src/contents.rs`
+exports bodies, parameters and suppression information, without the required
+operation/topology records. No `cadmpeg` executable is on PATH, and the checked
+release-directory location for it is absent. This does not prove there is no
+other decoder installed. The repository has a CADIR serialization library,
+but the inspected repro code uses it internally for subset trials rather than
+writing the full decoded document. Building a decoder probe is prohibited by
+this brief. Reading native bytes directly would violate the decoding rule.
+
+The missing evidence is a private cadmpeg-decoded document containing blend
+groups and their edge/face references, plus a trace of the refused chamfer's
+actual emitted command. Until those are available, neither matching topology
+nor a writer selection error can be asserted. A generic failing blend alone
+would not settle attribution for these files.
+
+### Round 3 checks
+
+- Replayed each existing verified cut sequentially with nice 10 on both
+  0.60.2 and 0.61.0: file 1 exited 0 on both, but omitted the chamfer;
+  file 2 exited 1 on both with the retained fillet.
+- Converted both complete inputs sequentially with released Dutchman 0.5.2,
+  explicit SolidCraft 0.60.2 and target 0.52.0. Both converter processes
+  exited 0. Both reports nevertheless record the requested blend as blocked
+  by SolidCraft, describing size limits and overlapping blend bands.
+- Private reports and replay logs are under `.lane/private/file1/` and
+  `.lane/private/file2/`, with `round3-` prefixes. The parent private
+  directory has mode 700. No private artifact was added to public repros.
+- No cargo, build, native-byte decoding, production change or synthetic
+  regression test was run or made. No public synthetic repro was validated.
+
+Still required: the full source-to-emitted edge/face and parameter comparison
+for each blend, followed by either a writer fix with a synthetic test or a
+structurally justified synthetic refusal reproduced on 0.61.0. These are
+blocked on the missing decoded records and chamfer command, not completed.
