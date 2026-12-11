@@ -1341,6 +1341,7 @@ fn structural_native_nodes_project_without_a_refusal() {
     // The shared projection must not depend on the source codec's namespace.
     for kind in [
         "test:tree_node",
+        "tree_node",
         "onshape:tree_node",
         "fusion:tree_node",
         "freecad:tree_node",

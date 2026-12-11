@@ -358,7 +358,27 @@ fn to_design(wire: &mut Value) {
                 .map(|(position, row)| {
                     let mut row = row.clone();
                     row["ordinal"] = json!(position);
-                    parameter(&row, &scope, &members)
+                    // Output ownership may have placed the owner feature in another
+                    // product scope. Its parameters must follow that feature.
+                    let parameter_scope = row["owner"]
+                        .as_str()
+                        .and_then(|owner| {
+                            let container = design["containers"].as_array()?.iter().find(|c| {
+                                c["value"]["members"].as_array().is_some_and(|members| {
+                                    members
+                                        .iter()
+                                        .any(|m| m["kind"] == "feature" && m["value"] == owner)
+                                })
+                            })?;
+                            design["scopes"].as_array()?.iter().find(|scope| {
+                                scope["roots"]
+                                    .as_array()
+                                    .is_some_and(|roots| roots.contains(&container["value"]["id"]))
+                            })?["definition"]
+                                .as_str()
+                        })
+                        .unwrap_or(&scope);
+                    parameter(&row, parameter_scope, &members)
                 })
                 .collect(),
         );
@@ -677,15 +697,29 @@ fn extent_faces(value: &Value) -> Option<Value> {
         }
     };
     let mut picks = picks;
-    // Current extent picks name the producer, while resolved identities name
-    // the face. Input-state picks retain their generated topology targets.
+    // A named member is unique by target. Several resolved faces of the same
+    // producer belong to one member, rather than duplicate producer picks.
     if let Some(rows) = picks.get_mut("value").and_then(Value::as_array_mut) {
-        for pick in rows {
+        let mut grouped: Vec<Value> = Vec::new();
+        for mut pick in rows.drain(..) {
             if pick.pointer("/target/kind") == Some(&json!("entity")) {
                 let producer = pick["target"]["value"]["value"]["feature"].clone();
                 pick["target"] = json!({"kind":"feature_result","value":producer});
             }
+            if let Some(previous) = grouped.iter_mut().find(|p| p["target"] == pick["target"]) {
+                if let Some(resolved) = pick["resolved"].as_array() {
+                    let held = previous["resolved"].as_array_mut().unwrap();
+                    for identity in resolved {
+                        if !held.contains(identity) {
+                            held.push(identity.clone());
+                        }
+                    }
+                }
+            } else {
+                grouped.push(pick);
+            }
         }
+        *rows = grouped;
     }
     Some(json!({"at":{"kind":"current"},"picks":picks}))
 }
@@ -1441,6 +1475,20 @@ mod tests {
     }
 
     #[test]
+    fn parameters_follow_their_owners_product_scope() {
+        let mut wire = json!({"model": {"features": [
+            {"id": "child", "product_definition": "component", "definition": {
+                "value": {"kind": "native", "value": {"kind": "Child"}}}}
+        ], "parameters": [
+            {"id": "height", "owner": "child", "name": "Height",
+                "value": {"kind": "length", "value": 10.0}}
+        ]}});
+        to_design(&mut wire);
+        assert_eq!(wire["design"]["parameters"][0]["scope"], "component");
+        assert_eq!(wire["design"]["parameters"][0]["owner"]["value"], "child");
+    }
+
+    #[test]
     fn spline_payload_contains_only_the_curve_fields() {
         let curve = json!({"degree": 2, "knots": [0., 0., 0., 1., 1., 1.],
             "poles": {"kind": "polynomial", "points": [
@@ -1511,12 +1559,10 @@ mod face_extent_schema_tests {
         }
         assert_eq!(
             picks[0]["resolved"],
-            json!([{"kind":"face","value":"test:input:face#top"}])
+            json!([{"kind":"face","value":"test:input:face#top"},
+                {"kind":"face","value":"test:input:face#bottom"}])
         );
-        assert_eq!(
-            picks[1]["resolved"],
-            json!([{"kind":"face","value":"test:input:face#bottom"}])
-        );
+        assert_eq!(picks.len(), 1);
         let historical = extent_faces(&json!({"kind":"historical","value":{
             "faces":["test:input:face#top"],"state":"test:input:state#1"}}))
         .unwrap();
@@ -1627,7 +1673,7 @@ mod sibling_edit_tests {
             json!([original, super::super::native(2, "Sibling", "before")]);
         wire["design"]["scopes"] = json!([{"definition":SCOPE,"roots":[TIMELINE]}]);
         wire["design"]["containers"] = json!([{"kind":"ordered","value":{
-            "id":TIMELINE,"kind":"timeline","members":[
+            "id":TIMELINE,"kind":"timeline","folders":[],"rollback":{"kind":"end"},"members":[
                 {"kind":"feature","value":feature_id(1)},
                 {"kind":"feature","value":feature_id(2)}]}}]);
         let ir = dutchman_core::ir_wire::from_value(wire).unwrap();
