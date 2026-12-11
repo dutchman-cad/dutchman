@@ -213,6 +213,7 @@ pub(super) fn map(
         extra: None,
         trimmed: false,
         path: false,
+        propagate: false,
     });
     Ok((key, json!({"type": "all"})))
 }
@@ -812,6 +813,7 @@ impl EntryFace {
             extra: None,
             trimmed: false,
             path: false,
+            propagate: false,
         }
     }
 }
