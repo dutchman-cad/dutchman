@@ -23087,6 +23087,7 @@ struct MeasuringEvaluator {
     missing_measurement: Option<(&'static str, &'static str)>,
     missing_only_second: bool,
     concentric: bool,
+    wrong_measurement: Option<(&'static str, f64)>,
 }
 
 impl MeasuringEvaluator {
@@ -23133,6 +23134,13 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
             Some(None) => vec![Self::body(0.0), Self::body(20.0)],
         };
         let mut result = json!({"bodies": bodies, "timeline": [], "total": {"faces": 6}});
+        if label == "history" {
+            if let Some((field, value)) = self.wrong_measurement {
+                for body in result["bodies"].as_array_mut().unwrap() {
+                    body[field] = json!(value);
+                }
+            }
+        }
         if let Some((_, field)) = self.missing_measurement.filter(|(side, _)| {
             *side == label
                 && (!self.missing_only_second || Self::swept(design) == Some(Some(false)))
@@ -23194,6 +23202,35 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
                 })
             })
             .collect()
+    }
+}
+
+// A synthetic evaluator isolates reporting from kernel replay. These are deliberately
+// wrong regions: richer diagnostics must never admit them.
+#[test]
+fn refused_profile_regions_report_the_failed_measurement() {
+    for (field, value, word) in [
+        ("volume_mm3", 2000.0, "volume"),
+        ("area_mm2", 1200.0, "area"),
+    ] {
+        let host = std::sync::Arc::new(MeasuringEvaluator {
+            wrong_measurement: Some((field, value)),
+            ..MeasuringEvaluator::default()
+        });
+        let (_, report) = convert(
+            &two_square_selection(),
+            &SolidCraftWriter::new().evaluator(host),
+        );
+        let extrude = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            extrude.status,
+            dutchman_core::FeatureStatus::Blocked,
+            "{report:?}"
+        );
+        assert!(extrude.inferred.is_none());
+        let reason = extrude.reason.as_deref().unwrap();
+        assert!(reason.contains(word), "{reason}");
+        assert!(reason.contains("last measured candidate"), "{reason}");
     }
 }
 
