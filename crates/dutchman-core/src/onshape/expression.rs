@@ -277,8 +277,17 @@ pub(super) fn imported_parameters(snapshot: &Value) -> Mapping<Vec<Value>> {
         if super::text(reference, "referenceElementId")?.is_empty() {
             return Err("an imported Variable Studio has no source element".into());
         }
-        let document = super::text(reference, "referenceDocumentId")?;
-        let version = super::text(reference, "referenceVersionId")?;
+        // Empty identifiers are the REST representation of a same-document import.
+        // `text` deliberately rejects empty strings, so it is not appropriate
+        // for these two discriminators. Missing/non-string fields still refuse.
+        let document = reference
+            .get("referenceDocumentId")
+            .and_then(Value::as_str)
+            .ok_or("the Variable Studio document discriminator is missing or not a string")?;
+        let version = reference
+            .get("referenceVersionId")
+            .and_then(Value::as_str)
+            .ok_or("the Variable Studio version discriminator is missing or not a string")?;
         if !document.is_empty() && version.is_empty() {
             return Err(
                 "an external Variable Studio has no version pin; fetch a version-pinned snapshot"

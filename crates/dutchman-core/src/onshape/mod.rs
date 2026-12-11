@@ -700,9 +700,7 @@ fn read_studio(
                         "onshape/history.variable-evaluated",
                         "Same-document or version-pinned imported variables use their stored evaluated values; the external Variable Studio expressions remain outside the editable history");
                 }
-                history
-                    .parameters
-                    .extend(parameters.into_iter().map(Into::into));
+                history.parameters.extend(parameters);
             }
             Err(reason) => loss(
                 report,
