@@ -14206,7 +14206,7 @@ fn bounded_conics_and_weighted_beziers_preserve_their_shape() {
 }
 
 #[test]
-fn static_pattern_and_projected_copy_relations_are_refused_by_name() {
+fn static_pattern_and_projected_copy_relations_map_to_point_and_radius_associations() {
     let id = |key| format!("f3d:model:sketch-entity#{key}");
     let cases = [
         json!({"kind": "projected_copy", "source": id(5), "result": id(6)}),
@@ -14241,21 +14241,30 @@ fn static_pattern_and_projected_copy_relations_are_refused_by_name() {
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
         );
-        // These legacy relations have no neutral operands in the design adapter.
-        // Do not claim that solved geometry reconstructs the missing association.
-        let refusal = format!("1 of 1 constraints not carried (native {kind}: its native operands have no resolved neutral relation");
         assert!(
-            report
+            !report
                 .losses()
                 .iter()
-                .any(|loss| loss.detail.contains(&refusal)),
+                .any(|loss| loss.detail.contains("constraints not carried")),
             "{definition}: {:?}",
             report.losses()
         );
         let constraints = document["features"][0]["sketch"]["constraints"]
             .as_array()
             .unwrap();
-        assert!(constraints.is_empty(), "{definition}: {constraints:?}");
+        assert!(constraints.iter().any(|c| c["type"] == "pattern_radius"));
+        if kind != "projected_copy" {
+            let point = constraints
+                .iter()
+                .find(|c| c["type"] == "pattern_point")
+                .unwrap();
+            if kind == "rectangular_pattern" {
+                assert_eq!(point["offset"], json!([10.0, 0.0]));
+            } else {
+                assert!(point["center"].is_number());
+                assert_eq!(point["angle"], std::f64::consts::PI);
+            }
+        }
         if let Some(cli) = &cli {
             assert_eq!(volumes(cli, &written(&model).0), [1000.0]);
         }
