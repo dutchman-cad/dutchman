@@ -206,43 +206,6 @@ pub(crate) fn validate_numbers(value: &Value, path: &str, kind: &str) -> Result<
     Ok(())
 }
 
-#[cfg(test)]
-mod numeric_tests {
-    #![allow(clippy::unwrap_used)]
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn numeric_step_guard_checks_measurements_but_skips_labels_and_references() {
-        assert!(
-            validate_step_numbers(b"#999999999999=CARTESIAN_POINT('1e170',(1.,2.,3.));").is_ok()
-        );
-        assert!(validate_step_numbers(b"#1=CARTESIAN_POINT('',(1.E170,2.,3.));").is_err());
-    }
-
-    #[test]
-    fn refuses_extreme_decoded_parameter_and_nan_coordinate_before_saving() {
-        let decoded = 1e170_f64;
-        let parameter = json!({"params": [{"expr": format!("{decoded} mm")}]});
-        let coordinate = json!({"features": [{"plane": {"origin": [f64::NAN, 0.0, 0.0]}}]});
-        for doc in [parameter, coordinate, json!({"radius": 1e170})] {
-            let error = Container::empty().finish(&doc).unwrap_err().to_string();
-            assert!(error.contains("numeric-range guard"));
-        }
-    }
-
-    #[test]
-    fn keeps_normal_values_and_parameter_names() {
-        let doc = json!({"params": [{"expr": "d1234567890123 + 2.5e-3 mm"}],
-            "origin": [10.0, -20.0, 0.0], "count": 12, "angle": 360.0});
-        assert!(Container::empty().finish(&doc).is_ok());
-        assert!(Container::empty()
-            .finish(&json!({"count": 1000001}))
-            .is_err());
-        assert!(Container::empty().finish(&json!({"angle": 1e7})).is_err());
-    }
-}
-
 // STEP strings and entity references are not measurements. Check the remaining
 // numeric tokens before embedding a payload from the geometry encoder.
 fn validate_step_numbers(bytes: &[u8]) -> Result<(), Error> {
@@ -285,4 +248,41 @@ fn validate_step_numbers(bytes: &[u8]) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod numeric_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn numeric_step_guard_checks_measurements_but_skips_labels_and_references() {
+        assert!(
+            validate_step_numbers(b"#999999999999=CARTESIAN_POINT('1e170',(1.,2.,3.));").is_ok()
+        );
+        assert!(validate_step_numbers(b"#1=CARTESIAN_POINT('',(1.E170,2.,3.));").is_err());
+    }
+
+    #[test]
+    fn refuses_extreme_decoded_parameter_and_nan_coordinate_before_saving() {
+        let decoded = 1e170_f64;
+        let parameter = json!({"params": [{"expr": format!("{decoded} mm")}]});
+        let coordinate = json!({"features": [{"plane": {"origin": [f64::NAN, 0.0, 0.0]}}]});
+        for doc in [parameter, coordinate, json!({"radius": 1e170})] {
+            let error = Container::empty().finish(&doc).unwrap_err().to_string();
+            assert!(error.contains("numeric-range guard"));
+        }
+    }
+
+    #[test]
+    fn keeps_normal_values_and_parameter_names() {
+        let doc = json!({"params": [{"expr": "d1234567890123 + 2.5e-3 mm"}],
+            "origin": [10.0, -20.0, 0.0], "count": 12, "angle": 360.0});
+        assert!(Container::empty().finish(&doc).is_ok());
+        assert!(Container::empty()
+            .finish(&json!({"count": 1000001}))
+            .is_err());
+        assert!(Container::empty().finish(&json!({"angle": 1e7})).is_err());
+    }
 }
