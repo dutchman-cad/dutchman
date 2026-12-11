@@ -2349,6 +2349,20 @@ pub(crate) fn check_import(
 fn shown(eval: &Eval, expected: Expected) -> Shown {
     let mut problems: Vec<String> = eval.errors.clone();
     problems.extend(volume_problems(&eval.volumes(), expected));
+    let wanted = expected.solids.saturating_add(expected.sheets);
+    if wanted > 0 && eval.bodies.len() != wanted {
+        problems.push(format!(
+            "SolidCraft shows {} bodies, but the decoded source requires {wanted}; \
+             check the imported geometry before using it",
+            eval.bodies.len()
+        ));
+    }
+    if eval.volumes().iter().any(|volume| !volume.is_finite()) {
+        problems.push(
+            "SolidCraft could not measure a finite volume for every body; check the imported geometry before using it"
+                .to_owned(),
+        );
+    }
     // SolidCraft merges faces that share a surface, so the face count is no measure. An import
     // has no original area or volume to compare, so an open shell is still a fault, except for
     // the design's sheets, which are open by design. SolidCraft may join several warnings.
@@ -4376,7 +4390,7 @@ mod tests {
             assert_eq!(shown(&merged, six), Shown::Whole);
         }
         let open = "solid 'cube': imported as an open body (the shell is not closed)";
-        let merged = eval(3, Some(open));
+        let mut merged = eval(3, Some(open));
         assert_eq!(
             match_bodies(&merged.bodies, &original.bodies),
             Outcome::Matches
@@ -4389,6 +4403,7 @@ mod tests {
             sheets: 1,
             ..Expected::default()
         };
+        merged.bodies.extend(body(0.0, 100.0, 10.0));
         assert_eq!(shown(&merged, one_sheet), Shown::Whole);
         for (volume, area, measure) in [(900.0, 600.0, "volume"), (1000.0, 500.0, "area")] {
             let mut missing = eval(3, Some(open));
@@ -4407,7 +4422,14 @@ mod tests {
         );
         let combined = format!("{open}; solid 'cube': 3 face(s) could not be meshed");
         assert_eq!(
-            shown(&eval(3, Some(&combined)), one_sheet),
+            shown(
+                &{
+                    let mut value = eval(3, Some(&combined));
+                    value.bodies.extend(body(0.0, 100.0, 10.0));
+                    value
+                },
+                one_sheet
+            ),
             Shown::Short("solid 'cube': 3 face(s) could not be meshed".to_owned())
         );
         assert_eq!(
@@ -4420,6 +4442,43 @@ mod tests {
             Shown::Short(combined)
         );
         assert!(matches!(shown(&eval(6, Some("odd")), six), Shown::Short(_)));
+    }
+
+    #[test]
+    fn import_checks_non_finite_volumes() {
+        let mut eval = parse(&serde_json::json!({
+            "bodies": [{"volume_mm3": 1000.0}], "timeline": []
+        }))
+        .unwrap();
+        eval.bodies = body(f64::NAN, 600.0, 17.32);
+        assert!(matches!(shown(&eval, Expected::default()),
+            Shown::Short(why) if why.contains("finite volume")));
+    }
+
+    #[test]
+    fn import_checks_body_count_even_when_every_body_has_positive_volume() {
+        let eval = parse(&serde_json::json!({
+            "bodies": [{"volume_mm3": 1000.0}, {"volume_mm3": 1000.0}],
+            "timeline": []
+        }))
+        .unwrap();
+        for solids in [1, 3] {
+            assert!(matches!(shown(&eval, Expected {
+                solids, ..Expected::default()
+            }), Shown::Short(why) if why.contains("bodies")));
+        }
+        assert_eq!(
+            shown(
+                &eval,
+                Expected {
+                    solids: 2,
+                    ..Expected::default()
+                }
+            ),
+            Shown::Whole
+        );
+        // Zero means the source count is unknown.
+        assert_eq!(shown(&eval, Expected::default()), Shown::Whole);
     }
 
     #[test]
@@ -4436,13 +4495,10 @@ mod tests {
             ..Expected::default()
         };
         assert_eq!(shown(&eval(&[1000.0, 8.0]), two), Shown::Whole);
-        assert_eq!(
+        assert!(matches!(
             shown(&eval(&[1000.0, 0.0, 0.0]), two),
-            Shown::Short(
-                "SolidCraft gives 1 of its 2 solids a volume; the others open as empty shells"
-                    .to_owned()
-            )
-        );
+            Shown::Short(why) if why.contains("empty shells") && why.contains("3 bodies")
+        ));
         assert_eq!(
             shown(&eval(&[1000.0, -65.4]), Expected::default()),
             Shown::Short("SolidCraft reads 1 body inside out, with a negative volume".to_owned())
