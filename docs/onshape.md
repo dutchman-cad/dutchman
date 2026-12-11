@@ -778,3 +778,5 @@ Physical region recovery checks the analytic turn at a support corner as well as
 Repeated deterministic region IDs select a region once when both occurrences resolve to the same directed boundary or recovered physical face. Repeats that identify different regions remain refused.
 
 General deterministic edge and face selections also deduplicate repeats after resolving them in the same feature rollback state. Conflicting resolved targets and duplicate rollback entity definitions remain refused.
+
+Same-document and version-pinned external Variable Studio snapshots seed scalar, length and angle variables before local features. Their evaluated values are retained with `onshape/history.variable-evaluated`; external expressions are not imported. Final local variable snapshots do not seed earlier features, and true forward references remain refused.
