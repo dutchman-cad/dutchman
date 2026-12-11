@@ -478,3 +478,55 @@ fn a_native_recess_keeps_the_hole_with_an_unresolved_entry_form() {
         "unresolved"
     );
 }
+
+#[test]
+fn unread_hole_targets_remain_a_named_refusal() {
+    let reason = refusal(hole(bore(4.0), |hole| {
+        hole["targets"] = json!({"kind":"selected", "at":{"kind":"input"},
+            "picks":{"kind":"unread"}});
+    }));
+    assert!(
+        reason.contains("hole targets are not supported yet"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn named_hole_targets_require_input_membership_proof() {
+    let reason = refusal(hole(bore(4.0), |hole| {
+        hole["targets"] = json!({"kind":"selected", "at":{"kind":"input"},
+            "picks":{"kind":"named", "value":[{"target":{"kind":"body",
+                "value":"test:body#1"}}]}});
+    }));
+    assert!(reason.contains("proven input bodies"), "{reason}");
+}
+
+#[test]
+fn explicit_hole_targets_must_equal_the_complete_input_body_set() {
+    let mut plan = super::super::Plan::new(&json!({
+        "scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]
+    }))
+    .unwrap();
+    plan.input_topologies
+        .push(json!({"input_of":"hole", "bodies":["test:body#1", "test:body#2"]}));
+    let selection = |ids: &[&str]| {
+        json!({"kind":"selected", "at":{"kind":"input"},
+        "picks":{"kind":"named", "value":ids.iter().map(|id|
+            json!({"target":{"kind":"body", "value":id}})).collect::<Vec<_>>()}})
+    };
+    assert!(super::prove_targets(
+        Some(&selection(&["test:body#2", "test:body#1"])),
+        "hole",
+        &plan
+    )
+    .is_ok());
+    for ids in [
+        vec!["test:body#1"],
+        vec!["test:body#1", "test:body#3"],
+        vec!["test:body#1", "test:body#1"],
+    ] {
+        assert!(super::prove_targets(Some(&selection(&ids)), "hole", &plan).is_err());
+    }
+    assert!(super::prove_targets(Some(&selection(&["test:body#1"])), "other", &plan).is_err());
+}
