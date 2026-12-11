@@ -154,7 +154,7 @@ fn to_design(wire: &mut Value) {
             };
             if let Some(row) = rows
                 .iter_mut()
-                .find(|row| row["definition"].to_string().contains(id))
+                .find(|row| references(&row["definition"], id))
             {
                 if let Some(owner) = definitions.iter().find(|owner| {
                     owner["sketches"]
@@ -336,7 +336,7 @@ fn to_design(wire: &mut Value) {
         (keep_features, "features"),
         (keep_features, "scopes"),
         (keep_features, "containers"),
-        (keep_sketches, "sketches"),
+        (keep_sketches && keep_features, "sketches"),
         (keep_entities, "sketch_entities"),
         (keep_parameters, "parameters"),
     ] {
@@ -347,6 +347,16 @@ fn to_design(wire: &mut Value) {
         }
     }
     wire["design"] = design;
+}
+
+// Match identities exactly: sketch #1 must not match a reference to sketch #10.
+fn references(value: &Value, id: &str) -> bool {
+    match value {
+        Value::String(value) => value == id,
+        Value::Array(values) => values.iter().any(|value| references(value, id)),
+        Value::Object(values) => values.values().any(|value| references(value, id)),
+        _ => false,
+    }
 }
 
 struct Ctx {
@@ -379,7 +389,7 @@ impl Ctx {
             }
             let owner = features
                 .iter()
-                .find(|feature| feature["definition"].to_string().contains(id))
+                .find(|feature| references(&feature["definition"], id))
                 .or_else(|| features.first())
                 .and_then(|feature| feature["id"].as_str());
             if let Some(owner) = owner {
@@ -1496,5 +1506,43 @@ mod hole_encoding_tests {
             operation["value"].clone(),
         )
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod sibling_edit_tests {
+    use super::*;
+
+    #[test]
+    fn editing_a_sibling_keeps_the_original_design_operands() {
+        let mut wire = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+        let original = super::super::feature(
+            1,
+            "Unchanged",
+            super::super::extrude(1, Some(super::super::blind(10.0)), super::super::new_body()),
+        );
+        wire["design"]["features"] =
+            json!([original, super::super::native(2, "Sibling", "before")]);
+        wire["design"]["scopes"] = json!([{"definition":SCOPE,"roots":[TIMELINE]}]);
+        wire["design"]["containers"] = json!([{"kind":"ordered","value":{
+            "id":TIMELINE,"members":[
+                {"kind":"feature","value":feature_id(1)},
+                {"kind":"feature","value":feature_id(2)}]}}]);
+        let ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
+        let original = wire["design"]["features"][0].clone();
+        wire["model"]["features"][1]["name"] = json!("Edited sibling");
+        to_design(&mut wire);
+        assert_eq!(wire["design"]["features"][0], original);
+        assert_eq!(wire["design"]["features"][1]["name"], "Edited sibling");
+    }
+
+    #[test]
+    fn sketch_identity_prefixes_do_not_share_an_owner() {
+        let rows = vec![json!({"id":feature_id(1),"definition":{
+            "kind":"operation","value":{"kind":"sketch","value":{
+                "sketch":{"kind":"planar","sketch":"test:model:sketch#10"}}}}})];
+        assert!(!references(&rows[0]["definition"], "test:model:sketch#1"));
+        assert!(references(&rows[0]["definition"], "test:model:sketch#10"));
     }
 }
