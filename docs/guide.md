@@ -1631,3 +1631,7 @@ When conversion reports a `numeric-range guard`, a decoded or computed measureme
 what the design writer supports. Check the source dimensions and placement, then retry.
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes outside the length range are omitted with a history loss reason.
+
+STEP restatement orders uniquely connected coedge rings before export, including exact
+coincident vertex positions. Ambiguous or disconnected rings retain their original topology.
+The conversion report counts faces omitted from the written STEP so incomplete shells are visible.

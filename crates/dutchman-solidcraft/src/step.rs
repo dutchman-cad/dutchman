@@ -1,5 +1,6 @@
 //! The model's geometry restated as STEP text, the form a SolidCraft Import keeps.
 
+mod order;
 mod split;
 pub(crate) use split::split_sheet_edges;
 
@@ -83,8 +84,10 @@ fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, 
     if model.ir.geometry.bodies.is_empty() || model.ir.geometry.faces.is_empty() {
         return Err(no_geometry());
     }
-    let input = EncodeInput::new(&model.ir, model.fidelity.as_ref())
-        .with_target(TargetRequest::Explicit(SCHEMA));
+    let repaired = ordered_ir(model)?;
+    let ir = repaired.as_ref().unwrap_or(&model.ir);
+    let input =
+        EncodeInput::new(ir, model.fidelity.as_ref()).with_target(TargetRequest::Explicit(SCHEMA));
     let plan = build_encoder(Format::Step)
         .plan(input)
         .map_err(|err| Error::Restate(format!("cannot restate the model as STEP: {err}")))?;
@@ -121,6 +124,18 @@ fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, 
         ));
     }
     Ok(plan)
+}
+
+/// Work on a decoded copy so export normalization never alters native history.
+fn ordered_ir(model: &Model) -> Result<Option<cadmpeg_ir::CadIr>, Error> {
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir)
+        .map_err(|err| Error::Restate(format!("cannot prepare STEP topology: {err}")))?;
+    if order::repair(&mut wire).unwrap_or(0) == 0 {
+        return Ok(None);
+    }
+    dutchman_core::ir_wire::from_str(&wire.to_string())
+        .map(Some)
+        .map_err(|err| Error::Restate(format!("cannot prepare ordered STEP topology: {err}")))
 }
 
 fn is_solidworks_part(model: &Model) -> bool {
@@ -200,6 +215,19 @@ fn restate_unguarded(model: &Model, report: &mut Report) -> Result<String, Error
     }
     let text = String::from_utf8(bytes)
         .map_err(|_| Error::Restate("cadmpeg wrote STEP that is not UTF-8".to_owned()))?;
+    let written_faces = text
+        .lines()
+        .filter(|line| {
+            line.split_once('=')
+                .is_some_and(|(_, value)| value.trim_start().starts_with("ADVANCED_FACE("))
+        })
+        .count();
+    if written_faces < model.ir.geometry.faces.len() {
+        report.push_at(Stage::Write, Severity::Dropped, "geometry", format!(
+            "STEP restatement omitted {} of {} faces; the remaining shells may be open; export STEP from the source application and convert again",
+            model.ir.geometry.faces.len() - written_faces, model.ir.geometry.faces.len()
+        ));
+    }
     Ok(name_unnamed_product(text, &model.name))
 }
 
@@ -275,6 +303,34 @@ pub(crate) fn import_name(step: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shuffled_cube_bounds_keep_every_face_and_the_solid() {
+        let mut model = crate::testing::cube();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        for lp in wire["geometry"]["loops"].as_array_mut().unwrap() {
+            if let Some(ids) = lp
+                .pointer_mut("/boundary/coedges")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                if ids.len() >= 3 {
+                    ids.swap(1, 2);
+                }
+            }
+        }
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let mut report = Report::default();
+        let step = restate(&model, &mut report).unwrap();
+        assert!(step.contains("MANIFOLD_SOLID_BREP"));
+        assert_eq!(
+            step.matches("ADVANCED_FACE(").count(),
+            model.ir.geometry.faces.len()
+        );
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.severity == Severity::Dropped));
+    }
 
     #[test]
     fn solidworks_multiple_shell_regions_are_refused_before_export() {
