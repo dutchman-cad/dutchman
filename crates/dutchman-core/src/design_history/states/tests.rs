@@ -114,6 +114,13 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
     assert!(samples
         .iter()
         .all(|sample| sample["faces"].as_array().unwrap().len() == 2));
+    let view = crate::ir_wire::to_value(&ir).unwrap();
+    assert_eq!(view["model"]["feature_input_topologies"], json!([input]));
+    let again = crate::ir_wire::from_value(view).unwrap();
+    assert_eq!(
+        input_topology(&again, &feature_id(2)),
+        input_topology(&ir, &feature_id(2))
+    );
     // The first feature has no stored state before it.
     assert!(input_topology(&ir, &feature_id(1)).is_none());
 }
