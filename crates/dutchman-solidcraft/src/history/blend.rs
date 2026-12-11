@@ -362,6 +362,16 @@ const UNMODELED_WORDS: &[&str] = &[
     "setback", "corner", "overflow", "roll", "miter", "vertex", "keep",
 ];
 
+/// Exact defaults named by cadmpeg's pinned Fusion set records. Do not infer defaults from
+/// substrings or coerce types: an unfamiliar spelling or value has unknown semantics.
+fn default_blend_option(kind: &str, key: &str, value: &Value) -> bool {
+    match (kind, key) {
+        ("fillet", "rolling_ball_corner") => value.as_bool() == Some(true),
+        ("chamfer", "corner_type") => value.as_str() == Some("chamfer"),
+        _ => false,
+    }
+}
+
 /// Refuse a blend that states anything its SolidCraft mapping does not carry: vertex setbacks or
 /// corner and overflow options, a group field other than its edges and one size, or a size with
 /// a second value, so the blend never comes through with a size or shape the source did not have.
@@ -391,7 +401,10 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
         };
         for (key, value) in options {
             let lower = key.to_ascii_lowercase();
-            if stated(value) && UNMODELED_WORDS.iter().any(|word| lower.contains(word)) {
+            if stated(value)
+                && UNMODELED_WORDS.iter().any(|word| lower.contains(word))
+                && !default_blend_option(kind, key, value)
+            {
                 return Err(what(key));
             }
         }
@@ -3695,6 +3708,59 @@ mod tests {
         let mut notes = dutchman_core::Report::default();
         super::super::refusal::report(&json!({"name": "Treatment"}), reason, &mut notes);
         notes.losses().first().and_then(|loss| loss.code.clone())
+    }
+
+    #[test]
+    fn default_blend_options_preserve_mapping_and_other_values_name_the_key() {
+        for (kind, key, default, alternatives) in [
+            (
+                "fillet",
+                "rolling_ball_corner",
+                json!(true),
+                vec![json!(false), json!(1), json!("true")],
+            ),
+            (
+                "chamfer",
+                "corner_type",
+                json!("chamfer"),
+                vec![json!("miter"), json!("blend"), json!("unknown"), json!(1)],
+            ),
+        ] {
+            let groups = if kind == "fillet" {
+                json!([{"edges": picks(&["a"]), "radius": {"kind": "constant", "radius": 2.0}}])
+            } else {
+                json!([{"edges": picks(&["a"]), "spec": {"kind": "distance", "distance": 2.0}}])
+            };
+            let map = |definition: &Value| {
+                let model = blend_edges();
+                let mut ctx = Context::testing(&model);
+                let feature = json!({"id": "f", "name": "Treatment", "definition": {"kind": "operation",
+                    "value": {"kind": kind, "value": definition}}, "dependencies": [],
+                    "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+                super::map(
+                    &feature,
+                    definition,
+                    &mut ctx,
+                    &mut dutchman_core::Report::default(),
+                )
+                .map(|main| (main, ctx.extra.clone()))
+            };
+            let plain = json!({"groups": groups});
+            let expected = map(&plain).unwrap();
+            let mut defaults = plain.clone();
+            for arena in ["native_options", "source_settings"] {
+                defaults[arena] = json!({key: default.clone()});
+            }
+            assert_eq!(map(&defaults).unwrap(), expected);
+            for arena in ["native_options", "source_settings"] {
+                for value in &alternatives {
+                    let mut definition = plain.clone();
+                    definition[arena] = json!({key: value});
+                    let error = map(&definition).unwrap_err();
+                    assert!(error.contains(key), "{error}");
+                }
+            }
+        }
     }
 
     #[test]
