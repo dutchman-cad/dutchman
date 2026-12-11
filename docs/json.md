@@ -2548,3 +2548,7 @@ code, severity, stage, and JSON fields are unchanged; this is not a surface-face
 Datum history projection reports provenance keys retained as notes with Info code
 `design-history/native-options-kept`; the subject names the datum and the detail lists
 its native option keys. This uses the existing loss fields.
+
+Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
+the bundle dialect or capability, and the legacy Part Studio reader was attempted.
+The detail includes the codec’s refusal reason, even if the fallback also fails.
