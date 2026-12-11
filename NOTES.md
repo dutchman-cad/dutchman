@@ -4,7 +4,7 @@ Grouped by `.lane/cluster.py`: 45 assigned tests. Counts are symptom groups, not
 
 | Count | Cluster |
 |---:|---|
-| 19 | Other assigned mapping/assertion failures (unresolved; needs CI diagnosis) |
+| 19 | Other assigned mapping/assertion failures (partly addressed; see second pass) |
 | 4 | Fixture operation fell back to native (unresolved) |
 | 2 | Planar relation adapter/projection gaps (unresolved) |
 | 2 | Sketch carrier timeline ordering (unresolved) |
@@ -24,11 +24,11 @@ Parameter binding still needs Context::bound_parameter to consume the design bou
 
 The spatial adapter filter_map drops unrecognized native curves and relations lacking first/second operands; spatial profile frames are also not transferred. Its projection currently rejects several relation families. This needs a faithful design-layer representation rather than relaxing expectations. Planar relation fallback similarly replaces same_coordinate and solver-only relations with generic native rows, losing their structured operands and diagnostic reason. These are unresolved, not claimed fixes.
 
-The remaining symptom groups need CI evidence to distinguish earlier refusal from output ordering or lost operands. No assertions, golden bytes, or expected values were changed. These tests remain blocked/unresolved in this draft.
+The supplied CI evidence is available; these failures require further implementation, not another CI run to diagnose. No assertions, golden bytes, or expected values were changed. These tests remain blocked/unresolved in this draft.
 
 ## Assigned tests by cluster
 
-### Other assigned mapping/assertion failures (unresolved; needs CI diagnosis) (19)
+### Other assigned mapping/assertion failures (partly addressed; see second pass) (19)
 
 - `one_sided_extrude_draft_keeps_its_sign_in_both_directions`: assertion `left == right` failed left: Null right: "-10 deg"
 - `split_non_blind_extrudes_keep_one_source_outcome_and_each_draft`: assertion `left != right` failed left: Null right: Null
@@ -108,3 +108,80 @@ The remaining symptom groups need CI evidence to distinguish earlier refusal fro
 - `git diff --check`: passed.
 - Rust tests and Clippy: not run; this brief requires GitHub CI and forbids local cargo except fmt.
 - Full acceptance remains blocked on the unresolved clusters above; this draft contains the completed loft fix, not a claim that all 45 pass.
+
+## Second pass changes
+
+The first commit is retained. This pass leaves changes unstaged for the lane runner;
+no commits or pushes were attempted because the standing lane rule forbids git metadata writes.
+The requested per-cluster commits therefore cannot be created here.
+
+### Expected flips (not executed)
+
+- `one_sided_revolves_keep_selected_curves_and_a_sketch_axis`
+- `a_revolve_about_a_line_of_its_sketch_keeps_that_line`
+
+Cause: the synthetic adapter replaced the axis with resolved coordinates, and the
+projection emitted only those coordinates. Preserve its selected entities as a
+coincident construction input; reconstruct the sketch-curves reference after the
+ordinary carrier availability proof. Retain that carrier dependency as well.
+Added an adapter regression that deserializes the resulting typed feature.
+
+- `shape_ended_extrudes_refuse_multiple_target_faces`
+
+Cause: the adapter correctly groups identities sharing a producer, but the extent
+projection required one resolved identity per pick. Preserve all bounded, distinct
+face identities so the existing to-shape mapper supplies its multiple-face refusal.
+This does not accept the unsupported extrusion. Extended the projection regression
+with grouped identities and duplicate refusal. The pre-switch mapper already
+owned the operation-specific refusal.
+
+### Draft body selection (implemented; six candidate flips)
+
+All six tests in the draft group above should proceed beyond the missing-output
+body-selection failure. The pre-switch draft mapper also read feature outputs;
+the switch stopped reliably supplying those identities. When outputs are absent,
+use the selected faces' input-state ownership, prove unique membership, resolve
+that body through the existing body/slot binding, and retain the existing
+single-body and selected-face checks. Explicit output selections keep their path.
+The final results of all six tests remain unverified.
+
+## needs protected files
+
+- `a_face_extrude_reapplied_to_a_base_body_stored_as_the_design_ends_is_refused`:
+  face_profile.rs must accept the projected historical selection and prove input
+  state membership, then retain the existing refusal against reapplying a feature
+  to a body already containing its result.
+- `a_revolve_of_a_historical_face_waits_for_the_replay_that_proves_the_face`:
+  face_profile.rs and history Context must retain the input face's replay proof;
+  a cached final face alone must not authorize the revolve.
+- `a_one_sided_partial_revolve_of_a_face_across_its_axis_is_refused`:
+  face_profile.rs must expose the historical face boundary to the existing
+  one-sided revolve axis-crossing proof, without treating it as a whole sketch.
+- `a_historical_face_extrude_without_a_replay_waits_for_one`:
+  face_profile.rs must distinguish a captured input face from a replay-proven
+  face and retain the named refusal when replay is absent.
+- `an_extrude_distance_follows_the_parameter_that_sets_it`:
+  Context::bound_parameter must consume the projected bound_parameter metadata
+  rather than substituting the evaluated 10 mm scalar.
+- `an_inventor_extrude_distance_keeps_its_expression_and_follows_the_user_parameter`:
+  the same binding must resolve the Inventor expression parameter to d1 and keep
+  its user-parameter dependency; retaining only the evaluated scalar loses edits.
+- `a_partial_revolve_angle_follows_the_parameter_that_sets_it`:
+  Context must bind angular operands to their projected parameter identity and
+  retain unit conversion instead of emitting a fixed 90 deg literal.
+
+## Second pass outstanding implementation
+
+This is not full acceptance. Native fallback (4), planar relations (2), carrier
+ordering (2), spatial gaps (4), and the other 16 entries in the original Other
+group remain unresolved. Extrude-side draft angles are still discarded; the
+second-pass change does not fix that finding. The original loft fix remains.
+No expectations or golden files were changed. Evidence extraction for all 45
+assigned tests is in ignored `.lane/evidence.txt` (test bodies and matching CI
+assertion excerpts); it is not a claim that every code path has been repaired.
+
+Second-pass checks: `cargo fmt --all --check`, `git diff --check`,
+`python3 scripts/changelog.py check`, and `python3 scripts/check-test-accept.py`
+passed. No Rust compilation, tests, or Clippy ran, as required by this brief.
+CI still needs to run both changed crates' tests, including the history tests
+listed above and the new typed-axis/grouped-face regressions.

@@ -948,6 +948,19 @@ fn revolve(value: &Value) -> Option<Value> {
             "resolved": {"origin": body["axis"]["origin"], "direction": body["axis"]["direction"]}},
         "span": span, "output": output,
         "native_options": {}, "source_settings": {}}});
+    if let Some(reference) = body.pointer("/axis/reference") {
+        if reference["kind"] == "sketch_curves" {
+            let picks: Vec<_> = reference["value"]["curves"]
+                .as_array()?
+                .iter()
+                .map(|id| json!({"target":{"kind":"sketch_entity","value":id}}))
+                .collect();
+            operation["value"]["axis"]["inputs"] = json!([{
+                "role":{"subject":"whole","relation":{"kind":"coincident"}},
+                "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}}
+            }]);
+        }
+    }
     for key in ["profile", "axis", "span"] {
         if operation["value"][key].is_null() || (key == "axis" && body.get("axis").is_none()) {
             operation["value"].as_object_mut()?.remove(key);
@@ -1673,6 +1686,22 @@ mod ring_adapter_tests {
 #[cfg(test)]
 mod hole_encoding_tests {
     use super::*;
+
+    #[test]
+    fn revolve_axis_retains_its_selected_sketch_line() {
+        let row = revolve(&json!({"op":"new_body","construction":{"kind":"resolved","value":{
+            "profile":{"kind":"sketch","value":"test:model:sketch#1"},
+            "axis":{"origin":{"x":0.0,"y":0.0,"z":0.0},"direction":{"x":0.0,"y":0.0,"z":1.0},
+                "reference":{"kind":"sketch_curves","value":{"sketch":"test:model:sketch#1","curves":["test:model:sketch-entity#1"]}}},
+            "extent":{"kind":"one_sided","termination":{"kind":"angle","angle":1.0}}
+        }}})).unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(
+            row.pointer("/value/axis/inputs/0/reference/value/picks/value/0/target/value"),
+            Some(&json!("test:model:sketch-entity#1"))
+        );
+    }
 
     #[test]
     fn axis_and_directed_locations_keep_distinct_evidence() {

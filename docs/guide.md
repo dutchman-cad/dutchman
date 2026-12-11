@@ -82,7 +82,11 @@ with reason "changes no geometry in the source"; later features can keep editabl
 
 If a reader supplies only CADIR v11 design history, the final geometry is kept and
 the report says its ordered selections and evaluation states are not mapped yet.
-Typed design sketches retain NURBS curves and selected sketch curves used by revolves.
+Typed design sketches retain NURBS curves, selected sketch curves used by revolves,
+and sketch-line axis references. Grouped extrusion-limit face identities reach the
+mapper together, so unsupported multiple-face targets keep their specific reason.
+Drafts without output identities select their target from face ownership in their
+captured input state; ambiguous ownership still stops history.
 Unresolved revolve operands and unsupported revolve ends keep specific refusal reasons.
 See [the port audit](cadir-v11.md) for the pinned reader contract.
 

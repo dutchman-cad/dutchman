@@ -164,17 +164,24 @@ pub(super) fn faces(
             .get("resolved")
             .and_then(Value::as_array)
             .ok_or("its extent face is unresolved")?;
-        let [face] = resolved.as_slice() else {
-            return Err("its extent pick does not resolve to one face".into());
-        };
-        if kind(face) != Some("face") {
-            return Err("its extent pick is not a face".into());
+        if resolved.is_empty() || resolved.len() > 10_000 {
+            return Err("its extent pick has no bounded face resolution".into());
         }
-        ids.push(
-            payload(face)
+        for face in resolved {
+            if kind(face) != Some("face") {
+                return Err("its extent pick is not a face".into());
+            }
+            if ids.len() >= 10_000 {
+                return Err("its extent selects too many faces".into());
+            }
+            let id = payload(face)
                 .as_str()
-                .ok_or("its extent face identity is missing")?,
-        );
+                .ok_or("its extent face identity is missing")?;
+            if ids.contains(&id) {
+                return Err("its extent repeats a face identity".into());
+            }
+            ids.push(id);
+        }
     }
     Ok(json!({"kind":"faces","value":ids}))
 }
@@ -549,6 +556,25 @@ mod face_operand_tests {
             faces(Some(&selection), "consumer", &plan).unwrap(),
             json!({"kind":"faces","value":["test:brep:face#1"]})
         );
+        selection["picks"]["value"][0]["resolved"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"face","value":"test:brep:face#2"}));
+        assert_eq!(
+            faces(Some(&selection), "consumer", &plan).unwrap(),
+            json!({"kind":"faces","value":["test:brep:face#1","test:brep:face#2"]})
+        );
+        selection["picks"]["value"][0]["resolved"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"face","value":"test:brep:face#2"}));
+        assert!(faces(Some(&selection), "consumer", &plan)
+            .unwrap_err()
+            .contains("repeats"));
+        selection["picks"]["value"][0]["resolved"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
         selection["at"] = json!({"kind":"input"});
         assert!(faces(Some(&selection), "consumer", &plan)
             .unwrap_err()

@@ -557,7 +557,7 @@ fn revolve(
         REVOLVE_KEYS,
         &[("loops", "a loop nesting"), ("fit", "a profile fit")],
     )?;
-    let (selected, dependencies) = match operation.get("profile") {
+    let (selected, mut dependencies) = match operation.get("profile") {
         Some(profile)
             if profile.pointer("/picks/kind").and_then(Value::as_str) != Some("unread") =>
         {
@@ -579,10 +579,43 @@ fn revolve(
             .and_then(|axis| axis.get("direction"))
             .and_then(vector);
         if let (Some(origin), Some(direction)) = (origin, direction) {
-            construction.insert(
-                "axis".to_owned(),
-                json!({"origin": xyz(origin), "direction": xyz(direction)}),
-            );
+            let mut projected = json!({"origin": xyz(origin), "direction": xyz(direction)});
+            if let Some(inputs) = axis.get("inputs").and_then(Value::as_array) {
+                if let [input] = inputs.as_slice() {
+                    if input.pointer("/role/subject").and_then(Value::as_str) == Some("whole")
+                        && input.pointer("/role/relation/kind").and_then(Value::as_str)
+                            == Some("coincident")
+                        && input.pointer("/reference/kind").and_then(Value::as_str) == Some("picks")
+                    {
+                        let selection = input
+                            .pointer("/reference/value")
+                            .ok_or("its axis selection is missing")?;
+                        let (sketch, carrier) = profile(Some(selection), feature, plan, sketches)?;
+                        if !dependencies.iter().any(|id| id == carrier) {
+                            dependencies.push(carrier.to_owned());
+                        }
+                        let picks = selection
+                            .pointer("/picks/value")
+                            .and_then(Value::as_array)
+                            .ok_or("its axis curves are missing")?;
+                        let curves: Result<Vec<_>, _> = picks
+                            .iter()
+                            .map(|pick| {
+                                if pick.pointer("/target/kind").and_then(Value::as_str)
+                                    != Some("sketch_entity")
+                                {
+                                    return Err("its axis does not name sketch curves");
+                                }
+                                pick.pointer("/target/value")
+                                    .cloned()
+                                    .ok_or("its axis curve is missing")
+                            })
+                            .collect();
+                        projected["reference"] = json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves?}});
+                    }
+                }
+            }
+            construction.insert("axis".to_owned(), projected);
         }
     }
     if let Some(span) = operation.get("span") {
