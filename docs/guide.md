@@ -1295,6 +1295,9 @@ Library planning outcomes used by preflight keep empty output ids with
 
 ## Orient a Y-up design
 
+For SolidWorks versus STEP placement comparisons, see
+[Compare placement with STEP](sldprt.md#compare-placement-with-step).
+
 A design is stood up (+90° about +X, so +Y becomes SolidCraft's +Z) by default when
 its source states that it is Y-up, as a Fusion export's manifest does; Z-up designs and
 designs of unknown up axis keep their axes, except SolidWorks parts and assemblies,

@@ -81,9 +81,24 @@ jobs:
               bodies = [context.payload.pull_request.body || ''];
             } else {
               const group = context.payload.merge_group;
-              const commits = await github.paginate(github.rest.repos.compareCommitsWithBasehead, {
+              // GitHub's API answers 5xx or empty now and then: retry each call, then the whole lookup.
+              const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+              const retry = async (what, call) => {
+                for (let attempt = 1; ; attempt++) {
+                  try {
+                    return await call();
+                  } catch (error) {
+                    const status = error.status || 0;
+                    if (attempt >= 4 || (status && status < 500)) throw error;
+                    core.warning(`${what} failed (${status || error.message}); retry ${attempt} of 3`);
+                    await sleep(5000 * attempt);
+                  }
+                }
+              };
+              for (let pass = 1; pass <= 3 && !bodies.length; pass++) {
+              const commits = await retry('compare commits', () => github.paginate(github.rest.repos.compareCommitsWithBasehead, {
                 ...context.repo, basehead: `${group.base_sha}...${group.head_sha}`, per_page: 100
-              }, response => response.data.commits);
+              }, response => response.data.commits));
               const prs = new Map();
               // A queued pull request's commit is a new squash commit that no pull request lists as
               // its own, so read the numbers from the queue branch and the "(#N)" commit titles too.
@@ -95,22 +110,28 @@ jobs:
               }
               for (const number of numbers) {
                 try {
-                  const { data: pr } = await github.rest.pulls.get({ ...context.repo, pull_number: number });
+                  const { data: pr } = await retry(`read #${number}`, () => github.rest.pulls.get({ ...context.repo, pull_number: number }));
                   if (pr.base.ref === group.base_ref.replace('refs/heads/', '')) prs.set(pr.number, pr);
                 } catch (error) {
                   core.warning(`Could not read pull request #${number}: ${error.message}`);
                 }
               }
               for (const commit of commits) {
-                const associated = await github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
+                const associated = await retry(`pull requests of ${commit.sha.slice(0, 8)}`, () => github.paginate(github.rest.repos.listPullRequestsAssociatedWithCommit, {
                   ...context.repo, commit_sha: commit.sha, per_page: 100
-                });
+                }));
                 for (const pr of associated) {
                   if (pr.base.repo.full_name === `${context.repo.owner}/${context.repo.repo}` && pr.base.ref === group.base_ref.replace('refs/heads/', '')) prs.set(pr.number, pr);
                 }
               }
-              if (!prs.size) throw new Error('Could not resolve merge group pull request bodies');
-              bodies = [...prs.values()].map(pr => pr.body || '');
+              if (prs.size) {
+                bodies = [...prs.values()].map(pr => pr.body || '');
+              } else if (pass < 3) {
+                core.warning(`No pull request found for the merge group (pass ${pass} of 3); looking again`);
+                await sleep(15000);
+              }
+              }
+              if (!bodies.length) throw new Error('Could not resolve merge group pull request bodies');
             }
             fs.writeFileSync('pr-body.md', bodies.join('\n# Next pull request\n'));
       - name: Compare retained history and timeouts

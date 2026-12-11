@@ -1,5 +1,21 @@
 # SolidWorks: what converts today, and what stands in the way
 
+## Compare placement with STEP
+
+By default, Dutchman rotates SolidWorks parts and assemblies +90° about X to
+stand their Y-up coordinates on SolidCraft's Z-up axis. A supplier STEP imported
+directly into SolidCraft may keep the original coordinates. For a comparison in
+the source frame, convert with `--keep-axes` (MCP: `no_stand_up: true`). This
+preserves the existing geometry and does not change the default conversion.
+
+The default placement maps `(x, y, z)` to `(x, -z, y)`, with no translation or
+scaling. It rotates the centroid and principal directions too; a centroid away
+from the origin can therefore appear to have shifted. Compare bounding boxes
+in the same frame and match repeated bodies by placement as well as volume;
+sorting equal-volume bodies can pair different occurrences. Matching volume,
+area, and bounds alone does not prove that two shapes are identical.
+
+
 Dutchman reads SolidWorks parts and assemblies through cadmpeg's SolidWorks codec (cadmpeg-registry's
 `sldprt` feature, at the same pin as f3d and Inventor). Improvements to SolidWorks
 decoding land in cadmpeg and reach Dutchman when the pin is bumped. This page says what
@@ -19,6 +35,12 @@ up to the first feature that doesn't map yet; the [blockers below](#what-still-s
 name that feature for each kind.
 
 ## Parts (`.sldprt`)
+
+Solid regions with multiple shells are refused with a named solid/void relationship
+reason. The STEP fallback cannot reliably preserve these regions: separate shell imports
+can turn cavities into bodies or leave an open body with no measured volume. Export STEP
+from the source application and convert that file instead.
+
 
 | What the codec gives | What Dutchman does |
 |---|---|
@@ -243,3 +265,10 @@ When SolidCraft is available, the geometry import check reports body counts that
 differ from the decoded source and volumes that cannot be measured as finite.
 This check compares against decoded geometry; it cannot establish that decoding
 preserved the native file's shape.
+
+When cadmpeg reports `sldprt/geometry.carrier-approximated`, Dutchman names the
+approximate curve carriers, preserves the reader's fit evidence, and asks you to check
+curved faces against the source. Exact curved boundaries are not guaranteed. This warning
+is not proof that a surface was tessellated: planar faces can already be present in the
+stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
+analytic surfaces from those planes.
