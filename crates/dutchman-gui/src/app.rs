@@ -1756,7 +1756,7 @@ impl App {
             &id,
         );
         let signature = if converted {
-            dutchman::report_send::CONVERTED_PROBLEM_SIGNATURE.to_owned()
+            dutchman::report_send::converted_problem_signature(report)
         } else {
             signature.hash
         };

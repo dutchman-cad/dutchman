@@ -115,6 +115,7 @@ pub(crate) struct Proof {
     /// A hole entry instead of a generated profile sketch: its provisional drilling
     /// direction and whether the source gave that direction a sign.
     entry: Option<(V3, bool)>,
+    placements: Vec<V3>,
     cylindrical_terminal: bool,
     /// Face transforms keep their original refusal if proof fails and need no profile sketch.
     pub(crate) transform_refusal: Option<&'static str>,
@@ -180,6 +181,7 @@ pub(super) fn map(
         y,
         faces,
         entry: None,
+        placements: Vec::new(),
         cylindrical_terminal: false,
         transform_refusal: None,
         input_faces: Vec::new(),
@@ -198,6 +200,7 @@ pub(super) fn map(
         subject: String::new(),
         edges: Vec::new(),
         angle_chamfer: false,
+        curvature: false,
         square_faces: false,
         unequal: None,
         face: Some(proof),
@@ -402,6 +405,7 @@ pub(super) fn transform_proof(
                 y,
                 faces,
                 entry: None,
+                placements: Vec::new(),
                 cylindrical_terminal: cylindrical,
                 transform_refusal: Some(refusal),
                 input_faces: Vec::new(),
@@ -763,6 +767,16 @@ impl EntryFace {
             })
     }
 
+    pub(super) fn pending_at(
+        mut self,
+        direction: V3,
+        fixed: bool,
+        point: V3,
+    ) -> super::blend::Pending {
+        self.proof.placements.push(point);
+        self.pending(direction, fixed)
+    }
+
     pub(super) fn pending(mut self, direction: V3, fixed: bool) -> super::blend::Pending {
         self.proof.entry = Some((direction, fixed));
         self.into_pending()
@@ -781,6 +795,7 @@ impl EntryFace {
             subject: String::new(),
             edges: Vec::new(),
             angle_chamfer: false,
+            curvature: false,
             square_faces: false,
             unequal: None,
             face: Some(self.proof),
@@ -870,6 +885,7 @@ fn entry_face(
             y,
             faces,
             entry: None,
+            placements: Vec::new(),
             cylindrical_terminal: false,
             transform_refusal: None,
             input_faces: Vec::new(),
@@ -1304,6 +1320,7 @@ pub(super) fn cylinder_end(
         y: [0.0, 1.0, 0.0],
         faces,
         entry: None,
+        placements: Vec::new(),
         cylindrical_terminal: true,
         transform_refusal: None,
         input_faces: Vec::new(),
@@ -1813,9 +1830,7 @@ fn prove_selected(
                 if nearest.is_none_or(|(best, _, _)| off < best) {
                     nearest = Some((off, candidate, edges));
                 }
-                if off > slack * face.area.max(1.0) {
-                    continue;
-                }
+
                 // Its edges are the face's, no more and no fewer.
                 let named: Vec<&ReplayedEdge> = edges
                     .iter()
@@ -1825,6 +1840,17 @@ fn prove_selected(
                                 && inherited_side(face, candidate, outward, rebuilt))
                     })
                     .collect();
+                if proof.entry.is_some()
+                    && !proof.placements.is_empty()
+                    && candidate.area >= face.area
+                    && contains_hole_face(proof, face, candidate, &named)
+                {
+                    found.push((dot(outward, normal) < 0.0, (body_index, face_index)));
+                    continue;
+                }
+                if off > slack * face.area.max(1.0) {
+                    continue;
+                }
                 let bounded = if let Some(source) = &cylindrical {
                     // A whole cylinder has no physical axial boundary. Kernels may
                     // expose a parameter seam, whose azimuth is arbitrary on replay.
@@ -1883,6 +1909,88 @@ fn prove_selected(
         return Err("its faces do not face the same way".to_owned());
     }
     Ok((mirrored, identities))
+}
+
+/// Reuse the planar boundary and clearance checks for a merged hole entry.
+/// Only measured circular carriers or proven straight edges describe a rebuilt boundary.
+fn contains_hole_face(
+    proof: &Proof,
+    source: &Boundary,
+    candidate: &ReplayedFace,
+    named: &[&ReplayedEdge],
+) -> bool {
+    let mut edges = Vec::new();
+    if named.is_empty() || named.len() > EDGES {
+        return false;
+    }
+    for rebuilt in named {
+        let edge = if is_straight(rebuilt) {
+            Edge::Line {
+                start: rebuilt.start,
+                end: rebuilt.end,
+            }
+        } else if let Some(circle) = &rebuilt.circle {
+            if circle.whole {
+                Edge::Circle {
+                    start: rebuilt.start,
+                    mid: rebuilt.mid,
+                    center: circle.center,
+                    radius: circle.radius,
+                    axis: circle.axis,
+                }
+            } else {
+                Edge::Arc {
+                    start: rebuilt.start,
+                    mid: rebuilt.mid,
+                    end: rebuilt.end,
+                    center: circle.center,
+                    radius: circle.radius,
+                    axis: circle.axis,
+                }
+            }
+        } else {
+            return false;
+        };
+        edges.push(edge);
+    }
+    let boundary = Boundary {
+        source_id: None,
+        edges,
+        area: candidate.area,
+    };
+    let Some(normal) = unit(cross(proof.x, proof.y)) else {
+        return false;
+    };
+    let Ok(rings) = planar_rings(&boundary, proof.origin, normal, proof.x, proof.y) else {
+        return false;
+    };
+    let sagitta = boundary
+        .edges
+        .iter()
+        .map(|edge| match edge {
+            Edge::Line { .. } => 0.0,
+            Edge::Arc { radius, .. } => {
+                radius * (1.0 - (edge_sweep(edge).abs() / f64::from(ARC_STEPS) / 2.0).cos())
+            }
+            Edge::Circle { radius, .. } => {
+                radius * (1.0 - (TAU / f64::from(CIRCLE_STEPS) / 2.0).cos())
+            }
+        })
+        .fold(0.0, f64::max);
+    let entry = EntryFace {
+        point: proof.origin,
+        normal,
+        proof: proof.clone(),
+        rings,
+        sagitta,
+    };
+    let Ok(source_rings) = planar_rings(source, proof.origin, normal, proof.x, proof.y) else {
+        return false;
+    };
+    proof.placements.iter().all(|p| entry.contains(*p))
+        && source_rings.iter().flatten().all(|&[u, v]| {
+            entry.contains(add(proof.origin, add(scale(proof.x, u), scale(proof.y, v))))
+        })
 }
 
 /// Why a face is not among the rebuilt ones: the face on its plane nearest in area, and how its
@@ -2258,6 +2366,7 @@ mod tests {
                         source_id: None,
                     }],
                     entry: None,
+                    placements: Vec::new(),
                     cylindrical_terminal: false,
                     transform_refusal: None,
                     input_faces: Vec::new(),
@@ -2608,6 +2717,7 @@ mod tests {
                 area,
             }],
             entry: None,
+            placements: Vec::new(),
             cylindrical_terminal: true,
             transform_refusal: None,
             input_faces: Vec::new(),
@@ -2725,6 +2835,62 @@ mod tests {
     }
 
     #[test]
+    fn a_circular_boss_entry_maps_to_a_larger_coplanar_face() {
+        let source = Boundary {
+            source_id: None,
+            edges: vec![circle(2.0)],
+            area: std::f64::consts::PI * 4.0,
+        };
+        let mut proof = proof_of(source);
+        proof.entry = Some(([0.0, 0.0, -1.0], false));
+        proof.placements = vec![[0.0; 3], [1.0, 0.0, 0.0]];
+        let boundary = Boundary {
+            source_id: None,
+            edges: vec![
+                Edge::Line {
+                    start: [-10.0, -10.0, 0.0],
+                    end: [10.0, -10.0, 0.0],
+                },
+                Edge::Line {
+                    start: [10.0, -10.0, 0.0],
+                    end: [10.0, 10.0, 0.0],
+                },
+                Edge::Line {
+                    start: [10.0, 10.0, 0.0],
+                    end: [-10.0, 10.0, 0.0],
+                },
+                Edge::Line {
+                    start: [-10.0, 10.0, 0.0],
+                    end: [-10.0, -10.0, 0.0],
+                },
+            ],
+            area: 400.0,
+        };
+        let mut edges = replay_lines(&boundary);
+        for edge in &mut edges {
+            edge.name = "cap".to_owned();
+        }
+        let mut cap = flat_face("cap");
+        cap.area = 400.0;
+        let mut replay = Replay {
+            bodies: vec![("boss".to_owned(), edges)],
+            faces: vec![vec![cap]],
+        };
+        assert!(prove(&proof, &replay).is_ok());
+        proof.placements.push([11.0, 0.0, 0.0]);
+        assert!(prove(&proof, &replay).is_err());
+        proof.placements.pop();
+        replay.faces[0][0].point[2] = 1.0;
+        assert!(prove(&proof, &replay).is_err());
+        replay.faces[0][0].point[2] = 0.0;
+        let duplicate = replay.faces[0][0].clone();
+        replay.faces[0].push(duplicate);
+        assert!(prove(&proof, &replay)
+            .unwrap_err()
+            .contains("several faces"));
+    }
+
+    #[test]
     fn a_circle_inside_a_circle_is_a_hole() {
         let area = face(vec![circle(10.0), circle(4.0)]);
         assert!((area - std::f64::consts::PI * 84.0).abs() < 1e-6, "{area}");
@@ -2822,6 +2988,7 @@ mod tests {
             y: [0.0, 1.0, 0.0],
             faces: vec![face],
             entry: None,
+            placements: Vec::new(),
             cylindrical_terminal: false,
             transform_refusal: None,
             input_faces: Vec::new(),
@@ -2975,6 +3142,7 @@ mod tests {
             y: [0.0, 1.0, 0.0],
             faces: vec![boundary, other],
             entry: None,
+            placements: Vec::new(),
             cylindrical_terminal: false,
             transform_refusal: None,
             input_faces: Vec::new(),

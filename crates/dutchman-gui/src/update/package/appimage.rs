@@ -82,16 +82,16 @@ pub(crate) fn replace(downloaded: &Path, target: &Path) -> Result<(), String> {
                 folder.display()
             )
         })?;
-    let mut source = std::fs::File::open(downloaded).map_err(|e| e.to_string())?;
-    std::io::copy(&mut source, stage.as_file_mut()).map_err(|e| e.to_string())?;
-    stage.as_file().sync_all().map_err(|e| e.to_string())?;
+    let mut source = std::fs::File::open(downloaded).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
+    std::io::copy(&mut source, stage.as_file_mut()).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
+    stage.as_file().sync_all().map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         stage
             .as_file()
             .set_permissions(std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     }
     stage.persist(target).map_err(|e| {
         format!(

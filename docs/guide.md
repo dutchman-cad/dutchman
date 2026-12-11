@@ -101,6 +101,11 @@ Planar up-to-face ends with circular or mixed line/arc boundaries need SolidCraf
 0.52 or newer. Fusion also supports starts at those planar faces and resolved
 analytic curved ends at that version. A recovered Fusion circular start reports
 `history/extent-face-inferred`; review that inferred face in SolidCraft.
+Fusion designs saved without design history keep their imported bodies and planar sketches, without inventing a feature timeline.
+
+Fusion body-state changes without a resolved timeline position stop history with a
+named reason. They retain the imported final shape until cadmpeg associates those
+states with an owning feature; they are not skipped as geometry-neutral records.
 Ellipses and elliptical arcs keep editable geometry. Variables keep their units and
 expressions, including when conversion falls back to STEP with no usable sketch.
 Thin walls map from stored thicknesses, side and direction controls, and a proved
@@ -245,7 +250,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54 and 0.55; support for newer releases up to 0.60 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54 and 0.55; support for newer releases up to 0.61 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
@@ -1292,6 +1297,9 @@ Library planning outcomes used by preflight keep empty output ids with
 
 ## Orient a Y-up design
 
+For SolidWorks versus STEP placement comparisons, see
+[Compare placement with STEP](sldprt.md#compare-placement-with-step).
+
 A design is stood up (+90° about +X, so +Y becomes SolidCraft's +Z) by default when
 its source states that it is Y-up, as a Fusion export's manifest does; Z-up designs and
 designs of unknown up axis keep their axes, except SolidWorks parts and assemblies,
@@ -1618,6 +1626,11 @@ numbered name. Inputs in the same batch always get separate output names.
 Matching STEP recovery replaces an unchanged partial native design automatically.
 A design you edited or put in its place still requires your replacement choice.
 Dutchman replaces without asking a design Dutchman made from this same file and that is unchanged since; anything else asks. The mark checks the source path and the document.json CRC, so an untouched older conversion from that same path also qualifies. Immediately before replacement, the entire file must still match the content digest and file identity checked before conversion or retry.
+
+When conversion reports a `numeric-range guard`, a decoded or computed measurement exceeds
+what the design writer supports. Check the source dimensions and placement, then retry.
+The writer refuses excessive measurements rather than saving a design that cannot open;
+sketch planes outside the length range are omitted with a history loss reason.
 
 ### Review a completed batch
 

@@ -120,6 +120,8 @@ pub(crate) fn show(
                         if let Some(error) = snapshot.errors.get(id) {
                             ui.label(if id == "electronics" && error.trim().is_empty() {
                                 i18n::text(locale, Text::ModuleUpdateFailed)
+                            } else if id == "app" {
+                                crate::update::package::failure_headline(error)
                             } else {
                                 error
                             });

@@ -21600,7 +21600,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
         self.calls.lock().unwrap().push(label.to_owned());
         Ok(json!({
             "bodies": [{"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
-                "area_mm2": 600.0, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+                "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
             "timeline": [{"name": "Original geometry", "error": if rejected { json!("Synthetic candidate refusal") } else { Value::Null },
                 "warning": if self.warning { "1 face(s) could not be meshed" } else { "" }}],
             "total": {"faces": 6}
@@ -21803,6 +21803,69 @@ fn an_open_selected_curve_candidate_can_fall_back_to_a_confirmed_carrier() {
             .count(),
         3
     );
+}
+
+#[test]
+fn an_inferred_partial_profile_checks_stored_shape_measures() {
+    for (faces, different, mapped, reason) in [
+        (Some(6), false, true, ""),
+        (Some(7), false, false, "face count"),
+        (None, true, true, ""),
+    ] {
+        let mut model = unresolved_square_selection(&[]);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["source_properties"] =
+            json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
+        if let Some(faces) = faces {
+            // Use the same nested B-rep helper as stored base-feature imports.
+            let stored = based_cube_changed_later(true);
+            let nests = dutchman_core::ir_wire::to_value(&stored.ir).unwrap();
+            let mut nest = nests["model"]["history_bodies"][0].clone();
+            nest["produced_by"] = wire["model"]["features"][1]["id"].clone();
+            let body = nest["topology"]["body"]["id"].as_str().unwrap();
+            wire["model"]["features"][1]["source_properties"] = json!({
+                "body_centers": format!("{body}:5,5,5"), "body_centers_exact": body
+            });
+            if faces == 7 {
+                let mut extra = nest["topology"]["faces"][0].clone();
+                extra["id"] = json!("synthetic:nest:face#extra");
+                nest["topology"]["faces"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(extra);
+            }
+            wire["model"]["history_bodies"] = json!([nest]);
+        }
+        wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:cube:feature#later", "ordinal": 2, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Reference blocker", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        if let Some(faces) = faces {
+            let nest = &model.ir.model.history_bodies[0];
+            assert_eq!(nest.topology.faces.len(), faces);
+            assert_eq!(
+                nest.produced_by.as_ref(),
+                Some(&model.ir.model.features[1].id)
+            );
+        }
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
+                different_history: different,
+                ..RecordedEvaluator::default()
+            })),
+        );
+        let feature = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            feature.status == dutchman_core::FeatureStatus::Mapped,
+            mapped,
+            "{report:?}"
+        );
+        if !mapped {
+            assert!(
+                feature.reason.as_deref().unwrap().contains(reason),
+                "{report:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -28753,4 +28816,142 @@ fn converted_part_has_a_parts_library_picture() {
     assert_eq!(png.get(..8), Some(b"\x89PNG\r\n\x1a\n".as_slice()));
     assert_eq!(png.get(16..20), Some(512_u32.to_be_bytes().as_slice()));
     assert_eq!(png.get(20..24), Some(384_u32.to_be_bytes().as_slice()));
+}
+
+#[test]
+fn unordered_snapshots_import_bodies_and_keep_reference_sketches() {
+    let mut model = design_cube(
+        Vec::new(),
+        &[(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6)],
+        None,
+    );
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["design"]["containers"][0] = json!({"kind": "unordered", "value": {
+        "id": "se:design:container#1", "kind": "group", "members": []
+    }});
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    dutchman_core::design_history::project(&mut model.ir, &mut Report::default()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let features = document["features"].as_array().unwrap();
+    assert_eq!(features.iter().filter(|f| f["type"] == "import").count(), 1);
+    assert_eq!(features.iter().filter(|f| f["type"] == "sketch").count(), 6);
+    assert!(
+        history_line(&report).contains("saved without design history"),
+        "{report:?}"
+    );
+    assert!(matches!(
+        &report.outcome().unwrap().check,
+        Check::NotApplicable(_)
+    ));
+}
+
+const HOLE_SKETCH: &str = "f3d:model:sketch#9";
+
+/// The example cube with a sketch on its top face holding `points`, and a plain through-all
+/// hole there drilled along `direction`.
+fn drilled_cube(points: &[[f64; 2]], direction: [f64; 3]) -> Model {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let model = &mut wire["model"];
+    model["sketches"].as_array_mut().unwrap().push(json!({
+        "id": HOLE_SKETCH,
+        "name": "Holes",
+        "placement": {"kind": "resolved", "frame": {
+            "origin": {"x": 0.0, "y": 0.0, "z": 10.0},
+            "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
+        }},
+        "profiles": [],
+    }));
+    for (index, point) in points.iter().enumerate() {
+        let mut row = entity(
+            30 + u32::try_from(index).unwrap(),
+            json!({"kind": "point", "position": {"u": point[0], "v": point[1]}}),
+        );
+        row["sketch"] = json!(HOLE_SKETCH);
+        model["sketch_entities"].as_array_mut().unwrap().push(row);
+    }
+    let features = model["features"].as_array_mut().unwrap();
+    features.push(json!({"id": "f3d:model:feature#7", "ordinal": 2, "name": "Hole sketch", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": HOLE_SKETCH}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+    features.push(json!({"id": "f3d:model:feature#8", "ordinal": 3, "name": "Hole", "suppressed": false, "dependencies": ["f3d:model:feature#7"], "outputs": [], "definition": {"kind": "operation", "value": {"kind": "hole", "value": {
+        "profile": {"kind": "sketch", "value": HOLE_SKETCH}, "profile_filter": "all",
+        "direction": {"x": direction[0], "y": direction[1], "z": direction[2]},
+        "shape": {"construction": {"kind": "form", "value": {"kind": {"kind": "simple"}}}, "diameter": 3.0},
+        "extent": {"kind": "through_all"}}}}, "source_properties": {}, "source_content": []}));
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+fn hole_features(model: &Model) -> Vec<Value> {
+    // `single` and `flip` are written from SolidCraft 0.54, so the target is named rather than
+    // taken from whichever SolidCraft the test run finds.
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.58.0".parse().unwrap()));
+    let (document, _) = convert(model, &writer);
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|f| f["type"] == "hole")
+        .cloned()
+        .collect()
+}
+
+#[test]
+fn a_hole_pointing_out_of_the_part_keeps_its_direction_in_the_design() {
+    let points = [[5.0, 5.0]];
+    let outward = hole_features(&drilled_cube(&points, [0.0, 0.0, 1.0]));
+    assert_eq!(outward.len(), 1);
+    assert_eq!(outward[0]["points"]["flip"], json!(true));
+    assert!(outward[0]["points"].get("single").is_none());
+    let inward = hole_features(&drilled_cube(&points, [0.0, 0.0, -1.0]));
+    assert_eq!(inward.len(), 1);
+    assert!(inward[0]["points"].get("single").is_none());
+    assert!(inward[0]["points"].get("flip").is_none());
+    let two = [[3.0, 3.0], [7.0, 7.0]];
+    let outward = hole_features(&drilled_cube(&two, [0.0, 0.0, 1.0]));
+    assert_eq!(outward[0]["points"]["flip"], json!(true));
+}
+
+#[test]
+fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
+    let Some(cli) = solidcraft() else { return };
+    // Use the CLI's actual release: detected() intentionally caps the default output target.
+    let version = dutchman_solidcraft::solidcraft_version(&Verification::With(cli.clone()))
+        .and_then(|line| {
+            line.split_whitespace()
+                .last()?
+                .trim_start_matches('v')
+                .parse::<dutchman_solidcraft::SolidCraftVersion>()
+                .ok()
+        })
+        .expect("the configured SolidCraft CLI must report its release");
+    if !dutchman_solidcraft::VersionGate::HoleSketchPointSide.supported(version) {
+        eprintln!("skipped: a hole kept pointing out of the part needs SolidCraft 0.54 or newer");
+        return;
+    }
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some(version));
+    let cut = |points: &[[f64; 2]], direction: [f64; 3]| {
+        let volume = volumes(
+            &cli,
+            &written_with(&drilled_cube(points, direction), &writer).0,
+        );
+        assert_eq!(volume.len(), 1);
+        volume[0]
+    };
+    let one = [[5.0, 5.0]];
+    let two = [[3.0, 3.0], [7.0, 7.0]];
+    assert!((cut(&one, [0.0, 0.0, 1.0]) - 1000.0).abs() < 1e-6);
+    assert!((cut(&two, [0.0, 0.0, 1.0]) - 1000.0).abs() < 1e-6);
+    // Pointing into the part, the same holes still cut through it.
+    assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
+    assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }

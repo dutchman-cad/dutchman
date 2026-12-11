@@ -204,6 +204,12 @@ be supported. Each placement still passes the single-hole entry-face checks. Dif
 multiple unsigned axes remain not supported yet; the original geometry is retained.
 Older targets report `multiple spatial hole locations need SolidCraft 0.44 patch 1 or newer`.
 
+A hole placed at sketch points drills the way the source states. SolidCraft drills such a
+hole into the material on its side of the sketch plane, so when the sketch lies on or beyond
+a cap of the only earlier body (a box or a one-sided blind extrude) and the hole points away
+from that body, Dutchman writes the hole flipped to the open side. SolidCraft then keeps it and removes nothing, as Inventor does. When the material side
+is not proven, the hole is written as before.
+
 A single solid body may contain disconnected lumps. The STEP encoder writes one
 solid per connected region, which SolidCraft displays separately even when editable
 history retains one body. A `MANIFOLD_SOLID_BREP` has one outer shell;

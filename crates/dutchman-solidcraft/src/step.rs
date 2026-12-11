@@ -105,7 +105,50 @@ fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, 
     if unbounded >= model.ir.geometry.faces.len() {
         return Err(no_geometry());
     }
+    // Native SolidWorks regions can include cavity shells. cadmpeg writes a region of one outer
+    // shell and closed void shells as one BREP_WITH_VOIDS, which SolidCraft imports as a single
+    // solid with its cavities. When it cannot (a shell with no writable faces, or open shells
+    // written as a surface model), the shells would import separately and lose the solid/void
+    // relationship; refuse before writing a wrong shape.
+    if is_solidworks_part(model)
+        && has_multi_shell_solid_region(model)
+        && losses
+            .iter()
+            .any(|loss| loses_void_relationship(&loss.code.to_string()))
+    {
+        return Err(Error::Restate(
+            "SolidWorks solid regions with voids that STEP cannot write as closed shells are not supported yet: STEP fallback cannot preserve their solid/void relationship; export STEP from the source application and convert that instead".to_owned(),
+        ));
+    }
     Ok(plan)
+}
+
+fn is_solidworks_part(model: &Model) -> bool {
+    model.source_file.as_deref().is_some_and(|path| {
+        std::path::Path::new(path)
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sldprt"))
+    })
+}
+
+fn has_multi_shell_solid_region(model: &Model) -> bool {
+    model.ir.geometry.regions.iter().any(|region| {
+        region.stated_shells().count() > 1
+            && model.ir.geometry.bodies.iter().any(|body| {
+                body.id == region.body && body.kind == cadmpeg_ir::topology::BodyKind::Solid
+            })
+    })
+}
+
+/// The cadmpeg STEP losses after which a region's void shells no longer import as voids.
+fn loses_void_relationship(code: &str) -> bool {
+    matches!(
+        code,
+        "step/topology.region-omitted-void-shell"
+            | "step/topology.region-no-writable-outer-shell"
+            | "step/topology.region-solid-reduced-to-sheet"
+    )
 }
 
 fn no_geometry() -> Error {
@@ -232,6 +275,42 @@ pub(crate) fn import_name(step: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solidworks_multiple_shell_regions_are_refused_before_export() {
+        let mut model = crate::testing::cube();
+        model.source_file = Some("synthetic.SLDPRT".into());
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let shell = wire["geometry"]["regions"][0]["shells"][0].clone();
+        let mut extra = wire["geometry"]["shells"][0].clone();
+        extra["id"] = serde_json::json!("f3d:brep:shell#999999");
+        extra["members"] = serde_json::json!([]);
+        wire["geometry"]["shells"]
+            .as_array_mut()
+            .unwrap()
+            .push(extra);
+        wire["geometry"]["regions"][0]["shells"] =
+            serde_json::json!([shell, "f3d:brep:shell#999999"]);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let err = restate(&model, &mut Report::default()).unwrap_err();
+        assert!(err.to_string().contains("solid/void relationship"));
+        assert!(restatable(&model).is_err());
+        model.ir.geometry.bodies[0].kind = cadmpeg_ir::topology::BodyKind::Sheet;
+        assert!(geometry_restatable(&model).is_ok());
+    }
+
+    #[test]
+    fn only_losses_that_break_a_void_refuse_a_multi_shell_region() {
+        assert!(loses_void_relationship(
+            "step/topology.region-omitted-void-shell"
+        ));
+        assert!(loses_void_relationship(
+            "step/topology.region-solid-reduced-to-sheet"
+        ));
+        assert!(!loses_void_relationship(
+            "step/topology.face-no-writable-bounds"
+        ));
+    }
 
     #[test]
     fn default_import_names_read_the_written_product_and_escaped_quotes() {

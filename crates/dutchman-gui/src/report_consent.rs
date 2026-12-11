@@ -111,7 +111,7 @@ impl Consent {
             Text::ReportConsentReportId,
             &[("id", &card.prepared.report_id)],
         ));
-        if card.prepared.signature == report_send::CONVERTED_PROBLEM_SIGNATURE {
+        if report_send::is_converted_problem_signature(&card.prepared.signature) {
             ui.label(t(Text::ReportConsentConvertedWrong));
         }
         ui.label(t(Text::ReportConsentNoDescriptions));

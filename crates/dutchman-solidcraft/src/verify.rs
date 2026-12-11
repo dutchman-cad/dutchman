@@ -552,7 +552,7 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 60];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 61];
 
 /// The minor targeted when no CLI or explicit target says otherwise. It trails the newest
 /// minor while that release's evaluation is too slow for routine verification.
@@ -633,6 +633,9 @@ pub enum VersionGate {
     ClosedCircleBlend,
     /// Complete spatial hole entries represented by an editable location sketch.
     SpatialHoleLocations,
+    /// Sketch-point holes that keep a stated direction leaving the material (`single`, `flip`).
+    /// 0.54.0 is the oldest release checked to take both.
+    HoleSketchPointSide,
     /// Thread features named by an inch Unified designation such as `1/4-20 UNC-2A`
     /// (solidcraft#20136). No release carries it yet, so it has no minimum version and no
     /// known target supports it. When a release does, give it that release here.
@@ -655,6 +658,7 @@ impl VersionGate {
             Self::MoveBody => SolidCraftVersion::V0_45_0,
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
+            Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -1506,9 +1510,25 @@ pub(crate) fn replay_named(
                 let placed = eval
                     .bodies
                     .iter()
-                    .map(|body| Placed {
+                    .enumerate()
+                    .map(|(index, body)| Placed {
                         center: body.center,
                         size: body.size,
+                        volume: eval
+                            .raw
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .and_then(|rows| rows.get(index))
+                            .and_then(|row| row.get("volume_mm3"))
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite()),
+                        faces: eval
+                            .raw
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .and_then(|rows| rows.get(index))
+                            .and_then(|row| row.get("faces"))
+                            .and_then(Value::as_u64),
                     })
                     .collect();
                 let names = eval
@@ -1613,9 +1633,25 @@ pub(crate) fn source_checkpoint(
     let placed: Vec<_> = eval
         .bodies
         .iter()
-        .map(|body| Placed {
+        .enumerate()
+        .map(|(index, body)| Placed {
             center: body.center,
             size: body.size,
+            volume: eval
+                .raw
+                .get("bodies")
+                .and_then(Value::as_array)
+                .and_then(|rows| rows.get(index))
+                .and_then(|row| row.get("volume_mm3"))
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite()),
+            faces: eval
+                .raw
+                .get("bodies")
+                .and_then(Value::as_array)
+                .and_then(|rows| rows.get(index))
+                .and_then(|row| row.get("faces"))
+                .and_then(Value::as_u64),
         })
         .collect();
     if !notes.is_empty() {
@@ -2102,6 +2138,8 @@ mod extent_surface_tests {
 pub(crate) struct Placed {
     pub center: Option<[f64; 3]>,
     pub size: Option<f64>,
+    pub volume: Option<f64>,
+    pub faces: Option<u64>,
 }
 
 /// A body the source stores in a history state: the centre of its box, and whether that box
@@ -2110,6 +2148,8 @@ pub(crate) struct Placed {
 pub(crate) struct StoredBody {
     pub center: [f64; 3],
     pub exact: bool,
+    pub volume: Option<f64>,
+    pub faces: Option<u64>,
 }
 
 // (Minimum millimetres, share of the replayed box diagonal). A box over the body's own
@@ -2129,6 +2169,22 @@ pub(crate) fn bodies_differ(
     stored: Option<&[StoredBody]>,
     replayed: Option<&[Placed]>,
 ) -> Option<String> {
+    stored_bodies_differ(stored, replayed, false)
+}
+
+/// Profile inference also checks each paired body's available shape measures.
+pub(crate) fn profile_bodies_differ(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+) -> Option<String> {
+    stored_bodies_differ(stored, replayed, true)
+}
+
+fn stored_bodies_differ(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+    measures: bool,
+) -> Option<String> {
     let (stored, replayed) = (stored?, replayed?);
     let bodies = |count: usize| format!("{count} bod{}", if count == 1 { "y" } else { "ies" });
     if stored.len() > replayed.len() {
@@ -2138,9 +2194,9 @@ pub(crate) fn bodies_differ(
             bodies(stored.len())
         ));
     }
-    let mut free: Vec<([f64; 3], f64)> = Vec::new();
+    let mut free = Vec::new();
     for body in replayed {
-        free.push((body.center?, body.size?));
+        free.push((body.center?, body.size?, body));
     }
     let distance = |a: &[f64; 3], b: &[f64; 3]| {
         a.iter()
@@ -2158,7 +2214,7 @@ pub(crate) fn bodies_differ(
         let nearest = free
             .iter()
             .enumerate()
-            .map(|(slot, (at, size))| {
+            .map(|(slot, (at, size, _))| {
                 (
                     slot,
                     distance(&body.center, at),
@@ -2171,6 +2227,22 @@ pub(crate) fn bodies_differ(
                 "a retained body sits {:.1} mm from where the source has it at the same point",
                 nearest.1
             ));
+        }
+        if measures {
+            let (_, _, got) = free.get(nearest.0)?;
+            if let (Some(want), Some(got)) = (body.volume, got.volume) {
+                if !within(
+                    (want - got).abs(),
+                    VOLUME_TOLERANCE * want.abs().max(got.abs()),
+                ) {
+                    return Some(format!("a retained body's volume is {got:.6} mm³, the source's {want:.6} mm³ at the same point"));
+                }
+            }
+            if let (Some(want), Some(got)) = (body.faces, got.faces) {
+                if want != got {
+                    return Some(format!("a retained body's face count is {got}, the source's {want} at the same point"));
+                }
+            }
         }
         free.remove(nearest.0);
     }
@@ -2277,6 +2349,20 @@ pub(crate) fn check_import(
 fn shown(eval: &Eval, expected: Expected) -> Shown {
     let mut problems: Vec<String> = eval.errors.clone();
     problems.extend(volume_problems(&eval.volumes(), expected));
+    let wanted = expected.solids.saturating_add(expected.sheets);
+    if wanted > 0 && eval.bodies.len() != wanted {
+        problems.push(format!(
+            "SolidCraft shows {} bodies, but the decoded source requires {wanted}; \
+             check the imported geometry before using it",
+            eval.bodies.len()
+        ));
+    }
+    if eval.volumes().iter().any(|volume| !volume.is_finite()) {
+        problems.push(
+            "SolidCraft could not measure a finite volume for every body; check the imported geometry before using it"
+                .to_owned(),
+        );
+    }
     // SolidCraft merges faces that share a surface, so the face count is no measure. An import
     // has no original area or volume to compare, so an open shell is still a fault, except for
     // the design's sheets, which are open by design. SolidCraft may join several warnings.
@@ -3425,10 +3511,14 @@ mod tests {
         let at = |x: f64, size: f64| Placed {
             center: Some([x, 0.0, 0.0]),
             size: Some(size),
+            volume: None,
+            faces: None,
         };
         let approximate = |center: [f64; 3]| StoredBody {
             center,
             exact: false,
+            volume: None,
+            faces: None,
         };
         let one = [approximate([0.0, 12.2, 1.5])];
         assert_eq!(
@@ -3453,6 +3543,8 @@ mod tests {
         let piece = Placed {
             center: Some([0.0, 24.8, 1.5]),
             size: Some(6.6),
+            volume: None,
+            faces: None,
         };
         assert_eq!(
             bodies_differ(Some(&one), Some(&[piece])).as_deref(),
@@ -3462,6 +3554,8 @@ mod tests {
         let near = Placed {
             center: Some([0.0, 26.0, 1.5]),
             size: Some(30.0),
+            volume: None,
+            faces: None,
         };
         assert_eq!(
             bodies_differ(Some(&one), Some(&[near])).as_deref(),
@@ -3472,6 +3566,8 @@ mod tests {
         let exact = [StoredBody {
             center: [0.0, 12.2, 1.5],
             exact: true,
+            volume: None,
+            faces: None,
         }];
         assert_eq!(
             bodies_differ(Some(&exact), Some(&[near])).as_deref(),
@@ -3480,6 +3576,8 @@ mod tests {
         let close = Placed {
             center: Some([0.0, 12.4, 1.5]),
             size: Some(30.0),
+            volume: None,
+            faces: None,
         };
         assert_eq!(bodies_differ(Some(&exact), Some(&[close])), None);
         // Bodies in another order still match.
@@ -3495,12 +3593,16 @@ mod tests {
         let unknown = Placed {
             center: None,
             size: None,
+            volume: None,
+            faces: None,
         };
         assert_eq!(bodies_differ(Some(&one), Some(&[unknown])), None);
         // Unmeasured or extra bodies are no difference, but they are no match either.
         let there = Placed {
             center: Some([0.0, 12.2, 1.5]),
             size: Some(30.0),
+            volume: None,
+            faces: None,
         };
         assert!(bodies_match(Some(&one), Some(&[there])));
         assert!(!bodies_match(Some(&one), Some(&[unknown])));
@@ -3516,11 +3618,15 @@ mod tests {
         let stored = [StoredBody {
             center: [0.0; 3],
             exact: false,
+            volume: None,
+            faces: None,
         }];
         let replayed = |offset: f64| {
             [Placed {
                 center: Some([offset, 0.0, 0.0]),
                 size: Some(56.0),
+                volume: None,
+                faces: None,
             }]
         };
         assert_eq!(
@@ -4284,7 +4390,7 @@ mod tests {
             assert_eq!(shown(&merged, six), Shown::Whole);
         }
         let open = "solid 'cube': imported as an open body (the shell is not closed)";
-        let merged = eval(3, Some(open));
+        let mut merged = eval(3, Some(open));
         assert_eq!(
             match_bodies(&merged.bodies, &original.bodies),
             Outcome::Matches
@@ -4297,6 +4403,7 @@ mod tests {
             sheets: 1,
             ..Expected::default()
         };
+        merged.bodies.extend(body(0.0, 100.0, 10.0));
         assert_eq!(shown(&merged, one_sheet), Shown::Whole);
         for (volume, area, measure) in [(900.0, 600.0, "volume"), (1000.0, 500.0, "area")] {
             let mut missing = eval(3, Some(open));
@@ -4315,7 +4422,14 @@ mod tests {
         );
         let combined = format!("{open}; solid 'cube': 3 face(s) could not be meshed");
         assert_eq!(
-            shown(&eval(3, Some(&combined)), one_sheet),
+            shown(
+                &{
+                    let mut value = eval(3, Some(&combined));
+                    value.bodies.extend(body(0.0, 100.0, 10.0));
+                    value
+                },
+                one_sheet
+            ),
             Shown::Short("solid 'cube': 3 face(s) could not be meshed".to_owned())
         );
         assert_eq!(
@@ -4328,6 +4442,43 @@ mod tests {
             Shown::Short(combined)
         );
         assert!(matches!(shown(&eval(6, Some("odd")), six), Shown::Short(_)));
+    }
+
+    #[test]
+    fn import_checks_non_finite_volumes() {
+        let mut eval = parse(&serde_json::json!({
+            "bodies": [{"volume_mm3": 1000.0}], "timeline": []
+        }))
+        .unwrap();
+        eval.bodies = body(f64::NAN, 600.0, 17.32);
+        assert!(matches!(shown(&eval, Expected::default()),
+            Shown::Short(why) if why.contains("finite volume")));
+    }
+
+    #[test]
+    fn import_checks_body_count_even_when_every_body_has_positive_volume() {
+        let eval = parse(&serde_json::json!({
+            "bodies": [{"volume_mm3": 1000.0}, {"volume_mm3": 1000.0}],
+            "timeline": []
+        }))
+        .unwrap();
+        for solids in [1, 3] {
+            assert!(matches!(shown(&eval, Expected {
+                solids, ..Expected::default()
+            }), Shown::Short(why) if why.contains("bodies")));
+        }
+        assert_eq!(
+            shown(
+                &eval,
+                Expected {
+                    solids: 2,
+                    ..Expected::default()
+                }
+            ),
+            Shown::Whole
+        );
+        // Zero means the source count is unknown.
+        assert_eq!(shown(&eval, Expected::default()), Shown::Whole);
     }
 
     #[test]
@@ -4344,13 +4495,10 @@ mod tests {
             ..Expected::default()
         };
         assert_eq!(shown(&eval(&[1000.0, 8.0]), two), Shown::Whole);
-        assert_eq!(
+        assert!(matches!(
             shown(&eval(&[1000.0, 0.0, 0.0]), two),
-            Shown::Short(
-                "SolidCraft gives 1 of its 2 solids a volume; the others open as empty shells"
-                    .to_owned()
-            )
-        );
+            Shown::Short(why) if why.contains("empty shells") && why.contains("3 bodies")
+        ));
         assert_eq!(
             shown(&eval(&[1000.0, -65.4]), Expected::default()),
             Shown::Short("SolidCraft reads 1 body inside out, with a negative volume".to_owned())
@@ -5700,6 +5848,32 @@ mod version_tests {
     }
 
     #[test]
+    fn target_061_keeps_060_writer_capabilities() {
+        // SolidCraft 0.61 saves design format 88; our writer gates stay unchanged.
+        let target: SolidCraftVersion = "0.61.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.60.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         for (found, status) in [
             ("0.27.0", "current"),
@@ -5750,7 +5924,10 @@ mod version_tests {
             ("0.60.0", "current"),
             ("0.60.1", "current"),
             ("0.60.9", "current"),
-            ("0.61.0", "newer"),
+            ("0.61.0", "current"),
+            ("0.61.1", "current"),
+            ("0.61.9", "current"),
+            ("0.62.0", "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(
