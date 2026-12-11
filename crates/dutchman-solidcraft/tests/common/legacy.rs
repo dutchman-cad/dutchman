@@ -41,6 +41,29 @@ mod sweeps;
 #[path = "legacy_sketches.rs"]
 mod sketches;
 
+/// Append a synthetic pattern to the existing design timeline without translating its
+/// already decoded seed through the partial model-history adapter again.
+pub fn append_pattern(ir: &CadIr, id: &str, name: &str, value: &Value) -> CadIr {
+    let mut wire = serde_json::to_value(ir).unwrap();
+    let operation = dress_up::operation("pattern", value).unwrap();
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    let container = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|container| container["value"]["id"] == root)
+        .unwrap();
+    container["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":id}));
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":id,"name":name,"definition":{"operation":operation}}));
+    dutchman_core::ir_wire::from_value(wire).unwrap()
+}
+
 /// [`dutchman_core::ir_wire::from_str`] for a document whose history is stated as model rows.
 pub fn from_str(text: &str) -> Result<CadIr, String> {
     from_value(serde_json::from_str(text).map_err(|e| e.to_string())?)
