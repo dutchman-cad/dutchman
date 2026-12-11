@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use clap::Args;
@@ -136,10 +135,7 @@ pub fn run(command: &Command) -> Result<bool, String> {
         solidcraft: command.solidcraft.clone(),
     };
     if command.watch {
-        let stop = Arc::new(AtomicBool::new(false));
-        let signal = Arc::clone(&stop);
-        ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
-            .map_err(|e| format!("cannot listen for shutdown: {e}"))?;
+        let stop = crate::share_scratch::graceful_shutdown()?;
         let mut printer = Printer {
             command,
             folder: &folder,

@@ -1,19 +1,35 @@
 //! CLI share downloads need cleanup even when an intentional exit bypasses destructors.
 
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 
 pub(super) fn install_handler() -> Result<(), String> {
     static HANDLER: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     HANDLER
         .get_or_init(|| {
             ctrlc::set_handler(|| {
+                if let Some(stop) = GRACEFUL_STOP.get() {
+                    stop.store(true, Ordering::Relaxed);
+                    return;
+                }
                 dutchman_core::safe_output::cancel_pending();
                 exit(130);
             })
             .map_err(|error| format!("Cannot listen for cancellation: {error}. Retry the command."))
         })
         .clone()
+}
+
+// Watch and sync finish their current work and save state before returning. Other
+// commands cancel pending writes and exit immediately through the same handler.
+static GRACEFUL_STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+
+pub(super) fn graceful_shutdown() -> Result<Arc<AtomicBool>, String> {
+    install_handler()?;
+    Ok(Arc::clone(
+        GRACEFUL_STOP.get_or_init(|| Arc::new(AtomicBool::new(false))),
+    ))
 }
 
 static ACTIVE: Mutex<Option<PathBuf>> = Mutex::new(None);
@@ -89,7 +105,7 @@ mod cancellation_contract {
     fn unix_signals_remove_pending_output() {
         for signal in ["-TERM", "-INT"] {
             let folder = tempfile::tempdir().unwrap();
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            let mut child = dutchman_core::background_command(std::env::current_exe().unwrap())
                 .args([
                     "--exact",
                     "share_scratch::cancellation_contract::interrupted_writer_child",
@@ -106,7 +122,7 @@ mod cancellation_contract {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(10));
             }
-            assert!(std::process::Command::new("kill")
+            assert!(dutchman_core::background_command("kill")
                 .args([signal, &child.id().to_string()])
                 .status()
                 .unwrap()
