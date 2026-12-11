@@ -9240,6 +9240,71 @@ fn dropzone_screenshots() {
     }
 }
 
+/// Synthetic completed batch, all three groups, landscape, both languages and themes.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders batch summary screenshots"]
+fn batch_summary_screenshots() {
+    if std::env::var_os("DUTCHMAN_BATCH_SHOTS_CHILD").is_none() {
+        for locale in ["en-US", "de-DE"] {
+            let state = screenshot_state::State::new();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "batch_summary_screenshots"])
+                .env("DUTCHMAN_BATCH_SHOTS_CHILD", locale)
+                .env("LANG", format!("{locale}.UTF-8"))
+                .env("LC_ALL", format!("{locale}.UTF-8"))
+                .envs(state.env())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    }
+    let locale = std::env::var("DUTCHMAN_BATCH_SHOTS_CHILD").unwrap();
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut index = String::new();
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(test_app);
+        harness.ctx.set_theme(theme);
+        let rows = [
+            ("bracket.f3d", serde_json::json!({"ok": true, "mode": "history", "verification": {"status": "verified"}, "losses": []})),
+            ("housing.f3d", serde_json::json!({"ok": true, "verification": {"status": "differs"}, "losses": []})),
+            ("handle.f3d", serde_json::json!({"ok": true, "verification": {"status": "flattened"}, "losses": []})),
+            ("cover.f3d", serde_json::json!({"ok": true, "losses": [{"level": "Info", "subject": "seam edges", "message": "Seam edges kept on the imported body"}]})),
+        ].into_iter().map(|(name, report)| dutchman_gui::app::Row {
+            input: { let path = dir.join(name); std::fs::write(&path, b"synthetic screenshot source").unwrap(); path }, output: Some(PathBuf::from(name).with_extension("sc")),
+            status: Status::Converted, progress: None, report: Some(report), job: None, size: None,
+        }).collect();
+        harness.state_mut().preview_batch_for_test(rows);
+        harness.run_steps(8);
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            &format!("batch-summary-{locale}"),
+            name,
+            "Completed batch: perfect history and shape, real problems, harmless notes",
+        );
+        harness.get_by_label("Send these 2 files privately").click();
+        harness.run_steps(8);
+        shot(
+            &mut harness,
+            &dir,
+            &mut index,
+            &format!("batch-review-{locale}"),
+            name,
+            "Private batch review before Send: summaries and original source attachments",
+        );
+    }
+    std::fs::write(dir.join(format!("batch-summary-{locale}.md")), index).unwrap();
+}
+
 /// CI's screenshots workflow runs this integration target with test-support enabled.
 #[cfg(feature = "test-support")]
 #[test]

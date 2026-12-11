@@ -430,6 +430,14 @@ log so you can attach it without guessing which file belongs to the run. An olde
 version is shown as an advisory notice, such as "This log is from Dutchman 0.2.5; this is
 0.2.6." It never blocks conversion.
 
+For a completed batch, **Send these N files privately** opens one review of the
+problem files only. It lists each source attachment and the exact summary metadata.
+Nothing is sent before **Send**. Send uploads each summary and original source through
+the same cloud report inbox, with per-file sending, sent, too-large, or failure results.
+The same request and attachment limits apply. Too-large files are named in the review;
+use the original file with the private-send card's DM/upload-link route instead.
+There is no automatic summary-only substitution. Logs stay local.
+
 Onshape result cards also offer **Show bundle** and **Send to Dutchman**. The fetched
 `.onshape-bundle` stays beside the `.sc` with the same base name after the app closes,
 including when you opened the document by pasting or dropping its link. It is named after

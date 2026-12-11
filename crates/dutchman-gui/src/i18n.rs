@@ -47,6 +47,17 @@ macro_rules! texts {
 }
 
 texts! {
+    BatchPerfect => "batch.perfect" [count],
+    BatchOpen => "batch.open",
+    BatchProblems => "batch.problems" [count],
+    BatchNotes => "batch.notes" [count],
+    BatchNotesShape => "batch.notes_shape",
+    BatchSend => "batch.send" [count],
+    BatchConsent => "batch.consent",
+    BatchConfirm => "batch.confirm",
+    BatchCancel => "batch.cancel",
+    BatchReady => "batch.ready",
+
     ExpectFusion => "expect.fusion",
     ExpectOnshape => "expect.onshape",
     ExpectFusionMore => "expect.fusion_more",
