@@ -5340,6 +5340,29 @@ mod paste_inputs {
         }
     }
 
+    /// Fetching and conversion planning replace the row asynchronously. Wait for the
+    /// final report instead of assuming a particular frame observes a running worker.
+    fn wait_for_onshape_report(h: &mut Harness<'static, App>) {
+        let started = Instant::now();
+        while h.state().running()
+            || h.state().rows().len() != 1
+            || h.state()
+                .rows()
+                .first()
+                .is_none_or(|row| row.report.is_none())
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(120),
+                "the Onshape job never finished with one report (running: {}, rows: {})",
+                h.state().running(),
+                h.state().rows().len()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            h.step();
+        }
+        assert_eq!(h.state().rows()[0].report.as_ref().unwrap()["ok"], true);
+    }
+
     fn accept_onshape_fetch(h: &mut Harness<'static, App>) {
         // The output picker may deliver its answer on the frame after paste.
         for _ in 0..4 {
@@ -5512,27 +5535,29 @@ mod paste_inputs {
         h.state_mut().set_verify(false);
         h.state_mut()
             .set_link_transport_for_test(Arc::new(MockNetwork::default()), fetch);
-        output_picker(&mut h, output.path());
+        let (picked, answer) = std::sync::mpsc::channel();
+        let folder = output.path().to_owned();
+        h.state_mut()
+            .set_output_picker_for_test(move |sender, ctx| {
+                picked.send(()).unwrap();
+                sender
+                    .send(dutchman_gui::worker::Message::Picked {
+                        pick: dutchman_gui::worker::Pick::Output,
+                        paths: vec![folder.clone()],
+                    })
+                    .unwrap();
+                ctx.request_repaint();
+            });
         paste(&mut h, LINK);
-        h.step();
-        wait_for_row(&mut h, "the pasted Onshape link");
-        assert!(h.state().running());
-        assert_eq!(h.state().rows().len(), 1);
-        // A busy machine can leave the row waiting for its worker for a few frames.
-        let started = Instant::now();
-        while h.state().rows()[0].status == Status::Waiting {
-            assert!(
-                started.elapsed() < Duration::from_secs(30),
-                "the pasted link never started converting"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-            h.step();
-        }
-        assert_eq!(h.state().rows()[0].status, Status::Converting);
+        wait_for_onshape_report(&mut h);
+        assert_eq!(
+            answer.try_iter().count(),
+            1,
+            "ask for an output folder once"
+        );
         assert!(h
             .query_by_label("Company Onshape address (Enterprise only)")
             .is_none());
-        wait_for_conversion(&mut h);
         assert_eq!(h.state().rows().len(), 1);
         assert!(h.state().rows()[0]
             .output
@@ -6428,19 +6453,7 @@ mod paste_inputs {
         });
         h.step();
         accept_onshape_fetch(&mut h);
-        // The link waits in the queue while the startup update check or the output folder
-        // answer, and starts on a later frame; wait for that, not for a frame count.
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while h.state().rows().is_empty() {
-            assert!(
-                Instant::now() < deadline,
-                "the dropped Onshape link never started a job"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-            h.step();
-        }
-        assert_eq!(h.state().rows().len(), 1);
-        wait_for_conversion(&mut h);
+        wait_for_onshape_report(&mut h);
         assert_bundle_survives_exit(h, output.path());
     }
 }

@@ -442,7 +442,10 @@ To share a document with us, send the .onshape-bundle; never send your keys.
 
 Descriptions are not supported in the anonymous report envelope yet. Describe what is
 wrong in the private DM or GitHub form, leaving out private names and paths. Converted
-summaries use the signature `converted-with-problem` and contain no design geometry;
+summaries group by the first recorded stop, using the signature
+`converted-with-problem: <stage>/<upstream>/<code or feature kind>`. These are short
+diagnostic categories, without file or feature names, numbers, paths, or IDs. When no
+usable stop is recorded, the signature stays `converted-with-problem`. Summaries contain no design geometry;
 they never reuse an earlier failure's bundle. The review shows the exact metadata,
 including sharing choices, and nothing is sent until **Send** is clicked.
 
