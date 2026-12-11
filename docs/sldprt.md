@@ -36,10 +36,11 @@ name that feature for each kind.
 
 ## Parts (`.sldprt`)
 
-Solid regions with multiple shells are refused with a named solid/void relationship
-reason. The STEP fallback cannot reliably preserve these regions: separate shell imports
-can turn cavities into bodies or leave an open body with no measured volume. Export STEP
-from the source application and convert that file instead.
+A solid region with closed internal voids goes through the STEP fallback as one solid with
+its cavities. When cadmpeg cannot write a void or the outer shell as a closed shell, the
+region is refused with a named solid/void relationship reason, because separate shell imports
+can turn cavities into bodies or leave an open body with no measured volume. Export STEP from
+the source application and convert that file instead.
 
 
 | What the codec gives | What Dutchman does |
