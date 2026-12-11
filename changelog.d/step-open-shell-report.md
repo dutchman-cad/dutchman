@@ -1,4 +1,3 @@
 ### Reports
 
-- Report closed STEP shells whose edges are not each used twice, and bounds with unstated edge endpoints, without changing the converted geometry.
-- See docs/guide.md for the messages and docs/json.md for their report representation.
+- The report now says when a closed STEP shell has edges that are not each shared by two faces, a sign of a gap in the solid. What gets converted does not change.
