@@ -161,7 +161,14 @@ pub(super) fn map(
     } else {
         first
     };
-    let stored = stored_body_centers(feature);
+    let mut stored = stored_body_centers(feature);
+    if inferred_profile && !final_state {
+        if let Some(centers) = stored.as_mut() {
+            // Candidate admission precedes checkpoint insertion: load the stored
+            // topology's measures here too, before the first fit can accept it.
+            super::stored_body_faces(feature, ctx, centers);
+        }
+    }
     let mut mapping_failure = None;
     let mut tried = 0usize;
     let mut difference = None;
