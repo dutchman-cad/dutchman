@@ -13,8 +13,9 @@ fn qualified_body(value: &Value) -> Value {
 fn picks(ids: &[Value], kind: &str) -> Value {
     let rows: Vec<_> = ids
         .iter()
-        .map(|id| if matches!(kind, "body" | "face" | "edge") {
-            json!({"target":{"kind":"feature_result","value":super::super::feature_id(1)},"resolved":[{"kind":kind,"value":id}]})
+        .enumerate()
+        .map(|(index, id)| if matches!(kind, "body" | "face" | "edge") {
+            json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":kind,"feature":super::super::feature_id(1),"index":index}}},"resolved":[{"kind":kind,"value":id}]})
         } else {
             json!({"target":{"kind":kind,"value":id}})
         })
@@ -45,9 +46,10 @@ pub(super) fn selection(value: &Value, kind: &str) -> Option<Value> {
         }
         let rows: Option<Vec<_>> = bodies
             .iter()
-            .map(|body| {
+            .enumerate()
+            .map(|(index, body)| {
                 Some(json!({
-                    "target":{"kind":"feature_result","value":body.get("feature")?},
+                    "target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"body","feature":body.get("feature")?,"index":index}}},
                     "resolved":[{"kind":"body","value":qualified_body(body.get("local_id")?)}]
                 }))
             })
@@ -56,6 +58,9 @@ pub(super) fn selection(value: &Value, kind: &str) -> Option<Value> {
             json!({"at":{"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":producer}}},
             "picks":{"kind":"named","value":rows?}}),
         );
+    }
+    if value["kind"] == "resolved_set" {
+        return super::body::selection(value, kind);
     }
     let ids = match value.get("kind")?.as_str()? {
         "historical" | "resolved" => value.get("value")?.get(&plural)?.as_array()?,

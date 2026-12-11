@@ -183,7 +183,9 @@ fn constraint(row: &Value) -> Value {
     let pair = || json!({"a": operand(&d["first"]), "b": operand(&d["second"])});
     let (kind, value) = match kind {
         "horizontal" | "vertical" => (kind, json!({"a": operand(&d["entity"])})),
-        "parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" => (kind, pair()),
+        "parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" | "curvature" => {
+            (kind, pair())
+        }
         "equal" => (
             kind,
             json!({"members": [operand(&d["first"]), operand(&d["second"])]}),
@@ -345,6 +347,18 @@ mod tests {
             json!({"kind": "length", "value": {
             "of": ["line"], "value": {"kind": "parameter", "value": "width"}}})
         );
+    }
+
+    #[test]
+    fn curvature_uses_a_neutral_relation() {
+        let row = constraint(
+            &json!({"id":"test:design:constraint#1", "sketch":"test:design:sketch#1",
+            "definition":{"kind":"curvature","first":"test:design:entity#1","second":"test:design:entity#2"}}),
+        );
+        let _: cadmpeg_ir::design::ops::sketch::SketchConstraint<
+            cadmpeg_ir::design::ops::sketch::Planar,
+        > = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(row["relation"]["kind"], "curvature");
     }
 
     #[test]

@@ -287,7 +287,7 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
         let parameter = || v.pointer("/value/value").and_then(Value::as_str);
         let definition = match kind(relation)? {
             k @ ("horizontal" | "vertical") => json!({"kind": k, "entity": entity("a")?}),
-            k @ ("parallel" | "perpendicular" | "concentric" | "collinear" | "tangent") =>
+            k @ ("parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" | "curvature") =>
                 json!({"kind": k, "first": entity("a")?, "second": entity("b")?}),
             "fixed" => json!({"kind": "fixed", "entity": entity("of")?}),
             "equal" => {
