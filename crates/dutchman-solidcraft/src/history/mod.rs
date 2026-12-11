@@ -4231,12 +4231,12 @@ mod tests {
     fn native_canvases_are_not_needed_and_history_continues() {
         let model = with(
             cube(),
-            json!([
-                datum(1, 0),
-                native_named(2, 1, "Reference", "Canvas"),
-                opaque(3, 2, "Later")
-            ]),
-            json!([]),
+            vec![
+                datum(1),
+                design::native(2, "Reference", "Canvas"),
+                opaque(3, "Later"),
+            ],
+            Vec::new(),
         );
         let mapping = map(
             &model,
@@ -4253,10 +4253,21 @@ mod tests {
         );
 
         // A display name alone must never exempt an unknown geometry operation.
-        let empty = Value::Null;
-        let mut ctx = Context::testing(&empty);
-        let impostor = native_named(4, 3, "Canvas", "UnknownSolidOperation");
-        assert!(map_feature(&impostor, &mut ctx, &mut Report::default(), &mut Vec::new()).is_err());
+        let model = with(
+            cube(),
+            vec![
+                datum(1),
+                design::native(4, "Canvas", "UnknownSolidOperation"),
+            ],
+            Vec::new(),
+        );
+        assert!(map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        )
+        .result
+        .is_err());
     }
 
     #[test]

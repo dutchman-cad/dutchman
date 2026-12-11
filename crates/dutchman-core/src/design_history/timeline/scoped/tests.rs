@@ -130,7 +130,7 @@ fn a_group_of_independent_members_needs_no_order() {
         ],
         scopes(),
     );
-    let result = read(&view, "part", legacy);
+    let result = read(&view, "part");
     assert_eq!(result.source, Source::Design);
     assert_eq!(result.rows[0].members, ["b", "c", "a"]);
 }
