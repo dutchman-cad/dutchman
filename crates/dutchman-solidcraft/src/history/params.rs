@@ -984,6 +984,25 @@ mod map_tests {
     }
 
     #[test]
+    fn extreme_decoded_parameter_cannot_be_saved() {
+        let model = with(
+            cube(),
+            json!([]),
+            json!([parameter(
+                1,
+                "width",
+                "",
+                json!({"kind": "length", "value": 1e170}),
+                false
+            )]),
+        );
+        let (params, _) = map(&model, &mut Report::default());
+        assert!(!params.is_empty());
+        let doc = crate::document::parameters_design(&model, &params);
+        assert!(crate::container::Container::empty().finish(&doc).is_err());
+    }
+
+    #[test]
     fn parameters_keep_readable_expressions_and_fall_back_to_values() {
         let features = json!([crate::testing::feature(
             1,

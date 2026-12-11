@@ -91,8 +91,12 @@ const UNSHOWN: &str = "the source's final body has no chamfer face where either 
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
 /// Set by [`map`] on an edge group whose source set blends only the edges it lists.
 const LISTED: &str = "dutchman_listed_only";
-const CURVATURE: &str =
-    "curvature-continuous fillets need SolidCraft 0.54.1 or newer; choose a newer target";
+const CURVATURE: &str = "curvature-continuous fillets are not supported yet: SolidCraft's curvature-continuous fillet has a different fullness, which would change the fillet's shape";
+/// The first SolidCraft release whose `type: curvature` fillet can take the source's fullness.
+/// Up to 0.60.1 its fullness is fixed (equal in area to the circular fillet), while Fusion's
+/// differs, so the volumes differ by a few parts in ten thousand: too little for replay checks to
+/// catch reliably. None is known yet.
+const CURVATURE_BUILT_FROM: Option<crate::SolidCraftVersion> = None;
 const G2_GEOMETRY: &str = "curvature-continuous fillets require straight edges between planar faces with planar end faces; curved edges or non-planar faces are not supported yet";
 const SETS_UNREAD: &str = "its source set records cannot be read, so whether it runs on along tangent edges cannot be proven yet";
 const OVERLAPPING_CHAINS: &str = "overlapping blend groups with different tangent-chain settings are not supported yet: their combined edge selection cannot be proven equivalent";
@@ -295,7 +299,9 @@ pub(super) fn map(
         .filter(|groups| !groups.is_empty() && groups.len() <= LIMIT)
         .ok_or("its edge groups are missing")?;
     let curvatures = source_curvatures(feature, kind, groups.len())?;
-    if curvatures.iter().any(|v| *v) && ctx.target_version < crate::SolidCraftVersion::V0_54_1 {
+    if curvatures.iter().any(|v| *v)
+        && CURVATURE_BUILT_FROM.is_none_or(|first| ctx.target_version < first)
+    {
         return Err(CURVATURE.to_owned());
     }
     let groups: Vec<Value> = groups
@@ -3703,17 +3709,18 @@ mod tests {
     }
 
     #[test]
-    fn curvature_fillet_maps_on_supported_targets() {
+    fn curvature_fillets_keep_their_named_refusal_until_solidcraft_builds_them() {
+        // No SolidCraft release takes the source's fullness yet, so no target maps it.
+        assert!(super::CURVATURE_BUILT_FROM.is_none());
         for version in ["0.54.1", "0.58.0", "0.59.0", "0.60.1"] {
-            let (main, _) = blend(
+            let error = blend(
                 "fillet",
                 json!([rounded(&["a"], 2.0)]),
                 set_records("fillet:sets", &[(Some(false), Some(true))]),
                 Some(version.parse().unwrap()),
             )
-            .unwrap();
-            assert_eq!(main["style"]["type"], "curvature");
-            assert_eq!(main["tangent_chain"], false);
+            .unwrap_err();
+            assert_eq!(error, super::CURVATURE);
         }
     }
 

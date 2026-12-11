@@ -28755,6 +28755,36 @@ fn converted_part_has_a_parts_library_picture() {
     assert_eq!(png.get(20..24), Some(384_u32.to_be_bytes().as_slice()));
 }
 
+#[test]
+fn unordered_snapshots_import_bodies_and_keep_reference_sketches() {
+    let mut model = design_cube(
+        Vec::new(),
+        &[(1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6)],
+        None,
+    );
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["design"]["containers"][0] = json!({"kind": "unordered", "value": {
+        "id": "se:design:container#1", "kind": "group", "members": []
+    }});
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    dutchman_core::design_history::project(&mut model.ir, &mut Report::default()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let features = document["features"].as_array().unwrap();
+    assert_eq!(features.iter().filter(|f| f["type"] == "import").count(), 1);
+    assert_eq!(features.iter().filter(|f| f["type"] == "sketch").count(), 6);
+    assert!(
+        history_line(&report).contains("saved without design history"),
+        "{report:?}"
+    );
+    assert!(matches!(
+        &report.outcome().unwrap().check,
+        Check::NotApplicable(_)
+    ));
+}
+
 const HOLE_SKETCH: &str = "f3d:model:sketch#9";
 
 /// The example cube with a sketch on its top face holding `points`, and a plain through-all

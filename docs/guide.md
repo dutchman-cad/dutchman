@@ -101,6 +101,8 @@ Planar up-to-face ends with circular or mixed line/arc boundaries need SolidCraf
 0.52 or newer. Fusion also supports starts at those planar faces and resolved
 analytic curved ends at that version. A recovered Fusion circular start reports
 `history/extent-face-inferred`; review that inferred face in SolidCraft.
+Fusion designs saved without design history keep their imported bodies and planar sketches, without inventing a feature timeline.
+
 Fusion body-state changes without a resolved timeline position stop history with a
 named reason. They retain the imported final shape until cadmpeg associates those
 states with an owning feature; they are not skipped as geometry-neutral records.
@@ -1295,6 +1297,9 @@ Library planning outcomes used by preflight keep empty output ids with
 
 ## Orient a Y-up design
 
+For SolidWorks versus STEP placement comparisons, see
+[Compare placement with STEP](sldprt.md#compare-placement-with-step).
+
 A design is stood up (+90° about +X, so +Y becomes SolidCraft's +Z) by default when
 its source states that it is Y-up, as a Fusion export's manifest does; Z-up designs and
 designs of unknown up axis keep their axes, except SolidWorks parts and assemblies,
@@ -1621,3 +1626,8 @@ numbered name. Inputs in the same batch always get separate output names.
 Matching STEP recovery replaces an unchanged partial native design automatically.
 A design you edited or put in its place still requires your replacement choice.
 Dutchman replaces without asking a design Dutchman made from this same file and that is unchanged since; anything else asks. The mark checks the source path and the document.json CRC, so an untouched older conversion from that same path also qualifies. Immediately before replacement, the entire file must still match the content digest and file identity checked before conversion or retry.
+
+When conversion reports a `numeric-range guard`, a decoded or computed measurement exceeds
+what the design writer supports. Check the source dimensions and placement, then retry.
+The writer refuses excessive measurements rather than saving a design that cannot open;
+sketch planes outside the length range are omitted with a history loss reason.
