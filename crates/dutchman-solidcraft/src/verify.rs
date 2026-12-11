@@ -554,9 +554,8 @@ pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 /// The newest minor known at build time. Patch releases need no constant update.
 pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 60];
 
-/// The minor targeted when no CLI or explicit target says otherwise. It trails the newest
-/// minor while that release's evaluation is too slow for routine verification.
-pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 52];
+/// The minor targeted when no CLI or explicit target says otherwise.
+pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 60];
 
 /// The oldest SolidCraft release published in the 14 days before the tag, never below
 /// OLDEST_SOLIDCRAFT. Update alongside NEWEST_SOLIDCRAFT and the CI roundtrip pins at release time.
@@ -4968,6 +4967,7 @@ mod cli_tests {
         assert!(SolidCraftVersion(WINDOW_OLDEST) <= SolidCraftVersion::default());
         assert!(SolidCraftVersion(OLDEST_SOLIDCRAFT) <= SolidCraftVersion::default());
         assert!(DEFAULT_SOLIDCRAFT <= NEWEST_SOLIDCRAFT);
+        assert_eq!(SolidCraftVersion::default().to_string(), "0.60.0");
         let [major, minor] = DEFAULT_SOLIDCRAFT;
         assert_eq!(
             SolidCraftVersion::default(),

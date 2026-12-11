@@ -91,9 +91,10 @@ mod tests {
 
     #[test]
     fn when_the_default_is_the_newest_behavior_is_unchanged() {
-        let newest = [0, 53];
-        assert_eq!(standing([0, 53], newest, newest), Standing::Current);
-        assert_eq!(standing([0, 52], newest, newest), Standing::Offer([0, 53]));
+        let default = dutchman_solidcraft::DEFAULT_SOLIDCRAFT;
+        let newest = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+        assert_eq!(standing([0, 60], default, newest), Standing::Current);
+        assert_eq!(standing([0, 52], default, newest), Standing::Offer([0, 60]));
     }
 
     #[test]
