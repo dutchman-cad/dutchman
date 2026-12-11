@@ -188,10 +188,10 @@ pub(super) fn map(feature: &Value, ctx: &Context) -> Result<Option<Thin>, String
                 .pointer("/value/side/kind")
                 .and_then(Value::as_str)
                 .ok_or("the thin-wall side is not resolved")?;
-            if !matches!(side, "inside" | "outside") {
-                return Err("directional left/right thin walls are not supported yet".to_owned());
-            }
-            fields.insert("side".into(), json!(side));
+            // SolidCraft's two one-sided walls are side1 (inside) and side2 (outside); along
+            // an open chain they are the left and right of its direction. The rebuilt body is
+            // checked against the stored one, so a wall on the wrong side does not pass.
+            fields.insert("side".into(), json!(thin_side(side)?));
             fields.insert(
                 "thickness".into(),
                 json!(mm(thickness.pointer("/value/value"), true)?),
@@ -528,6 +528,18 @@ fn typed_profile(profile: Option<&Value>) -> TypedProfile {
     curves.map_or(TypedProfile::Other, TypedProfile::Curves)
 }
 
+/// SolidCraft's side for a one-sided thin wall. Its two one-sided walls are side1 (inside)
+/// and side2 (outside); along an open chain they are the left and right of its direction.
+/// The rebuilt body is checked against the stored one, so a wall on the wrong side does not
+/// pass.
+fn thin_side(side: &str) -> Result<&'static str, String> {
+    match side {
+        "inside" | "left" => Ok("inside"),
+        "outside" | "right" => Ok("outside"),
+        _ => Err(format!("the thin-wall side {side} is not supported yet")),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -833,6 +845,15 @@ mod tests {
             .err()
             .unwrap()
             .contains("operation kind is not supported yet"));
+    }
+
+    #[test]
+    fn one_sided_walls_map_left_and_right_to_solidcraft_sides() {
+        assert_eq!(thin_side("left"), Ok("inside"));
+        assert_eq!(thin_side("right"), Ok("outside"));
+        assert_eq!(thin_side("inside"), Ok("inside"));
+        assert_eq!(thin_side("outside"), Ok("outside"));
+        assert!(thin_side("middle").is_err());
     }
 
     #[test]
