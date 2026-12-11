@@ -1,3 +1,3 @@
-### Fixes
+### Formats
 
-- Convert SolidWorks parts whose solids contain closed internal voids through the STEP fallback, keeping the void, instead of refusing the whole design.
+- SolidWorks parts whose solids contain closed internal voids convert through the STEP fallback with the voids kept, instead of being refused.
