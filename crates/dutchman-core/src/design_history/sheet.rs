@@ -96,6 +96,7 @@ fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Res
             if let Some(v) = data.get("side") {
                 let side = match v.as_str() {
                     Some("along") => "forward", Some("against") => "reverse",
+                    Some("symmetric") => "symmetric",
                     _ => return Err("its sheet thickness side is not supported yet".into()),
                 };
                 if let Some(fields) = row.as_object_mut() { fields.insert("side".into(), json!(side)); }

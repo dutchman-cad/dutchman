@@ -225,9 +225,14 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
         .cloned()
         .unwrap_or_default();
     for feature in features {
-        let Some(outputs) = feature["outputs"].as_array().filter(|v| !v.is_empty()) else {
+        let history = source
+            .pointer("/model/history_bodies")
+            .and_then(Value::as_array)
+            .and_then(|rows| rows.iter().find(|row| row["produced_by"] == feature["id"]));
+        let outputs = feature["outputs"].as_array().cloned().unwrap_or_default();
+        if outputs.is_empty() && history.is_none() {
             continue;
-        };
+        }
         let container = wire["design"]["containers"].as_array().and_then(|rows| {
             rows.iter().find(|c| {
                 c["value"]["members"].as_array().is_some_and(|members| {
@@ -251,10 +256,6 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
             .map(|s| s["definition"].clone())
             .unwrap_or_else(|| json!(super::SCOPE));
         let mut records = source["geometry"].clone();
-        let history = source
-            .pointer("/model/history_bodies")
-            .and_then(Value::as_array)
-            .and_then(|rows| rows.iter().find(|row| row["produced_by"] == feature["id"]));
         if let Some(history) = history {
             records = history["topology"].clone();
             let body = records["body"].take();
