@@ -261,6 +261,11 @@ geometry, unsupported curve bounds, and unverified results keep the original
 geometry. Final geometry alone cannot identify the next face in an earlier
 feature's input.
 
+When SolidCraft is available, the geometry import check reports body counts that
+differ from the decoded source and volumes that cannot be measured as finite.
+This check compares against decoded geometry; it cannot establish that decoding
+preserved the native file's shape.
+
 When cadmpeg reports `sldprt/geometry.carrier-approximated`, Dutchman names the
 approximate curve carriers, preserves the reader's fit evidence, and asks you to check
 curved faces against the source. Exact curved boundaries are not guaranteed. This warning
