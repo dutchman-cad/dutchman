@@ -7812,17 +7812,20 @@ fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("tests/fixtures")
             .join(file);
+        let mut read_report = Report::default();
         let model = dutchman_core::read(
             dutchman_core::Format::FreeCadDocument,
             &path,
-            &mut Report::default(),
+            &mut read_report,
         )
         .unwrap();
         let (document, report) = convert(&model, &composite_writer());
         assert!(
             history_line(&report).starts_with(&format!("{count} of {count} features rebuilt")),
-            "{file}: {}",
-            history_line(&report)
+            "{file}: {}; design projection: {:?}; writer: {:?}",
+            history_line(&report),
+            read_report.losses(),
+            report.losses()
         );
         assert!(types(&document).iter().any(|(kind, _)| kind == "pattern"));
         let model = if file == "P08b.FCStd" {
