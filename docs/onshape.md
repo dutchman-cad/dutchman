@@ -796,3 +796,5 @@ General deterministic edge and face selections also deduplicate repeats after re
 Same-document and version-pinned external Variable Studio snapshots seed scalar, length and angle variables before local features. Their evaluated values are retained with `onshape/history.variable-evaluated`; external expressions are not imported. Final local variable snapshots do not seed earlier features, and true forward references remain refused.
 
 Empty document and version IDs on a Variable Studio reference mean a same-document import; they are accepted as discriminators, not treated as missing required text. Missing or non-string discriminators and unpinned external imports remain refused.
+
+Fillet FACE picks expand to the selected face’s stored boundary edges at the same rollback position before tangent propagation. Missing faces or edges still refuse; faces with repeated seam coedges are not supported yet.
