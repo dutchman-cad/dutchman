@@ -84,7 +84,9 @@ impl<'a> Sketches<'a> {
                 .get("construction")
                 .and_then(Value::as_bool)
                 .is_none();
-            rows.push(entity_row(entity, sketch)?);
+            if let Some(row) = entity_row(entity, sketch)? {
+                rows.push(row);
+            }
         }
         let mut row = json!({"id": sketch, "placement": placement(record), "profiles": self.regions.get(sketch).into_iter().flatten().map(|region| boundary(region)).collect::<Vec<_>>()});
         if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
@@ -117,19 +119,74 @@ fn placement(sketch: &Value) -> Value {
     }})
 }
 
-fn entity_row(entity: &Value, sketch: &str) -> Result<Value, String> {
+/// What a defined entity's form is, for the reason it carries no row.
+fn form_name(definition: &Value) -> &str {
+    let form = payload(definition).get("form").unwrap_or(&Value::Null);
+    match kind(form) {
+        Some("native") => payload(form).as_str().unwrap_or("native"),
+        Some(other) => other,
+        None => "unstated",
+    }
+}
+
+/// Whether an entity is defined by a form that states no solved curve. Such an entity (a
+/// datum or saved entity of a native form, as the Creo decoder states them) carries no
+/// geometry a later feature could read: it has no model row, and the mappers see only what
+/// stays.
+fn unsolved(entity: &Value) -> bool {
+    let definition = entity.get("definition").unwrap_or(&Value::Null);
+    kind(definition) == Some("defined")
+        && payload(definition).get("solved").is_none_or(Value::is_null)
+}
+
+/// The entities of a sketch that carry no geometry, with the form that defines each.
+pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Vec<String> {
+    sketches
+        .entities
+        .get(sketch)
+        .into_iter()
+        .flatten()
+        .filter(|entity| unsolved(entity))
+        .filter_map(|entity| {
+            let definition = entity.get("definition")?;
+            Some(format!(
+                "{} ({})",
+                text(entity, "id")?,
+                form_name(definition)
+            ))
+        })
+        .collect()
+}
+
+fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
     let id = text(entity, "id").ok_or("a sketch entity has no id")?;
     let definition = entity.get("definition").unwrap_or(&Value::Null);
-    if kind(definition) != Some("free") {
-        return Err(format!(
-            "the entity {id} is defined by another entity, and defined entities are not projected yet"
-        ));
-    }
+    let geometry = match kind(definition) {
+        Some("free") => curve(payload(definition)),
+        Some("defined") => {
+            let body = payload(definition);
+            let form = body.get("form").unwrap_or(&Value::Null);
+            // Text and block instances put more than a curve on the sketch.
+            if matches!(kind(form), Some("text" | "block_instance")) {
+                return Err(format!(
+                    "the entity {id} is defined by a {}, which is not projected yet",
+                    kind(form).unwrap_or("form")
+                ));
+            }
+            // A defined entity without a solved curve carries no geometry.
+            if unsolved(entity) {
+                return Ok(None);
+            }
+            // The solved curve is already in the sketch's coordinates.
+            curve(body.get("solved").unwrap_or(&Value::Null))
+        }
+        _ => return Err(format!("the entity {id} has no definition")),
+    };
     let mut row = json!({
         "id": id,
         "sketch": sketch,
         "endpoint_refs": [],
-        "geometry": curve(payload(definition)).map_err(|reason| format!("the entity {id}: {reason}"))?,
+        "geometry": geometry.map_err(|reason| format!("the entity {id}: {reason}"))?,
     });
     // The model row cannot leave construction unstated; a design that does not state it
     // states an ordinary entity.
@@ -140,7 +197,7 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Value, String> {
     if let Some(object) = row.as_object_mut() {
         object.insert("construction".to_owned(), json!(construction));
     }
-    Ok(row)
+    Ok(Some(row))
 }
 
 fn point(value: &Value) -> Result<Value, String> {

@@ -177,6 +177,8 @@ pub const CODE_DECLINED: &str = "design-history/not-projected";
 pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 /// The loss code of a sketch whose entities the design does not state as construction or not.
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
+/// A sketch entity defined by a form that states no solved curve has no row.
+pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -445,6 +447,7 @@ impl Plan {
                 .cloned()
                 .unwrap_or_default();
             let label = sketches.name(sketch).unwrap_or(&name).to_owned();
+            report_without_geometry(sketches, sketch, &label, report);
             let built = sketches.build(sketch).map(|(row, entities, unstated)| {
                 (sketch_operation(sketch), row, entities, unstated)
             });
@@ -507,9 +510,12 @@ impl Plan {
         if let Some(sketch) = sketch_of(feature) {
             let built = match refusal {
                 Some(reason) => Err(reason),
-                None => sketches.build(sketch).map(|(row, entities, unstated)| {
-                    (sketch_operation(sketch), row, entities, unstated)
-                }),
+                None => {
+                    report_without_geometry(sketches, sketch, &header.name, report);
+                    sketches.build(sketch).map(|(row, entities, unstated)| {
+                        (sketch_operation(sketch), row, entities, unstated)
+                    })
+                }
             };
             out.sketch_feature(header, built, report);
             return;
@@ -604,6 +610,29 @@ fn sort_scopes(
         .flat_map(|scope| scope.members.iter().cloned())
         .collect();
     Ok(())
+}
+
+/// Says which entities of a sketch the design defines without a curve: they carry no
+/// geometry, so the sketch has no row for them (not needed, rather than lost).
+fn report_without_geometry(
+    sketches: &sketch::Sketches<'_>,
+    sketch: &str,
+    subject: &str,
+    report: &mut Report,
+) {
+    let unsolved = sketch::unsolved_entities(sketches, sketch);
+    if unsolved.is_empty() {
+        return;
+    }
+    report.push_coded(
+        Severity::Info,
+        subject.to_owned(),
+        CODE_NO_GEOMETRY,
+        format!(
+            "the sketch entities {} are defined by a form that states no curve, so they carry no geometry and have no row",
+            unsolved.join(", ")
+        ),
+    );
 }
 
 fn sketch_operation(sketch: &str) -> Value {

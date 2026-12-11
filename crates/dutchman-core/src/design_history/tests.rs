@@ -1425,3 +1425,128 @@ fn unordered_snapshots_keep_sketches_without_inventing_a_timeline() {
     let ordered = design_only(Vec::new(), vec![square_sketch(1, 1)], None);
     assert!(!super::without_design_history(&ordered));
 }
+
+const SECTIONS: &str = "test:design:container#9";
+
+/// A block (owned sketch 1) whose scope has a second root: a group holding a feature that
+/// only owns sketch 2, the way the Creo decoder states the sections no feature lists.
+fn timeline_beside_section_group(extra_entities: Vec<Value>) -> CadIr {
+    let (sketch_two, mut entities) = square_sketch(2, 2);
+    entities.extend(extra_entities);
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+            feature(
+                2,
+                "Section",
+                json!({"kind": "sketch", "value": sketch_id(2)}),
+            ),
+        ],
+        vec![square_sketch(1, 1), (sketch_two, entities)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let design = &mut wire["design"];
+    design["containers"] = json!([
+        {"kind": "ordered", "value": {"id": TIMELINE, "kind": "timeline",
+            "members": [{"kind": "feature", "value": feature_id(1)}],
+            "folders": [], "rollback": {"kind": "end"}}},
+        group(SECTIONS, json!([{"kind": "feature", "value": feature_id(2)}])),
+    ]);
+    design["scopes"][0]["roots"] = json!([TIMELINE, SECTIONS]);
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+#[test]
+fn a_timeline_beside_a_group_of_sections_projects_the_timeline_then_the_sections() {
+    let mut ir = timeline_beside_section_group(Vec::new());
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!((written.features, written.sketches), (3, 2));
+    let ids: Vec<String> = rows(&ir)
+        .iter()
+        .map(|row| row["id"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(
+        ids,
+        [
+            format!("{}/sketch/1", feature_id(1)),
+            feature_id(1),
+            feature_id(2)
+        ]
+    );
+    assert!(codes(&report).contains(&CODE_PROJECTED.to_owned()));
+    assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
+}
+
+#[test]
+fn two_timelines_in_one_scope_are_still_declined() {
+    let ir = timeline_beside_section_group(Vec::new());
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["containers"][1] = json!({"kind": "ordered", "value": {"id": SECTIONS,
+        "kind": "timeline", "members": [{"kind": "feature", "value": feature_id(2)}],
+        "folders": [], "rollback": {"kind": "end"}}});
+    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = Report::default();
+    assert!(project(&mut ir, &mut report).is_none());
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("only one timeline is projected")));
+}
+
+fn defined_entity(n: u32, form: Value, solved: Option<Value>) -> Value {
+    let mut definition = json!({"kind": "defined", "value": {"form": form}});
+    if let Some(solved) = solved {
+        definition["value"]["solved"] = solved;
+    }
+    json!({"id": format!("test:design:sketch-entity#{n}"), "sketch": sketch_id(2),
+        "definition": definition, "roles": [], "construction": true,
+        "native_options": {}, "source_settings": {}})
+}
+
+#[test]
+fn a_defined_entity_with_no_curve_carries_no_geometry_and_is_reported() {
+    let saved = defined_entity(
+        90,
+        json!({"kind": "native", "value": "creo:saved_dummy"}),
+        None,
+    );
+    let mut ir = timeline_beside_section_group(vec![saved]);
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    let wire = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
+    // The four square sides and the first sketch's four: the defined entity has no row.
+    assert_eq!(wire["sketch_entities"].as_array().unwrap().len(), 8);
+    let note = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some(super::CODE_NO_GEOMETRY))
+        .unwrap();
+    assert!(note.detail.contains("sketch-entity#90 (creo:saved_dummy)"));
+    assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
+}
+
+#[test]
+fn a_defined_entity_with_a_solved_curve_projects_that_curve_as_construction() {
+    let solved = json!({"kind": "point", "value": {"u": 2.0, "v": 3.0}});
+    let datum = defined_entity(
+        91,
+        json!({"kind": "native", "value": "creo:point"}),
+        Some(solved),
+    );
+    let mut ir = timeline_beside_section_group(vec![datum]);
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    let wire = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
+    let rows = wire["sketch_entities"].as_array().unwrap();
+    assert_eq!(rows.len(), 9);
+    let row = rows
+        .iter()
+        .find(|row| row["id"] == "test:design:sketch-entity#91")
+        .unwrap();
+    assert_eq!(row["construction"], true);
+    assert_eq!(row["geometry"]["kind"], "point");
+    assert_eq!(row["geometry"]["position"], json!({"u": 2.0, "v": 3.0}));
+    assert!(!codes(&report).contains(&super::CODE_NO_GEOMETRY.to_owned()));
+}
