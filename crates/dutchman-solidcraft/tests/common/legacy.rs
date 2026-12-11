@@ -365,12 +365,17 @@ fn to_design(wire: &mut Value) {
                         .and_then(|owner| {
                             let container = design["containers"].as_array()?.iter().find(|c| {
                                 c["value"]["members"].as_array().is_some_and(|members| {
-                                    members.iter().any(|m| m["kind"] == "feature" && m["value"] == owner)
+                                    members
+                                        .iter()
+                                        .any(|m| m["kind"] == "feature" && m["value"] == owner)
                                 })
                             })?;
                             design["scopes"].as_array()?.iter().find(|scope| {
-                                scope["roots"].as_array().is_some_and(|roots| roots.contains(&container["value"]["id"]))
-                            })?["definition"].as_str()
+                                scope["roots"]
+                                    .as_array()
+                                    .is_some_and(|roots| roots.contains(&container["value"]["id"]))
+                            })?["definition"]
+                                .as_str()
                         })
                         .unwrap_or(&scope);
                     parameter(&row, parameter_scope, &members)
