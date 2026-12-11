@@ -661,14 +661,14 @@ fn decode_unguarded(
     if let Some(planning) = planning {
         planning.check_time()?;
     }
-    drop_removed_bodies(&mut ir, report);
+    // The decoded geometry is the final body set. Historical Remove selections can
+    // reuse those IDs; replaying them here would delete surviving final bodies.
     let configuration_geometry = if format == Format::SolidWorksPart {
         retain_configuration_geometry(&ir)
     } else {
         Default::default()
     };
-    drop_inactive_configuration_bodies(&mut ir, report);
-    crate::design_history::project(&mut ir, report);
+    project_final_geometry(&mut ir, report);
 
     let model = Model {
         ir,
@@ -1469,79 +1469,10 @@ fn member_error_code(error: &CodecError) -> &'static str {
     }
 }
 
-/// Keep only the arenas needed to restate geometry and its assembly structure.
-/// Rebuilding the model also removes the private feature-regeneration parent graph.
-/// Leaves out the bodies an active Remove feature deletes. Fusion keeps a removed body in its
-/// B-rep and only stops showing it, and cadmpeg still lists it among the model's bodies, so it
-/// would otherwise be converted as part of the design. Only a Remove whose bodies cadmpeg
-/// resolves can say which bodies those are; any other is left as it is. A stored body
-/// produced again later has the same identity but is no longer the deleted state.
-fn drop_removed_bodies(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) {
-    use cadmpeg_ir::features::operation_settings::BodyRetentionMode;
-    use cadmpeg_ir::features::selections::BodySelection;
-    use cadmpeg_ir::FeatureOperation;
-    let mut removed: Vec<(cadmpeg_ir::ids::BodyId, String)> = Vec::new();
-    for feature in &ir.model.features {
-        if feature.suppressed == Some(true) {
-            continue;
-        }
-        let FeatureOperation::DeleteBody {
-            bodies,
-            mode: BodyRetentionMode::DeleteSelected,
-        } = feature.evaluation.definition().operation()
-        else {
-            continue;
-        };
-        let ids: Vec<&cadmpeg_ir::ids::BodyId> = match bodies {
-            BodySelection::Bodies(bodies) | BodySelection::Resolved { bodies, .. } => {
-                bodies.iter().collect()
-            }
-            _ => continue,
-        };
-        let name = feature
-            .name
-            .clone()
-            .unwrap_or_else(|| "a Remove feature".to_owned());
-        for id in ids {
-            if ir.geometry.bodies.iter().any(|body| &body.id == id)
-                && !ir.model.features.iter().any(|producer| {
-                    producer.suppressed != Some(true)
-                        && producer.ordinal >= feature.ordinal
-                        && producer.id != feature.id
-                        && producer.evaluation.outputs().contains(id)
-                })
-                && !removed.iter().any(|(known, _)| known == id)
-            {
-                removed.push((id.clone(), name.clone()));
-            }
-        }
-    }
-    if removed.is_empty() {
-        return;
-    }
-    let gone = |id: &cadmpeg_ir::ids::BodyId| removed.iter().any(|(known, _)| known == id);
-    ir.geometry.bodies.retain(|body| !gone(&body.id));
-    for definition in &mut ir.model.product_definitions {
-        definition.bodies.retain(|id| !gone(id));
-    }
-    let mut by_feature: Vec<(&str, usize)> = Vec::new();
-    for (_, name) in &removed {
-        match by_feature
-            .iter_mut()
-            .find(|(known, _)| *known == name.as_str())
-        {
-            Some((_, count)) => *count += 1,
-            None => by_feature.push((name.as_str(), 1)),
-        }
-    }
-    for (name, count) in by_feature {
-        let bodies = if count == 1 { "body" } else { "bodies" };
-        report.push(
-            Severity::Info,
-            format!("feature \"{name}\""),
-            format!("{count} {bodies} it removes left out of the converted design"),
-        );
-    }
+/// Project history without replaying historical deletions against decoded final bodies.
+fn project_final_geometry(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) {
+    drop_inactive_configuration_bodies(ir, report);
+    crate::design_history::project(ir, report);
 }
 
 /// Capture only memberships that CADIR resolves; unknown membership is never guessed.
@@ -2564,82 +2495,79 @@ mod tests {
         assert!(matches!(failure, Error::Checks { .. }), "{failure:?}");
     }
 
-    #[test]
-    fn a_body_an_active_remove_deletes_is_left_out() {
-        let remove = |suppressed: bool| -> cadmpeg_ir::Feature {
-            serde_json::from_value(serde_json::json!({"id": format!("test:model:feature#{suppressed}"), "ordinal": 9, "name": "RemoveBody 1", "suppressed": suppressed, "definition": {"kind": "operation", "value": {"kind": "delete_body", "value": {"bodies": {"kind": "bodies", "value": [cube().ir.geometry.bodies[0].id.clone()]}, "mode": "delete_selected"}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}))
-            .unwrap()
-        };
-        // A suppressed Remove deletes nothing.
-        let mut model = cube();
-        model.ir.model.features.push(remove(true));
-        let mut report = Report::default();
-        drop_removed_bodies(&mut model.ir, &mut report);
-        assert_eq!(model.ir.geometry.bodies.len(), 1);
-        assert!(report.losses().is_empty());
+    // Synthetic CADIR only: historical selections deliberately alias final body IDs.
+    fn remove_history_feature(ordinal: u64, operation: serde_json::Value) -> cadmpeg_ir::Feature {
+        serde_json::from_value(serde_json::json!({
+            "id": format!("test:model:feature#{ordinal}"), "ordinal": ordinal,
+            "name": "Intermediate body", "suppressed": false,
+            "definition": {"kind": "operation", "value": operation},
+            "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
+        }))
+        .unwrap()
+    }
 
-        let mut model = cube();
-        model.ir.model.features.push(remove(false));
+    fn assert_remove_preserves_final_geometry(mut model: Model) {
+        let bodies = model.ir.geometry.bodies.clone();
+        let definitions = model.ir.model.product_definitions.clone();
         let mut report = Report::default();
-        drop_removed_bodies(&mut model.ir, &mut report);
-        assert!(model.ir.geometry.bodies.is_empty());
-        let loss = report.losses().first().unwrap();
-        assert_eq!(loss.subject, "feature \"RemoveBody 1\"");
-        assert_eq!(
-            loss.detail,
-            "1 body it removes left out of the converted design"
-        );
+        with_fallback(&mut model.ir, &mut report, &policy(), 0).unwrap();
+        project_final_geometry(&mut model.ir, &mut report);
+        assert_eq!(model.ir.geometry.bodies, bodies);
+        assert_eq!(model.ir.model.product_definitions, definitions);
+    }
+
+    fn historical_remove(id: &cadmpeg_ir::ids::BodyId) -> cadmpeg_ir::Feature {
+        remove_history_feature(
+            9,
+            serde_json::json!({"kind":"delete_body", "value": {
+                "bodies":{"kind":"bodies", "value":[id]}, "mode":"delete_selected"
+            }}),
+        )
     }
 
     #[test]
-    fn recreated_stored_solid_survives_earlier_delete_with_open_mesh() {
-        for (producer_ordinal, suppressed, kept) in
-            [(10, false, true), (8, false, false), (10, true, false)]
-        {
-            let mut model = cube();
-            let id = model.ir.geometry.bodies[0].id.clone();
-            let feature = |ordinal, operation, outputs| -> cadmpeg_ir::Feature {
-                serde_json::from_value(serde_json::json!({
-                    "id": format!("test:model:feature#{ordinal}"), "ordinal": ordinal,
-                    "suppressed": false, "definition": {"kind": "operation", "value": operation},
-                    "dependencies": [], "source_properties": {}, "source_content": [], "outputs": outputs
-                })).unwrap()
-            };
-            let delete = feature(
-                9,
-                serde_json::json!({"kind":"delete_body", "value": {
-                    "bodies":{"kind":"bodies", "value":[id.clone()]}, "mode":"delete_selected"
-                }}),
-                serde_json::json!([]),
-            );
-            let mut producer = feature(
-                producer_ordinal,
-                serde_json::json!({"kind":"sketch", "value": {
-                    "sketch":{"kind":"planar", "sketch":"test:model:sketch#1"}
-                }}),
-                serde_json::json!([id]),
-            );
-            producer.suppressed = Some(suppressed);
-            // Deliberately reverse arena order: ordinal defines construction order.
-            model.ir.model.features = vec![producer, delete];
-            model.ir.model.tessellations = vec![tessellation("test:model:tessellation#1")];
-            let mut report = Report::default();
-            drop_removed_bodies(&mut model.ir, &mut report);
-            assert_eq!(model.ir.geometry.bodies.len(), usize::from(kept));
-            if kept {
-                assert!(mesh_only_error(Format::FusionArchive, &model.ir, false).is_none());
-                validate_decoded(
-                    &mut model.ir,
-                    DecodeDepth::Geometry,
-                    &policy(),
-                    0,
-                    &mut report,
-                )
-                .unwrap();
-                assert_eq!(model.ir.geometry.bodies.len(), 1);
-                assert!(report.losses().is_empty());
-            }
-        }
+    fn remove_intermediate_body_then_recreate_same_identity_keeps_final_body() {
+        let mut model = cube();
+        let id = model.ir.geometry.bodies[0].id.clone();
+        model.ir.model.features.push(historical_remove(&id));
+        // Later features need not carry outputs for the final geometry to survive.
+        model.ir.model.features.push(remove_history_feature(
+            10,
+            serde_json::json!({"kind":"sketch", "value": {
+                "sketch":{"kind":"planar", "sketch":"test:model:sketch#1"}
+            }}),
+        ));
+        assert_remove_preserves_final_geometry(model);
+    }
+
+    #[test]
+    fn remove_one_of_two_bodies_keeps_decoded_survivor_and_membership() {
+        let mut model = cube();
+        let survivor = model.ir.geometry.bodies[0].id.clone();
+        // The other body's historical reference resolves to the surviving final ID.
+        model.ir.model.features.push(historical_remove(&survivor));
+        model.ir.model.product_definitions.push(serde_json::from_value(serde_json::json!({
+            "id":"test:model:definition#1", "kind":"part", "bodies":[survivor],
+            "bom_properties":{}, "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]
+        })).unwrap());
+        assert_remove_preserves_final_geometry(model);
+    }
+
+    #[test]
+    fn remove_then_combine_keeps_decoded_result_without_output_hints() {
+        let mut model = cube();
+        let id = model.ir.geometry.bodies[0].id.clone();
+        model.ir.model.features.push(historical_remove(&id));
+        model.ir.model.features.push(remove_history_feature(
+            10,
+            serde_json::json!({"kind":"combine", "value": {
+                "op":"join", "keep_tools":false,
+                "operands":{"target":{"kind":"bodies", "value":[id]},
+                    "tools":{"kind":"bodies", "value":[]}},
+                "destination":"target_component"
+            }}),
+        ));
+        assert_remove_preserves_final_geometry(model);
     }
 
     fn configuration_bodies() -> cadmpeg_ir::CadIr {
