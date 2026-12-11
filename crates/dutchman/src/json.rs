@@ -1679,6 +1679,8 @@ pub fn solidcraft_notice(report: &Value) -> Option<String> {
         "newer" => Some(format!(
             "SolidCraft {found} is newer than this Dutchman knows. Designs are written for {target} and open fine in {found}."
         )),
+        "older_than_target" => dutchman_solidcraft::target_version_notice(
+            target.parse().ok()?, report.pointer("/solidcraft/found")?.as_str()?),
         "too_old" => Some(format!("SolidCraft {found} is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
         "older_loses_history" => Some(format!("Designs are written for SolidCraft {target}, the version you have. A newer SolidCraft keeps more of their history.")),
         _ => None,
@@ -1852,12 +1854,12 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.62.0"), "newer", Some("SolidCraft 0.62 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.62.")),
+            (Some("0.62.0"), "newer", Some("SolidCraft 0.62 is newer than this Dutchman knows. Designs are written for 0.60 and open fine in 0.62.")),
             (Some("0.59.0"), "current", None),
             (Some("0.60.0"), "current", None),
             (Some("0.61.0"), "current", None),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
-            (Some("0.18.1"), "current", None),
+            (Some("0.18.1"), "too_old", Some("SolidCraft 0.18 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.53.2"), "current", None),
             (Some("0.53.9"), "current", None),
@@ -1882,8 +1884,10 @@ mod tests {
             assert!(solidcraft_notice(&report).is_none());
         }
         let report = json!({"solidcraft": solidcraft_values(Some(Default::default()), Some("0.24.0".into()))});
-        assert_eq!(report["solidcraft"]["status"], "current");
-        assert!(solidcraft_notice(&report).is_none());
+        assert_eq!(report["solidcraft"]["status"], "older_than_target");
+        assert!(solidcraft_notice(&report)
+            .unwrap()
+            .contains("older than 0.60"));
     }
 
     #[test]
@@ -1982,7 +1986,7 @@ mod tests {
             solidcraft_values(None, Some("0.26.0".into()))["target"],
             "0.26"
         );
-        assert_eq!(solidcraft_values(None, None)["target"], "0.52");
+        assert_eq!(solidcraft_values(None, None)["target"], "0.60");
         for to in [
             crate::OutputFormat::Freecad,
             crate::OutputFormat::Fcstd,

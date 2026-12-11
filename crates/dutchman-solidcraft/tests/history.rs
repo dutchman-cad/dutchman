@@ -6233,7 +6233,7 @@ fn a_hole_touching_its_square_from_inside_is_named_by_a_point_between_them() {
 
 #[test]
 fn a_hole_touching_its_square_keeps_the_refusal_before_solidcraft_054() {
-    // The default target (0.52, capped there whatever CLI is installed) keeps it too.
+    // The default target (0.60, capped there whatever CLI is installed) keeps it too.
     for writer in [
         pinched_region_writer(dutchman_solidcraft::SolidCraftVersion::V0_53_0),
         SolidCraftWriter::new().verification(Verification::Off),
