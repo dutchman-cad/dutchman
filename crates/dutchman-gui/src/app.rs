@@ -3245,7 +3245,7 @@ impl App {
             .unwrap_or("none_found");
         let p = theme::palette(ui);
         let color = match status {
-            "too_old" | "none_found" => p.lantern_text,
+            "too_old" | "older_than_target" | "none_found" => p.lantern_text,
             "newer" => p.spectre,
             // The same text color as the other header buttons: it is a button, not a note.
             _ => ui.visuals().text_color(),
@@ -3491,7 +3491,7 @@ impl App {
                 {
                     self.updater.show_offers();
                 }
-                if matches!(report.pointer("/solidcraft/status").and_then(Value::as_str), Some("too_old" | "none_found")) {
+                if matches!(report.pointer("/solidcraft/status").and_then(Value::as_str), Some("too_old" | "older_than_target" | "none_found")) {
                     ui.hyperlink_to("Download SolidCraft", dutchman::json::SOLIDCRAFT_DOWNLOAD);
                 }
             });
@@ -6775,6 +6775,23 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn selected_target_warns_in_desktop_solidcraft_report() {
+        let harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1120.0, 680.0))
+            .build_eframe(|cc| {
+                let mut app = App::new(cc);
+                app.preview_solidcraft(Some("0.52.0"));
+                app.options.solidcraft_version = Some(Default::default());
+                app
+            });
+        let report = harness.state().solidcraft_report();
+        assert_eq!(report["solidcraft"]["status"], "older_than_target");
+        assert!(dutchman::json::solidcraft_notice(&report)
+            .unwrap()
+            .contains("older than 0.60"));
+    }
 
     #[test]
     fn no_bodies_choice_survives_saved_settings() {

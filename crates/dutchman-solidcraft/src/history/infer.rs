@@ -161,9 +161,17 @@ pub(super) fn map(
     } else {
         first
     };
-    let stored = stored_body_centers(feature);
+    let mut stored = stored_body_centers(feature);
+    if inferred_profile && !final_state {
+        if let Some(centers) = stored.as_mut() {
+            // Candidate admission precedes checkpoint insertion: load the stored
+            // topology's measures here too, before the first fit can accept it.
+            super::stored_body_faces(feature, ctx, centers);
+        }
+    }
     let mut mapping_failure = None;
     let mut tried = 0usize;
+    let mut difference = None;
     // Only final-source comparison can establish every participant in a scope.
     let trials: Vec<_> = scope
         .iter()
@@ -191,9 +199,13 @@ pub(super) fn map(
             continue;
         };
         tried += 1;
-        let Fit::Matches(measure) = check.fit(&trial.prefix, stored.as_deref(), final_state, false)
-        else {
-            continue;
+        let measure = match check.fit(&trial.prefix, stored.as_deref(), final_state, false) {
+            Fit::Matches(measure) => measure,
+            Fit::Differs(why) => {
+                difference = Some(why);
+                continue;
+            }
+            Fit::Unknown => continue,
         };
         if spatial {
             if targets.is_some() {
@@ -245,6 +257,18 @@ pub(super) fn map(
         if let Some(found) = measured(feature, ctx, report, history, params, final_state, check) {
             return Some(found);
         }
+    }
+    if let Some(why) = difference.filter(|why| {
+        inferred_profile && !final_state && (why.contains("volume") || why.contains("face count"))
+    }) {
+        let reason = format!("{unconfirmed}: {why}");
+        report.push_coded(
+            Severity::Degraded,
+            describe(feature),
+            "history/profile-region-inferred",
+            &reason,
+        );
+        return Some(Err(reason));
     }
     Some(Err(if tried > 0 {
         unconfirmed.to_owned()

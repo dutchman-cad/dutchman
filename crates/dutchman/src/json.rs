@@ -1679,6 +1679,8 @@ pub fn solidcraft_notice(report: &Value) -> Option<String> {
         "newer" => Some(format!(
             "SolidCraft {found} is newer than this Dutchman knows. Designs are written for {target} and open fine in {found}."
         )),
+        "older_than_target" => dutchman_solidcraft::target_version_notice(
+            target.parse().ok()?, report.pointer("/solidcraft/found")?.as_str()?),
         "too_old" => Some(format!("SolidCraft {found} is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
         "older_loses_history" => Some(format!("Designs are written for SolidCraft {target}, the version you have. A newer SolidCraft keeps more of their history.")),
         _ => None,
@@ -1852,11 +1854,12 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.61.0"), "newer", Some("SolidCraft 0.61 is newer than this Dutchman knows. Designs are written for 0.60 and open fine in 0.61.")),
+            (Some("0.62.0"), "newer", Some("SolidCraft 0.62 is newer than this Dutchman knows. Designs are written for 0.60 and open fine in 0.62.")),
             (Some("0.59.0"), "current", None),
             (Some("0.60.0"), "current", None),
+            (Some("0.61.0"), "current", None),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
-            (Some("0.18.1"), "current", None),
+            (Some("0.18.1"), "too_old", Some("SolidCraft 0.18 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.53.2"), "current", None),
             (Some("0.53.9"), "current", None),
@@ -1875,14 +1878,16 @@ mod tests {
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.60");
+            assert_eq!(report["solidcraft"]["known_newest"], "0.61");
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
         }
         let report = json!({"solidcraft": solidcraft_values(Some(Default::default()), Some("0.24.0".into()))});
-        assert_eq!(report["solidcraft"]["status"], "current");
-        assert!(solidcraft_notice(&report).is_none());
+        assert_eq!(report["solidcraft"]["status"], "older_than_target");
+        assert!(solidcraft_notice(&report)
+            .unwrap()
+            .contains("older than 0.60"));
     }
 
     #[test]
@@ -1910,7 +1915,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.60", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.61", "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -1936,7 +1941,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.60", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.61", "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());

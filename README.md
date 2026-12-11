@@ -158,7 +158,7 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 
 Convert v0.5.1 bundles Electronics v0.2.0-rc.3 with the app and CLI packages. [Electronics v0.4.0](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.4.0) is available in **Settings > Updates** or from the [standalone releases](https://github.com/dutchman-cad/dutchman-electronics/releases). The separately updated module supports KiCad 6–10, Eagle/Fusion Electronics XML .brd, IPC-2581 revision C .xml, millimeter ODB++ folders or .zip/.tar/.tgz/.tar.gz, and Gerber fabrication sets in ZIP, tar or gzip archives. Ordinary project ZIPs are unpacked for project conversion.
 
-Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Designs open in SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Files written for the default target need SolidCraft 0.60 or newer to open. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 
@@ -297,3 +297,5 @@ The plugin opens one Fusion, Inventor, SolidWorks, Solid Edge, FreeCAD or downlo
 | An assembly whose linked or missing parts must be found or downloaded | Only parts already in the folder you give it | Yes: folders, zips, share links, export from Fusion |
 | A very large assembly or long history | Up to what SolidCraft allows a plugin ([details](docs/solidcraft-plugin.md#the-memory-ceiling)) | Yes |
 | A full failure report file and the problem-report steps | Report text in the message | Yes |
+
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.61. For an older installation, use `--solidcraft 0.52` or choose **0.52** in the desktop app’s **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.

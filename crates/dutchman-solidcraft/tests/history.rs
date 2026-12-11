@@ -21600,7 +21600,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
         self.calls.lock().unwrap().push(label.to_owned());
         Ok(json!({
             "bodies": [{"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
-                "area_mm2": 600.0, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+                "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
             "timeline": [{"name": "Original geometry", "error": if rejected { json!("Synthetic candidate refusal") } else { Value::Null },
                 "warning": if self.warning { "1 face(s) could not be meshed" } else { "" }}],
             "total": {"faces": 6}
@@ -21803,6 +21803,69 @@ fn an_open_selected_curve_candidate_can_fall_back_to_a_confirmed_carrier() {
             .count(),
         3
     );
+}
+
+#[test]
+fn an_inferred_partial_profile_checks_stored_shape_measures() {
+    for (faces, different, mapped, reason) in [
+        (Some(6), false, true, ""),
+        (Some(7), false, false, "face count"),
+        (None, true, true, ""),
+    ] {
+        let mut model = unresolved_square_selection(&[]);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["source_properties"] =
+            json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
+        if let Some(faces) = faces {
+            // Use the same nested B-rep helper as stored base-feature imports.
+            let stored = based_cube_changed_later(true);
+            let nests = dutchman_core::ir_wire::to_value(&stored.ir).unwrap();
+            let mut nest = nests["model"]["history_bodies"][0].clone();
+            nest["produced_by"] = wire["model"]["features"][1]["id"].clone();
+            let body = nest["topology"]["body"]["id"].as_str().unwrap();
+            wire["model"]["features"][1]["source_properties"] = json!({
+                "body_centers": format!("{body}:5,5,5"), "body_centers_exact": body
+            });
+            if faces == 7 {
+                let mut extra = nest["topology"]["faces"][0].clone();
+                extra["id"] = json!("synthetic:nest:face#extra");
+                nest["topology"]["faces"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(extra);
+            }
+            wire["model"]["history_bodies"] = json!([nest]);
+        }
+        wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:cube:feature#later", "ordinal": 2, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Reference blocker", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        if let Some(faces) = faces {
+            let nest = &model.ir.model.history_bodies[0];
+            assert_eq!(nest.topology.faces.len(), faces);
+            assert_eq!(
+                nest.produced_by.as_ref(),
+                Some(&model.ir.model.features[1].id)
+            );
+        }
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
+                different_history: different,
+                ..RecordedEvaluator::default()
+            })),
+        );
+        let feature = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            feature.status == dutchman_core::FeatureStatus::Mapped,
+            mapped,
+            "{report:?}"
+        );
+        if !mapped {
+            assert!(
+                feature.reason.as_deref().unwrap().contains(reason),
+                "{report:?}"
+            );
+        }
+    }
 }
 
 #[test]

@@ -1631,3 +1631,5 @@ When conversion reports a `numeric-range guard`, a decoded or computed measureme
 what the design writer supports. Check the source dimensions and placement, then retry.
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes outside the length range are omitted with a history loss reason.
+
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.61. For an older installation, use `--solidcraft 0.52` or choose **0.52** in the desktop app’s **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.

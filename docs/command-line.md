@@ -590,7 +590,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.60). The current window is 0.43–0.60.
+default minor (currently 0.60). The current window is 0.43–0.61.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -699,3 +699,5 @@ folder to keep all of them under that folder instead, as `config`, `cache`, `dia
 `modules` and `home` subfolders. Scripts and tests use it so a run never reads or changes the
 machine's own Dutchman settings. Folders that belong to other programs, such as Fusion's add-ins,
 are not moved.
+
+A release value such as `--solidcraft 0.52` is a shortcut for `--solidcraft-version 0.52`; a path still selects the CLI executable.
