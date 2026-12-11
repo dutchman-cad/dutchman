@@ -5748,7 +5748,7 @@ fn whole_and_trimmed_history() -> Model {
 
 /// As [`whole_and_trimmed_history`], with the whole region's consumer taking `profile`.
 fn whole_and_trimmed_history_with(profile: Value) -> Model {
-    let mut model = cube_with_history(2.0, profile, None);
+    let mut model = cube_with_history(2.0, whole_sketch(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let m = &mut wire["model"];
     m["sketch_entities"]
@@ -5774,6 +5774,9 @@ fn whole_and_trimmed_history_with(profile: Value) -> Model {
             boundary(1, [0.0, 0.3]), boundary(5, [0.0, 1.0]),
             boundary(3, [0.7, 1.0]), boundary(4, [0.0, 1.0])], "hole_boundaries": []}]}});
     m["features"].as_array_mut().unwrap().push(cut);
+    // State the selection only after all of its synthetic boundaries exist.
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
+        json!({"kind":"planar","value":profile});
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
@@ -5885,7 +5888,7 @@ fn solidcraft_replays_whole_and_trimmed_regions_of_the_same_source_sketch() {
 fn whole_and_notch_history() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
         "regions": [{"kind": "loops", "outer": 0, "holes": [1]}]}});
-    let mut model = cube_with_history(2.0, profile, None);
+    let mut model = cube_with_history(2.0, whole_sketch(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let m = &mut wire["model"];
     m["sketch_entities"].as_array_mut().unwrap().extend([
@@ -5913,6 +5916,9 @@ fn whole_and_notch_history() -> Model {
             boundary(3, [0.5, 0.7]), boundary(5, [0.0, 1.0]),
             boundary(7, [0.0, 1.0]), boundary(8, [0.0, 1.0])], "hole_boundaries": []}]}});
     m["features"].as_array_mut().unwrap().push(cut);
+    // State the selection only after all of its synthetic boundaries exist.
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
+        json!({"kind":"planar","value":profile});
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
@@ -5967,7 +5973,7 @@ fn narrow_gap_history(width: f64) -> Model {
         {"kind": "trimmed", "outer_boundary": [boundary(1), boundary(2), boundary(3), boundary(4)], "hole_boundaries": []},
         {"kind": "trimmed", "outer_boundary": [boundary(5), boundary(6), boundary(7), boundary(8)], "hole_boundaries": []}
     ]}});
-    let mut model = cube_with_history(2.0, profile, None);
+    let mut model = cube_with_history(2.0, whole_sketch(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["sketch_entities"]
         .as_array_mut()
@@ -5978,6 +5984,9 @@ fn narrow_gap_history(width: f64) -> Model {
             line(7, [20.0 + width, 10.0], [20.0, 10.0]),
             line(8, [20.0, 10.0], [20.0, 0.0]),
         ]);
+    // State the selection only after all of its synthetic boundaries exist.
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
+        json!({"kind":"planar","value":profile});
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
@@ -6014,7 +6023,7 @@ fn narrow_annulus_history(width: f64) -> Model {
         {"kind": "trimmed", "outer_boundary": [boundary(5)], "hole_boundaries": [[boundary(6)]]},
         {"kind": "trimmed", "outer_boundary": [boundary(6)], "hole_boundaries": []}
     ]}});
-    let mut model = cube_with_history(2.0, profile, None);
+    let mut model = cube_with_history(2.0, whole_sketch(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["sketch_entities"]
         .as_array_mut()
@@ -6023,6 +6032,9 @@ fn narrow_annulus_history(width: f64) -> Model {
             circle(5, [20.0, 0.0], 1.0),
             circle(6, [20.0, 0.0], 1.0 - width),
         ]);
+    // State the selection only after all of its synthetic boundaries exist.
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
+        json!({"kind":"planar","value":profile});
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
@@ -6147,7 +6159,7 @@ fn shared_circle_regions() -> Model {
         {"kind": "trimmed", "outer_boundary": [boundary(1, [pi, 2.0 * pi]),
             {"entity": "f3d:model:sketch-entity#2", "parameter_range": [0.0, 1.0], "reversed": true}], "hole_boundaries": []}
     ]}});
-    let mut model = cube_with_history(2.0, profile, None);
+    let mut model = cube_with_history(2.0, whole_sketch(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["sketches"][0]["profiles"] = json!([
         [{"entity": "f3d:model:sketch-entity#1", "reversed": false}]
@@ -6160,6 +6172,8 @@ fn shared_circle_regions() -> Model {
     ]);
     // Keep the example body's end cap from purporting to prove a circular profile.
     wire["model"]["features"][1]["outputs"] = json!([]);
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
+        json!({"kind":"planar","value":profile});
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }

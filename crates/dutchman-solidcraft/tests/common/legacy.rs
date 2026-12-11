@@ -676,6 +676,17 @@ fn extent_faces(value: &Value) -> Option<Value> {
             selected["picks"].clone()
         }
     };
+    let mut picks = picks;
+    // Current extent picks name the producer, while resolved identities name
+    // the face. Input-state picks retain their generated topology targets.
+    if let Some(rows) = picks.get_mut("value").and_then(Value::as_array_mut) {
+        for pick in rows {
+            if pick.pointer("/target/kind") == Some(&json!("entity")) {
+                let producer = pick["target"]["value"]["value"]["feature"].clone();
+                pick["target"] = json!({"kind":"feature_result","value":producer});
+            }
+        }
+    }
     Some(json!({"at":{"kind":"current"},"picks":picks}))
 }
 
@@ -1485,6 +1496,34 @@ mod face_extent_schema_tests {
     use super::*;
 
     #[test]
+    fn current_extent_faces_name_the_producer_and_keep_each_identity() {
+        let selection = extent_faces(&json!({"kind":"resolved","value":{"faces":[
+            "test:input:face#top", "test:input:face#bottom"]}}))
+        .unwrap();
+        let _: cadmpeg_ir::design::selection::SetSelection =
+            serde_json::from_value(selection.clone()).unwrap();
+        let picks = selection["picks"]["value"].as_array().unwrap();
+        for pick in picks {
+            assert_eq!(
+                pick["target"],
+                json!({"kind":"feature_result","value":feature_id(1)})
+            );
+        }
+        assert_eq!(
+            picks[0]["resolved"],
+            json!([{"kind":"face","value":"test:input:face#top"}])
+        );
+        assert_eq!(
+            picks[1]["resolved"],
+            json!([{"kind":"face","value":"test:input:face#bottom"}])
+        );
+        let historical = extent_faces(&json!({"kind":"historical","value":{
+            "faces":["test:input:face#top"],"state":"test:input:state#1"}}))
+        .unwrap();
+        assert_eq!(historical["at"]["kind"], "input");
+    }
+
+    #[test]
     fn face_limits_and_origins_use_typed_design_operands() {
         let faces = json!({"kind":"resolved","value":{"faces":["test:input:face#top"]}});
         let mut value = json!({"profile":{"kind":"sketch","value":"test:design:sketch#1"},
@@ -1588,7 +1627,7 @@ mod sibling_edit_tests {
             json!([original, super::super::native(2, "Sibling", "before")]);
         wire["design"]["scopes"] = json!([{"definition":SCOPE,"roots":[TIMELINE]}]);
         wire["design"]["containers"] = json!([{"kind":"ordered","value":{
-            "id":TIMELINE,"members":[
+            "id":TIMELINE,"kind":"timeline","members":[
                 {"kind":"feature","value":feature_id(1)},
                 {"kind":"feature","value":feature_id(2)}]}}]);
         let ir = dutchman_core::ir_wire::from_value(wire).unwrap();
