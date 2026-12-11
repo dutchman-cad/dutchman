@@ -11576,14 +11576,22 @@ fn design_user_parameter(id: u32, name: &str, expression: &str, value: f64, angl
     } else {
         json!([])
     };
+    let definition = if id == 2 {
+        json!({"kind":"expression","value":{"kind":"neutral","value":{
+            "text":expression,"refs":refs,"measures":[]}}})
+    } else {
+        // Unit suffixes use Fusion syntax, rather than the neutral expression grammar.
+        json!({"kind":"expression","value":{"kind":"source","value":{
+            "dialect":{"kind":"fusion"},"tokens":[{"kind":"text","value":expression}],
+            "unplaced":[]}}})
+    };
     json!({
         "id": format!("synthetic:parameter#{id}"), "scope": "synthetic:parameters",
         "position": id, "name": name,
         "kind": {"kind": "quantity", "value": {
             "length": u32::from(!angle), "mass": 0, "angle": u32::from(angle), "time": 0}},
         "unit": [{"symbol": if angle { "rad" } else { "mm" }, "power": 1}],
-        "definition": {"kind": "expression", "value": {"kind": "neutral", "value": {
-            "text": expression, "refs": refs, "measures": []}}},
+        "definition": definition,
         "value": {"kind": "number", "value": value},
         "native_options": {}, "source_settings": {},
     })
@@ -21545,8 +21553,11 @@ fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
 /// The example cube with a circle of the given radius added to the history's sketch, centred
 /// in its square, as a second profile loop.
 fn cube_with_circle_profile(length: f64, profile: Value, radius: f64) -> Model {
-    let mut model = cube_with_history(length, profile, None);
+    // Build the selected profile only after all its boundary curves exist.
+    let mut model = cube_with_history(length, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
+        json!({"kind":"planar","value":profile});
     let sketch = &mut wire["model"];
     sketch["sketch_entities"]
         .as_array_mut()
