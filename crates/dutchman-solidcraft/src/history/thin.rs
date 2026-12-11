@@ -64,6 +64,12 @@ pub(super) fn map(
             return Err(refused.to_owned());
         }
     }
+    if !matches!(
+        model.pointer("/direction/kind").and_then(Value::as_str),
+        Some("profile_normal" | "reversed_profile_normal")
+    ) {
+        return Err("this thin-wall extrusion direction is not supported yet".to_owned());
+    }
     if design.pointer("/origin/kind").and_then(Value::as_str) != Some("profile_plane")
         || model.pointer("/start/kind").and_then(Value::as_str) != Some("profile_plane")
         || design.pointer("/direction/kind").and_then(Value::as_str) != Some("profile_normal")
@@ -104,23 +110,40 @@ pub(super) fn map(
         return Err(refused.to_owned());
     }
     let profile = planar(model.get("profile").ok_or(refused)?);
-    if profile.get("kind").and_then(Value::as_str) != Some("sketch_entities") {
-        return Err(refused.to_owned());
+    // A model-history projection can name the whole sketch rather than repeat
+    // the typed operation's curve picks. Resolve that representation without
+    // inventing wall semantics: thickness and side remain on the typed body.
+    let whole = profile.get("kind").and_then(Value::as_str) == Some("sketch");
+    let sketch = if whole {
+        profile.get("value").and_then(Value::as_str)
+    } else {
+        profile.pointer("/value/sketch").and_then(Value::as_str)
     }
-    let sketch = profile
-        .pointer("/value/sketch")
-        .and_then(Value::as_str)
-        .ok_or(refused)?;
-    let entities = profile
-        .pointer("/value/entities")
-        .and_then(Value::as_array)
-        .ok_or(refused)?;
+    .ok_or(refused)?;
+    let entities: Vec<Value> = if whole {
+        ctx.arena("sketch_entities")
+            .iter()
+            .filter(|entity| {
+                entity.get("sketch").and_then(Value::as_str) == Some(sketch)
+                    && entity.get("construction").and_then(Value::as_bool) == Some(false)
+                    && entity.pointer("/geometry/kind").and_then(Value::as_str)
+                        .is_some_and(|kind| !matches!(kind, "point" | "reference_line"))
+            })
+            .map(|entity| entity.get("id").cloned().ok_or(refused.to_owned()))
+            .collect::<Result<_, _>>()?
+    } else if profile.get("kind").and_then(Value::as_str) == Some("sketch_entities") {
+        profile.pointer("/value/entities").and_then(Value::as_array).ok_or(refused)?.clone()
+    } else {
+        return Err(refused.to_owned());
+    };
     let picks: Vec<_> = entities
         .iter()
         .map(|e| json!({"target":{"kind":"sketch_entity","value":e}}))
         .collect();
-    if design.get("profile")
-        != Some(&json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}))
+    let named_curves = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+    let named_sketch = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":sketch}}]}});
+    if design.get("profile") != Some(&named_curves)
+        && !(whole && design.get("profile") == Some(&named_sketch))
     {
         return Err(refused.to_owned());
     }
@@ -129,7 +152,7 @@ pub(super) fn map(
         .get(sketch)
         .ok_or("the thin extrude sketch is not mapped yet")?;
     let mut curves = Vec::new();
-    for entity in entities {
+    for entity in &entities {
         let curve = mapped
             .curve(entity.as_str().ok_or(refused)?)
             .ok_or("the thin extrude curve is not mapped yet")?;
