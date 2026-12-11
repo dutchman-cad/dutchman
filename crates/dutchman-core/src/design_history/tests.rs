@@ -940,7 +940,9 @@ fn creo_datum() -> Value {
     );
     row["definition"]["operation"]["value"]["native_options"] = json!({
         "creo:row_classes": {"kind": "integer", "value": {"kind": "literal", "value": 12}},
-        "creo:parents": {"kind": "integer", "value": {"kind": "literal", "value": 12}}
+        "creo:parents": {"kind": "integer", "value": {"kind": "literal", "value": 12}},
+        "creo:parent_feature_ids": {"kind": "integer", "value": {"kind": "literal", "value": 7}},
+        "creo:schema_class": {"kind": "integer", "value": {"kind": "literal", "value": 923}}
     });
     row
 }
@@ -967,6 +969,8 @@ fn creo_datum_provenance_converts_with_an_info_note() {
     assert_eq!(notes[0].subject, "Creo plane");
     assert!(notes[0].detail.contains("creo:row_classes"));
     assert!(notes[0].detail.contains("creo:parents"));
+    assert!(notes[0].detail.contains("creo:parent_feature_ids"));
+    assert!(notes[0].detail.contains("creo:schema_class"));
 }
 
 #[test]

@@ -47,7 +47,7 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 <!-- /formats -->
 
 Resolved Creo datum planes can be projected into feature history. The provenance-only
-`creo:row_classes` and `creo:parents` native options are retained as an Info note naming
+`creo:row_classes`, `creo:parents`, `creo:parent_feature_ids` and `creo:schema_class` native options are retained as an Info note naming
 the keys. Datum links and other native options stop projection with a named reason;
 unresolved datum geometry is not supported yet.
 

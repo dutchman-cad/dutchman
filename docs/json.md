@@ -301,7 +301,7 @@ one, that is not projected yet, and the history stops there; `design-history/not
 (Degraded) says the whole history is not projected yet (several scopes, a configuration, or
 a root that is not one timeline), so conversion keeps the final geometry.
 `design-history/parts-unbound` (Degraded) says how many final bodies have no
-producer binding; timeline rows remain, but part identities and colours are unbound.
+producer binding; timeline rows remain, but part identities and colors are unbound.
 `design-history/rolled-back` (Degraded) says the source rolled its history back and the
 rolled-back features are written as active features.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did

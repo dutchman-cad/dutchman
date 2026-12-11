@@ -1567,13 +1567,9 @@ impl Builder<'_> {
                     let mut looks =
                         history::imported_restated(part, &step, self.report, self.has_appearances)?;
                     looks.rename_bodies(&name, &mut self.bodies);
-                    if let (Some(names), Some(fields)) = (
-                        looks
-                            .features
-                            .first()
-                            .and_then(|feature| feature.get("body_names")),
-                        imported.as_object_mut(),
-                    ) {
+                    if let (Some(names), Some(fields)) =
+                        (looks.import_body_names(), imported.as_object_mut())
+                    {
                         fields.insert("body_names".to_owned(), names.clone());
                     }
                     self.looks.append(&mut looks.looks);

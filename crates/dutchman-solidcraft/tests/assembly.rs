@@ -947,16 +947,94 @@ fn an_assemblys_own_sketches_are_kept_hidden_in_the_design() {
 fn with_owned_sketch() -> Model {
     let model = with_sketches();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["product_definitions"][0]["sketches"] = serde_json::json!(["f3d:model:sketch#1"]);
-    let mut third = wire["model"]["sketches"][0].clone();
+    // State ownership in the design timeline, rather than editing the removed
+    // product sketch list through the partial legacy-history adapter.
+    let first = wire["design"]["sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sketch| sketch["id"] == "f3d:model:sketch#1")
+        .unwrap()
+        .clone();
+    let owner = first["owner"].clone();
+    let component = wire["model"]["product_definitions"][0]["id"].clone();
+    for container in wire["design"]["containers"].as_array_mut().unwrap() {
+        container["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|member| member["value"] != owner);
+    }
+    let timeline = "synthetic:owned-sketch:container#1";
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "kind":"ordered", "value":{"id":timeline,"kind":"timeline",
+            "members":[{"kind":"feature","value":owner}],"folders":[],"rollback":{"kind":"end"}}
+        }));
+    if let Some(scope) = wire["design"]["scopes"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|scope| scope["definition"] == component)
+    {
+        scope["roots"].as_array_mut().unwrap().push(json!(timeline));
+    } else {
+        wire["design"]["scopes"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "definition":component,"roots":[timeline],"active_arrangements":[],
+                "occurrences":{},"current":[],"unproduced":[]
+            }));
+    }
+    let mut third = first;
     third["id"] = "f3d:model:sketch#3".into();
     third["name"] = "Layout 3".into();
-    wire["model"]["sketches"]
+    third["owner"] = "synthetic:reference:feature#third".into();
+    wire["design"]["sketches"]
         .as_array_mut()
         .unwrap()
         .push(third);
+    let mut carrier = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["id"] == owner)
+        .unwrap()
+        .clone();
+    carrier["id"] = "synthetic:reference:feature#third".into();
+    carrier["name"] = "Layout 3".into();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(carrier);
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|container| container["value"]["id"] == root)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":"synthetic:reference:feature#third"}));
+    for arena in ["features", "sketches"] {
+        wire["design"][arena]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+    }
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["value"]["id"].as_str().unwrap().to_owned());
+    wire["design"]["scopes"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["definition"].as_str().unwrap().to_owned());
     let mut model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..model
     };
     model.assembly = dutchman_core::local_assembly(&model).unwrap();

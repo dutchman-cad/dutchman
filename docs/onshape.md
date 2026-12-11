@@ -78,7 +78,7 @@ plane behavior remain supported.
 
 Design-layer history follows the timeline even when final parts cannot be matched to
 producing features. `design-history/parts-unbound` names the missing bindings: rows
-remain, but part identities and colours cannot be attached to those rows. Resolved
+remain, but part identities and colors cannot be attached to those rows. Resolved
 body bindings are retained. Unsupported operations still carry their own named refusal.
 
 | Source construction | Reader mapping | Limits and named losses |

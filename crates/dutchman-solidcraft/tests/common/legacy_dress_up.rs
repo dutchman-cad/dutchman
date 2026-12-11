@@ -10,13 +10,12 @@ fn qualified_body(value: &Value) -> Value {
     }
 }
 
-// Whole edges name the input topology directly. Generated entity picks describe
-// producer-local entities and are not interchangeable with whole-edge picks.
+// Current entity picks carry the source-resolved input entity.
 fn picks(ids: &[Value], kind: &str) -> Value {
     let rows: Vec<_> = ids
         .iter()
         .enumerate()
-        .map(|(index, id)| if matches!(kind, "body" | "face") {
+        .map(|(index, id)| if matches!(kind, "body" | "face" | "edge") {
             json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":kind,"feature":super::super::feature_id(1),"index":index}}},"resolved":[{"kind":kind,"value":id}]})
         } else {
             json!({"target":{"kind":kind,"value":id}})
@@ -406,7 +405,7 @@ mod whole_edge_tests {
         assert_eq!(
             selection,
             json!({"at":{"kind":"input"},"picks":{
-            "kind":"named","value":[{"target":{"kind":"edge","value":"test:geometry:edge#1"}}]}})
+            "kind":"named","value":[{"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"edge","feature":super::super::feature_id(1),"index":0}}},"resolved":[{"kind":"edge","value":"test:geometry:edge#1"}]}]}})
         );
     }
 }

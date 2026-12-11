@@ -382,7 +382,7 @@ mod tests {
             let row = operation(
                 "helical_sweep",
                 &json!({"op":"join","construction":{
-                    "profile":{"kind":"sketch","value":"s"},
+                    "profile":{"kind":"sketch","value":"synthetic:sweep:sketch#1"},
                     "axis_origin":{"x":0.0,"y":0.0,"z":0.0},
                     "axis_direction":{"x":0.0,"y":0.0,"z":1.0},
                     "law":"height_turns_growth","travel":{"kind":"axial","height":20.0},
@@ -404,7 +404,7 @@ mod tests {
         let row = operation(
             "sheet_metal_contour_flange",
             &json!({"construction":{
-                "profile":{"kind":"sketch_entities","value":{"sketch":"s","entities":["e"]}},
+                "profile":{"kind":"sketch_entities","value":{"sketch":"synthetic:sweep:sketch#1","entities":["synthetic:sweep:sketch-entity#1"]}},
                 "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},
                 "side":"right","thickness":2.0,"inside_radius":2.0,"neutral_factor":0.4
             }}),

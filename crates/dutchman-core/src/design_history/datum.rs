@@ -42,10 +42,12 @@ fn row(feature: &Value) -> Result<Datum, String> {
     for (key, value) in options {
         // Creo record classes and parent references describe the source records, not
         // the construction's resolved geometry. Fusion frame picks are likewise provenance.
-        let provenance = matches!(key.as_str(), "creo:row_classes" | "creo:parents")
-            || (frame
-                && key.starts_with("f3d:reference:")
-                && value.get("kind").and_then(Value::as_str) == Some("integer"));
+        let provenance = matches!(
+            key.as_str(),
+            "creo:row_classes" | "creo:parents" | "creo:parent_feature_ids" | "creo:schema_class"
+        ) || (frame
+            && key.starts_with("f3d:reference:")
+            && value.get("kind").and_then(Value::as_str) == Some("integer"));
         if !provenance {
             return Err(format!("datum native option {key} is not supported yet"));
         }
