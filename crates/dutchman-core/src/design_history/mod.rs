@@ -324,7 +324,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
             Severity::Degraded,
             SUBJECT,
             CODE_UNBOUND_PARTS,
-            format!("{unbound} final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colours are not bound to those rows"),
+            format!("{unbound} final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colors are not bound to those rows"),
         );
     }
     out.finish(report, &plan)
