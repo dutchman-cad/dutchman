@@ -87,16 +87,98 @@ pub struct Projected {
     pub unprojected: usize,
 }
 
+/// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
+/// An absent or unreadable timeline alone is insufficient evidence.
+pub fn without_design_history(ir: &CadIr) -> bool {
+    if !ir.model.features.is_empty() {
+        return false;
+    }
+    let Ok(design) = serde_json::to_value(&ir.design) else {
+        return false;
+    };
+    let containers: Vec<_> = json::rows(&design, "containers").collect();
+    let [container] = containers.as_slice() else {
+        return false;
+    };
+    kind(container) == Some("unordered")
+        && text(payload(container), "kind") == Some("group")
+        && json::rows(&design, "features").all(|feature| {
+            matches!(
+                feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str),
+                Some("stored" | "sketch")
+            )
+        })
+}
+
+fn project_without_history(
+    ir: &mut CadIr,
+    design: &Value,
+    report: &mut Report,
+) -> Option<Projected> {
+    let sketches = sketch::Sketches::new(design);
+    let mut model = ir.model.clone();
+    let mut count = 0;
+    for record in json::rows(design, "sketches") {
+        let id = text(record, "id")?;
+        if model.sketches.iter().any(|row| {
+            serde_json::to_value(row)
+                .ok()
+                .as_ref()
+                .and_then(|row| text(row, "id"))
+                == Some(id)
+        }) {
+            continue;
+        }
+        let (row, entities, _) = match sketches.build(id) {
+            Ok(built) => built,
+            Err(reason) => {
+                report.push(
+                    Severity::Degraded,
+                    SUBJECT,
+                    format!("sketch not supported yet: {reason}"),
+                );
+                return None;
+            }
+        };
+        model.sketches.push(serde_json::from_value(row).ok()?);
+        for entity in entities {
+            model
+                .sketch_entities
+                .push(serde_json::from_value(entity).ok()?);
+        }
+        count += 1;
+    }
+    ir.model = model;
+    report.push(
+        Severity::Info,
+        SUBJECT,
+        "this design was saved without design history; its bodies and sketches are carried across",
+    );
+    Some(Projected {
+        features: 0,
+        sketches: count,
+        unprojected: 0,
+    })
+}
+
 /// Fills `ir.model.{features, sketches, sketch_entities}` from `ir.design` when the model
 /// history is empty and the design history is not. It does nothing otherwise.
 ///
 /// Returns what it wrote, or `None` when it wrote nothing; a history it declines is named in
 /// the report.
 pub fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
-    if !ir.model.features.is_empty() || ir.design.features.is_empty() {
+    if !ir.model.features.is_empty() {
         return None;
     }
     let design = serde_json::to_value(&ir.design).ok()?;
+    if without_design_history(ir) {
+        return project_without_history(ir, &design, report);
+    }
+    if ir.design.features.is_empty() {
+        return None;
+    }
     let mut plan = match Plan::new(&design) {
         Ok(plan) => plan,
         Err(reason) => {

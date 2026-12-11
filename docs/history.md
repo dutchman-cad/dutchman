@@ -27,7 +27,8 @@ history, with no flattened-history warning.
     a hole placed at several sketch points, drilled at each when its placements are exactly
     those points and all drill the same way;
     drill points on plain drilled holes, and on counterbores and countersinks for SolidCraft
-    0.22.1 and newer;
+    0.22.1 and newer; a hole whose entry face the source merged into a larger coplanar face,
+    when that face contains the hole's boundary and placements;
   - sweeps, lofts, and coils;
   - linear, circular, and path patterns of features or bodies, body mirrors, and body
     booleans;
@@ -830,3 +831,10 @@ following a picked area's outline, without changing the commands Dutchman calls,
 so writer settings stay unchanged. Designs saved by 0.59 rebuild
 their fillets, booleans, shells, lofts, splits and imports once on first open in
 0.60, which can make that first open slower.
+
+SolidCraft 0.61.0 saves design format 88; drawings stay at format 23. Dutchman
+still writes design format 23, and SolidCraft writes drawings through its own
+drawing commands. The default Dutchman target remains 0.52. No command or CLI
+changes affect what Dutchman writes, so writer settings and version gates stay
+unchanged. Designs saved by 0.60 rebuild features whose kernel results changed
+once on first open in 0.61, which can make that first open slower.

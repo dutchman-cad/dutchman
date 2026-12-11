@@ -1022,3 +1022,32 @@ fn a_dimension_naming_no_parameter_declines() {
     project(&mut ir, &mut report).unwrap();
     assert_eq!(operation_kind(&ir), "native");
 }
+
+#[test]
+fn unordered_snapshots_keep_sketches_without_inventing_a_timeline() {
+    let mut ir = design_only(
+        Vec::new(),
+        (1..=6).map(|n| square_sketch(n, n)).collect(),
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["containers"][0] = json!({"kind": "unordered", "value": {
+        "id": TIMELINE, "kind": "group", "members": []
+    }});
+    ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let bodies = ir.geometry.bodies.clone();
+    assert!(super::without_design_history(&ir));
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.sketches, 6);
+    assert!(ir.model.features.is_empty());
+    assert_eq!(ir.model.sketch_entities.len(), 24);
+    assert_eq!(
+        serde_json::to_value(&ir.geometry.bodies).unwrap(),
+        serde_json::to_value(bodies).unwrap()
+    );
+    assert_eq!(ir.model.sketches.len(), 6);
+    // An ordered timeline must continue through the existing history path.
+    let ordered = design_only(Vec::new(), vec![square_sketch(1, 1)], None);
+    assert!(!super::without_design_history(&ordered));
+}

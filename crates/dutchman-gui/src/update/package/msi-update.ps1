@@ -16,9 +16,14 @@ try {
     # Start-Process joins arguments: quote each path explicitly, including paths with spaces.
     $arguments = "/i `"$InstallerPath`" /qb /norestart /L*v `"$LogPath`""
     $process = Start-Process -FilePath "$env:SystemRoot\System32\msiexec.exe" -ArgumentList $arguments -PassThru
-    if (!$process.WaitForExit(900000)) {
-        $process.Kill()
-        throw 'The Windows update timed out after 15 minutes. Open the release page to retry.'
+    $deadline = [DateTime]::UtcNow.AddMinutes(15)
+    while (!$process.WaitForExit(3000)) {
+        'Waiting for Windows Installer (including any Windows permission prompt).' |
+            Out-File -LiteralPath $LogPath -Append -Encoding utf8
+        if ([DateTime]::UtcNow -ge $deadline) {
+            $process.Kill()
+            throw 'The Windows update timed out after 15 minutes. Dismiss any permission prompt and open the release page to retry.'
+        }
     }
     $code = $process.ExitCode
 } catch {

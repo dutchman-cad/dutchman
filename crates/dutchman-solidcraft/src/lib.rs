@@ -953,7 +953,7 @@ impl SolidCraftWriter {
                     .iter()
                     .all(|body| body.center.is_some() && body.size.is_some()) =>
             {
-                match verify::bodies_differ(Some(stored), Some(&bodies)) {
+                match verify::profile_bodies_differ(Some(stored), Some(&bodies)) {
                     None => Fit::Matches(Measure {
                         against: InferredAgainst::StoredBodies,
                         deviation: None,
@@ -1986,7 +1986,9 @@ fn unrebuilt(model: &Model, reason: String) -> Check {
 /// Whether `model` holds its feature history only in its design layer (CADIR v11), which
 /// Dutchman does not map yet: the same test `history::map_into` refuses on.
 pub(crate) fn design_only_history(model: &Model) -> bool {
-    model.ir.model.features.is_empty() && !model.ir.design.features.is_empty()
+    model.ir.model.features.is_empty()
+        && !model.ir.design.features.is_empty()
+        && !dutchman_core::design_history::without_design_history(&model.ir)
 }
 
 /// Whether a design-only history (see [`design_only_history`]) holds anything to rebuild. A

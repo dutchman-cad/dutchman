@@ -65,15 +65,15 @@ The desktop packages (Mac disk image, Windows installer and ZIP, Linux archives,
 
 The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon) opens Fusion, Inventor, SolidWorks and the other formats Dutchman reads straight in FreeCAD, with an import report panel that says what came across and what didn't. To install it, open **Tools > Addon Manager > Preferences**, add the custom repository `https://github.com/dutchman-cad/freecad-addon` (branch `main`), reopen the Addon Manager, install **freecad-addon** and restart FreeCAD. The first import offers to download Dutchman itself. See [the FreeCAD add-on](docs/freecad-addon.md).
 
-## What's new in v0.5.1
+## What's new in v0.5.2
 
-- **OpenSCAD scripts stay editable:** Variables become design parameters, and solids become editable features with true circles.
-- **Gerber fabrication ZIPs open as boards:** The bundled electronics module reads recognized Gerber sets.
-- **More history stays editable:** Fusion fixed-plane drafts, Split Face by flat faces, and extrudes ending at work planes now rebuild.
-- **Onshape downloads explain the choices:** The Onshape panel offers CAD Lifeboat first, and the API-key route shows the estimated API calls before a download starts.
-- **SolidCraft 0.55 is supported; 0.52 stays the default.** SolidCraft 0.54 is supported too.
+- **SolidCraft 0.56 to 0.60 are supported; 0.52 stays the default.** Pick a newer target with `--solidcraft-version`. On Linux, Dutchman finds a Flatpak install of SolidCraft by itself.
+- **Electronics module 0.3.0:** Plain Gerber sets open by their file names, drill plating comes from KiCad's `-PTH`/`-NPTH` names, and Altium flex and rigid-flex boards open as flat boards.
+- **Larger Onshape assemblies fetch:** Parts used many times count once toward Onshape's limit, and parts from other documents, standard fasteners included, come with their geometry.
+- **More history stays editable:** Fusion through-all holes and two-sided extrudes, Inventor angle dimensions, Alibre planes and parameter-driven extrusions, and SolidWorks sketch blocks now rebuild. Solid Edge assemblies load their linked parts from disk.
+- **Clearer progress and reports:** The SolidCraft plugin shows which feature it is mapping, and a design that can't be rebuilt is reported as flattened with the reason.
 
-[v0.5.1 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.1) · [Changelog](CHANGELOG.md)
+[v0.5.2 release notes](https://github.com/dutchman-cad/dutchman/releases/tag/v0.5.2) · [Changelog](CHANGELOG.md)
 
 ## How Dutchman checks a history
 
@@ -156,9 +156,9 @@ Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools`
 Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).
 <!-- /formats -->
 
-Convert v0.5.1 bundles Electronics v0.2.0-rc.3 with the app and CLI packages. [Electronics v0.4.0](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.4.0) is available in **Settings > Updates** or from the [standalone releases](https://github.com/dutchman-cad/dutchman-electronics/releases). The separately updated module supports KiCad 6–10, Eagle/Fusion Electronics XML .brd, IPC-2581 revision C .xml, millimeter ODB++ folders or .zip/.tar/.tgz/.tar.gz, and Gerber fabrication sets in ZIP, tar or gzip archives. Ordinary project ZIPs are unpacked for project conversion.
+Convert v0.5.2 bundles Electronics v0.3.0 with the app and CLI packages. [Electronics v0.4.0](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.4.0) is available in **Settings > Updates** or from the [standalone releases](https://github.com/dutchman-cad/dutchman-electronics/releases). The separately updated module supports KiCad 6–10, Eagle/Fusion Electronics XML .brd, IPC-2581 revision C .xml, millimeter ODB++ folders or .zip/.tar/.tgz/.tar.gz, and Gerber fabrication sets in ZIP, tar or gzip archives. Ordinary project ZIPs are unpacked for project conversion.
 
-v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54 and 0.55. Support for newer releases up to 0.60 is in development and not part of v0.5.1. Designs open in SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+v0.5.2 targets SolidCraft 0.52 by default and supports 0.53 to 0.60. Designs open in SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 
