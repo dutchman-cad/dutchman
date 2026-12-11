@@ -479,6 +479,9 @@ default material: the decoded model does not establish that no source appearance
 Appearance or attribute bindings for one placed instance or an evaluation state are
 left out with a specific loss: Dutchman has no per-occurrence override for them.
 Definition-level appearance bindings still color every placement of that definition.
+Saved free edges beside a solid keep the solid’s existing STEP product name and color.
+A sibling with only empty shells receives the unwritable-body explanation without
+discarding the surviving solid’s appearance.
 
 A Dropped definition-level appearance binding names its body or face target.
 “Its target is absent from the decoded model” means no decoded geometry can receive it; “its target exists in the decoded
