@@ -2524,3 +2524,7 @@ reads stored input topology for extrusions and revolves. No report fields change
 SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk to curved
 boundaries and recommend checking the source. They retain cadmpeg's fit evidence. The loss
 code, severity, stage, and JSON fields are unchanged; this is not a surface-faceting diagnosis.
+
+Datum history projection reports provenance keys retained as notes with Info code
+`design-history/native-options-kept`; the subject names the datum and the detail lists
+its native option keys. This uses the existing loss fields.

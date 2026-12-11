@@ -800,6 +800,23 @@ impl Rows {
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
+                    if label == "datum" {
+                        if let Some(options) = payload(operation)
+                            .get("native_options")
+                            .and_then(Value::as_object)
+                            .filter(|options| !options.is_empty())
+                        {
+                            report.push_coded(
+                                Severity::Info,
+                                &header.name,
+                                "design-history/native-options-kept",
+                                format!(
+                                    "datum provenance kept as notes: {}",
+                                    options.keys().cloned().collect::<Vec<_>>().join(", ")
+                                ),
+                            );
+                        }
+                    }
                     self.features.push(row);
                     return;
                 }

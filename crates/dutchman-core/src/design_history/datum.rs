@@ -18,10 +18,6 @@ fn row(feature: &Value) -> Result<Datum, String> {
         .pointer("/definition/operation")
         .ok_or("a datum operation is missing")?;
     bounded(feature)?;
-    let typed: cadmpeg_ir::design::ops::datum::Datum =
-        serde_json::from_value(payload(operation).clone())
-            .map_err(|error| format!("the datum is not completely readable: {error}"))?;
-    let _ = typed;
     if feature.get("unstated").is_some()
         || feature.get("placement").is_some()
         || feature.get("driven_by").is_some()
@@ -36,20 +32,28 @@ fn row(feature: &Value) -> Result<Datum, String> {
         .get("element")
         .and_then(kind)
         .is_some_and(|name| name == "frame");
-    if datum.get("link").is_some()
-        || datum
-            .get("native_options")
-            .and_then(Value::as_object)
-            .is_none_or(|options| {
-                options.iter().any(|(key, value)| {
-                    !(frame
-                        && key.starts_with("f3d:reference:")
-                        && value.get("kind").and_then(Value::as_str) == Some("integer"))
-                })
-            })
-    {
-        return Err("datum links or native options are not supported yet".into());
+    if datum.get("link").is_some() {
+        return Err("datum link is not supported yet".into());
     }
+    let options = datum
+        .get("native_options")
+        .and_then(Value::as_object)
+        .ok_or("datum native options are not completely readable")?;
+    for (key, value) in options {
+        // Creo record classes and parent references describe the source records, not
+        // the construction's resolved geometry. Fusion frame picks are likewise provenance.
+        let provenance = matches!(key.as_str(), "creo:row_classes" | "creo:parents")
+            || (frame
+                && key.starts_with("f3d:reference:")
+                && value.get("kind").and_then(Value::as_str) == Some("integer"));
+        if !provenance {
+            return Err(format!("datum native option {key} is not supported yet"));
+        }
+    }
+    let typed: cadmpeg_ir::design::ops::datum::Datum =
+        serde_json::from_value(payload(operation).clone())
+            .map_err(|error| format!("the datum is not completely readable: {error}"))?;
+    let _ = typed;
     let element = datum.get("element").ok_or("a datum element is missing")?;
     let name = kind(element).ok_or("a datum kind is missing")?;
     let constructions: Vec<&Value> = if name == "points" {
@@ -220,6 +224,16 @@ mod tests {
         assert_eq!(
             row(&feature("points", point.clone())).unwrap().resolved,
             vec![point]
+        );
+    }
+
+    #[test]
+    fn a_datum_link_is_refused_by_name() {
+        let mut wire = feature("plane", plane());
+        wire["definition"]["operation"]["value"]["link"] = json!({"source": "synthetic"});
+        assert_eq!(
+            project(&wire).unwrap_err(),
+            "datum link is not supported yet"
         );
     }
 
