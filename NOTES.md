@@ -1,0 +1,160 @@
+# sw5-alpha Windows failure repair
+
+Source: 92 assigned rows in sw5-alpha.tsv, Windows run a91c32d7.
+The grouping script extracted each named thread panic (including assertion left/right)
+from the supplied log into `.lane/panics.txt`; groups are in `.lane/groups.json`.
+No expectations or goldens were changed. No tests were run on fleet.
+
+## Changes
+
+- `legacy.rs`: read the original design from a private copy with unknown legacy model
+  fields stripped. Additional sampled-state arenas no longer prevent preservation of
+  unchanged neighboring typed operations. The sibling preservation regression now adds
+  a legacy topology arena before editing its neighbor.
+- `legacy_states.rs`: add captured faces to their owning shell, and extend its members
+  with wire edges instead of replacing its faces. A regression checks shell membership
+  and deserializes the resulting topology.
+- `legacy_sketches.rs`: translate an explicitly supplied historical body snapshot even
+  when its producer has no output rows. Final geometry alone is not promoted to an
+  earlier captured state. Existing negative tests retain their expectations.
+- `design_history/sheet.rs`: preserve symmetric wall thickness so the writer can give
+  its existing refusal about thickness on both sides. Added a projector regression.
+
+These are shared helper changes; no other helpers or production mappers were edited.
+No fixed-test count is claimed without execution.
+
+## Remaining work and validation
+
+This is a partial repair, not completion of all 92 failures. The groups below are
+initial panic signatures, not proven independent causes. Preservation and shell
+membership changes may remove downstream symptoms, but every assigned test still
+needs a Windows rerun. Unresolved profile inference, native relation operands,
+parameter expressions, feature order, historical face profiles and refusal-message
+mismatches require further implementation after that rerun. No external blocker
+prevents that work; it remains unfinished.
+
+Checks: `cargo fmt --all` passed; `git diff --check` passed.
+Tests, compilation, clippy, and CI checks were not run, as required by this brief.
+The new regression cases and all 92 assigned tests remain to be run elsewhere.
+
+## Initial groups (92 total)
+
+### stored only as the design ends (5)
+
+- a_base_feature_imports_its_own_body_when_the_source_keeps_it
+- a_base_feature_is_imported_where_it_stands_in_the_timeline
+- a_base_feature_proven_to_hold_no_bodies_builds_nothing
+- an_empty_base_region_does_not_consume_an_import_name
+- an_omitted_base_region_does_not_discard_history_or_shift_body_colours
+
+### other (40)
+
+- a_base_flange_becomes_a_solidcraft_sheet_under_a_rule_of_its_thickness
+- a_blocker_keeps_the_prefix_and_later_resolved_sketches
+- a_body_split_by_a_datum_plane_keeps_each_piece_named
+- a_boolean_referencing_a_removed_tool_reports_a_history_blocker
+- a_boolean_whose_operands_keep_a_native_member_per_body_maps_those_bodies
+- a_curve_another_feature_names_stays_real_geometry
+- a_design_extent_the_design_leaves_unstated_is_refused_not_guessed
+- a_drilled_form_keeps_its_included_angle_and_shoulder_depth
+- a_face_end_does_not_silently_reverse_the_extrude
+- a_face_moved_along_its_normal_becomes_an_offset_face_at_a_point_inside_it
+- a_feature_pattern_names_its_seed
+- a_fixed_plane_draft_pulls_along_its_neutral_faces_outward_normal
+- a_flipped_draft_pulls_against_its_neutral_face_and_writes_the_angles_size
+- a_hole_can_select_sketch_points_or_circle_centres
+- a_hole_pointing_out_of_the_part_keeps_its_direction_in_the_design
+- a_hole_to_an_earlier_cap_keeps_a_point_on_that_face
+- a_host_evaluator_proves_a_blend_and_verifies_the_fixture
+- a_host_evaluator_reports_geometry_warnings_after_replacing_a_differing_replay
+- a_later_face_end_can_select_the_first_half_of_a_split_extrude
+- a_loft_between_sketch_profiles_becomes_a_solidcraft_loft
+- a_loft_section_taking_several_loops_of_its_sketch_is_refused
+- a_loop_no_feature_takes_is_written_as_construction
+- a_loose_corner_is_held_so_a_parameter_edit_moves_only_what_it_drives
+- a_mirror_of_a_draft_is_refused_by_name
+- a_mirror_of_features_becomes_a_solidcraft_mirror
+- analytic_terminal_bands_keep_exact_carriers_trims_and_target_gates
+- an_extrude_whose_region_differs_from_the_source_end_cap_is_blocked
+- an_extrude_with_no_end_cap_in_the_model_is_kept_but_its_profile_is_unproven
+- an_inferred_native_profile_is_kept_only_when_the_body_check_confirms_it
+- an_inferred_native_profile_is_refused_without_a_matching_body_check
+- an_inventor_part_keeps_its_parameter_expressions
+- an_inventor_shaped_extrude_needs_confirmation_for_several_profiles
+- a_nonplanar_attachment_keeps_reference_curves_and_independent_features
+- an_ordinary_loft_refusal_keeps_its_reason_with_a_stored_result
+- an_unchecked_partial_history_names_no_verify_only_when_it_was_passed
+- an_unresolved_sketch_keeps_an_unused_3d_sketch_as_reference_geometry
+- an_unused_joint_origin_does_not_stop_later_body_history
+- an_unwritable_sibling_keeps_the_written_bodys_appearance
+- a_partial_revolve_angle_follows_the_parameter_that_sets_it
+- a_plain_drilled_form_keeps_its_angle_and_shoulder_depth
+
+### input body state is missing (3)
+
+- a_body_split_by_a_flat_face_splits_along_its_plane
+- a_body_split_by_two_separate_coplanar_faces_splits_along_their_plane
+- a_body_split_uses_the_signed_offset_datum_frame
+
+### only its own kind (20)
+
+- a_circle_keeps_its_closed_periodic_spline_hole
+- a_clamped_nonperiodic_closed_spline_also_bounds_a_hole
+- a_corner_that_leaves_its_body_unchanged_needs_no_feature
+- a_design_cadmpeg_decodes_no_feature_of_is_a_stop_not_a_design_without_history
+- a_design_history_stops_at_a_first_feature_that_is_not_projected
+- a_face_at_an_angle_to_the_sketch_is_gated_to_solidcraft_0_44
+- a_hole_touching_its_square_from_inside_is_named_by_a_point_between_them
+- a_hole_touching_its_square_keeps_the_refusal_before_solidcraft_054
+- a_loop_around_another_loop_the_selection_names_is_a_ring_and_a_disc
+- a_missing_recipe_uses_final_geometry_only_without_later_body_changes
+- an_annulus_disc_and_remote_region_cannot_claim_uniqueness_from_shared_centroids
+- a_native_feature_named_as_built_still_stops_history
+- a_native_pick_of_the_one_region_gets_the_sketch_copy_without_its_dividers
+- an_attached_plate_and_its_bend_become_one_edge_flange
+- an_attached_plate_that_is_not_a_plain_edge_flange_is_refused
+- an_incomplete_alternative_cannot_make_a_matching_region_look_unique
+- an_inferred_partial_profile_needs_known_bodies_at_its_own_source_state
+- an_offset_datum_with_independent_sketch_consumers_does_not_stop_history
+- an_open_selected_curve_candidate_can_fall_back_to_a_confirmed_carrier
+- an_unresolved_sketch_is_a_named_loss_and_the_extrude_using_its_curves_still_maps
+
+### native operands (7)
+
+- a_complete_replay_difference_checks_checkpoints_before_discarding_the_prefix
+- additional_sketch_relations_keep_their_intent_and_cube_volume
+- a_fillet_remains_mapped_when_standing_up
+- a_join_that_merges_no_body_targets_its_output_body
+- an_inventor_angle_dimension_drives_its_angle_parameter
+- an_inventor_axis_distance_dimension_drives_half_its_parameter
+- an_inventor_parts_hole_center_alignments_are_carried
+
+### trailing tokens (1)
+
+- a_design_of_parameters_alone_is_written_with_its_parameters
+
+### input topology is missing (6)
+
+- a_directed_oblique_hole_on_a_historical_cylinder_keeps_its_axis
+- a_historical_face_is_deleted_by_a_point_inside_it
+- a_hole_on_a_face_the_box_primitive_lacks_still_refuses
+- a_hole_on_a_historical_plane_is_proven_against_the_cap_it_drills_into
+- a_hole_on_the_face_of_a_box_primitive_maps
+- a_hole_that_is_not_along_a_radius_of_its_historical_cylinder_says_so
+
+### historical profiles (5)
+
+- a_face_extrude_reapplied_to_a_base_body_stored_as_the_design_ends_is_refused
+- a_historical_face_extrude_without_a_replay_waits_for_one
+- a_loft_section_of_several_faces_is_refused
+- a_loft_section_that_is_a_historical_face_waits_for_the_replay_that_proves_it
+- a_one_sided_partial_revolve_of_a_face_across_its_axis_is_refused
+
+### index out of bounds (5)
+
+- a_native_symmetric_extrude_keeps_its_literal_distance
+- an_extrude_distance_follows_the_parameter_that_sets_it
+- an_extrude_distance_keeps_its_value_when_no_single_parameter_matches
+- an_inventor_extrude_distance_keeps_its_expression_and_follows_the_user_parameter
+- an_inventor_extrude_distance_keeps_its_value_when_the_bound_parameter_differs
+

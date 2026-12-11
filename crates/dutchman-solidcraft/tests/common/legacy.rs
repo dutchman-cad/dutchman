@@ -112,12 +112,32 @@ fn strip(wire: &mut Value, field: &str) -> bool {
     removed
 }
 
+// Read the existing design even when the fixture has added legacy-only arenas.
+// Strip them from a private copy so they still reach their translators below.
+fn original_document(mut wire: Value) -> Result<CadIr, String> {
+    for _ in 0..64 {
+        match dutchman_core::ir_wire::from_value(wire.clone()) {
+            Ok(ir) => return Ok(ir),
+            Err(message) => {
+                let field = message
+                    .split("unknown field `")
+                    .nth(1)
+                    .and_then(|rest| rest.split('`').next());
+                if !field.is_some_and(|field| strip(&mut wire, field)) {
+                    return Err(message);
+                }
+            }
+        }
+    }
+    Err("legacy fixture has too many additional model fields".into())
+}
+
 fn to_design(wire: &mut Value) {
     // Editing geometry or one projected arena must not round-trip every other arena
     // through this deliberately partial adapter. Keep the original design records
     // wherever the caller left the projected view unchanged.
     let original_design = wire["design"].clone();
-    let original_view = dutchman_core::ir_wire::from_value(wire.clone())
+    let original_view = original_document(wire.clone())
         .ok()
         .and_then(|ir| dutchman_core::ir_wire::to_value(&ir).ok());
     let unchanged = |arena: &str| {
@@ -1546,6 +1566,7 @@ mod sibling_edit_tests {
         let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
         let original = wire["design"]["features"][0].clone();
         wire["model"]["features"][1]["name"] = json!("Edited sibling");
+        wire["model"]["feature_input_topologies"] = json!([]);
         to_design(&mut wire);
         assert_eq!(wire["design"]["features"][0], original);
         assert_eq!(wire["design"]["features"][1]["name"], "Edited sibling");

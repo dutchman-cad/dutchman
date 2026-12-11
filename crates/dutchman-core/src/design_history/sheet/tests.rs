@@ -41,6 +41,18 @@ fn wall_preserves_thickness_side_and_dependency() {
     assert_eq!(dependencies, vec![feature_id(1)]);
 }
 #[test]
+fn symmetric_wall_reaches_the_writers_named_refusal() {
+    let (row, _) = run(sheet(
+        "wall",
+        json!({
+            "profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+            "thickness":{"kind":"literal","value":1.25}, "side":"symmetric"
+        }),
+    ))
+    .unwrap();
+    assert_eq!(row["value"]["side"], "symmetric");
+}
+#[test]
 fn contour_preserves_entity_order_and_travel() {
     let mut profile =
         selection(json!({"kind":"sketch_entity","value":"test:design:sketch-entity#11"}));

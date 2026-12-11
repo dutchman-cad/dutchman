@@ -206,6 +206,10 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
                 .as_ref()
                 .and_then(|o| bodies.iter().position(|b| *b == o["body"]))
                 .unwrap_or(0);
+            records["shells"][body_index]["members"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"kind":"face","id":face}));
             records["faces"].as_array_mut().unwrap().push(json!({"id":face,"shell":id("shell",body_index),"surface":surface,"sense":if geometry.as_ref().is_some_and(|g|g["reversed"]==true){"reversed"}else{"forward"},"loops":if coedges.is_empty() {json!({"kind":"partial_unspecified","loops":[]})} else {json!({"kind":"classified","outer":ring,"inner":[]})}}));
         }
         // Edges without face adjacency are explicit wire members, not orphan records.
@@ -214,7 +218,10 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
             .filter(|s| rows(s, "faces").is_empty())
             .map(|s| json!({"kind":"wire_edge","id":s["edge"]}))
             .collect();
-        records["shells"][0]["members"] = json!(wires);
+        records["shells"][0]["members"]
+            .as_array_mut()
+            .unwrap()
+            .extend(wires);
         for arena in records
             .as_object_mut()
             .unwrap()
@@ -400,6 +407,28 @@ mod tests {
                 .len(),
             2
         );
+    }
+
+    #[test]
+    fn captured_faces_are_members_of_their_owning_shell() {
+        let mut wire = json!({"geometry":{"bodies":[]}, "design":{
+            "containers":[{"kind":"ordered","value":{"id":"test:design:container#1",
+                "members":[{"kind":"feature","value":"test:design:feature#1"}]}}],
+            "scopes":[{"definition":"test:design:product#1","roots":["test:design:container#1"]}]}});
+        translate(
+            &mut wire,
+            json!([{"input_of":"test:design:feature#1",
+            "bodies":["test:design:body#1"],"faces":["test:design:face#1"],
+            "face_geometry":[{"face":"test:design:face#1", "surface":{
+                "kind":"plane","origin":xyz([0.,0.,0.]),
+                "normal":xyz([0.,0.,1.]),"u_axis":xyz([1.,0.,0.])}}]}]),
+        );
+        let records = &wire["design"]["evaluations"][0]["content"]["delta"]["records"];
+        assert_eq!(
+            records["shells"][0]["members"],
+            json!([{"kind":"face","id":"test:design:face#1"}])
+        );
+        let _: cadmpeg_ir::document::Topology = serde_json::from_value(records.clone()).unwrap();
     }
 
     #[test]
