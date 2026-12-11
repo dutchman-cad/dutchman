@@ -75,6 +75,31 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                     rolled_back.extend(flat.members.iter().skip(first + start).cloned());
                 }
             }
+            // One timeline beside root groups of sketch owners (Creo states its sections no
+            // feature lists as a group beside the feature timeline). The timeline comes first;
+            // a group of sketches builds nothing another sketch reads, so its place after the
+            // timeline changes no result.
+            [_, _, ..] => {
+                let ids = roots
+                    .iter()
+                    .map(|root| root.as_str().ok_or("the scope's root is not an id"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (groups, timelines): (Vec<&str>, Vec<&str>) = ids
+                    .into_iter()
+                    .partition(|id| is_group(containers.get(id).copied()));
+                let [only] = timelines.as_slice() else {
+                    return Err(format!(
+                        "the scope has {} root containers and only one timeline is projected",
+                        roots.len()
+                    ));
+                };
+                if let Some(start) = timeline(&containers, only, 0, &mut flat)? {
+                    rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                }
+                for id in groups {
+                    group(&containers, id, &mut flat)?;
+                }
+            }
             _ => {
                 return Err(format!(
                     "the scope has {} root containers and only one timeline is projected",

@@ -106,9 +106,13 @@ fn options_rules_and_fixed_flat_patterns_are_not_silently_dropped() {
     let mut value = sheet("flat_pattern", json!({}));
     value["native_options"] = json!({"synthetic:option":true});
     assert!(run(value).unwrap_err().contains("native_options"));
-    assert!(run(sheet("wall", json!({"rule":"r"})))
-        .unwrap_err()
-        .contains("rule"));
+    // A rule is stated by reference; the projection does not resolve one yet.
+    assert!(run(sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})), "rule":"r"})
+    ))
+    .unwrap_err()
+    .contains("rule"));
     assert!(run(sheet(
         "flat_pattern",
         json!({"fixed":selection(json!({"kind":"face","value":"f"}))})
@@ -204,5 +208,19 @@ fn wall_rule_preserves_dimensions_and_refuses_unknown_fields() {
     assert!(
         reason.contains("rule") && reason.contains("relief"),
         "{reason}"
+    );
+}
+
+#[test]
+fn negative_contour_travel_reverses_the_axis_and_keeps_the_distance() {
+    let profile = selection(json!({"kind":"sketch_entity","value":"test:design:sketch-entity#11"}));
+    let (row, _) = run(sheet("contour_flange",json!({"profile":profile,
+        "extent":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"literal","value":-12.0}}},
+        "thickness":{"kind":"one_side","value":{"value":{"kind":"literal","value":2.0},"side":{"kind":"right"}}},
+        "bend":{"radius":{"kind":"literal","value":3.0},"radius_side":"inside"}}))).unwrap();
+    assert_eq!(row["value"]["construction"]["direction"]["z"], -1.0);
+    assert_eq!(
+        row["value"]["construction"]["extent"]["side"]["termination"]["length"],
+        12.0
     );
 }

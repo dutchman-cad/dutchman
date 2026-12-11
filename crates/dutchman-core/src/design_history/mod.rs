@@ -169,6 +169,8 @@ const SUBJECT: &str = "design history";
 
 /// The loss code of a history read from the design layer.
 pub const CODE_PROJECTED: &str = "design-history/projected";
+/// Final body identities that could not be attached to timeline producers.
+pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
 /// The loss code of a feature the projection leaves to the mapper as an unmapped feature.
 pub const CODE_FEATURE: &str = "design-history/feature-not-projected";
 /// The loss code of a history the projection declines as a whole.
@@ -177,6 +179,8 @@ pub const CODE_DECLINED: &str = "design-history/not-projected";
 pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
 /// The loss code of a sketch whose entities the design does not state as construction or not.
 pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
+/// A sketch entity defined by a form that states no solved curve has no row.
+pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
 
 /// What the projection wrote.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,13 +302,30 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     for id in &plan.order.members {
         plan.feature(id, &sketches, &binder, &mut out, report);
     }
+    // Output identity is optional: never use it to select timeline members.
+    let mut bound = BTreeSet::new();
     for row in &mut out.features {
         if let Some(id) = row.get("id").and_then(Value::as_str) {
             let outputs = states::final_outputs(ir, id);
             if !outputs.is_empty() {
+                bound.extend(outputs.iter().cloned());
                 row["outputs"] = json!(outputs);
             }
         }
+    }
+    let unbound = ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| !bound.contains(body.id.as_str()))
+        .count();
+    if unbound > 0 && !out.features.is_empty() {
+        report.push_coded(
+            Severity::Degraded,
+            SUBJECT,
+            CODE_UNBOUND_PARTS,
+            format!("{unbound} final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colours are not bound to those rows"),
+        );
     }
     out.finish(report, &plan)
 }
@@ -445,6 +466,7 @@ impl Plan {
                 .cloned()
                 .unwrap_or_default();
             let label = sketches.name(sketch).unwrap_or(&name).to_owned();
+            report_without_geometry(sketches, sketch, &label, report);
             let built = sketches.build(sketch).map(|(row, entities, unstated)| {
                 (sketch_operation(sketch), row, entities, unstated)
             });
@@ -507,9 +529,12 @@ impl Plan {
         if let Some(sketch) = sketch_of(feature) {
             let built = match refusal {
                 Some(reason) => Err(reason),
-                None => sketches.build(sketch).map(|(row, entities, unstated)| {
-                    (sketch_operation(sketch), row, entities, unstated)
-                }),
+                None => {
+                    report_without_geometry(sketches, sketch, &header.name, report);
+                    sketches.build(sketch).map(|(row, entities, unstated)| {
+                        (sketch_operation(sketch), row, entities, unstated)
+                    })
+                }
             };
             out.sketch_feature(header, built, report);
             return;
@@ -604,6 +629,29 @@ fn sort_scopes(
         .flat_map(|scope| scope.members.iter().cloned())
         .collect();
     Ok(())
+}
+
+/// Says which entities of a sketch the design defines without a curve: they carry no
+/// geometry, so the sketch has no row for them (not needed, rather than lost).
+fn report_without_geometry(
+    sketches: &sketch::Sketches<'_>,
+    sketch: &str,
+    subject: &str,
+    report: &mut Report,
+) {
+    let unsolved = sketch::unsolved_entities(sketches, sketch);
+    if unsolved.is_empty() {
+        return;
+    }
+    report.push_coded(
+        Severity::Info,
+        subject.to_owned(),
+        CODE_NO_GEOMETRY,
+        format!(
+            "the sketch entities {} are defined by a form that states no curve, so they carry no geometry and have no row",
+            unsolved.join(", ")
+        ),
+    );
 }
 
 fn sketch_operation(sketch: &str) -> Value {
@@ -771,6 +819,23 @@ impl Rows {
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
+                    if label == "datum" {
+                        if let Some(options) = payload(operation)
+                            .get("native_options")
+                            .and_then(Value::as_object)
+                            .filter(|options| !options.is_empty())
+                        {
+                            report.push_coded(
+                                Severity::Info,
+                                &header.name,
+                                "design-history/native-options-kept",
+                                format!(
+                                    "datum provenance kept as notes: {}",
+                                    options.keys().cloned().collect::<Vec<_>>().join(", ")
+                                ),
+                            );
+                        }
+                    }
                     self.features.push(row);
                     return;
                 }
@@ -778,7 +843,15 @@ impl Rows {
             }
             Err(reason) => reason,
         };
+        let reason = match (kind(operation), payload(operation).get("kind").and_then(Value::as_str)) {
+            (Some("native"), Some(name)) if name.ends_with(":sheet_metal_attached_plate") =>
+                "attached-plate attachment edges, thickness side, and paired bend correspondence are not supported yet in the design layer".to_owned(),
+            (Some("native"), Some(name)) if name.ends_with(":sheet_metal_bend") =>
+                "attached-plate bend plate identity, attachment edges, relief, and transition correspondence are not supported yet in the design layer".to_owned(),
+            _ => reason,
+        };
         let native = match kind(operation) {
+            Some("native") => text(payload(operation), "kind").unwrap_or(label).to_owned(),
             Some("unresolved") => payload(operation)
                 .get("family")
                 .and_then(Value::as_str)

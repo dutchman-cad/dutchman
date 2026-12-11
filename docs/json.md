@@ -302,12 +302,14 @@ MCP and the web app return their final reports without a progress stream.
 A CADIR v11 history stated only in the design layer is projected into model history
 before the history is written: sketches and extrudes and revolves of whole sketches
 become history features, each marked with the source property `projected_from=design`.
-The reader adds five loss codes, all at stage `map` and subject `design history` or the
+The reader adds loss codes, all at stage `map` and subject `design history` or the
 feature's name: `design-history/projected` (Info) says the history was read from the design
 layer; `design-history/feature-not-projected` (Degraded) names a feature, or an operand of
 one, that is not projected yet, and the history stops there; `design-history/not-projected`
 (Degraded) says the whole history is not projected yet (several scopes, a configuration, or
 a root that is not one timeline), so conversion keeps the final geometry.
+`design-history/parts-unbound` (Degraded) says how many final bodies have no
+producer binding; timeline rows remain, but part identities and colours are unbound.
 `design-history/rolled-back` (Degraded) says the source rolled its history back and the
 rolled-back features are written as active features.
 `design-history/construction-unstated` (Info, subject the sketch's name) says the source did
@@ -333,7 +335,8 @@ report schemas and field names are unchanged.
 | Code | Meaning |
 |---|---|
 | 0 | The design was converted with no unplaced parts (`convert`) or read (`inspect`, `contents`). Other losses do not change this. `diagnose --narrow`, `--same-failure` and `--make-report` say what their codes mean in their own schemas below. |
-| 1 | It could not be: unsupported or unreadable input, no geometry, an output that could not be written, or parts with unreadable positions. Output can still be present for unplaced parts. With `--json`, the report has `"ok": false`. |
+| 1 | It could not be: unsupported or unreadable input, no geometry, an output that could not be written, or parts with unreadable positions. Partial outputs use code 3. With `--json`, the report has `"ok": false`. |
+| 3 | Partial conversion with unplaced parts; an output was produced and `verification.status` is `partial`. |
 | 2 | A usage error (unknown option, missing argument), or a memory-budget refusal. Usage errors print clap text on stderr. Memory refusals with `--json` return a failure report with `estimate` and `choices`. |
 
 ## MCP conversion pre-read
@@ -419,7 +422,7 @@ Explicit output paths keep their given extension. The container format stays `so
 | `estimate` | Quick pre-read estimate, including on memory refusals: `peak_bytes` and `seconds` are unsigned integers; `seconds_exact` is an additive fractional-second elapsed estimate (`seconds` is its ceiling); time bands apply to `seconds_exact`; `band` is the legacy shared heuristic (`0.5` means ±50%); `memory_band` is the separate relative RAM band and `time_band` is a relative time band or `null` when uncalibrated. `band` remains the shared compatibility field; current phase models use their total-memory envelope there, while older combined models retain their heuristic. `null` when unavailable. No design is decoded; a Fusion archive's designs are read one at a time for their own directories. Calibrated on measured conversions (see [Choosing what to keep](presets.md)). Measured formats add independent read, conversion and checking costs; other formats keep their combined heuristic. |
 | `source_version` | The version of the program that saved the input file, as `major.minor.revision` numbers, read from the file's own numeric record. Recorded for Inventor files only (the `RSeDb` database's saving-application version; the newest when a file holds several; Inventor's major number is its release year minus 1996, so `25` is 2021). Omitted for every other format and when the file states none. Only the input file's own version is recorded, never a part's or component's. This is not preflight's `scan.source_version`, which is always `null` today and is read before conversion. |
 | `threads` | `{requested, used}` records the per-part worker limit (`0`: automatic, `1`: serial) and the bounded maximum used across component slicing and SolidCraft preparation. Counts are limited by part count and available memory, and never below `1`. Present on SolidCraft writes and on assembly reads that reach component slicing, including inspection and other output formats; omitted for pre-read estimates and reads/writers with no part-worker stage. Batch entries and watch reports carry it within each conversion report. Native decoding stays serial. |
-| `solidcraft` | SolidCraft output only: `target` is the selected `x.y` minor; `found` is the discovered CLI release as `x.y.z`, or null when unavailable or not checked. `known_newest` is the newest known minor (`0.60`). `status` is `newer`, `too_old`, `older_loses_history`, `current`, or `none_found`. The history status requires an older installed release and a selected target whose writer gates retain less history than newest; `current` includes older releases with no gated history loss. Included even with verification off. When `found` is null, `search` says why: `outcome` (`not_found`, or `found_no_answer` when a CLI was found but did not report its version in time) and `places`, each `{"place", "outcome"}` for `SOLIDCRAFT_CLI`, `PATH`, `beside Dutchman` and the platform's install folders (`Program Files`, `Program Files (x86)`, `per-user install folder`, `Windows registry`, `Applications`, `user Applications`, and on Linux `Flatpak`, tried only when nothing else was found), with `outcome` `unset`, `set_but_missing`, `not_found`, `found` or `used`. This local report adds each `path` and the `cli` chosen; the [anonymous report](report-anon.md) does not. An explicit target wins; otherwise the supported found or cached version capped at the default, or the support-window floor (`WINDOW_OLDEST`, currently 0.46.0) when an installed CLI cannot answer after a 3-second probe and one 15-second retry. With no CLI, the built-in default (0.52, because 0.53's evaluation is slow), is targeted. `target_reason` explains the selection: `explicit`, `installed_or_cached`, `cli_unreadable` (support-window floor), or `no_cli` (built-in default). |
+| `solidcraft` | SolidCraft output only: `target` is the selected `x.y` minor; `found` is the discovered CLI release as `x.y.z`, or null when unavailable or not checked. `known_newest` is the newest known minor (`0.61`). `status` is `newer`, `too_old`, `older_loses_history`, `current`, or `none_found`. The history status requires an older installed release and a selected target whose writer gates retain less history than newest; `current` includes older releases with no gated history loss. Included even with verification off. When `found` is null, `search` says why: `outcome` (`not_found`, or `found_no_answer` when a CLI was found but did not report its version in time) and `places`, each `{"place", "outcome"}` for `SOLIDCRAFT_CLI`, `PATH`, `beside Dutchman` and the platform's install folders (`Program Files`, `Program Files (x86)`, `per-user install folder`, `Windows registry`, `Applications`, `user Applications`, and on Linux `Flatpak`, tried only when nothing else was found), with `outcome` `unset`, `set_but_missing`, `not_found`, `found` or `used`. This local report adds each `path` and the `cli` chosen; the [anonymous report](report-anon.md) does not. An explicit target wins; otherwise the supported found or cached version capped at the default, or the support-window floor (`WINDOW_OLDEST`, currently 0.46.0) when an installed CLI cannot answer after a 3-second probe and one 15-second retry. With no CLI, the built-in default (0.52, because 0.53's evaluation is slow), is targeted. `target_reason` explains the selection: `explicit`, `installed_or_cached`, `cli_unreadable` (support-window floor), or `no_cli` (built-in default). |
 | `choices` | `part_positions` is `smart` (default), `last-shown`, or `first-placed`. Smart admits current poses after checking touching joints, assembly bounds, and repeated inserted designs; last-shown uses available current poses; first-placed ignores later moves. Compatibility `stored_placements` is true only for first-placed. Selected `preset` (`fast`, `standard`, or `full`) and effective `history`, `sketches`, and `joints` booleans after narrowing. `history` is false when Standard leaves history out to fit memory. These describe requested retention, not proof that every feature maps. FreeCAD output honors history only. |
 | `verify` | SolidCraft output: false when SolidCraft checking was turned off (`--no-verify`, MCP `verify: false`), true otherwise. Kept out of `choices` so it never changes when a journal entry is reused. The text reports use it to say whether an unchecked history needs checking turned back on or only a STEP export beside the file. |
 | `part_positions` | Per-conversion placement summary: `mode`, `total`, and disjoint rule counts `displayed`, `current`, `first_placed` whose sum equals `total`. `displayed` counts saved-scene poses, directly bound or derived from agreeing displayed children, which take precedence without the current-pose guards. `bound_displayed` and `derived_holders` partition `displayed`. Only bound rows are used; an absent arena supplies none. `derived_holders` counts world poses inferred bottom-up from displayed children whose estimates agree within 0.001 mm and 1e-6 rotation entries; `holder_conflicts` counts disagreements; the holder keeps its first placement. In Smart a displayed holder whose subtree would leave the grown bounds is counted under `bounds` and reverts with everything inside it, so `derived_holders` counts only holders still displayed. `fallbacks` counts `no_current_pose`, `ambiguous`, `unsupported`, `joints`, `bounds`, and `instances`. Fallback reasons can overlap for ambiguous carriers and are not a partition. Counts describe source occurrences including holders, excluding extra history representations. Smart keeps first placements for unsupported checks; bounds use conservative geometry envelopes. The matching Info note has subject `part positions`. `assumed` lists each part (not holders) whose position nothing confirms, as `{"part", "reason"}`, with `part` naming what holds it, outermost first: `identity` (the placement could not be read and the part sits at its design's origin; a Degraded loss names these), `later_pose_unused` (the file holds a later pose that was not used), or `only_stored_pose` (the stored pose is all the file holds and no joint holds the part). The last two are usually right, so an Info note names the first 20. With `first-placed`, only `identity` is listed, since that mode ignores later poses by choice. The anonymous report leaves part names out. A non-assembly read has zero counts; decode refusals may have no summary. |
@@ -477,6 +480,8 @@ existing `reason` states the check and measured difference, including absolute
 volume and area differences. Source imports before the unconfirmed edit and
 independent sketches may remain. Numerical `eval` also includes legitimate hidden
 prefix bodies; use `document.inspect` body `visible` flags for final-shape comparisons.
+
+When confirming an inferred profile against stored bodies, Dutchman also compares available per-body volumes using the final verification's relative volume tolerance, and face counts when both sides provide them. A mismatch refuses the inferred region and names the differing measure in its reason. Missing measures keep the existing center check.
 
 A partial history that replays but whose bodies differ from what the source stores at the same
 point adds a `Degraded` loss with code `history/body-mismatch`, and `verification.reason` says
@@ -626,7 +631,7 @@ change replay order: the neutral ordinal controls it.
 SolidCraft version presentation uses minors: `solidcraft.target` and
 `solidcraft.known_newest` now contain `x.y` strings (for example, `"0.50"`), changing their
 previous `x.y.z` representation. `solidcraft.found` keeps the full CLI release (for example,
-`"0.44.0"`). Status comparisons use minors, so all 0.60 patches are current; 0.61 is newer
+`"0.44.0"`). Status comparisons use minors, so all 0.61 patches are current; 0.62 is newer
 and 0.17 is too old. Patch-sensitive writer gates and the internal 0.18.2 verification
 floor remain unchanged. Explicit `solidcraft_version` inputs still accept `x.y.z` for
 precise gate control.
@@ -761,7 +766,7 @@ For older targets, `history.features[].reason` says
 line explains the blocker. `--solidcraft-version x.y.z` selects the target on `convert`,
 `convert-all`, and `watch`; it must be at least 0.18.2. By default the found verification
 CLI's version is used, even with `--no-verify`, else the default (currently 0.52,
-because 0.53's evaluation is slow). The supported rolling 14-day window is currently 0.43–0.60;
+because 0.53's evaluation is slow). The supported rolling 14-day window is currently 0.43–0.61;
 older targets down to 0.18.2 retain the existing feature simplifications.
 When a written coil or flat entry-recess tip uses the newer mapping, the history line
 includes the actual target, such as `target SolidCraft 0.25 patch 1`. No new report fields are added. Counterbore and countersink holes use an explicit flat tip
@@ -2529,6 +2534,21 @@ and conversion diagnostics, including unsupported sheet-metal rule field names.
 Design history projection retains final body output identities proven by stored states and
 reads stored input topology for extrusions and revolves. No report fields change.
 
+## Conversion schema stability
+
+`dutchman.convert/1` is a stable integration contract. Removing or renaming a
+field, changing its JSON type or meaning, or changing enum values that readers
+rely on is breaking and requires `dutchman.convert/2`. Optional fields remain
+conditional on the conversion; failure reports have their documented error shape.
+Adding fields is compatible: readers must ignore unknown fields. Adding values
+to an enum is compatible only when that enum is explicitly documented as open
+and readers are instructed to handle unknown values. Existing enum values keep
+their meanings. No blanket promise that all enums are open is implied.
+
+`version --json` returns build identity (`version`, `commit`), `report_schemas`
+as an array of strings, and `formats` as an array of format descriptor objects.
+CLI partial outputs now use exit 3; their existing JSON shape is unchanged.
+
 SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk to curved
 boundaries and recommend checking the source. They retain cadmpeg's fit evidence. The loss
 code, severity, stage, and JSON fields are unchanged; this is not a surface-faceting diagnosis.
@@ -2544,3 +2564,7 @@ A binding finds its parameter in whichever design scope states it (the root or a
 by its id, or by the id without a member-document qualifier (`f3d:<document>@model:...` and
 `f3d:model:...`) when exactly one parameter matches. The SolidCraft history writer reads the
 bound parameter names from `source_properties.bound_parameter`, for every feature kind.
+
+Datum history projection reports provenance keys retained as notes with Info code
+`design-history/native-options-kept`; the subject names the datum and the detail lists
+its native option keys. This uses the existing loss fields.

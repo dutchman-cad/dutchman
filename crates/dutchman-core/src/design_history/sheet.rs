@@ -121,7 +121,6 @@ fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Res
                 return Err("its contour inside radius is not stated".into());
             }
             let (extent, reversed) = super::extent::extrude(data.get("extent").ok_or("its contour extent is missing")?, binder)?;
-            if reversed { return Err("a reversed contour extent is not supported yet".into()); }
             let selection = data.get("profile").ok_or("its contour profile is missing")?;
             if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") || selection.get("native").is_some() {
                 return Err("its contour profile has no complete input selection".into());
@@ -143,6 +142,7 @@ fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Res
             let sketch = sketch.ok_or("its contour sketch is missing")?;
             let (record, _, _) = sketches.build(sketch)?;
             let direction = record.pointer("/placement/frame/normal").and_then(super::json::vector).ok_or("its contour travel frame is not resolved")?;
+            let direction = if reversed { direction.map(|n| -n) } else { direction };
             let thickness = number(thickness.get("value").ok_or("its contour thickness is missing")?)?;
             let radius = number(bend.get("radius").ok_or("its contour radius is missing")?)?;
             let mut construction = json!({

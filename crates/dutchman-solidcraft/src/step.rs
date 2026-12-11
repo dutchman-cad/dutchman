@@ -78,24 +78,6 @@ pub(crate) fn geometry_restatable(model: &Model) -> Result<(), Error> {
 }
 
 fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, Error> {
-    // Native SolidWorks regions can include cavity shells. The STEP fallback currently
-    // imports those shells separately, losing the region's solid/void relationship.
-    // Flattening history cannot repair that topology; refuse before writing a wrong shape.
-    if model.source_file.as_deref().is_some_and(|path| {
-        std::path::Path::new(path)
-            .extension()
-            .and_then(std::ffi::OsStr::to_str)
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("sldprt"))
-    }) && model.ir.geometry.regions.iter().any(|region| {
-        region.stated_shells().count() > 1
-            && model.ir.geometry.bodies.iter().any(|body| {
-                body.id == region.body && body.kind == cadmpeg_ir::topology::BodyKind::Solid
-            })
-    }) {
-        return Err(Error::Restate(
-            "SolidWorks solid regions with multiple shells are not supported yet: STEP fallback cannot preserve their solid/void relationship; export STEP from the source application and convert that instead".to_owned(),
-        ));
-    }
     // With no bodies at all, cadmpeg plans an empty file rather than saying so. Without a face,
     // cadmpeg writes what is left (wire edges, points), none of it a solid or a surface.
     if model.ir.geometry.bodies.is_empty() || model.ir.geometry.faces.is_empty() {
@@ -123,7 +105,50 @@ fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, 
     if unbounded >= model.ir.geometry.faces.len() {
         return Err(no_geometry());
     }
+    // Native SolidWorks regions can include cavity shells. cadmpeg writes a region of one outer
+    // shell and closed void shells as one BREP_WITH_VOIDS, which SolidCraft imports as a single
+    // solid with its cavities. When it cannot (a shell with no writable faces, or open shells
+    // written as a surface model), the shells would import separately and lose the solid/void
+    // relationship; refuse before writing a wrong shape.
+    if is_solidworks_part(model)
+        && has_multi_shell_solid_region(model)
+        && losses
+            .iter()
+            .any(|loss| loses_void_relationship(&loss.code.to_string()))
+    {
+        return Err(Error::Restate(
+            "SolidWorks solid regions with voids that STEP cannot write as closed shells are not supported yet: STEP fallback cannot preserve their solid/void relationship; export STEP from the source application and convert that instead".to_owned(),
+        ));
+    }
     Ok(plan)
+}
+
+fn is_solidworks_part(model: &Model) -> bool {
+    model.source_file.as_deref().is_some_and(|path| {
+        std::path::Path::new(path)
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sldprt"))
+    })
+}
+
+fn has_multi_shell_solid_region(model: &Model) -> bool {
+    model.ir.geometry.regions.iter().any(|region| {
+        region.stated_shells().count() > 1
+            && model.ir.geometry.bodies.iter().any(|body| {
+                body.id == region.body && body.kind == cadmpeg_ir::topology::BodyKind::Solid
+            })
+    })
+}
+
+/// The cadmpeg STEP losses after which a region's void shells no longer import as voids.
+fn loses_void_relationship(code: &str) -> bool {
+    matches!(
+        code,
+        "step/topology.region-omitted-void-shell"
+            | "step/topology.region-no-writable-outer-shell"
+            | "step/topology.region-solid-reduced-to-sheet"
+    )
 }
 
 fn no_geometry() -> Error {
@@ -311,6 +336,19 @@ mod tests {
         assert!(restatable(&model).is_err());
         model.ir.geometry.bodies[0].kind = cadmpeg_ir::topology::BodyKind::Sheet;
         assert!(geometry_restatable(&model).is_ok());
+    }
+
+    #[test]
+    fn only_losses_that_break_a_void_refuse_a_multi_shell_region() {
+        assert!(loses_void_relationship(
+            "step/topology.region-omitted-void-shell"
+        ));
+        assert!(loses_void_relationship(
+            "step/topology.region-solid-reduced-to-sheet"
+        ));
+        assert!(!loses_void_relationship(
+            "step/topology.face-no-writable-bounds"
+        ));
     }
 
     #[test]

@@ -82,7 +82,11 @@ with reason "changes no geometry in the source"; later features can keep editabl
 
 If a reader supplies only CADIR v11 design history, the final geometry is kept and
 the report says its ordered selections and evaluation states are not mapped yet.
-Typed design sketches retain NURBS curves and selected sketch curves used by revolves.
+Typed design sketches retain NURBS curves, selected sketch curves used by revolves,
+and sketch-line axis references. Grouped extrusion-limit face identities reach the
+mapper together, so unsupported multiple-face targets keep their specific reason.
+Drafts without output identities select their target from face ownership in their
+captured input state; ambiguous ownership still stops history.
 Unresolved revolve operands and unsupported revolve ends keep specific refusal reasons.
 See [the port audit](cadir-v11.md) for the pinned reader contract.
 
@@ -252,7 +256,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54 and 0.55; support for newer releases up to 0.60 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54 and 0.55; support for newer releases up to 0.61 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
@@ -867,6 +871,9 @@ count as one body. Circular boundaries use points clear of
 both outer trims and holes. An offset-face body blocker means ownership is not proven;
 selecting among several input bodies is not supported yet. The original geometry is kept.
 Older targets keep the previous point-only representation.
+
+Extrusions whose design span states through-all at both ends keep a symmetric
+through-all extent. A span unbounded at only one end keeps its stated direction.
 
 Shells require removed faces from their own historical input topology, a resolved
 thickness and inward or outward direction, and one earlier named body. A shell input-face
@@ -1639,3 +1646,17 @@ When conversion reports a `numeric-range guard`, a decoded or computed measureme
 what the design writer supports. Check the source dimensions and placement, then retry.
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes outside the length range are omitted with a history loss reason.
+
+A hole on an earlier extrusion cap can remain editable when the source names a
+whole sketch without storing its profile regions. The cap is accepted only when
+all of that sketch's boundary lines match distinct edges of the earlier face.
+
+### Design sheet and helix history
+
+Design-history projection keeps helix law parameter bindings and represents a
+negative contour span by reversing its travel axis. Attached plates supplied only
+as a native kind are refused with the missing attachment and paired-bend operands
+named; a neutral sheet bend does not establish that correspondence.
+
+Explicit loft section profile selections retain their named sketch boundaries during
+history conversion. Sections that mix sketches, or regions with holes, are not supported yet.

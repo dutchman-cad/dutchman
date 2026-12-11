@@ -10,11 +10,13 @@ fn qualified_body(value: &Value) -> Value {
     }
 }
 
+// Whole edges name the input topology directly. Generated entity picks describe
+// producer-local entities and are not interchangeable with whole-edge picks.
 fn picks(ids: &[Value], kind: &str) -> Value {
     let rows: Vec<_> = ids
         .iter()
         .enumerate()
-        .map(|(index, id)| if matches!(kind, "body" | "face" | "edge") {
+        .map(|(index, id)| if matches!(kind, "body" | "face") {
             json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":kind,"feature":super::super::feature_id(1),"index":index}}},"resolved":[{"kind":kind,"value":id}]})
         } else {
             json!({"target":{"kind":kind,"value":id}})
@@ -385,6 +387,26 @@ mod generated_selection_tests {
         assert_eq!(
             selected["picks"]["value"][0]["resolved"],
             json!([{"kind":"body","value":"test:historical:body#cube"}])
+        );
+    }
+}
+
+#[cfg(test)]
+mod whole_edge_tests {
+    use super::*;
+
+    #[test]
+    fn blend_fixtures_name_whole_input_edges() {
+        let selection = selection(
+            &json!({"kind":"historical","value":{
+            "state":"input","edges":["test:geometry:edge#1"]}}),
+            "edge",
+        )
+        .unwrap();
+        assert_eq!(
+            selection,
+            json!({"at":{"kind":"input"},"picks":{
+            "kind":"named","value":[{"target":{"kind":"edge","value":"test:geometry:edge#1"}}]}})
         );
     }
 }

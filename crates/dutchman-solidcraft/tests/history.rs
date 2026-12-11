@@ -7138,7 +7138,8 @@ fn parts_keep_their_histories_inside_an_assembly() {
         .iter()
         .map(|p| p["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["d1", "side", "Second_d1", "Second_side"]);
+    // Design parameter order follows the owning feature: sketch before extrusion.
+    assert_eq!(names, ["side", "d1", "Second_side", "Second_d1"]);
     let second_sketch = features
         .iter()
         .find(|f| f["type"] == "sketch" && f["component"] == second)
@@ -7271,13 +7272,58 @@ fn inspecting_an_assembly_maps_each_parts_history() {
 /// The cube history followed by a pattern of its extrude, laid out by `layout`.
 fn patterned(layout: Value) -> Model {
     let mut model = cube_with_history(10.0, first_profile(), None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Copies", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "pattern", "value": {"seeds": [{"kind": "feature", "value": "f3d:model:feature#2"}], "pattern": layout}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = common::legacy::append_pattern(
+        &model.ir,
+        "f3d:model:feature#3",
+        "Copies",
+        &json!({"seeds":[{"kind":"feature","value":"f3d:model:feature#2"}],"pattern":layout}),
+    );
     model
+}
+
+#[test]
+fn appending_a_pattern_preserves_its_seed_design_and_timeline() {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let original = serde_json::to_value(&base.ir).unwrap();
+    let model = patterned(
+        json!({"kind":"linear","direction":{"x":1.0,"y":0.0,"z":0.0},
+        "spacing":20.0,"count":3,"omitted_instances":[],"symmetric":false}),
+    );
+    let appended = serde_json::to_value(&model.ir).unwrap();
+    for feature in original["design"]["features"].as_array().unwrap() {
+        assert!(appended["design"]["features"]
+            .as_array()
+            .unwrap()
+            .contains(feature));
+    }
+    assert_eq!(
+        appended["design"]["sketches"],
+        original["design"]["sketches"]
+    );
+    assert_eq!(
+        appended["design"]["evaluations"],
+        original["design"]["evaluations"]
+    );
+    for container in original["design"]["containers"].as_array().unwrap() {
+        let next = appended["design"]["containers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|next| next["value"]["id"] == container["value"]["id"])
+            .unwrap();
+        let before = container["value"]["members"].as_array().unwrap();
+        let after = next["value"]["members"].as_array().unwrap();
+        assert!(after.starts_with(before));
+    }
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("3 of 3 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
 }
 
 /// Change a synthetic pattern's operands without passing through a native decoder.
@@ -11581,7 +11627,7 @@ fn a_design_cadmpeg_decodes_no_feature_of_is_a_stop_not_a_design_without_history
 /// A synthetic, unowned design parameter; the second expression explicitly binds W1.
 fn design_user_parameter(id: u32, name: &str, expression: &str, value: f64, angle: bool) -> Value {
     let refs = if id == 2 {
-        json!([{"target": {"kind": "parameter", "value": "synthetic:parameter#1"}}])
+        json!([{"target": {"kind": "parameter", "value": "synthetic:design:parameter#1"}}])
     } else {
         json!([])
     };
@@ -11595,7 +11641,7 @@ fn design_user_parameter(id: u32, name: &str, expression: &str, value: f64, angl
             "unplaced":[]}}})
     };
     json!({
-        "id": format!("synthetic:parameter#{id}"), "scope": "synthetic:parameters",
+        "id": format!("synthetic:design:parameter#{id}"), "scope": "synthetic:design:product-definition#parameters",
         "position": id, "name": name,
         "kind": {"kind": "quantity", "value": {
             "length": u32::from(!angle), "mass": 0, "angle": u32::from(angle), "time": 0}},
@@ -11623,7 +11669,7 @@ fn parameters_alone() -> Model {
     // State this fixture in the design layer itself. A parameter-only document has
     // no feature timeline to carry ownership through the legacy history adapter.
     wire["design"] = json!({
-        "scopes": [{"definition": "synthetic:parameters", "roots": [],
+        "scopes": [{"definition": "synthetic:design:product-definition#parameters", "roots": [],
             "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}],
         "parameters": [
             design_user_parameter(1, "W1", "20 mm", 20.0, false),
@@ -21705,7 +21751,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
         self.calls.lock().unwrap().push(label.to_owned());
         Ok(json!({
             "bodies": [{"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
-                "area_mm2": 600.0, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+                "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
             "timeline": [{"name": "Original geometry", "error": if rejected { json!("Synthetic candidate refusal") } else { Value::Null },
                 "warning": if self.warning { "1 face(s) could not be meshed" } else { "" }}],
             "total": {"faces": 6}
@@ -21908,6 +21954,70 @@ fn an_open_selected_curve_candidate_can_fall_back_to_a_confirmed_carrier() {
             .count(),
         3
     );
+}
+
+#[test]
+#[ignore = "stored-state face counts are not read from cadmpeg design evaluations on this branch yet"]
+fn an_inferred_partial_profile_checks_stored_shape_measures() {
+    for (faces, different, mapped, reason) in [
+        (Some(6), false, true, ""),
+        (Some(7), false, false, "face count"),
+        (None, true, true, ""),
+    ] {
+        let mut model = unresolved_square_selection(&[]);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["source_properties"] =
+            json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
+        if let Some(faces) = faces {
+            // Use the same nested B-rep helper as stored base-feature imports.
+            let stored = based_cube_changed_later(true);
+            let nests = dutchman_core::ir_wire::to_value(&stored.ir).unwrap();
+            let mut nest = nests["model"]["history_bodies"][0].clone();
+            nest["produced_by"] = wire["model"]["features"][1]["id"].clone();
+            let body = nest["topology"]["body"]["id"].as_str().unwrap();
+            wire["model"]["features"][1]["source_properties"] = json!({
+                "body_centers": format!("{body}:5,5,5"), "body_centers_exact": body
+            });
+            if faces == 7 {
+                let mut extra = nest["topology"]["faces"][0].clone();
+                extra["id"] = json!("synthetic:nest:face#extra");
+                nest["topology"]["faces"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(extra);
+            }
+            wire["model"]["history_bodies"] = json!([nest]);
+        }
+        wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:cube:feature#later", "ordinal": 2, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Reference blocker", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        if let Some(faces) = faces {
+            let nest = &model.ir.model.history_bodies[0];
+            assert_eq!(nest.topology.faces.len(), faces);
+            assert_eq!(
+                nest.produced_by.as_ref(),
+                Some(&model.ir.model.features[1].id)
+            );
+        }
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
+                different_history: different,
+                ..RecordedEvaluator::default()
+            })),
+        );
+        let feature = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            feature.status == dutchman_core::FeatureStatus::Mapped,
+            mapped,
+            "{report:?}"
+        );
+        if !mapped {
+            assert!(
+                feature.reason.as_deref().unwrap().contains(reason),
+                "{report:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -22497,7 +22607,7 @@ fn a_design_extent_the_design_leaves_unstated_is_refused_not_guessed() {
         .as_object_mut()
         .unwrap()
         .remove("span");
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (_, report) = projected(model);
     assert!(
         history_line(&report).contains("native is not mapped yet"),

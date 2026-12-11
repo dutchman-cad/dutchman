@@ -11,6 +11,15 @@ fn pick(value: &Value) -> Option<Value> {
             json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}}),
         );
     }
+    if value.get("kind")?.as_str()? == "historical_edges" {
+        // Whole named edges of the feature's own input state.
+        let edges = value.pointer("/value/edges")?.as_array()?;
+        let picks: Vec<_> = edges
+            .iter()
+            .map(|edge| json!({"target":{"kind":"edge","value":edge}}))
+            .collect();
+        return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
+    }
     if value.get("kind")?.as_str()? == "edges" {
         // No edge identities were recovered, but the source still states an edge rail.
         if value.get("value")?.as_array()?.is_empty() {
@@ -143,8 +152,14 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
         }
         "helical_sweep" => {
             let c = v.get("construction")?;
-            let z = c.get("axis_direction")?;
-            let frame = frame(c.get("axis_origin")?, z)?;
+            let mut z = c.get("axis_direction")?.clone();
+            // The design helix carries travel sense in its placed axis.
+            if c.get("reversed").and_then(Value::as_bool) == Some(true) {
+                for axis in ["x", "y", "z"] {
+                    z[axis] = json!(-z.get(axis)?.as_f64()?);
+                }
+            }
+            let frame = frame(c.get("axis_origin")?, &z)?;
             let law = match c.get("law")?.as_str()? {
                 "pitch_height_angle" => {
                     json!({"kind":"pitch_height","value":{"pitch":lit(c.get("pitch")?.clone()),"height":lit(c.get("travel")?.get("height")?.clone())}})
@@ -152,7 +167,9 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 "pitch_turns_angle" => {
                     json!({"kind":"pitch_turns","value":{"pitch":lit(c.get("pitch")?.clone()),"turns":lit(c.get("turns")?.clone())}})
                 }
-                "height_turns_angle" => {
+                "height_turns_angle" | "height_turns_growth"
+                    if c.pointer("/travel/kind").and_then(Value::as_str) == Some("axial") =>
+                {
                     json!({"kind":"height_turns","value":{"height":lit(c.get("travel")?.get("height")?.clone()),"turns":lit(c.get("turns")?.clone())}})
                 }
                 _ => return None,
@@ -192,7 +209,8 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 json!({"kind":"sheet_metal","value":{"kind":{"kind":"contour_flange","value":{
                 "profile":pick(c.get("profile")?)?,"extent":span,
                 "thickness":thickness,"vertex_bends":[],
-                "bend":{"radius":lit(c.get("inside_radius")?.clone()),"radius_side":"inside"}
+                "bend":{"radius":lit(c.get("inside_radius")?.clone()),"radius_side":"inside"},
+                "rule":c.get("neutral_factor").map(|factor| json!({"k_factor":lit(factor.clone())}))
             }},"native_options":{},"source_settings":{}}}),
             );
         }
@@ -357,6 +375,48 @@ fn spatial_curve(g: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reversed_helix_places_its_axis_against_the_source_direction() {
+        for reversed in [false, true] {
+            let row = operation(
+                "helical_sweep",
+                &json!({"op":"join","construction":{
+                    "profile":{"kind":"sketch","value":"s"},
+                    "axis_origin":{"x":0.0,"y":0.0,"z":0.0},
+                    "axis_direction":{"x":0.0,"y":0.0,"z":1.0},
+                    "law":"height_turns_growth","travel":{"kind":"axial","height":20.0},
+                    "turns":4.0,"left_handed":false,"reversed":reversed
+                }}),
+            )
+            .unwrap();
+            let _: cadmpeg_ir::design::feature::FeatureOperation =
+                serde_json::from_value(row.clone()).unwrap();
+            assert_eq!(
+                row["value"]["helix"]["placement"]["resolved"]["z_axis"]["z"],
+                json!(if reversed { -1.0 } else { 1.0 })
+            );
+        }
+    }
+
+    #[test]
+    fn contour_rules_keep_the_source_neutral_factor() {
+        let row = operation(
+            "sheet_metal_contour_flange",
+            &json!({"construction":{
+                "profile":{"kind":"sketch_entities","value":{"sketch":"s","entities":["e"]}},
+                "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},
+                "side":"right","thickness":2.0,"inside_radius":2.0,"neutral_factor":0.4
+            }}),
+        )
+        .unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(
+            row["value"]["kind"]["value"]["rule"]["k_factor"],
+            lit(json!(0.4))
+        );
+    }
 
     #[test]
     fn final_body_edges_reach_the_typed_flange_projector() {

@@ -28,6 +28,7 @@ pub(super) fn project(
         .map(|(k, v)| (k.as_str(), *v))
         .collect();
     let selections = Selections {
+        projected: _sketches,
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -52,6 +53,7 @@ fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
 }
 
 struct Selections<'a> {
+    projected: &'a Sketches<'a>,
     sketches: &'a BTreeMap<&'a str, &'a Value>,
     entities: &'a BTreeMap<&'a str, &'a Value>,
     positions: &'a BTreeMap<&'a str, usize>,
@@ -109,6 +111,24 @@ impl Selections<'_> {
                 return Err("loft selection contexts are not supported yet".into());
             }
             let target = pick.get("target").ok_or("a loft pick has no target")?;
+            if !path && kind(target) == Some("sketch_region") {
+                let owner = text(payload(target), "sketch").ok_or("a loft region has no sketch")?;
+                self.sketch(owner)?;
+                if picks.iter().any(|p| {
+                    p.pointer("/target/value/region/holes")
+                        .and_then(Value::as_array)
+                        .is_none_or(|holes| !holes.is_empty())
+                }) {
+                    return Err("loft regions with holes are not supported yet".into());
+                }
+                if picks.iter().any(|p| {
+                    p.pointer("/target/kind").and_then(Value::as_str) != Some("sketch_region")
+                        || p.pointer("/target/value/sketch").and_then(Value::as_str) != Some(owner)
+                }) {
+                    return Err("a loft section crosses sketches or mixes selection kinds".into());
+                }
+                return Ok(self.projected.selected(selection, owner));
+            }
             let id = payload(target)
                 .as_str()
                 .ok_or("a loft target has no identity")?;

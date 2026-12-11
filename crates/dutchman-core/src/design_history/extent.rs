@@ -84,7 +84,9 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
             false,
         )),
         (End::ThroughAll, End::ThroughAll) => Ok((
-            json!({"kind": "two_sided", "first": through_all(), "second": through_all()}),
+            // Both unbounded ends describe the same symmetric span. Keep that
+            // meaning so the writer does not collapse it to a positive extent.
+            json!({"kind": "symmetric", "side": through_all()}),
             false,
         )),
         _ => Err("this combination of span ends is not projected yet".to_owned()),
@@ -164,17 +166,24 @@ pub(super) fn faces(
             .get("resolved")
             .and_then(Value::as_array)
             .ok_or("its extent face is unresolved")?;
-        let [face] = resolved.as_slice() else {
-            return Err("its extent pick does not resolve to one face".into());
-        };
-        if kind(face) != Some("face") {
-            return Err("its extent pick is not a face".into());
+        if resolved.is_empty() || resolved.len() > 10_000 {
+            return Err("its extent pick has no bounded face resolution".into());
         }
-        ids.push(
-            payload(face)
+        for face in resolved {
+            if kind(face) != Some("face") {
+                return Err("its extent pick is not a face".into());
+            }
+            if ids.len() >= 10_000 {
+                return Err("its extent selects too many faces".into());
+            }
+            let id = payload(face)
                 .as_str()
-                .ok_or("its extent face identity is missing")?,
-        );
+                .ok_or("its extent face identity is missing")?;
+            if ids.contains(&id) {
+                return Err("its extent repeats a face identity".into());
+            }
+            ids.push(id);
+        }
     }
     Ok(json!({"kind":"faces","value":ids}))
 }
@@ -378,6 +387,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn two_unbounded_ends_keep_a_symmetric_extrude() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let all = json!({"kind": "through_all"});
+        let span = json!({"kind": "between", "start": all, "end": all});
+        assert_eq!(
+            extrude(&span, &binder).unwrap(),
+            (json!({"kind": "symmetric", "side": through_all()}), false)
+        );
+        for (start, end, against) in [
+            (json!({"kind": "at_origin"}), all.clone(), false),
+            (all, json!({"kind": "at_origin"}), true),
+        ] {
+            let span = json!({"kind": "between", "start": start, "end": end});
+            assert_eq!(
+                extrude(&span, &binder).unwrap(),
+                (json!({"kind": "one_sided", "side": through_all()}), against)
+            );
+        }
+    }
+
+    #[test]
     fn symmetric_totals_must_remain_finite() {
         let span = json!({"kind": "symmetric", "measure": "per_side",
             "amount": {"kind": "literal", "value": f64::MAX}});
@@ -549,6 +580,25 @@ mod face_operand_tests {
             faces(Some(&selection), "consumer", &plan).unwrap(),
             json!({"kind":"faces","value":["test:brep:face#1"]})
         );
+        selection["picks"]["value"][0]["resolved"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"face","value":"test:brep:face#2"}));
+        assert_eq!(
+            faces(Some(&selection), "consumer", &plan).unwrap(),
+            json!({"kind":"faces","value":["test:brep:face#1","test:brep:face#2"]})
+        );
+        selection["picks"]["value"][0]["resolved"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"face","value":"test:brep:face#2"}));
+        assert!(faces(Some(&selection), "consumer", &plan)
+            .unwrap_err()
+            .contains("repeats"));
+        selection["picks"]["value"][0]["resolved"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
         selection["at"] = json!({"kind":"input"});
         assert!(faces(Some(&selection), "consumer", &plan)
             .unwrap_err()
