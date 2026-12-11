@@ -2,7 +2,7 @@
 
 ## Compare placement with STEP
 
-By default, Dutchman rotates SolidWorks parts and assemblies +90° about X to
+Dutchman rotates SolidWorks parts and assemblies +90° about X by default to
 stand their Y-up coordinates on SolidCraft's Z-up axis. A supplier STEP imported
 directly into SolidCraft may keep the original coordinates. For a comparison in
 the source frame, convert with `--keep-axes` (MCP: `no_stand_up: true`). This
