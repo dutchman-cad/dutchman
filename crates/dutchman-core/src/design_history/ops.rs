@@ -801,6 +801,22 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         .and_then(Value::as_array)
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)
         .ok_or("its input edge selection is empty or exceeds the blend limit")?;
+    // Preserve the typed face identities for resolution on the writer's replayed
+    // input body. Source topology arenas cannot prove adjacency after replay.
+    let bounded: Option<Vec<&Value>> = picks
+        .iter()
+        .map(|pick| {
+            let entity = pick.pointer("/target/value")?;
+            (pick.pointer("/target/kind")?.as_str()? == "entity"
+                && kind(entity) == Some("bounded")
+                && pick.get("context").is_none_or(Value::is_null)
+                && pick.get("domain").is_none_or(Value::is_null))
+            .then(|| payload(entity))
+        })
+        .collect();
+    if let Some(edges) = bounded {
+        return Ok(json!({"kind": "faces_edge", "value": {"edges": edges}}));
+    }
     let mut edges = Vec::new();
     for pick in picks {
         let target = pick.get("target").unwrap_or(&Value::Null);
@@ -847,6 +863,37 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
 #[cfg(test)]
 mod blend_tests {
     use super::*;
+
+    #[test]
+    fn bounded_blend_picks_are_deferred_without_losing_disambiguators() {
+        for codec in ["alibre", "inventor", "solidworks", "f3d", "onshape"] {
+            for constrained in [false, true] {
+                let face = |role| {
+                    json!({"kind":"generated","value":{
+                    "kind":"face","feature":format!("{codec}:design:feature#1"),
+                    "role":{"kind":role}}})
+                };
+                let mut edge = json!({"faces":[face("end"),face("side")],"ends":[]});
+                if constrained {
+                    edge["ends"] = json!([face("start")]);
+                    edge["index"] = json!(2);
+                }
+                let selection = json!({"at":{"kind":"input"}, "picks":{"kind":"named",
+                    "value":[{"target":{"kind":"entity","value":{"kind":"bounded","value":edge}}}]},
+                    "native":["informative annotation"]});
+                let _: cadmpeg_ir::design::selection::SetSelection =
+                    serde_json::from_value(selection.clone()).unwrap();
+                let projected = blend_edges(&selection, "blend", &[]).unwrap();
+                assert_eq!(
+                    projected,
+                    json!({"kind":"faces_edge","value":{"edges":[edge]}})
+                );
+                let mut current = selection;
+                current["at"]["kind"] = json!("current");
+                assert!(blend_edges(&current, "blend", &[]).is_err());
+            }
+        }
+    }
 
     #[test]
     fn typed_fillet_sets_keep_their_input_edges_and_radius() {

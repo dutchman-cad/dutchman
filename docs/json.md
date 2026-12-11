@@ -1,5 +1,13 @@
 # Machine-readable reports
 
+Blend history can retain an input edge named by two generated extrusion faces.
+The SolidCraft writer checks adjacency on the replayed input body. Missing
+producer faces, no shared edge, and ambiguous shared edges have distinct
+refusal reasons. This selection form requires SolidCraft 0.46.0 or newer; older
+targets retain the original geometry with a named reason. Source face generators, including split curves, and source indexes without a proven
+replay correspondence remain unsupported; native selection annotations do not
+block an otherwise resolved selection. Report schemas are unchanged.
+
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
 and then its unused parts. Nested placement, visibility, and suppression

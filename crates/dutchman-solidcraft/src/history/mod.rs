@@ -784,6 +784,7 @@ struct Context<'a> {
     looks: BTreeMap<String, Value>,
     /// The timeline name each mapped source feature took, by CADIR feature id.
     feature_names: BTreeMap<String, String>,
+    feature_ids: BTreeMap<String, u64>,
     /// Source ids of bends written with their attached plate.
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
@@ -874,6 +875,7 @@ impl<'a> Context<'a> {
             spatial: BTreeMap::new(),
             looks: BTreeMap::new(),
             feature_names: BTreeMap::new(),
+            feature_ids: BTreeMap::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
             pattern_replay_required: false,
@@ -1894,6 +1896,9 @@ fn map_into(
                     fields.insert("name".to_owned(), Value::String(name.clone()));
                 }
                 if let Some(id) = feature.get("id").and_then(Value::as_str) {
+                    if let Some(output) = mapped.get("id").and_then(Value::as_u64) {
+                        ctx.feature_ids.insert(id.to_owned(), output);
+                    }
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
                 let empty_reason = empty_sketch_reason(&mapped).map(|fallback| {
@@ -1942,6 +1947,7 @@ fn map_into(
                         outcome: out.len().saturating_sub(1),
                         subject: describe(feature),
                         edges: Vec::new(),
+                        named_edges: Vec::new(),
                         angle_chamfer: false,
                         curvature: false,
                         square_faces: false,
