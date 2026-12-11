@@ -914,7 +914,7 @@ fn typed_thin_outputs_write_exact_curves_sides_and_thicknesses() {
 }
 
 #[test]
-fn typed_one_side_wall_survives_a_whole_sketch_projection() {
+fn typed_one_side_wall_does_not_depend_on_the_model_projection() {
     for (side, direction_mismatch) in [
         ("outside", false),
         ("inside", false),
@@ -945,20 +945,15 @@ fn typed_one_side_wall_survives_a_whole_sketch_projection() {
             .unwrap()
             .iter()
             .find(|f| f["type"] == "extrude");
-        if side == "left" || direction_mismatch {
+        if side == "left" {
             assert!(extrude.is_none());
-            let reason = if direction_mismatch {
-                "projection disagree"
-            } else {
-                "directional left/right"
-            };
-            assert!(report
-                .outcome()
-                .unwrap()
-                .features
-                .iter()
-                .any(|f| f.reason.as_deref().is_some_and(|r| r.contains(reason))));
+            assert!(report.outcome().unwrap().features.iter().any(|f| f
+                .reason
+                .as_deref()
+                .is_some_and(|r| r.contains("directional left/right"))));
         } else {
+            // The typed record alone decides: a model row that disagrees on the
+            // direction does not block the thin feature.
             let thin = &extrude.unwrap()["thin"];
             assert_eq!(thin["side"], side);
             assert_eq!(thin["thickness"], "1 mm");
@@ -968,7 +963,7 @@ fn typed_one_side_wall_survives_a_whole_sketch_projection() {
 }
 
 #[test]
-fn thin_outputs_refuse_conflicting_projections_and_preserve_older_targets() {
+fn thin_outputs_refuse_unsupported_typed_pieces_and_preserve_older_targets() {
     let mut report = Report::default();
     // A mismatched profile in an otherwise well-formed typed record is not
     // allowed to supply output semantics to a different model projection.
@@ -986,10 +981,11 @@ fn thin_outputs_refuse_conflicting_projections_and_preserve_older_targets() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "extrude"));
-    assert!(report.outcome().unwrap().features.iter().any(|f| f
-        .reason
-        .as_deref()
-        .is_some_and(|r| r.contains("projection disagree"))));
+    assert!(report.outcome().unwrap().features.iter().any(|f| {
+        f.reason.as_deref().is_some_and(|r| {
+            r.contains("typed thin extrusion's profile/curves is not supported yet")
+        })
+    }));
     let (model, mut report) = thin_bundle(false, false, 0.0);
     let mut output = Vec::new();
     SolidCraftWriter::new()

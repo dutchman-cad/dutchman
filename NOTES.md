@@ -80,3 +80,47 @@ No Rust build or tests completed. All changes remain unstaged and uncommitted.
 Buildq confirmed cancellation of the waiting job. Its waiting client did not
 exit on cancellation, so it was interrupted and exited 130. No measurement
 job remains running.
+
+---
+
+# Thin extrusions: typed record alone (thinwall-trust)
+
+## Where the wrong projection came from
+
+The row `history/thin.rs` compared against is the model-history extrude row
+(`model.features`, read as `definition` by `history/extrude.rs::map`). For the
+blocked feature (design `Extrude13`: three named `sketch_entity` curve picks, span
+`between {start: amount(parameter), end: to_geometry(1 face)}`, thin `one_side`,
+boolean join) that row cannot state the typed facts: its profile is a region or
+whole-sketch reference, its extent a blind/through-all termination, its `op` a new body.
+`design_history/ops.rs::extrude` (the only Dutchman-side builder of such rows from
+the design layer) refuses exactly these inputs (more than one pick, any limit but
+`at_origin`/`amount`/`through_all`), so a feature like this reaches the writer
+only beside a reader-supplied model row, and `thin::map` only checked the typed
+record against that row. Worse, after the check `extrude::map` kept reading the
+row's `extent`, `op` and `direction`, so even an agreeing check built the SolidCraft
+feature from the projection.
+
+## What changed
+
+`thin::map` no longer takes the model row. It reads the typed record alone
+(profile curves, origin, direction, span, boolean, thickness) and returns a
+model-shaped `definition` built from it; `extrude::map` maps that definition
+through its ordinary path. Unsupported typed pieces are refused by name
+("the typed thin extrusion's <field> is not supported yet").
+
+- Span end `to_geometry` with exactly one face pick becomes a `to_face` termination
+  with a `faces` selection: the same termination the non-thin path resolves through
+  `faces::end_pick`. No new SolidCraft operation.
+- A start `amount` becomes `offset_profile_plane` (behind the profile plane along the
+  typed direction, the convention of `design_history/extent.rs`). A parameter keeps its
+  name as the `start_offset` expression, and a parameter end amount keeps it as the
+  `distance` expression, when the history writes that parameter.
+- Boolean `apply` join/cut/intersect and `new_body` map as non-thin extrudes do (a
+  join before any body still makes the first body).
+- A start amount with an amount end is refused by name; the heights are not guessed.
+- Left/right wall sides on open curves are still refused (no sign conversion guessed).
+
+Checks: `cargo fmt --all` only; unit tests in `thin.rs` and the thin tests in
+`tests/onshape.rs` run in CI. The wrong-sign risk of the start amount convention is
+covered by the replay check, which compares the rebuilt body with the source.
