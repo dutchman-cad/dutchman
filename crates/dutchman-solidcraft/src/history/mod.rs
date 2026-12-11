@@ -251,19 +251,11 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .collect();
-    // Optional per-body measures use the same id:value list convention as centers.
-    // Missing measures must not turn older source states into mismatches.
-    let measure = |name: &str, body: &str| {
-        property(name)?.split(';').find_map(|entry| {
-            let (id, value) = entry.split_once(':')?;
-            (id.trim() == body.trim()).then_some(value.trim())
-        })
-    };
     let centers = property("body_centers")?
         .split(';')
         .filter(|entry| !entry.is_empty())
         .map(|entry| {
-            let (id, point) = entry.split_once(':')?;
+            let (id, point) = entry.rsplit_once(':')?;
             let point: Vec<f64> = point
                 .split(',')
                 .map(|value| value.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
@@ -271,14 +263,48 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
             Some(crate::verify::StoredBody {
                 center: <[f64; 3]>::try_from(point).ok()?,
                 exact: exact.contains(id.trim()),
-                volume: measure("body_volumes", id)
-                    .and_then(|v| v.parse::<f64>().ok())
-                    .filter(|v| v.is_finite() && *v >= 0.0),
-                faces: measure("body_face_counts", id).and_then(|v| v.parse::<u64>().ok()),
+                volume: None,
+                faces: None,
             })
         })
         .collect::<Option<Vec<_>>>()?;
     (!centers.is_empty()).then_some(centers)
+}
+
+/// Pair measures only with the stored B-rep at this feature, never final geometry.
+fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verify::StoredBody]) {
+    let Some(source) = ctx.source else { return };
+    let Some(feature_id) = feature.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(ids) = feature
+        .pointer("/source_properties/body_centers")
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+    for (entry, center) in ids
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .zip(centers.iter_mut())
+    {
+        let Some((body_id, _)) = entry.rsplit_once(':') else {
+            continue;
+        };
+        let mut matches = source.ir.model.history_bodies.iter().filter(|nest| {
+            nest.produced_by
+                .as_ref()
+                .is_some_and(|by| by.as_str() == feature_id)
+                && (nest.topology.body.id.as_str() == body_id.trim()
+                    || nest
+                        .state_of
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == body_id.trim()))
+        });
+        if let (Some(nest), None) = (matches.next(), matches.next()) {
+            center.faces = u64::try_from(nest.topology.faces.len()).ok();
+        }
+    }
 }
 
 impl History {
@@ -2020,10 +2046,11 @@ fn map_into(
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if Some(id) == last_emitted {
-                    if let Some(centers) = out
+                    if let Some(mut centers) = out
                         .last()
                         .and_then(|outcome| compared_state(outcome, feature))
                     {
+                        stored_body_faces(feature, &ctx, &mut centers);
                         history.stored_bodies.insert(id, centers);
                     }
                 }

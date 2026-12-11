@@ -21807,23 +21807,35 @@ fn an_open_selected_curve_candidate_can_fall_back_to_a_confirmed_carrier() {
 
 #[test]
 fn an_inferred_partial_profile_checks_stored_shape_measures() {
-    for (volume, faces, different, mapped, reason) in [
-        (Some("1000"), Some("6"), false, true, ""),
-        (Some("400"), Some("6"), false, false, "volume"),
-        (Some("1000"), Some("7"), false, false, "face count"),
-        (None, None, true, true, ""),
-        (Some("999.999"), Some("6"), false, true, ""),
+    for (faces, different, mapped, reason) in [
+        (Some(6), false, true, ""),
+        (Some(7), false, false, "face count"),
+        (None, true, true, ""),
     ] {
         let mut model = unresolved_square_selection(&[]);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let mut properties = json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
-        if let Some(volume) = volume {
-            properties["body_volumes"] = json!(format!("cube:{volume}"));
-        }
+        wire["model"]["features"][1]["source_properties"] =
+            json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
         if let Some(faces) = faces {
-            properties["body_face_counts"] = json!(format!("cube:{faces}"));
+            // Use the same nested B-rep helper as stored base-feature imports.
+            let stored = based_cube_changed_later(true);
+            let nests = dutchman_core::ir_wire::to_value(&stored.ir).unwrap();
+            let mut nest = nests["model"]["history_bodies"][0].clone();
+            nest["produced_by"] = wire["model"]["features"][1]["id"].clone();
+            let body = nest["topology"]["body"]["id"].as_str().unwrap();
+            wire["model"]["features"][1]["source_properties"] = json!({
+                "body_centers": format!("{body}:5,5,5"), "body_centers_exact": body
+            });
+            if faces == 7 {
+                let mut extra = nest["topology"]["faces"][0].clone();
+                extra["id"] = json!("synthetic:nest:face#extra");
+                nest["topology"]["faces"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(extra);
+            }
+            wire["model"]["history_bodies"] = json!([nest]);
         }
-        wire["model"]["features"][1]["source_properties"] = properties;
         wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:cube:feature#later", "ordinal": 2, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Reference blocker", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
         model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(
