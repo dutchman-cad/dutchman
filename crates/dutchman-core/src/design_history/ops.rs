@@ -633,7 +633,9 @@ fn revolve(
                                     .ok_or("its axis curve is missing")
                             })
                             .collect();
-                        projected["reference"] = json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves?}});
+                        if let Some(fields) = projected.as_object_mut() {
+                            fields.insert("reference".to_owned(), json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves?}}));
+                        }
                     }
                 }
             }
@@ -743,6 +745,12 @@ fn blend(
                 }
                 Some("distance_angle") => {
                     json!({"kind":"distance_angle","distance":payload(size).get("distance"),"angle":payload(size).get("angle")})
+                }
+                Some("offsets") if kind == "fillet" => {
+                    return Err(
+                        "fillets other than constant-radius or chord-length are not supported yet"
+                            .into(),
+                    );
                 }
                 Some("variable") => {
                     return Err(

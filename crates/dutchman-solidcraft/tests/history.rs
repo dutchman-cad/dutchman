@@ -21007,6 +21007,18 @@ fn a_partial_revolve_angle_follows_the_parameter_that_sets_it() {
         {"id": "f3d:model:parameter#2", "name": "Turn", "expression": "90 deg", "value": {"kind": "angle", "value": std::f64::consts::FRAC_PI_2}, "ordinal": 0, "dependencies": [], "properties": {}},
     ]);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    // The switch records the operand's parameter identity in the design operation;
+    // matching an owned parameter's evaluated value alone does not state a binding.
+    let mut design = serde_json::to_value(&model.ir).unwrap();
+    let revolve = design["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:feature#2")
+        .unwrap();
+    revolve["definition"]["operation"]["value"]["span"]["end"]["value"] =
+        json!({"kind":"parameter","value":"f3d:model:parameter#1"});
+    model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -21991,12 +22003,10 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
         wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:cube:feature#later", "ordinal": 2, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Reference blocker", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
         model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         if let Some(faces) = faces {
-            let nest = &model.ir.model.history_bodies[0];
-            assert_eq!(nest.topology.faces.len(), faces);
-            assert_eq!(
-                nest.produced_by.as_ref(),
-                Some(&model.ir.model.features[1].id)
-            );
+            let projected = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            let nest = &projected["model"]["history_bodies"][0];
+            assert_eq!(nest["topology"]["faces"].as_array().unwrap().len(), faces);
+            assert_eq!(nest["produced_by"], projected["model"]["features"][1]["id"]);
         }
         let (_, report) = convert(
             &model,

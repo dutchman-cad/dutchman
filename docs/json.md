@@ -1342,7 +1342,7 @@ not run.
 | `bodies.items` | Each body: `part`, `name` (`null` when the source has none), `kind` (`solid`, `sheet`, `wire`, or `general` for mixed topology), and `hidden` when the source hides it. |
 | `features.items` | The timeline in order: `part`, `ordinal` (the source's timeline number), `kind` (cadmpeg's operation name), `name`, `variant` (its form, as in `history.features` of `dutchman.convert/1`), `suppressed`, `verdict` and `reason`. |
 | `features.verdicts` | How many features have each verdict; every verdict word is present. |
-| `parameters.items` | Design parameters first, then each feature's, in source order: `part`, `name`, `value` (a number, whole number, true/false or text; `null` when the source stores none), `unit` (`mm` for a length, `deg` for an angle, else `null`), `expression` (as written in the source) and `feature` (the feature it belongs to, `null` for a design parameter). |
+| `parameters.items` | Design parameters first, then each feature's, in source order: `part`, `name`, `value` (a number, whole number, true/false or text; `null` when the source stores none), `unit` (`mm` for a length, `deg` for an angle, else `null`), `expression` (source expression with resolved parameter names and recognized numeric bracket units spelled with a space, for example `0.005[m]` as `0.005 m`) and `feature` (the feature it belongs to, `null` for a design parameter). |
 | `assembly` | For an assembly: `{"parts": <part files read>, "placements": <parts placed at the top level>}`. |
 | `losses` | What reading the file lost, as in `dutchman.convert/1`. Mapping notes are left out; `inspect` reports them. |
 

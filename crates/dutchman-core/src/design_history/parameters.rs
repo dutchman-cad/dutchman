@@ -493,7 +493,30 @@ fn render(
             return Err("a parameter expression is too long".into());
         }
     }
-    Ok(out)
+    Ok(expression_units(&out))
+}
+
+/// Spell bracketed quantity literals in the expression syntax the history view uses.
+fn expression_units(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('[') {
+        out.push_str(before);
+        if before.chars().last().is_some_and(|c| c.is_ascii_digit()) {
+            if let Some((unit, tail)) = after.split_once(']') {
+                if matches!(unit, "mm" | "cm" | "m" | "in" | "ft" | "deg" | "rad" | "ul") {
+                    out.push(' ');
+                    out.push_str(unit);
+                    rest = tail;
+                    continue;
+                }
+            }
+        }
+        out.push('[');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A dimension bound to a parameter, read as the number the design resolved it to.

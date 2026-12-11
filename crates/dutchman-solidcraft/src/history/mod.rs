@@ -1060,19 +1060,21 @@ impl<'a> Context<'a> {
             .pointer("/source_properties/bound_parameter")?
             .as_str()?;
         let mut found = None;
+        let parameters = crate::source_params::of(self.source?);
         for name in names.split(", ") {
-            for row in self.arena("parameters") {
-                if row.get("name").and_then(Value::as_str) != Some(name) {
+            for row in &parameters {
+                if row.name != name {
                     continue;
                 }
-                let Some(value) = row.pointer("/value/value").and_then(Value::as_f64) else {
-                    continue;
+                let value = match row.value.as_ref()? {
+                    crate::source_params::ParameterValue::Length(value)
+                    | crate::source_params::ParameterValue::Angle(value) => value.get(),
+                    _ => continue,
                 };
                 if (value.abs() - magnitude).abs() > 1e-6 * magnitude.max(1.0) {
                     continue;
                 }
-                let id = row.get("id").and_then(Value::as_str)?;
-                let name = self.params.get(id)?;
+                let name = self.params.get(row.id.as_str())?;
                 let expression = if value < 0.0 {
                     format!("abs({name})")
                 } else {

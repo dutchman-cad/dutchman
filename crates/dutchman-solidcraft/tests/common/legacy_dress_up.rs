@@ -95,11 +95,23 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
                     "distance_angle" => {
                         json!({"kind":"distance_angle","value":{"distance":lit(dimension.get("distance")?.clone()),"angle":lit(dimension.get("angle")?.clone())}})
                     }
+                    "asymmetric" => {
+                        json!({"kind":"offsets","value":{"first":lit(dimension.get("offset_one")?.clone()),"second":lit(dimension.get("offset_two")?.clone())}})
+                    }
                     "variable" => {
                         let points: Option<Vec<_>> = dimension.get("points")?.as_array()?.iter().map(|point| Some(json!({"at":{"kind":"parameter","value":{"along":{"kind":"chain"},"fraction":lit(point.get("parameter")?.clone())}},"value":lit(point.get("radius")?.clone())}))).collect();
                         json!({"kind":"variable","value":{"points":points?}})
                     }
                     _ => return None,
+                };
+                // Dimension-refusal fixtures need a typed selection even when no edge
+                // identity is available in the current design selection vocabulary.
+                let edges = if kind == "fillet"
+                    && matches!(dimension.get("kind")?.as_str()?, "variable" | "asymmetric")
+                {
+                    json!({"at":{"kind":"input"},"picks":{"kind":"unread"}})
+                } else {
+                    edges
                 };
                 let mut set = if kind == "fillet" {
                     json!({"kind":"edges","edges":edges,"section":{"size":size},"hold":[null,null]})

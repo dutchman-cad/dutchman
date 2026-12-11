@@ -363,3 +363,16 @@ fn a_binding_finds_its_parameter_in_every_scope_and_id_form() {
         .unwrap_err()
         .contains("no resolved value"));
 }
+
+#[test]
+fn quantity_literals_keep_the_expression_and_its_parameter_reference() {
+    assert_eq!(
+        expression_units("Width / 2 + 0.005[m]"),
+        "Width / 2 + 0.005 m"
+    );
+    assert_eq!(expression_units("2[ul] * Width"), "2 ul * Width");
+    assert_eq!(
+        expression_units("Width[m] + 1[unknown]"),
+        "Width[m] + 1[unknown]"
+    );
+}
