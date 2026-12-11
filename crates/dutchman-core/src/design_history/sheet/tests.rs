@@ -116,7 +116,8 @@ fn flange_uses_only_its_own_input_edges() {
         "height":{"kind":"distance","value":{"kind":"literal","value":5.0}},
         "angle":{"kind":"literal","value":1.0},"width":{"kind":"full"},
         "bend":{"radius":{"kind":"literal","value":1.0},"radius_side":"inside"},
-        "height_datum":"outer_sharp","position":"material_outside"}),
+        "height_datum":"outer_sharp","position":"material_outside",
+        "rule":{"thickness":{"kind":"literal","value":1.5},"bend_radius":{"kind":"literal","value":1.0}}}),
     );
     let row = project(
         &value,
@@ -128,6 +129,8 @@ fn flange_uses_only_its_own_input_edges() {
     .unwrap()
     .0;
     assert_eq!(row["kind"], "sheet_metal_edge_flange");
+    assert_eq!(row["value"]["thickness"], 1.5);
+    assert_eq!(row["value"]["bend_radius"], 1.0);
     assert_eq!(row["value"]["edges"]["value"]["state"], "before");
     plan.input_topologies[0]["input_of"] = json!(feature_id(1));
     assert!(project(
@@ -171,4 +174,23 @@ fn resolved_flange_edges_still_require_historical_membership() {
     assert!(project_row(&value).unwrap_err().contains("do not belong"));
     value["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["kind"] = json!("face");
     assert!(project_row(&value).is_err());
+}
+
+#[test]
+fn wall_rule_preserves_dimensions_and_refuses_unknown_fields() {
+    let mut value = sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+        "rule":{"thickness":{"kind":"literal","value":1.5},"bend_radius":{"kind":"literal","value":2.5},"k_factor":{"kind":"literal","value":0.42}}}),
+    );
+    let row = run(value.clone()).unwrap().0;
+    assert_eq!(row["value"]["thickness"], 1.5);
+    assert_eq!(row["value"]["bend_radius"], 2.5);
+    assert_eq!(row["value"]["neutral_factor"], 0.42);
+    value["kind"]["value"]["rule"]["relief"] = json!("custom");
+    let reason = run(value).unwrap_err();
+    assert!(
+        reason.contains("rule") && reason.contains("relief"),
+        "{reason}"
+    );
 }

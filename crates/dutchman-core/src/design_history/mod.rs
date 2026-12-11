@@ -721,7 +721,11 @@ impl Rows {
         report: &mut Report,
     ) {
         let mut row = self.row(header);
-        set_operation(&mut row, operation.clone());
+        let mut operation = operation.clone();
+        if let Some(fields) = operation.get_mut("value").and_then(Value::as_object_mut) {
+            fields.insert("projection_reason".into(), json!(reason));
+        }
+        set_operation(&mut row, operation);
         self.unprojected += 1;
         report.push_coded(
             Severity::Degraded,

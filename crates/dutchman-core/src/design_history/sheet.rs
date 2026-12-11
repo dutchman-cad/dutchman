@@ -32,6 +32,48 @@ pub(super) fn project(
     Ok((row, dependencies))
 }
 
+// Rules are operands, not opaque native settings. Keep unknown settings visible.
+fn rule(data: &Value, row: &mut Value) -> Result<(), String> {
+    let Some(rule) = data.get("rule").filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    if !rule.is_object() {
+        return Err("its sheet-metal rule is not resolved yet".into());
+    }
+    super::ops::refuse_stated(rule, &["thickness", "bend_radius", "k_factor"], &[])
+        .map_err(|why| format!("its sheet-metal rule: {why}"))?;
+    for (source, target) in [
+        ("thickness", "thickness"),
+        ("bend_radius", "bend_radius"),
+        ("k_factor", "neutral_factor"),
+    ] {
+        if let Some(value) = rule.get(source).filter(|v| !v.is_null()) {
+            let value =
+                number(value).map_err(|why| format!("its sheet-metal rule {source}: {why}"))?;
+            if (source == "thickness" && value <= 0.0)
+                || (source == "bend_radius" && value < 0.0)
+                || (source == "k_factor" && !(0.0..=1.0).contains(&value))
+            {
+                return Err(format!(
+                    "its sheet-metal rule {source} is outside the supported range"
+                ));
+            }
+            if row
+                .get(target)
+                .is_some_and(|old| old.as_f64() != Some(value))
+            {
+                return Err(format!(
+                    "its sheet-metal rule {source} conflicts with the operation"
+                ));
+            }
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert(target.into(), json!(value));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
@@ -47,7 +89,7 @@ fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Res
     let data = payload(operation);
     match kind(operation) {
         Some("wall") => {
-            super::ops::refuse_stated(data, &["profile", "thickness", "side"], &[])?;
+            super::ops::refuse_stated(data, &["profile", "thickness", "side", "rule"], &[])?;
             let profile = profile(data.get("profile").ok_or("its profile is missing")?)?;
             let mut row = json!({"profile":profile});
             if let Some(v) = data.get("thickness") { if let Some(fields) = row.as_object_mut() { fields.insert("thickness".into(), json!(number(v)?)); } }
@@ -58,10 +100,11 @@ fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Res
                 };
                 if let Some(fields) = row.as_object_mut() { fields.insert("side".into(), json!(side)); }
             }
+            rule(data, &mut row)?;
             Ok(json!({"kind":"sheet_metal_base_flange", "value":row}))
         }
         Some("contour_flange") => {
-            super::ops::refuse_stated(data, &["profile", "extent", "thickness", "bend"], &[])?;
+            super::ops::refuse_stated(data, &["profile", "extent", "thickness", "bend", "rule"], &[])?;
             let thickness = data.get("thickness").ok_or("its contour thickness is missing")?;
             if kind(thickness) != Some("one_side") {
                 return Err("its contour thickness is not on one side".into());
@@ -101,10 +144,14 @@ fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Res
             let direction = record.pointer("/placement/frame/normal").and_then(super::json::vector).ok_or("its contour travel frame is not resolved")?;
             let thickness = number(thickness.get("value").ok_or("its contour thickness is missing")?)?;
             let radius = number(bend.get("radius").ok_or("its contour radius is missing")?)?;
-            Ok(json!({"kind":"sheet_metal_contour_flange","value":{"construction":{
+            let mut construction = json!({
                 "profile":{"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}},
                 "direction":super::json::xyz(direction),"extent":extent,"thickness":thickness,"inside_radius":radius,"side":side
-            }}}))
+            });
+            let mut operands = json!({"thickness":thickness,"bend_radius":radius});
+            rule(data, &mut operands)?;
+            if let (Some(factor), Some(fields)) = (operands.get("neutral_factor"), construction.as_object_mut()) { fields.insert("neutral_factor".into(), factor.clone()); }
+            Ok(json!({"kind":"sheet_metal_contour_flange","value":{"construction":construction}}))
         }
         Some("flange") => Err("its edge flange needs complete historical input edge geometry".into()),
         // The old attached-plate bend is not the neutral line-bend operation.
@@ -160,6 +207,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     super::ops::refuse_stated(
         data,
         &[
+            "rule",
             "edges",
             "height",
             "angle",
@@ -284,6 +332,8 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
         }
         row.insert("bend_radius".into(), json!(number(radius)?));
     }
+    let mut row = Value::Object(row);
+    rule(data, &mut row)?;
     Ok(json!({"kind":"sheet_metal_edge_flange","value":row}))
 }
 

@@ -420,6 +420,9 @@ fn a_feature_out_of_scope_stops_the_history_with_a_reason() {
     let rows = rows(&ir);
     assert_eq!(rows[0]["name"], "Vendor step");
     assert_eq!(operation(&rows[0])["kind"], "native");
+    assert!(operation(&rows[0])["value"]["projection_reason"]
+        .as_str()
+        .is_some());
     assert_eq!(rows[0]["source_properties"]["projected_from"], "design");
     let loss = report
         .losses()
@@ -1330,4 +1333,34 @@ fn unread_join_targets_after_a_possible_body_are_refused_by_name() {
                 && loss.subject == "Join"
                 && loss.detail.contains("unread join targets")));
     }
+}
+
+#[test]
+fn refused_sheet_rule_keeps_its_reason_on_the_native_row() {
+    let mut ir = design_only(
+        vec![feature(
+            1,
+            "Wall",
+            json!({"kind":"sheet_metal","value":{
+                "kind":{"kind":"wall","value":{
+                    "profile":whole_sketch(1),
+                    "rule":{"unsupported_relief":{"kind":"literal","value":2.0}}
+                }},"native_options":{},"source_settings":{}
+            }}),
+        )],
+        vec![square_sketch(1, 2)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 1);
+    let rows = rows(&ir);
+    let wall = rows.iter().find(|row| row["name"] == "Wall").unwrap();
+    let reason = operation(wall)["value"]["projection_reason"]
+        .as_str()
+        .unwrap();
+    assert!(
+        reason.contains("rule") && reason.contains("unsupported_relief"),
+        "{reason}"
+    );
 }
