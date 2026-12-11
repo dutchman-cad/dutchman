@@ -868,6 +868,9 @@ both outer trims and holes. An offset-face body blocker means ownership is not p
 selecting among several input bodies is not supported yet. The original geometry is kept.
 Older targets keep the previous point-only representation.
 
+Extrusions whose design span states through-all at both ends keep a symmetric
+through-all extent. A span unbounded at only one end keeps its stated direction.
+
 Shells require removed faces from their own historical input topology, a resolved
 thickness and inward or outward direction, and one earlier named body. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body

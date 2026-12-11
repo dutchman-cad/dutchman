@@ -84,7 +84,9 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
             false,
         )),
         (End::ThroughAll, End::ThroughAll) => Ok((
-            json!({"kind": "two_sided", "first": through_all(), "second": through_all()}),
+            // Both unbounded ends describe the same symmetric span. Keep that
+            // meaning so the writer does not collapse it to a positive extent.
+            json!({"kind": "symmetric", "side": through_all()}),
             false,
         )),
         _ => Err("this combination of span ends is not projected yet".to_owned()),
@@ -376,6 +378,28 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn two_unbounded_ends_keep_a_symmetric_extrude() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let all = json!({"kind": "through_all"});
+        let span = json!({"kind": "between", "start": all, "end": all});
+        assert_eq!(
+            extrude(&span, &binder).unwrap(),
+            (json!({"kind": "symmetric", "side": through_all()}), false)
+        );
+        for (start, end, against) in [
+            (json!({"kind": "at_origin"}), all.clone(), false),
+            (all, json!({"kind": "at_origin"}), true),
+        ] {
+            let span = json!({"kind": "between", "start": start, "end": end});
+            assert_eq!(
+                extrude(&span, &binder).unwrap(),
+                (json!({"kind": "one_sided", "side": through_all()}), against)
+            );
+        }
+    }
 
     #[test]
     fn symmetric_totals_must_remain_finite() {
