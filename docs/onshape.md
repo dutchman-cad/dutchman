@@ -798,3 +798,8 @@ Same-document and version-pinned external Variable Studio snapshots seed scalar,
 Empty document and version IDs on a Variable Studio reference mean a same-document import; they are accepted as discriminators, not treated as missing required text. Missing or non-string discriminators and unpinned external imports remain refused.
 
 Fillet FACE picks expand to the selected face’s stored boundary edges at the same rollback position before tangent propagation. Missing faces or edges still refuse; faces with repeated seam coedges are not supported yet.
+
+Whole-sketch region queries that filter inner loops recover the outermost bounded
+physical faces and retain their holes. Recovery uses the same closed-boundary
+proof as explicit region selections. Ambiguous or intersecting boundaries that
+cannot be proved still report a named unsupported reason.

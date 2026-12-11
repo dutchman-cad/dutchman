@@ -2674,3 +2674,17 @@ mod split_circle_sense_tests {
         assert_eq!(profile["hole_boundaries"].as_array().unwrap().len(), 1);
     }
 }
+
+/// Resolve the bounded faces that are not enclosed by another sketch face.
+pub(super) fn filtered_profile(
+    native: &str,
+    model: &History,
+    inputs: &topology::Inputs<'_>,
+) -> Mapping<Value> {
+    let mut recovery = inputs
+        .regions
+        .try_borrow_mut()
+        .map_err(|_| "the sketch-region recovery state is already in use")?;
+    recovery.check()?;
+    physical::filtered_profile(&id("sketch", native), model, &mut recovery.budget)
+}

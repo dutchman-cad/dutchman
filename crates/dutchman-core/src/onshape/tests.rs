@@ -2381,3 +2381,38 @@ fn an_unknown_bundle_schema_is_still_refused() {
         );
     }
 }
+
+#[test]
+fn filtered_nested_sketch_keeps_outer_face_and_its_hole() {
+    let bytes = changed(|response| {
+        repeated_ellipse_region(response);
+        response["features"][0]["entities"]
+            .as_array_mut()
+            .unwrap()
+            .truncate(1);
+        response["features"][0]["entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "btType":"BTMSketchCurve-4", "entityId":"outer",
+                "geometry":{"btType":"BTCurveGeometryCircle-115", "radius":0.1,
+                    "xCenter":0.0,"yCenter":0.0,"xDir":1.0}
+            }));
+        *selected(response) = json!({"btType":"BTMIndividualSketchRegionQuery-140",
+            "featureId":"sketch", "filterInnerLoops":true,
+            "queryString":"query=qSketchRegion(id+\"sketch\",true);"});
+        let native = response["features"][0]["featureId"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        let query = selected(response);
+        query["featureId"] = json!(native);
+        query["queryString"] = json!(format!("query=qSketchRegion(id+\"{native}\",true);"));
+    });
+    let (wire, report) = read(&bytes);
+    assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
+    let regions = &wire["features"][1]["definition"]["value"]["value"]["profile"]["value"]["value"]
+        ["regions"];
+    assert_eq!(regions.as_array().unwrap().len(), 1);
+    assert_eq!(regions[0]["hole_boundaries"].as_array().unwrap().len(), 1);
+}

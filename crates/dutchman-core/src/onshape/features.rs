@@ -201,7 +201,10 @@ pub(super) fn profile(
         return Err("the sketch query is not supported yet".into());
     }
     if super::boolean_field(query, "filterInnerLoops")? {
-        return Err("filtered inner sketch regions are not supported yet".into());
+        if !whole_sketch_region_query(query) {
+            return Err("filtered sketch regions need an exact whole-sketch query; this selection is not supported yet".into());
+        }
+        return super::regions::filtered_profile(text(query, "featureId")?, model, inputs);
     }
     let sketch_id = id("sketch", text(query, "featureId")?);
     if !model.sketches.iter().any(|s| s.id().as_str() == sketch_id) {
