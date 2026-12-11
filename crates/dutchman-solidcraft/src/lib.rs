@@ -947,7 +947,7 @@ impl SolidCraftWriter {
                     .iter()
                     .all(|body| body.center.is_some() && body.size.is_some()) =>
             {
-                match verify::bodies_differ(Some(stored), Some(&bodies)) {
+                match verify::profile_bodies_differ(Some(stored), Some(&bodies)) {
                     None => Fit::Matches(Measure {
                         against: InferredAgainst::StoredBodies,
                         deviation: None,

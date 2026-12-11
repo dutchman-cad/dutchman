@@ -470,6 +470,8 @@ volume and area differences. Source imports before the unconfirmed edit and
 independent sketches may remain. Numerical `eval` also includes legitimate hidden
 prefix bodies; use `document.inspect` body `visible` flags for final-shape comparisons.
 
+When confirming an inferred profile against stored bodies, Dutchman also compares available per-body volumes using the final verification's relative volume tolerance, and face counts when both sides provide them. A mismatch refuses the inferred region and names the differing measure in its reason. Missing measures keep the existing center check.
+
 A partial history that replays but whose bodies differ from what the source stores at the same
 point adds a `Degraded` loss with code `history/body-mismatch`, and `verification.reason` says
 so: fewer bodies, or a body the source has with no replayed body whose box center is near

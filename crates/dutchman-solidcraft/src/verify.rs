@@ -1510,9 +1510,25 @@ pub(crate) fn replay_named(
                 let placed = eval
                     .bodies
                     .iter()
-                    .map(|body| Placed {
+                    .enumerate()
+                    .map(|(index, body)| Placed {
                         center: body.center,
                         size: body.size,
+                        volume: eval
+                            .raw
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .and_then(|rows| rows.get(index))
+                            .and_then(|row| row.get("volume_mm3"))
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite()),
+                        faces: eval
+                            .raw
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .and_then(|rows| rows.get(index))
+                            .and_then(|row| row.get("faces"))
+                            .and_then(Value::as_u64),
                     })
                     .collect();
                 let names = eval
@@ -1617,9 +1633,25 @@ pub(crate) fn source_checkpoint(
     let placed: Vec<_> = eval
         .bodies
         .iter()
-        .map(|body| Placed {
+        .enumerate()
+        .map(|(index, body)| Placed {
             center: body.center,
             size: body.size,
+            volume: eval
+                .raw
+                .get("bodies")
+                .and_then(Value::as_array)
+                .and_then(|rows| rows.get(index))
+                .and_then(|row| row.get("volume_mm3"))
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite()),
+            faces: eval
+                .raw
+                .get("bodies")
+                .and_then(Value::as_array)
+                .and_then(|rows| rows.get(index))
+                .and_then(|row| row.get("faces"))
+                .and_then(Value::as_u64),
         })
         .collect();
     if !notes.is_empty() {
@@ -2106,6 +2138,8 @@ mod extent_surface_tests {
 pub(crate) struct Placed {
     pub center: Option<[f64; 3]>,
     pub size: Option<f64>,
+    pub volume: Option<f64>,
+    pub faces: Option<u64>,
 }
 
 /// A body the source stores in a history state: the centre of its box, and whether that box
@@ -2114,6 +2148,8 @@ pub(crate) struct Placed {
 pub(crate) struct StoredBody {
     pub center: [f64; 3],
     pub exact: bool,
+    pub volume: Option<f64>,
+    pub faces: Option<u64>,
 }
 
 // (Minimum millimetres, share of the replayed box diagonal). A box over the body's own
@@ -2133,6 +2169,22 @@ pub(crate) fn bodies_differ(
     stored: Option<&[StoredBody]>,
     replayed: Option<&[Placed]>,
 ) -> Option<String> {
+    stored_bodies_differ(stored, replayed, false)
+}
+
+/// Profile inference also checks each paired body's available shape measures.
+pub(crate) fn profile_bodies_differ(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+) -> Option<String> {
+    stored_bodies_differ(stored, replayed, true)
+}
+
+fn stored_bodies_differ(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+    measures: bool,
+) -> Option<String> {
     let (stored, replayed) = (stored?, replayed?);
     let bodies = |count: usize| format!("{count} bod{}", if count == 1 { "y" } else { "ies" });
     if stored.len() > replayed.len() {
@@ -2142,9 +2194,9 @@ pub(crate) fn bodies_differ(
             bodies(stored.len())
         ));
     }
-    let mut free: Vec<([f64; 3], f64)> = Vec::new();
+    let mut free = Vec::new();
     for body in replayed {
-        free.push((body.center?, body.size?));
+        free.push((body.center?, body.size?, body));
     }
     let distance = |a: &[f64; 3], b: &[f64; 3]| {
         a.iter()
@@ -2162,7 +2214,7 @@ pub(crate) fn bodies_differ(
         let nearest = free
             .iter()
             .enumerate()
-            .map(|(slot, (at, size))| {
+            .map(|(slot, (at, size, _))| {
                 (
                     slot,
                     distance(&body.center, at),
@@ -2175,6 +2227,22 @@ pub(crate) fn bodies_differ(
                 "a retained body sits {:.1} mm from where the source has it at the same point",
                 nearest.1
             ));
+        }
+        if measures {
+            let (_, _, got) = free.get(nearest.0)?;
+            if let (Some(want), Some(got)) = (body.volume, got.volume) {
+                if !within(
+                    (want - got).abs(),
+                    VOLUME_TOLERANCE * want.abs().max(got.abs()),
+                ) {
+                    return Some(format!("a retained body's volume is {got:.6} mm³, the source's {want:.6} mm³ at the same point"));
+                }
+            }
+            if let (Some(want), Some(got)) = (body.faces, got.faces) {
+                if want != got {
+                    return Some(format!("a retained body's face count is {got}, the source's {want} at the same point"));
+                }
+            }
         }
         free.remove(nearest.0);
     }
@@ -3429,10 +3497,14 @@ mod tests {
         let at = |x: f64, size: f64| Placed {
             center: Some([x, 0.0, 0.0]),
             size: Some(size),
+            volume: None,
+            faces: None,
         };
         let approximate = |center: [f64; 3]| StoredBody {
             center,
             exact: false,
+            volume: None,
+            faces: None,
         };
         let one = [approximate([0.0, 12.2, 1.5])];
         assert_eq!(
@@ -3457,6 +3529,8 @@ mod tests {
         let piece = Placed {
             center: Some([0.0, 24.8, 1.5]),
             size: Some(6.6),
+            volume: None,
+            faces: None,
         };
         assert_eq!(
             bodies_differ(Some(&one), Some(&[piece])).as_deref(),
@@ -3466,6 +3540,8 @@ mod tests {
         let near = Placed {
             center: Some([0.0, 26.0, 1.5]),
             size: Some(30.0),
+            volume: None,
+            faces: None,
         };
         assert_eq!(
             bodies_differ(Some(&one), Some(&[near])).as_deref(),
@@ -3476,6 +3552,8 @@ mod tests {
         let exact = [StoredBody {
             center: [0.0, 12.2, 1.5],
             exact: true,
+            volume: None,
+            faces: None,
         }];
         assert_eq!(
             bodies_differ(Some(&exact), Some(&[near])).as_deref(),
@@ -3484,6 +3562,8 @@ mod tests {
         let close = Placed {
             center: Some([0.0, 12.4, 1.5]),
             size: Some(30.0),
+            volume: None,
+            faces: None,
         };
         assert_eq!(bodies_differ(Some(&exact), Some(&[close])), None);
         // Bodies in another order still match.
@@ -3499,12 +3579,16 @@ mod tests {
         let unknown = Placed {
             center: None,
             size: None,
+            volume: None,
+            faces: None,
         };
         assert_eq!(bodies_differ(Some(&one), Some(&[unknown])), None);
         // Unmeasured or extra bodies are no difference, but they are no match either.
         let there = Placed {
             center: Some([0.0, 12.2, 1.5]),
             size: Some(30.0),
+            volume: None,
+            faces: None,
         };
         assert!(bodies_match(Some(&one), Some(&[there])));
         assert!(!bodies_match(Some(&one), Some(&[unknown])));
@@ -3520,11 +3604,15 @@ mod tests {
         let stored = [StoredBody {
             center: [0.0; 3],
             exact: false,
+            volume: None,
+            faces: None,
         }];
         let replayed = |offset: f64| {
             [Placed {
                 center: Some([offset, 0.0, 0.0]),
                 size: Some(56.0),
+                volume: None,
+                faces: None,
             }]
         };
         assert_eq!(

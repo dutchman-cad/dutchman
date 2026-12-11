@@ -251,6 +251,14 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .collect();
+    // Optional per-body measures use the same id:value list convention as centers.
+    // Missing measures must not turn older source states into mismatches.
+    let measure = |name: &str, body: &str| {
+        property(name)?.split(';').find_map(|entry| {
+            let (id, value) = entry.split_once(':')?;
+            (id.trim() == body.trim()).then_some(value.trim())
+        })
+    };
     let centers = property("body_centers")?
         .split(';')
         .filter(|entry| !entry.is_empty())
@@ -263,6 +271,10 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
             Some(crate::verify::StoredBody {
                 center: <[f64; 3]>::try_from(point).ok()?,
                 exact: exact.contains(id.trim()),
+                volume: measure("body_volumes", id)
+                    .and_then(|v| v.parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v >= 0.0),
+                faces: measure("body_face_counts", id).and_then(|v| v.parse::<u64>().ok()),
             })
         })
         .collect::<Option<Vec<_>>>()?;
@@ -4527,10 +4539,14 @@ mod tests {
                 crate::verify::StoredBody {
                     center: [0.0, 0.0, 10.0],
                     exact: true,
+                    volume: None,
+                    faces: None,
                 },
                 crate::verify::StoredBody {
                     center: [5.0, 0.0, 20.0],
                     exact: false,
+                    volume: None,
+                    faces: None,
                 },
             ])
         );
@@ -4548,10 +4564,14 @@ mod tests {
                 crate::verify::StoredBody {
                     center: [0.0, 0.0, 10.0],
                     exact: true,
+                    volume: None,
+                    faces: None,
                 },
                 crate::verify::StoredBody {
                     center: [5.0, 0.0, 20.0],
                     exact: false,
+                    volume: None,
+                    faces: None,
                 },
             ])
         );
