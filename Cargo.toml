@@ -24,6 +24,7 @@ dutchman-pilot = { git = "https://github.com/dutchman-cad/pilot", rev = "a91cade
 aho-corasick = "1.1"
 # cadmpeg main, pinned to one commit.
 cadmpeg-codec-f3d = { git = "https://github.com/cadmpeg/cadmpeg", rev = "5f5928f3348de97b74fa18ac789db7a1385a3fad" }
+cadmpeg-codec-onshape = { git = "https://github.com/cadmpeg/cadmpeg", rev = "5f5928f3348de97b74fa18ac789db7a1385a3fad" }
 cadmpeg-core = { git = "https://github.com/cadmpeg/cadmpeg", rev = "5f5928f3348de97b74fa18ac789db7a1385a3fad" }
 cadmpeg-ir = { git = "https://github.com/cadmpeg/cadmpeg", rev = "5f5928f3348de97b74fa18ac789db7a1385a3fad" }
 # Each crate turns on the cadmpeg codecs it needs: dutchman-core per input format (its

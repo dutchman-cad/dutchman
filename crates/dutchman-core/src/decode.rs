@@ -468,6 +468,106 @@ fn with_fallback(
 /// How a failure of cadmpeg's checks begins.
 const CHECKS: &str = "cadmpeg's model of it fails its checks ";
 
+/// Onshape history goes through cadmpeg's Onshape codec and the design layer like every other
+/// format. Only where that codec refuses an intact bundle (an unsupported dialect, or a capability
+/// it does not implement yet) does the in-tree REST reader take over, and the report names the
+/// codec's reason. A malformed bundle or a resource limit is not a refusal: it fails as it did.
+#[cfg(feature = "onshape")]
+#[allow(clippy::too_many_arguments)]
+fn decode_onshape(
+    format: Format,
+    codec_id: &str,
+    path: &Path,
+    bytes: &[u8],
+    depth: DecodeDepth,
+    policy: DecodePolicy,
+    planning: Option<&PlanningLimits>,
+    report: &mut Report,
+    progress: Option<&crate::Progress<'_>>,
+) -> Result<Model, Error> {
+    let mut refusal = None;
+    let routed = decode_native(
+        format,
+        codec_id,
+        path,
+        bytes,
+        depth,
+        policy,
+        planning,
+        false,
+        report,
+        progress,
+        &mut refusal,
+    );
+    let Err(error) = routed else {
+        return routed;
+    };
+    let Some(reason) = refusal else {
+        return Err(error);
+    };
+    report.push_coded_at(
+        Stage::Decode,
+        Severity::Info,
+        "history",
+        crate::report::ONSHAPE_IN_TREE_READER,
+        format!(
+            "cadmpeg's Onshape decoder refused this bundle ({reason}); the Part Studio history is read by Dutchman's own Onshape reader instead"
+        ),
+    );
+    onshape_in_tree(path, bytes, &policy, planning, report, progress)
+}
+
+/// Reads an Onshape bundle with Dutchman's own REST reader alone, bypassing cadmpeg's codec. For
+/// tests that pin the reader the fallback uses.
+#[cfg(feature = "onshape")]
+#[doc(hidden)]
+pub fn read_onshape_in_tree(
+    path: &Path,
+    bytes: &[u8],
+    report: &mut Report,
+) -> Result<Model, Error> {
+    catch_unwind(AssertUnwindSafe(|| {
+        onshape_in_tree(path, bytes, &policy(), None, report, None)
+    }))
+    .unwrap_or_else(|_| {
+        Err(Error::Decode(
+            "the Onshape reader failed unexpectedly on this file".into(),
+        ))
+    })
+}
+
+/// Dutchman's own reader of Onshape REST bundles: the fallback where cadmpeg's codec refuses.
+#[cfg(feature = "onshape")]
+fn onshape_in_tree(
+    path: &Path,
+    bytes: &[u8],
+    policy: &DecodePolicy,
+    planning: Option<&PlanningLimits>,
+    report: &mut Report,
+    progress: Option<&crate::Progress<'_>>,
+) -> Result<Model, Error> {
+    let failure = |error| {
+        if planning.is_some() && matches!(&error, CodecError::ResourceLimit(_)) {
+            Error::MemoryBudget(format!("planning decoder resource limit reached: {error}"))
+        } else {
+            onshape_failure(error)
+        }
+    };
+    let arena = DecodeArena::new();
+    let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, policy).map_err(failure)?;
+    let result = crate::onshape::read(&ctx, path, bytes, report, progress);
+    ctx.finish_session().map_err(failure)?;
+    let mut model = result?;
+    if let Some(planning) = planning {
+        planning.check_features(model.ir.design.features.len())?;
+    }
+    with_fallback(&mut model.ir, report, policy, bytes.len() as u64)?;
+    if let Some(planning) = planning {
+        planning.check_time()?;
+    }
+    Ok(model)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decode_unguarded(
     format: Format,
@@ -481,34 +581,37 @@ fn decode_unguarded(
     report: &mut Report,
     progress: Option<&crate::Progress<'_>>,
 ) -> Result<Model, Error> {
+    #[cfg(feature = "onshape")]
+    if !drawings && format == Format::OnshapeBundle {
+        return decode_onshape(
+            format, codec_id, path, bytes, depth, policy, planning, report, progress,
+        );
+    }
+    decode_native(
+        format, codec_id, path, bytes, depth, policy, planning, drawings, report, progress,
+        &mut None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_native(
+    format: Format,
+    codec_id: &str,
+    path: &Path,
+    bytes: &[u8],
+    depth: DecodeDepth,
+    policy: DecodePolicy,
+    planning: Option<&PlanningLimits>,
+    drawings: bool,
+    report: &mut Report,
+    progress: Option<&crate::Progress<'_>>,
+    _refusal: &mut Option<String>,
+) -> Result<Model, Error> {
     if let Some(planning) = planning {
         planning.check_time()?;
     }
     if format == Format::OpenScad {
         return crate::openscad::read(path, bytes, report);
-    }
-    #[cfg(feature = "onshape")]
-    if !drawings && format == Format::OnshapeBundle {
-        let failure = |error| {
-            if planning.is_some() && matches!(&error, CodecError::ResourceLimit(_)) {
-                Error::MemoryBudget(format!("planning decoder resource limit reached: {error}"))
-            } else {
-                onshape_failure(error)
-            }
-        };
-        let arena = DecodeArena::new();
-        let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, &policy).map_err(failure)?;
-        let result = crate::onshape::read(&ctx, path, bytes, report, progress);
-        ctx.finish_session().map_err(failure)?;
-        let mut model = result?;
-        if let Some(planning) = planning {
-            planning.check_features(model.ir.design.features.len())?;
-        }
-        with_fallback(&mut model.ir, report, &policy, bytes.len() as u64)?;
-        if let Some(planning) = planning {
-            planning.check_time()?;
-        }
-        return Ok(model);
     }
     let catalog = InputCatalog::with_builtins();
     let selection = Phase::new(
@@ -565,6 +668,18 @@ fn decode_unguarded(
     // Also closes preparation on a refusal before the first member callback.
     drop(members);
     drop(reading);
+    #[cfg(feature = "onshape")]
+    if format == Format::OnshapeBundle {
+        if let Err(DecodeFailure::Codec(
+            CodecError::UnsupportedDialect {
+                message: reason, ..
+            }
+            | CodecError::NotImplemented(reason),
+        )) = &decoded
+        {
+            *_refusal = Some(reason.clone());
+        }
+    }
     let decoded = decoded.map_err(|err| {
         if depth == DecodeDepth::Design
             && matches!(&err, DecodeFailure::Codec(CodecError::ResourceLimit(_)))

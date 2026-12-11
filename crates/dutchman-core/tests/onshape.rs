@@ -16,14 +16,11 @@ fn fixture(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
+/// The in-tree REST reader alone: the tests below pin what it states, which the fallback keeps.
 fn read(bytes: &[u8]) -> Result<(Model, Report), dutchman_core::Error> {
     let mut report = Report::default();
-    let model = read_bytes(
-        Format::OnshapeBundle,
-        Path::new("test.onshape-bundle"),
-        bytes,
-        &mut report,
-    )?;
+    let model =
+        dutchman_core::read_onshape_in_tree(Path::new("test.onshape-bundle"), bytes, &mut report)?;
     Ok((model, report))
 }
 
