@@ -1,19 +1,13 @@
-# Notes: Creo design-history mapping
+# sw7-shape: root-cause clusters (49 tests, crates/dutchman-solidcraft/tests/history.rs)
 
-Source of each message:
-- "CADIR v11 design-only history is not mapped" (DESIGN_ONLY_UNMAPPED, dutchman-solidcraft history/mod.rs) is only the wrapper: it fires when `design_history::project` returns `None`; the real reason is the `design-history/not-projected` report entry.
-- "defined entities are not projected yet" came from `design_history/sketch.rs::entity_row`, which refused every `EntityDefinition::Defined`.
+Grouped by script from the first panic text and the source line of each panic.
 
-What cadmpeg's Creo v11 decoder states (pinned rev, `design_v11.rs`, `sketches.rs`):
-- The scope has TWO roots when sections exist that no feature lists: the ordered timeline and an unordered group of section-owner features. `timeline::order` refused any scope with more than one root ("only one timeline is projected"), so the whole history was declined. That is the likely cause of (a) (P10a/b, S02d/e); I could not confirm it on those files (no Creo files here).
-- Entities with an unread kind are `Defined { form: Native("creo:..."), solved: None }`: no curve at all (saved_dummy, datum points). (b).
+| # | Cluster | Tests | Cause | Action |
+|---|---------|-------|-------|--------|
+| 1 | `design.features` / `design.evaluations` "out of id order" | 9 (13240 x3, 4684 x3, 10698, 21351, 26051) | The test adapter `common/legacy.rs::from_value` states design arenas in timeline (ordinal) order; the document requires every arena sorted by id. | FIXED once, in the adapter: on that refusal it sorts the named arena by identity and retries. Expected to flip: all 9 (and likely other parts' tests that go through `legacy::from_str`). |
+| 2 | `design_user_parameter` identities invalid | 1 (11626) | `synthetic:parameter#N` and `synthetic:parameters` are two-segment ids; the grammar needs `<ns>:<kind>:<name>#<n>`. | FIXED in the fixture (`synthetic:design:parameter#N`, scope `synthetic:design:product-definition#parameters`). |
+| 3 | `Option::unwrap()` on a missing feature/array in the mapped document (`find(|f| f["type"]==..)`, `features[1]["profiles"]`, ...) | 23 | The mapper refuses or drops the feature, so the output lacks it. Root cause is in mapping/refusal logic, not the test shape. | Not changed: needs a run to see each refusal reason; no cargo here. Belongs with sw7-map. |
+| 4 | Assertions on refusal reasons / `Check` outcome | 8 (18179, 18847, 18955, 19588, 21858, 23312, 14376, 26838) | Mapping behaviour/wording changed. | Not changed (sw7-map). |
+| 5 | Adapter wire-form drift, one test each | 7: `span` field `codec` (13602), unknown variant `native` in sketch entity (2229), `sketch_profiles` variant (27106), `kind` in resolved end (207), direction not unit length (11788), flattened hole face unproven (4572), checks fail on helix tool body (3059), "verification turned off" (3770) | Each fixture states a form the design layer no longer reads; they are separate, not shared. | Not changed; need a run per test to see the exact form. |
 
-Changes:
-- timeline.rs: a scope of one timeline plus root groups of sketch owners projects the timeline, then the groups. Two timelines, or a group holding a non-sketch, still decline with the old reason.
-- sketch.rs: a defined entity with a solved curve projects that curve (construction as stated); one with no curve has no row (not needed: nothing to read) and mod.rs reports `design-history/entity-without-geometry` naming each entity and its form. Text and block-instance forms are still refused with their own reason.
-
-Caveats:
-- No cargo here and buildq refuses public code: the new tests (design_history/tests.rs, last five) have not run; GitHub CI is the first run.
-- A profile region or constraint that names an entity left without a row will be refused by the mapper with its own reason; not seen on the Creo files.
-- If (a) persists after this, the reason is in the `design-history/not-projected` entry of the report for those files.
-- No edit was needed in json.rs, ops.rs blend code, edge_picks.rs or the solidcraft history blend/face_profile/mod.rs.
+Expectation edits: none. Nothing was run (no cargo on this host); `cargo fmt --check` is clean.

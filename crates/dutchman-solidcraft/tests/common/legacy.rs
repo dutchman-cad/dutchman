@@ -72,6 +72,10 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
             Ok(ir) => return Ok(ir),
             Err(message) => {
                 // A row of the model view that the document no longer has a field for.
+                if sort_arena(&mut wire, &message) {
+                    last = message;
+                    continue;
+                }
                 let Some(field) = message
                     .split("unknown field `")
                     .nth(1)
@@ -88,6 +92,40 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
         }
     }
     Err(last)
+}
+
+/// Puts the arena a refusal names ("`design.features` states its records out of id order")
+/// in increasing order of identity. The adapter states features in timeline order, while the
+/// document keeps every arena sorted by id; the order of the history lives in its containers.
+fn sort_arena(wire: &mut Value, message: &str) -> bool {
+    if !message.contains("out of id order") {
+        return false;
+    }
+    let Some((home, arena)) = message
+        .split('`')
+        .nth(1)
+        .and_then(|path| path.split_once('.'))
+    else {
+        return false;
+    };
+    let Some(rows) = wire
+        .get_mut(home)
+        .and_then(|home| home.get_mut(arena))
+        .and_then(Value::as_array_mut)
+    else {
+        return false;
+    };
+    let identity = |row: &Value| -> String {
+        ["/id", "/definition", "/value/id", "/value/value/id"]
+            .iter()
+            .find_map(|pointer| row.pointer(pointer).and_then(Value::as_str))
+            .unwrap_or_default()
+            .to_owned()
+    };
+    let before: Vec<String> = rows.iter().map(identity).collect();
+    rows.sort_by_key(identity);
+    rows.dedup_by(|a, b| identity(a) == identity(b) && a == b);
+    before != rows.iter().map(identity).collect::<Vec<_>>()
 }
 
 /// Removes `field` from the model view: from the model itself, or from the rows of its arenas.
