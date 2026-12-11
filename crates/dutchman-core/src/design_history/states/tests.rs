@@ -137,4 +137,14 @@ fn final_outputs_bind_only_bodies_first_appearing_after_the_feature() {
         vec!["synthetic:cube:body#0"]
     );
     assert!(super::final_outputs(&ir, &feature_id(2)).is_empty());
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    assert_eq!(
+        rows["features"][1]["outputs"],
+        json!(["synthetic:cube:body#0"])
+    );
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(crate::design_history::CODE_UNBOUND_PARTS)));
 }

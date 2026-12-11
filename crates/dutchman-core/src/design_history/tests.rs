@@ -1554,3 +1554,29 @@ fn a_defined_entity_with_a_solved_curve_projects_that_curve_as_construction() {
     assert_eq!(row["geometry"]["position"], json!({"u": 2.0, "v": 3.0}));
     assert!(!codes(&report).contains(&super::CODE_NO_GEOMETRY.to_owned()));
 }
+
+#[test]
+fn unbound_final_parts_keep_the_timeline_and_name_the_loss() {
+    let ir = design_only(
+        vec![
+            feature(1, "First", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Second", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    assert!(!ir.geometry.bodies.is_empty());
+    let mut report = Report::default();
+    let (projected, written) = super::project(&ir, &mut report).unwrap();
+    assert_eq!(
+        (written.features, written.sketches, written.unprojected),
+        (3, 1, 0)
+    );
+    let rows = projected["features"].as_array().unwrap();
+    assert_eq!(operation(&rows[0])["kind"], "sketch");
+    assert_eq!(rows[1]["id"], feature_id(1));
+    assert_eq!(rows[2]["id"], feature_id(2));
+    assert!(rows.iter().all(|row| row["outputs"] == json!([])));
+    assert!(codes(&report).contains(&super::CODE_UNBOUND_PARTS.to_owned()));
+    assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
+}

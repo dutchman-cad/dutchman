@@ -169,6 +169,8 @@ const SUBJECT: &str = "design history";
 
 /// The loss code of a history read from the design layer.
 pub const CODE_PROJECTED: &str = "design-history/projected";
+/// Final body identities that could not be attached to timeline producers.
+pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
 /// The loss code of a feature the projection leaves to the mapper as an unmapped feature.
 pub const CODE_FEATURE: &str = "design-history/feature-not-projected";
 /// The loss code of a history the projection declines as a whole.
@@ -300,13 +302,30 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     for id in &plan.order.members {
         plan.feature(id, &sketches, &binder, &mut out, report);
     }
+    // Output identity is optional: never use it to select timeline members.
+    let mut bound = BTreeSet::new();
     for row in &mut out.features {
         if let Some(id) = row.get("id").and_then(Value::as_str) {
             let outputs = states::final_outputs(ir, id);
             if !outputs.is_empty() {
+                bound.extend(outputs.iter().cloned());
                 row["outputs"] = json!(outputs);
             }
         }
+    }
+    let unbound = ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| !bound.contains(body.id.as_str()))
+        .count();
+    if unbound > 0 && !out.features.is_empty() {
+        report.push_coded(
+            Severity::Degraded,
+            SUBJECT,
+            CODE_UNBOUND_PARTS,
+            format!("{unbound} final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colours are not bound to those rows"),
+        );
     }
     out.finish(report, &plan)
 }
