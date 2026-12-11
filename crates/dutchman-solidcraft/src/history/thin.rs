@@ -78,6 +78,7 @@ pub(super) fn map(
     ) {
         return Err("this thin-wall extrusion direction is not supported yet".to_owned());
     }
+    let mut bad: Vec<&str> = Vec::new();
     for (field, agrees) in [
         (
             "start/origin",
@@ -97,42 +98,27 @@ pub(super) fn map(
         ),
     ] {
         if !agrees {
-            return Err(refusal(field));
+            bad.push(field);
         }
     }
-    let extent = model.get("extent").ok_or_else(|| refusal("span/extent"))?;
-    let termination = extent
-        .pointer("/side/termination")
-        .ok_or_else(|| refusal("span/extent termination"))?;
-    let literal = |value: &Value| json!({"kind":"literal","value":value});
-    let end = match termination.get("kind").and_then(Value::as_str) {
-        Some("blind") => {
-            json!({"kind":"amount","value":literal(termination.get("length").ok_or_else(|| refusal("span/extent length"))?)})
-        }
-        Some("through_all") => json!({"kind":"through_all"}),
-        _ => return Err(refusal("span/extent termination kind")),
-    };
-    let span = match extent.get("kind").and_then(Value::as_str) {
-        Some("one_sided") => {
-            json!({"kind":"between","start":{"kind":"at_origin"},"end":end})
-        }
-        Some("symmetric") => {
-            json!({"kind":"symmetric","amount":literal(termination.get("length").ok_or_else(|| refusal("span/extent symmetric length"))?),"measure":"total"})
-        }
-        _ => return Err(refusal("span/extent kind")),
-    };
+    // Both sides normalize to one termination form, so equivalent spans
+    // agree and a different one is named.
+    let from_model = model_termination(model.get("extent"));
+    let from_typed = typed_termination(design.get("span"));
+    match (&from_model, &from_typed) {
+        (Ok(m), Ok(t)) if m.agrees(t) => {}
+        (Err(field), _) | (_, Err(field)) => bad.push(*field),
+        _ => bad.push("span/extent"),
+    }
     let boolean = match model.get("op").and_then(Value::as_str) {
-        Some("new_body") => json!({"kind":"new_body"}),
+        Some("new_body") => Some(json!({"kind":"new_body"})),
         Some(op @ ("join" | "cut" | "intersect")) => {
-            json!({"kind":"apply","op":{"kind":op},"targets":{"kind":"all"}})
+            Some(json!({"kind":"apply","op":{"kind":op},"targets":{"kind":"all"}}))
         }
-        _ => return Err(refusal("boolean operation")),
+        _ => None,
     };
-    if design.get("span") != Some(&span) {
-        return Err(refusal("span/extent"));
-    }
-    if design.pointer("/output/boolean") != Some(&boolean) {
-        return Err(refusal("boolean"));
+    if boolean.is_none() || design.pointer("/output/boolean") != boolean.as_ref() {
+        bad.push("boolean");
     }
     let profile = planar(model.get("profile").ok_or_else(|| refusal("profile"))?);
     // A model-history projection can name the whole sketch rather than repeat
@@ -181,7 +167,10 @@ pub(super) fn map(
     if design.get("profile") != Some(&named_curves)
         && !(whole && design.get("profile") == Some(&named_sketch))
     {
-        return Err(refusal("profile/curves"));
+        bad.push("profile/curves");
+    }
+    if !bad.is_empty() {
+        return Err(refusal(&bad.join(", ")));
     }
     let mapped = ctx
         .sketches
@@ -244,6 +233,98 @@ pub(super) fn map(
         _ => return Err("this thin-wall thickness is not supported yet".to_owned()),
     }
     Ok(Some((sketch.to_owned(), thin)))
+}
+
+/// A span end reduced to what it does to the solid, whichever side described it.
+#[derive(Debug, PartialEq)]
+enum Termination {
+    /// One way from the profile plane, to this distance.
+    Blind(f64),
+    /// One way from the profile plane, through everything.
+    ThroughAll,
+    /// Both ways about the profile plane, this far in total.
+    Symmetric(f64),
+}
+
+impl Termination {
+    fn agrees(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Blind(a), Self::Blind(b)) | (Self::Symmetric(a), Self::Symmetric(b)) => {
+                (a - b).abs() <= 1e-9 * a.abs().max(b.abs()).max(1.0)
+            }
+            (Self::ThroughAll, Self::ThroughAll) => true,
+            _ => false,
+        }
+    }
+}
+
+fn literal_number(value: Option<&Value>) -> Option<f64> {
+    let value = value?;
+    match value.get("kind").and_then(Value::as_str) {
+        Some("literal") => value.get("value")?.as_f64(),
+        _ => value.as_f64(),
+    }
+    .filter(|v| v.is_finite() && *v > 0.0)
+}
+
+/// The model-history extent: `one_sided` or `symmetric` over a blind or
+/// through-all side, or an equal-length `two_sided` pair (which is symmetric).
+fn model_termination(extent: Option<&Value>) -> Result<Termination, &'static str> {
+    let extent = extent.ok_or("span/extent")?;
+    let end = |side: Option<&Value>| match side
+        .and_then(|s| s.pointer("/termination/kind"))
+        .and_then(Value::as_str)
+    {
+        Some("blind") => literal_number(side.and_then(|s| s.pointer("/termination/length")))
+            .map(Termination::Blind)
+            .ok_or("span/extent length"),
+        Some("through_all") => Ok(Termination::ThroughAll),
+        Some(_) => Err("span/extent termination kind"),
+        None => Err("span/extent termination"),
+    };
+    match extent.get("kind").and_then(Value::as_str) {
+        Some("one_sided") => end(extent.get("side")),
+        Some("symmetric") => match end(extent.get("side"))? {
+            Termination::Blind(total) => Ok(Termination::Symmetric(total)),
+            _ => Err("span/extent symmetric length"),
+        },
+        Some("two_sided") => match (end(extent.get("first"))?, end(extent.get("second"))?) {
+            (Termination::Blind(a), Termination::Blind(b)) if (a - b).abs() <= 1e-9 * a => {
+                Ok(Termination::Symmetric(a + b))
+            }
+            _ => Err("span/extent two-sided lengths"),
+        },
+        _ => Err("span/extent kind"),
+    }
+}
+
+/// The typed span: `between` the profile plane and an amount or through-all
+/// end, or `symmetric` by a total amount.
+fn typed_termination(span: Option<&Value>) -> Result<Termination, &'static str> {
+    let span = span.ok_or("span/extent")?;
+    match span.get("kind").and_then(Value::as_str) {
+        Some("between") => {
+            if span.pointer("/start/kind").and_then(Value::as_str) != Some("at_origin") {
+                return Err("span/extent start");
+            }
+            match span.pointer("/end/kind").and_then(Value::as_str) {
+                Some("amount") => literal_number(span.pointer("/end/value"))
+                    .map(Termination::Blind)
+                    .ok_or("span/extent length"),
+                Some("through_all") => Ok(Termination::ThroughAll),
+                _ => Err("span/extent termination kind"),
+            }
+        }
+        Some("symmetric") => {
+            if span.get("measure").and_then(Value::as_str) != Some("total") {
+                return Err("span/extent measure");
+            }
+            literal_number(span.get("amount"))
+                .map(Termination::Symmetric)
+                .ok_or("span/extent symmetric length")
+        }
+        _ => Err("span/extent kind"),
+    }
 }
 
 #[cfg(test)]
@@ -382,5 +463,91 @@ mod tests {
         assert!(map(&feature, &model, &ctx)
             .unwrap_err()
             .contains("projection disagree"));
+    }
+
+    #[test]
+    fn equivalent_terminations_agree_and_different_ones_refuse() {
+        let blind = |n: f64| json!({"termination":{"kind":"blind","length":n}});
+        let through = json!({"termination":{"kind":"through_all"}});
+        let amount = |n: f64| json!({"kind":"literal","value":n});
+        let agree = |model: Value, typed: Value| {
+            model_termination(Some(&model))
+                .unwrap()
+                .agrees(&typed_termination(Some(&typed)).unwrap())
+        };
+        let between = |end: Value| json!({"kind":"between","start":{"kind":"at_origin"},"end":end});
+        let sym = |n: f64| json!({"kind":"symmetric","amount":amount(n),"measure":"total"});
+        // One-sided blind and through-all.
+        assert!(agree(
+            json!({"kind":"one_sided","side":blind(7.0)}),
+            between(json!({"kind":"amount","value":amount(7.0)}))
+        ));
+        assert!(agree(
+            json!({"kind":"one_sided","side":through}),
+            between(json!({"kind":"through_all"}))
+        ));
+        // Symmetric, and an equal two-sided pair, both mean 8 in total.
+        assert!(agree(
+            json!({"kind":"symmetric","side":blind(8.0)}),
+            sym(8.0)
+        ));
+        assert!(agree(
+            json!({"kind":"two_sided","first":blind(4.0),"second":blind(4.0)}),
+            sym(8.0)
+        ));
+        // Different terminations do not agree.
+        assert!(!agree(
+            json!({"kind":"one_sided","side":blind(7.0)}),
+            between(json!({"kind":"through_all"}))
+        ));
+        assert!(!agree(
+            json!({"kind":"one_sided","side":blind(8.0)}),
+            sym(8.0)
+        ));
+        assert!(!agree(
+            json!({"kind":"two_sided","first":blind(3.0),"second":blind(5.0)}),
+            sym(8.0)
+        ));
+        // Unreadable forms name their field.
+        let other = json!({"kind":"one_sided","side":{"termination":{"kind":"to_object"}}});
+        assert_eq!(
+            model_termination(Some(&other)),
+            Err("span/extent termination kind")
+        );
+        let mut each = sym(4.0);
+        each["measure"] = json!("each_side");
+        assert_eq!(typed_termination(Some(&each)), Err("span/extent measure"));
+    }
+
+    #[test]
+    fn every_disagreeing_field_is_reported_together() {
+        let feature = json!({"id":"synthetic:feature"});
+        let model = json!({
+            "direction":{"kind":"profile_normal"},
+            "start":{"kind":"profile_plane"},
+            "extent":{"kind":"symmetric","side":{"termination":{"kind":"blind","length":8}}},
+            "op":"new_body",
+            "profile":{"kind":"sketch","value":"synthetic:sketch"}
+        });
+        let design = json!({"features":[{
+        "id":"synthetic:feature",
+        "definition":{"operation":{"kind":"extrude","value":{
+            "origin":{"kind":"offset"},
+            "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":false}},
+            "span":{"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"amount","value":{"kind":"literal","value":8}}},
+            "output":{"body":{"kind":"thin","thickness":{"kind":"symmetric",
+                "value":{"kind":"literal","value":2}}},
+                "boolean":{"kind":"apply"}},
+            "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":"synthetic:other"}}]}},
+            "source_settings":{}
+        }}}}]});
+        let mut ctx = Context::new(&model);
+        ctx.design = &design;
+        let reason = map(&feature, &model, &ctx).unwrap_err();
+        assert!(
+            reason.contains("disagree on start/origin, span/extent, boolean, profile/curves;"),
+            "{reason}"
+        );
     }
 }
