@@ -126,13 +126,19 @@ pub(super) fn map(
             .filter(|entity| {
                 entity.get("sketch").and_then(Value::as_str) == Some(sketch)
                     && entity.get("construction").and_then(Value::as_bool) == Some(false)
-                    && entity.pointer("/geometry/kind").and_then(Value::as_str)
+                    && entity
+                        .pointer("/geometry/kind")
+                        .and_then(Value::as_str)
                         .is_some_and(|kind| !matches!(kind, "point" | "reference_line"))
             })
             .map(|entity| entity.get("id").cloned().ok_or(refused.to_owned()))
             .collect::<Result<_, _>>()?
     } else if profile.get("kind").and_then(Value::as_str) == Some("sketch_entities") {
-        profile.pointer("/value/entities").and_then(Value::as_array).ok_or(refused)?.clone()
+        profile
+            .pointer("/value/entities")
+            .and_then(Value::as_array)
+            .ok_or(refused)?
+            .clone()
     } else {
         return Err(refused.to_owned());
     };

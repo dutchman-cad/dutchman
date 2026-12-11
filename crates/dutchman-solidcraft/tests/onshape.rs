@@ -923,22 +923,41 @@ fn typed_one_side_wall_survives_a_whole_sketch_projection() {
     ] {
         let (mut model, mut report) = thin_bundle(false, false, 0.0);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let feature = wire["model"]["features"].as_array_mut().unwrap().iter_mut()
-            .find(|f| f["definition"]["value"]["kind"] == "extrude").unwrap();
+        let feature = wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["definition"]["value"]["kind"] == "extrude")
+            .unwrap();
         let sketch = feature["definition"]["value"]["value"]["profile"]["value"]["sketch"].clone();
         feature["definition"]["value"]["value"]["profile"] =
             json!({"kind":"planar","value":{"kind":"sketch","value":sketch}});
         if direction_mismatch {
-            feature["definition"]["value"]["value"]["direction"] = json!({"kind":"reversed_profile_normal"});
+            feature["definition"]["value"]["value"]["direction"] =
+                json!({"kind":"reversed_profile_normal"});
         }
-        wire["design"]["features"][0]["definition"]["operation"]["value"]["output"]["body"]["thickness"]["value"]["side"]["kind"] = json!(side);
+        wire["design"]["features"][0]["definition"]["operation"]["value"]["output"]["body"]
+            ["thickness"]["value"]["side"]["kind"] = json!(side);
         model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let doc = write_synthetic_latest(&model, &mut report);
-        let extrude = doc["features"].as_array().unwrap().iter().find(|f| f["type"] == "extrude");
+        let extrude = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "extrude");
         if side == "left" || direction_mismatch {
             assert!(extrude.is_none());
-            let reason = if direction_mismatch { "projection disagree" } else { "directional left/right" };
-            assert!(report.outcome().unwrap().features.iter().any(|f| f.reason.as_deref().is_some_and(|r| r.contains(reason))));
+            let reason = if direction_mismatch {
+                "projection disagree"
+            } else {
+                "directional left/right"
+            };
+            assert!(report
+                .outcome()
+                .unwrap()
+                .features
+                .iter()
+                .any(|f| f.reason.as_deref().is_some_and(|r| r.contains(reason))));
         } else {
             let thin = &extrude.unwrap()["thin"];
             assert_eq!(thin["side"], side);
