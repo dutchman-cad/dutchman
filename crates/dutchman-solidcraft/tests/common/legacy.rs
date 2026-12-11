@@ -669,7 +669,7 @@ fn extent_faces(value: &Value) -> Option<Value> {
     let picks = match value["kind"].as_str()? {
         "unresolved" => json!({"kind":"unread"}),
         "native" => {
-            json!({"kind":"named","value":[{"target":{"kind":"native"},"native":{"codec":"test","value":{"kind":"text","value":value["value"]}}}]})
+            json!({"kind":"named","value":[{"target":{"kind":"native","value":{"codec":"test","value":{"kind":"text","value":value["value"]}}}}]})
         }
         _ => {
             let selected = body::selection(value, "face")?;

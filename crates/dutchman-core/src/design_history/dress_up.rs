@@ -281,7 +281,7 @@ fn selection_ids(
             else {
                 return Err("its dress-up selection needs one identity per pick".into());
             };
-            if kind(target) != Some("feature_result") {
+            if !super::body::topology_target(target, target_kind) {
                 return Err("its dress-up selection is not a feature result".into());
             }
             identity

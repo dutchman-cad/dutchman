@@ -151,10 +151,12 @@ pub(super) fn faces(
         if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
             && picks.len() == 1
         {
-            return Ok(json!({"kind":"native","value":pick.get("native")}));
+            return Ok(
+                json!({"kind":"native","value":pick.pointer("/target/value").or_else(|| pick.get("native"))}),
+            );
         }
         if pick.get("native").is_some()
-            || pick.pointer("/target/kind").and_then(Value::as_str) != Some("feature_result")
+            || !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "face")
         {
             return Err("its extent pick is not a resolved face".into());
         }
@@ -209,7 +211,7 @@ fn face_surface_input(
     };
     super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
     super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
-    if pick.pointer("/target/kind").and_then(Value::as_str) != Some("feature_result")
+    if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "face")
         || !matches!(pick.get("resolved").and_then(Value::as_array).map(Vec::as_slice),
             Some([face]) if kind(face) == Some("face"))
     {

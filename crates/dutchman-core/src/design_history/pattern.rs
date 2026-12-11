@@ -941,7 +941,8 @@ mod tests {
     fn seeds_the_mapper_cannot_repeat_are_stated_for_it_to_refuse() {
         let layout = json!({"kind": "linear", "value": {
             "first": linear_run([1.0, 0.0, 0.0], pitch(3.0, 20.0))}});
-        let bodies = json!({"kind": "bodies", "bodies": picks(&[1])});
+        let bodies =
+            json!({"kind": "bodies", "bodies": {"at":{"kind":"input"},"picks":{"kind":"unread"}}});
         let value = project_seeds(bodies, layout.clone()).unwrap();
         assert_eq!(value["seeds"][0]["value"], json!({"kind": "unresolved"}));
         let adjust = json!({"kind": "features", "features": picks(&[1]),
@@ -1010,26 +1011,26 @@ mod generated_seed_tests {
         let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
         let mut plan = Plan::new(&design).unwrap();
-        plan.positions.insert("maker".into(), 0);
+        plan.positions.insert("test:design:feature#maker".into(), 0);
         plan.positions.insert("pattern".into(), 1);
-        let mut selection = json!({"at":{"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"maker"}}},
-            "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"maker"},
-                "resolved":[{"kind":"body","value":"cube"}]}]}});
+        let mut selection = json!({"at":{"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"test:design:feature#maker"}}},
+            "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"test:design:feature#maker"},
+                "resolved":[{"kind":"body","value":"test:geometry:body#cube"}]}]}});
         let operand = json!({"kind":"bodies","bodies":selection});
         let (rows, dependencies) = seeds(Some(&operand), "pattern", &plan).unwrap();
         assert_eq!(
             rows,
             json!([{"kind":"bodies","value":{"kind":"generated","value":{
-            "bodies":[{"feature":"maker","local_id":"cube"}]}}}])
+            "bodies":[{"feature":"test:design:feature#maker","local_id":"test:geometry:body#cube"}]}}}])
         );
-        assert_eq!(dependencies, vec!["maker"]);
-        plan.positions.insert("maker".into(), 2);
+        assert_eq!(dependencies, vec!["test:design:feature#maker"]);
+        plan.positions.insert("test:design:feature#maker".into(), 2);
         assert_eq!(
             generated_seeds(&selection, "pattern", &plan).unwrap_err(),
-            "its seed maker is not available before this feature"
+            "its seed test:design:feature#maker is not available before this feature"
         );
-        plan.positions.insert("maker".into(), 0);
-        selection["picks"]["value"][0]["target"]["value"] = json!("other");
+        plan.positions.insert("test:design:feature#maker".into(), 0);
+        selection["picks"]["value"][0]["target"]["value"] = json!("test:design:feature#other");
         assert_eq!(
             generated_seeds(&selection, "pattern", &plan).unwrap_err(),
             "its generated body does not name its anchored producer"
