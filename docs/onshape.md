@@ -732,3 +732,55 @@ with legacy `sketches.json` attachment information as a fallback for older bundl
 In the desktop app, open the Part Studio tab in Onshape and copy the browser address, including `/w/<workspace>/e/<element>` or `/v/<version>/e/<element>`; query strings and fragments are accepted. Paste it anywhere or use **From a link**: Dutchman opens the Onshape panel with the link filled in, where you choose to export it without an API key or with your own API keys. A document-only link shows which address to copy.
 
 Unexpected response errors (`onshape/response`) read "Onshape returned an unexpected response (<call> call, <detail>); <hint>." The call is a name such as features or elements. The detail is the HTTP status (`HTTP 404`), `body not JSON`, or a description of the problem, followed by `HTML reply`, `text reply`, `reply of another type` or `reply without a content type` when the reply was not JSON. No document identifiers appear. For HTTP 400 or 404, the hint says to check that the linked tab exists in that workspace or version, update Dutchman, and retry; for server errors (5xx), retry later. When the reply is HTML, text, of another type or has no content type, something between the computer and Onshape answered (a VPN, or an antivirus or company proxy that scans HTTPS); the hint says to turn it off or try another network.
+
+Part Studio history accepts fillets with the default `allowEdgeOverflow: true`;
+`false` is not supported yet. Sketch text is skipped with
+`onshape/sketch.text-not-supported`, retaining other solved entities. Region
+boundaries on lines can keep the interval between two INTERSECT vertices with
+opposite side tags, where both partner lines cross within their stored segments.
+Parallel lines, non-line partners and ambiguous crossings remain not supported yet.
+A UNION of face queries selects one region per face with one deterministic id each.
+A full circle can also be trimmed to an arc by two opposite-side INTERSECT
+vertices when each partner has exactly one solved crossing. Stored tangency can
+prove a circle contact; a finite line segment can isolate a single crossing.
+Circular trims with two candidate crossings use the reported fallback described below.
+When a circular trim vertex has two crossings and no explicit order, the reader
+assumes canonical circle-angle order (side +1 lower, side -1 higher) and records
+`onshape/sketch-region.crossing-order-assumed`. The resulting boundary must still
+pass region closure and geometry checks.
+Circular trim crossings at finite line endpoints are snapped to the stored
+endpoint within the scaled sketch length tolerance described below. Crossings
+farther outside the segment remain excluded.
+Tangent region contacts use a length tolerance of 1e-6 times the local curve
+size (with the sketch point tolerance as a floor). Close analytic crossings
+merge before segment filtering; constrained tangencies resolve to one contact.
+Segment endpoint and adjacent boundary checks use the same contact tolerance.
+Arcs on the same circular carrier are compared by angular intervals, including
+the angle seam. Adjacent arcs may share endpoints within roundoff; overlapping
+angular interiors remain refused. Separate region loops must not touch or overlap.
+Circular trim INTERSECT vertex sides identify the retained interval's start
+(-1) and end (+1) in the native circle direction. Clockwise carriers reverse
+that assignment when converted to increasing canonical angles. The face edge's
+separate side tag controls traversal of the resulting interval.
+When topology disambiguation includes construction witnesses, region recovery
+uses the non-construction curve network. Physical boundary incidences must
+identify one bounded face; construction curves never enter the emitted profile.
+Ambiguous or construction-only selections remain not supported yet.
+A zero-radius circle in a topology description is a point locator, not a
+boundary curve. Its surrounding region must be uniquely identified by a point
+strictly inside a recovered physical face; a point outside all bounded faces
+or on a boundary does not select one.
+Topology descriptions that resolve to the same recovered physical face select
+that face once.
+
+Physical region recovery checks the analytic turn at a support corner as well as smooth support tangents, preserving directed boundaries when a line meets a trimmed circle at the leftmost corner. Contradictory support orientations still refuse the region.
+
+Repeated deterministic region IDs select a region once when both occurrences resolve to the same directed boundary or recovered physical face. Repeats that identify different regions remain refused.
+
+General deterministic edge and face selections also deduplicate repeats after resolving them in the same feature rollback state. Conflicting resolved targets and duplicate rollback entity definitions remain refused.
+
+Same-document and version-pinned external Variable Studio snapshots seed scalar, length and angle variables before local features. Their evaluated values are retained with `onshape/history.variable-evaluated`; external expressions are not imported. Final local variable snapshots do not seed earlier features, and true forward references remain refused.
+
+Empty document and version IDs on a Variable Studio reference mean a same-document import; they are accepted as discriminators, not treated as missing required text. Missing or non-string discriminators and unpinned external imports remain refused.
+
+Fillet FACE picks expand to the selected face’s stored boundary edges at the same rollback position before tangent propagation. Missing faces or edges still refuse; faces with repeated seam coedges are not supported yet.

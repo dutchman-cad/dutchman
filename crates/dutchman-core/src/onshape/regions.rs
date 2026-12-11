@@ -3,6 +3,8 @@
 #[path = "region_proof.rs"]
 mod proof;
 pub(super) use proof::ClosedProfile;
+#[path = "region_physical.rs"]
+mod physical;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -16,6 +18,7 @@ const OUTPUT_BYTES: usize = 8 << 20;
 const BUDGET_LOSS: &str = "the sketch region recovery work or boundary output budget is exhausted; simplify the sketch or split the bundle";
 
 struct Budget {
+    assumed_crossings: usize,
     work: usize,
     output: usize,
     bytes: usize,
@@ -91,6 +94,10 @@ pub(super) struct Recovery {
 }
 
 impl Recovery {
+    pub(super) fn take_crossing_assumptions(&mut self) -> usize {
+        std::mem::take(&mut self.budget.assumed_crossings)
+    }
+
     pub(super) fn exhausted(&self) -> bool {
         self.budget.exhausted
     }
@@ -108,6 +115,7 @@ impl Default for Recovery {
     fn default() -> Self {
         Self {
             budget: Budget {
+                assumed_crossings: 0,
                 work: WORK_LIMIT,
                 output: OUTPUT_LIMIT,
                 bytes: OUTPUT_BYTES,
@@ -154,23 +162,29 @@ pub(super) fn profile(
         .map_err(|_| "the sketch-region recovery state is already in use")?;
     let mut sketch = None;
     let mut regions = Vec::new();
-    let mut picks = BTreeSet::new();
+    let mut picks = BTreeMap::new();
+    let mut faces = Vec::new();
     for source in queries {
         recovery.budget.work(1)?;
-        let [pick] = rows(source, "deterministicIds")? else {
+        let ids = rows(source, "deterministicIds")?;
+        let leaves = query::resolved_leaves(source)?;
+        if ids.is_empty() || ids.len() != leaves.len() {
             return Err(
                 "a sketch-region query needs one boundary description per deterministic region"
                     .into(),
             );
-        };
+        }
+        faces.extend(ids.iter().zip(leaves));
+    }
+    if physical::needed(&faces, model, &mut recovery.budget)? {
+        return physical::profile(&faces, model, inputs, &mut recovery);
+    }
+    for (pick, resolved) in faces {
+        recovery.budget.work(1)?;
         let pick = pick
             .as_str()
             .filter(|s| !s.is_empty())
             .ok_or("a sketch-region id is missing")?;
-        if !picks.insert(pick) {
-            return Err("the sketch-region selection repeats a deterministic id".into());
-        }
-        let resolved = query::resolved(source)?;
         kind(&resolved, "FACE", "IMPRINT")?;
         let native = operation(&resolved, ".imprint")?;
         let sketch_id = id("sketch", native);
@@ -233,7 +247,22 @@ pub(super) fn profile(
                     .is_none_or(Value::is_null),
                 _ => false,
             };
-            if edge.get("disambiguationData").is_some() {
+            let line_trim = edge.get("disambiguationData").is_some()
+                && entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("line");
+            let circle_trim = edge.get("disambiguationData").is_some()
+                && entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("circle");
+            if circle_trim {
+                let range =
+                    circle_interval(edge, native, source_id, model, inputs, &mut recovery.budget)?;
+                let geometry = entity
+                    .get_mut("geometry")
+                    .and_then(Value::as_object_mut)
+                    .ok_or("the sketch-region circle geometry is missing")?;
+                geometry.insert("kind".into(), json!("arc"));
+                geometry.insert("start_angle".into(), json!(range[0]));
+                geometry.insert("end_angle".into(), json!(range[1]));
+            }
+            if edge.get("disambiguationData").is_some() && !line_trim && !circle_trim {
                 let range = ellipse_interval(edge, native, source_id, inputs)?;
                 entity
                     .get_mut("geometry")
@@ -242,6 +271,12 @@ pub(super) fn profile(
                     .insert("bounds".to_owned(), json!(range));
             }
             let mut resolved = Edge::new(entity_id.clone(), &entity)?;
+            if line_trim {
+                recovery
+                    .budget
+                    .work(model.sketch_entities.len().saturating_mul(2))?;
+                resolved.trim_line(line_interval(edge, native, source_id, &resolved, model)?);
+            }
             let clockwise = super::boolean_field(
                 inputs
                     .sketch_entity(native, source_id)?
@@ -272,6 +307,14 @@ pub(super) fn profile(
             }
             region(edges)?
         };
+        if !query::new_selection(
+            picks.get(pick).and_then(|index| regions.get(*index)),
+            &region,
+            "the sketch-region selection repeats a deterministic id with different resolved boundaries",
+        )? {
+            continue;
+        }
+        picks.insert(pick, regions.len());
         if regions.contains(&region) {
             return Err("different sketch-region ids describe the same boundary".into());
         }
@@ -281,6 +324,283 @@ pub(super) fn profile(
         json!({"kind": "sketch_regions", "value": {"sketch": sketch.ok_or("the sketch-region selection is empty")?, "regions": regions}}),
     )
 }
+/// The part of a stored line that a region boundary keeps. The two `INTERSECT` vertices of the
+/// boundary edge each lie where the line meets another sketch line; the kept interval runs between
+/// them, as fractions of the stored segment from its start to its end.
+fn line_interval(
+    edge: &Value,
+    native: &str,
+    source: &str,
+    line: &Edge,
+    model: &History,
+) -> Mapping<[f64; 2]> {
+    let refused = "the sketch-region intersection trimming is not supported yet";
+    let [data] = rows(edge, "disambiguationData")? else {
+        return Err(refused.into());
+    };
+    if text(data, "disambiguationType")? != "TOPOLOGY" {
+        return Err(refused.into());
+    }
+    let [first, second] = rows(data, "entities")? else {
+        return Err(refused.into());
+    };
+    let mut sides = Vec::new();
+    let mut parameters = Vec::new();
+    for vertex in [first, second] {
+        let [vertex, side] = vertex.as_array().map(Vec::as_slice).ok_or(refused)? else {
+            return Err(refused.into());
+        };
+        let side = side
+            .as_i64()
+            .filter(|s| matches!(s, -1 | 1))
+            .ok_or(refused)?;
+        kind(vertex, "VERTEX", "INTERSECT")?;
+        if operation(vertex, ".imprint")? != native {
+            return Err(refused.into());
+        }
+        let [a, b] = rows(vertex, "derivedFrom")? else {
+            return Err(refused.into());
+        };
+        let mut partner = None;
+        let mut has_source = false;
+        for curve in [a, b] {
+            kind(curve, "EDGE", "SKETCH_ENTITY")?;
+            if operation(curve, ".wireOp")? != native {
+                return Err(refused.into());
+            }
+            let name = text(curve, "sketchEntityId")?;
+            if name == source {
+                has_source = true;
+            } else {
+                partner = Some(name);
+            }
+        }
+        if !has_source {
+            return Err(refused.into());
+        }
+        let partner = partner.ok_or(refused)?;
+        let other = model
+            .sketch_entities
+            .iter()
+            .find(|e| e.id().as_str() == id("entity", &format!("{native}/{partner}")))
+            .ok_or("a sketch-region trimming curve has no solved geometry")?;
+        let other = Edge::new(other.id().as_str().to_owned(), other)?;
+        if text(&other.geometry, "kind")? != "line" {
+            return Err(refused.into());
+        }
+        sides.push(side);
+        parameters.push(line_crossing(line, &other)?);
+    }
+    if sides.first() == sides.last() {
+        return Err(refused.into());
+    }
+    let [one, two] = parameters.as_slice() else {
+        return Err(refused.into());
+    };
+    if one == two {
+        return Err("the sketch-region intersection interval is ambiguous".into());
+    }
+    Ok([one.min(*two), one.max(*two)])
+}
+
+/// The fraction of `line` at which it meets `other`, with a meeting at an end of `line` taken
+/// as that end. The other line is crossed inside its own stored segment.
+fn line_crossing(line: &Edge, other: &Edge) -> Mapping<f64> {
+    let refused = "the sketch-region intersection is not a solved line crossing";
+    let direction = [line.b[0] - line.a[0], line.b[1] - line.a[1]];
+    let across = [other.b[0] - other.a[0], other.b[1] - other.a[1]];
+    let offset = [other.a[0] - line.a[0], other.a[1] - line.a[1]];
+    let determinant = cross(direction, across);
+    let along = cross(offset, across);
+    let beside = cross(offset, direction);
+    if ![determinant, along, beside].iter().all(|n| n.is_finite()) || determinant == 0.0 {
+        return Err(refused.into());
+    }
+    let extent = line
+        .a
+        .into_iter()
+        .chain(line.b)
+        .chain(other.a)
+        .chain(other.b);
+    let length = direction[0]
+        .hypot(direction[1])
+        .min(across[0].hypot(across[1]));
+    if length == 0.0 {
+        return Err(refused.into());
+    }
+    let slack = 32.0 * f64::EPSILON * extent.fold(1.0_f64, |a, b| a.max(b.abs())) / length;
+    let mut parameters = [along / determinant, beside / determinant];
+    for parameter in &mut parameters {
+        if !parameter.is_finite() || *parameter < -slack || *parameter > 1.0 + slack {
+            return Err(refused.into());
+        }
+        if parameter.abs() <= slack {
+            *parameter = 0.0;
+        } else if (*parameter - 1.0).abs() <= slack {
+            *parameter = 1.0;
+        }
+    }
+    Ok(parameters[0])
+}
+
+/// Resolve circle trim vertices, recording the fallback when side tags order two crossings.
+fn circle_interval(
+    edge: &Value,
+    native: &str,
+    source: &str,
+    model: &History,
+    inputs: &topology::Inputs<'_>,
+    budget: &mut Budget,
+) -> Mapping<[f64; 2]> {
+    let clockwise = super::boolean_field(
+        inputs
+            .sketch_entity(native, source)?
+            .get("geometry")
+            .unwrap_or(&Value::Null),
+        "clockwise",
+    )?;
+    circle_interval_in_model(edge, native, source, model, clockwise, budget)
+}
+
+fn circle_interval_in_model(
+    edge: &Value,
+    native: &str,
+    source: &str,
+    model: &History,
+    clockwise: bool,
+    budget: &mut Budget,
+) -> Mapping<[f64; 2]> {
+    let refused = "the circle trim needs two distinct, uniquely resolved INTERSECT vertices with opposite sides; this boundary is not supported yet";
+    let [data] = rows(edge, "disambiguationData")? else {
+        return Err(refused.into());
+    };
+    if text(data, "disambiguationType")? != "TOPOLOGY" {
+        return Err(refused.into());
+    }
+    let [first, second] = rows(data, "entities")? else {
+        return Err(refused.into());
+    };
+    let lookup = |name: &str| -> Mapping<Edge> {
+        let key = id("entity", &format!("{native}/{name}"));
+        let entity = model
+            .sketch_entities
+            .iter()
+            .find(|e| e.id().as_str() == key)
+            .ok_or("a circle trimming partner has no solved geometry")?;
+        Edge::new(key, entity)
+    };
+    let mut start = None;
+    let mut end = None;
+    for entry in [first, second] {
+        let [vertex, side] = entry.as_array().map(Vec::as_slice).ok_or(refused)? else {
+            return Err(refused.into());
+        };
+        kind(vertex, "VERTEX", "INTERSECT")?;
+        if operation(vertex, ".imprint")? != native {
+            return Err(refused.into());
+        }
+        let [a, b] = rows(vertex, "derivedFrom")? else {
+            return Err(refused.into());
+        };
+        for curve in [a, b] {
+            kind(curve, "EDGE", "SKETCH_ENTITY")?;
+            if operation(curve, ".wireOp")? != native {
+                return Err(refused.into());
+            }
+        }
+        let (a, b) = (text(a, "sketchEntityId")?, text(b, "sketchEntityId")?);
+        let partner = if a == source && b != source {
+            b
+        } else if b == source && a != source {
+            a
+        } else {
+            return Err(refused.into());
+        };
+        budget.work(
+            model
+                .sketch_entities
+                .len()
+                .checked_mul(2)
+                .ok_or(BUDGET_LOSS)?,
+        )?;
+        let mut pair = [lookup(source)?, lookup(partner)?];
+        attach_tangencies(&mut pair, model, budget)?;
+        let [circle, other] = &pair;
+        if text(&circle.geometry, "kind")? != "circle" {
+            return Err(refused.into());
+        }
+        let points = circle_trim_intersections(circle, other)?;
+        let center = circle.geometry.get("center").ok_or(refused)?;
+        let cx = super::number(center, "u")?;
+        let cy = super::number(center, "v")?;
+        let mut angles: Vec<_> = points
+            .iter()
+            .map(|point| {
+                (point[1] - cy)
+                    .atan2(point[0] - cx)
+                    .rem_euclid(std::f64::consts::TAU)
+            })
+            .collect();
+        angles.sort_by(f64::total_cmp);
+        let angle = match angles.as_slice() {
+            [angle] => *angle,
+            [low, high] if low != high => {
+                budget.assumed_crossings = budget.assumed_crossings.checked_add(1).ok_or(BUDGET_LOSS)?;
+                match side.as_i64() {
+                    Some(1) => *low,
+                    Some(-1) => *high,
+                    _ => return Err(refused.into()),
+                }
+            }
+            _ => return Err("the circle trim vertex has no unique crossing or pair of crossings; this intersection is not supported yet".into()),
+        };
+        // Vertex side describes the end of the retained interval: -1 is
+        // its start and +1 its end in the circle's native direction. These
+        // are not the face boundary's independent traversal-side tags.
+        let target = match (side.as_i64(), clockwise) {
+            (Some(-1), false) | (Some(1), true) => &mut start,
+            (Some(1), false) | (Some(-1), true) => &mut end,
+            _ => return Err(refused.into()),
+        };
+        if target.replace(angle).is_some() {
+            return Err(refused.into());
+        }
+    }
+    let (start, mut end) = (start.ok_or(refused)?, end.ok_or(refused)?);
+    if end < start {
+        end += std::f64::consts::TAU;
+    }
+    if end == start {
+        return Err(refused.into());
+    }
+    Ok([start, end])
+}
+
+/// Preserve finite line endpoints lost to arithmetic in the normalized quadratic.
+/// This tolerance scales with coordinate magnitude and segment length, not a CAD
+/// modelling tolerance; crossings farther outside the stored segment stay absent.
+fn circle_trim_intersections(circle: &Edge, other: &Edge) -> Mapping<Vec<[f64; 2]>> {
+    intersections(circle, other)
+}
+
+/// The sketch's point tolerance is 1e-6 mm. Scale it for the local carriers,
+/// using lengths rather than world-coordinate offsets so translation is neutral.
+fn contact_tolerance(a: &Edge, b: &Edge) -> Mapping<f64> {
+    let mut radii = Vec::new();
+    for edge in [a, b] {
+        if let Some(conic) = edge.conic()? {
+            radii.extend(conic.radii);
+        }
+    }
+    // A very long tangent line must not hide a normal gap to a small circle.
+    let size = if radii.is_empty() {
+        distance(a.a, a.b).max(distance(b.a, b.b)).max(1.0)
+    } else {
+        radii.into_iter().fold(1.0_f64, f64::max)
+    };
+    Ok(1e-6 * size)
+}
+
 fn ellipse_interval(
     edge: &Value,
     native: &str,
@@ -394,6 +714,7 @@ fn ellipse_interval(
     Ok([start, end])
 }
 
+#[derive(Clone)]
 struct Edge {
     id: String,
     a: [f64; 2],
@@ -498,6 +819,25 @@ impl Edge {
             side: 1,
             tangent_peers: BTreeSet::new(),
         })
+    }
+
+    fn trim_line(&mut self, [from, to]: [f64; 2]) {
+        let at = |t: f64| {
+            if t == 0.0 {
+                self.a
+            } else if t == 1.0 {
+                self.b
+            } else {
+                [
+                    self.a[0] + t * (self.b[0] - self.a[0]),
+                    self.a[1] + t * (self.b[1] - self.a[1]),
+                ]
+            }
+        };
+        let (a, b) = (at(from), at(to));
+        self.a = a;
+        self.b = b;
+        self.range = [from, to];
     }
 
     fn boundary(&self, reverse: bool) -> Value {
@@ -686,7 +1026,57 @@ fn trig_bounds(c: f64, s: f64, [from, to]: [f64; 2]) -> [f64; 2] {
     [low, high]
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CircleIntervals {
+    Separate,
+    Endpoints,
+    Overlap,
+}
+
+/// Compare circular carriers before asking for a finite set of intersections.
+/// Work in one canonical angular chart and its neighbours to include the seam.
+fn circle_intervals(a: &Edge, b: &Edge) -> Mapping<Option<CircleIntervals>> {
+    let (Some(ca), Some(cb)) = (a.conic()?, b.conic()?) else {
+        return Ok(None);
+    };
+    if ca.radii[0] != ca.radii[1] || cb.radii[0] != cb.radii[1] {
+        return Ok(None);
+    }
+    let length_tolerance = contact_tolerance(a, b)?;
+    if distance(ca.center, cb.center) > length_tolerance
+        || (ca.radii[0] - cb.radii[0]).abs() > length_tolerance
+    {
+        return Ok(None);
+    }
+    if a.closed || b.closed {
+        return Ok(Some(CircleIntervals::Overlap));
+    }
+    let tau = std::f64::consts::TAU;
+    let tolerance = BOUNDARY_ROUNDOFF_FACTOR * f64::EPSILON * tau;
+    let a_start = a.range[0].rem_euclid(tau);
+    let b_start = b.range[0].rem_euclid(tau);
+    let a_end = a_start + (a.range[1] - a.range[0]);
+    let b_span = b.range[1] - b.range[0];
+    let mut contact = false;
+    for shift in [-tau, 0.0, tau] {
+        let start = b_start + shift;
+        let overlap = a_end.min(start + b_span) - a_start.max(start);
+        if overlap > tolerance {
+            return Ok(Some(CircleIntervals::Overlap));
+        }
+        contact |= overlap >= -tolerance;
+    }
+    Ok(Some(if contact {
+        CircleIntervals::Endpoints
+    } else {
+        CircleIntervals::Separate
+    }))
+}
+
 fn separated(a: &Edge, b: &Edge) -> Mapping<bool> {
+    if let Some(relation) = circle_intervals(a, b)? {
+        return Ok(relation == CircleIntervals::Separate);
+    }
     let ca = a.conic()?;
     let cb = b.conic()?;
     let scale =
@@ -795,14 +1185,15 @@ fn on_curve(edge: &Edge, point: [f64; 2]) -> Mapping<bool> {
             return Err("a boundary line has no direction".into());
         }
         let t = dot([point[0] - edge.a[0], point[1] - edge.a[1]], delta) / length;
-        return Ok((0.0..=1.0).contains(&t));
+        let slack = contact_tolerance(edge, edge)? / length.sqrt();
+        return Ok(t >= -slack && t <= 1.0 + slack);
     };
     if edge.closed {
         return Ok(true);
     }
     let [u, v] = conic.normalize([point[0] - conic.center[0], point[1] - conic.center[1]]);
     let offset = (v.atan2(u) - edge.range[0]).rem_euclid(std::f64::consts::TAU);
-    let roundoff = BOUNDARY_ROUNDOFF_FACTOR * f64::EPSILON * std::f64::consts::TAU;
+    let roundoff = contact_tolerance(edge, edge)? / conic.radii[0].min(conic.radii[1]);
     Ok(offset <= edge.range[1] - edge.range[0] + roundoff
         || std::f64::consts::TAU - offset <= roundoff)
 }
@@ -844,9 +1235,30 @@ fn intersections(a: &Edge, b: &Edge) -> Mapping<Vec<[f64; 2]>> {
     if candidates.iter().flatten().any(|n| !n.is_finite()) {
         return Err("the analytic boundary intersection exceeds the finite range".into());
     }
-    candidates
+    let tolerance = contact_tolerance(a, b)?;
+    let mut merged: Vec<[f64; 2]> = Vec::new();
+    for point in candidates {
+        if let Some(known) = merged
+            .iter_mut()
+            .find(|known| distance(**known, point) <= tolerance)
+        {
+            *known = [(known[0] + point[0]) * 0.5, (known[1] + point[1]) * 0.5];
+        } else {
+            merged.push(point);
+        }
+    }
+    merged
         .into_iter()
-        .filter_map(|point| {
+        .filter_map(|mut point| {
+            for edge in [a, b] {
+                if edge.conic().is_ok_and(|c| c.is_none()) {
+                    if distance(point, edge.a) <= tolerance {
+                        point = edge.a;
+                    } else if distance(point, edge.b) <= tolerance {
+                        point = edge.b;
+                    }
+                }
+            }
             match on_curve(a, point).and_then(|x| on_curve(b, point).map(|y| x && y)) {
                 Ok(true) => Some(Ok(point)),
                 Ok(false) => None,
@@ -871,7 +1283,8 @@ fn tangent_contact(a: &Edge, b: &Edge) -> Mapping<Option<[f64; 2]>> {
             let normal_distance = cross(offset, delta).abs() / length.sqrt();
             if !t.is_finite()
                 || !normal_distance.is_finite()
-                || (normal_distance - 1.0).abs() > roundoff * (normal_distance + 1.0)
+                || (normal_distance - 1.0).abs()
+                    > contact_tolerance(a, b)? / conic.radii[0].min(conic.radii[1])
             {
                 return Err(
                     "the stored tangent constraint contradicts its line and conic carriers".into(),
@@ -890,7 +1303,7 @@ fn tangent_contact(a: &Edge, b: &Edge) -> Mapping<Option<[f64; 2]>> {
             if d == 0.0 || !d.is_finite() {
                 return Err("the stored tangent circles have no distinct finite centers".into());
             }
-            let tolerance = roundoff * (d + r + s).max(1.0);
+            let tolerance = contact_tolerance(a, b)?.max(roundoff * (d + r + s).max(1.0));
             let external = (d - r - s).abs() <= tolerance;
             let internal = (d - (r - s).abs()).abs() <= tolerance;
             if external == internal {
@@ -951,7 +1364,10 @@ fn carrier_intersections(a: &Edge, b: &Edge) -> Mapping<Vec<[f64; 2]>> {
                 dot(delta, delta),
             ])?
             .into_iter()
-            .filter(|t| (0.0..=1.0).contains(t))
+            .filter(|t| {
+                let slack = contact_tolerance(a, b).unwrap_or(0.0) / distance(line.a, line.b);
+                t.is_finite() && *t >= -slack && *t <= 1.0 + slack
+            })
             .map(|t| {
                 [
                     line.a[0] + t * (line.b[0] - line.a[0]),
@@ -1098,6 +1514,11 @@ fn region(mut edges: Vec<Edge>) -> Mapping<Value> {
 fn admit_separate_rings(a: &Ring, b: &Ring) -> Mapping<()> {
     for (first, _) in &a.edges {
         for (second, _) in &b.edges {
+            if circle_intervals(first, second)?
+                .is_some_and(|relation| relation != CircleIntervals::Separate)
+            {
+                return Err("same-circle boundaries of separate sketch-region loops touch or overlap; separate loops need disjoint boundaries".into());
+            }
             if !separated(first, second)? {
                 return Err(
                     "the sketch-region loops intersect or their separation is unresolved".into(),
@@ -1114,20 +1535,28 @@ fn admit_ring(ring: &Ring, roundoff: f64) -> Mapping<()> {
         }
         for (j, (other, _)) in ring.edges.iter().take(i).enumerate() {
             let adjacent = i == j + 1 || j == 0 && i + 1 == ring.edges.len();
+            if circle_intervals(edge, other)? == Some(CircleIntervals::Overlap) {
+                return Err("the sketch-region boundary contains same-circle arcs with overlapping angular interiors; only shared endpoints are supported".into());
+            }
             if separated(edge, other)? {
                 continue;
             }
             if !adjacent || !endpoint_contact(edge, other, roundoff)? {
-                return Err(
-                    "the sketch-region boundary intersects or its intersection is unresolved"
-                        .into(),
-                );
+                return Err(format!(
+                    "the sketch-region boundary intersects or its intersection is unresolved: {} / {}, adjacent={adjacent}, stored tangent={}",
+                    text(&edge.geometry, "kind")?, text(&other.geometry, "kind")?,
+                    edge.tangent_peers.contains(&other.id) || other.tangent_peers.contains(&edge.id)
+                ));
             }
         }
     }
     Ok(())
 }
 fn endpoint_contact(first: &Edge, second: &Edge, roundoff: f64) -> Mapping<bool> {
+    let roundoff = roundoff.max(contact_tolerance(first, second)?);
+    if let Some(relation) = circle_intervals(first, second)? {
+        return Ok(relation != CircleIntervals::Overlap);
+    }
     let endpoint = |point| {
         [first.a, first.b]
             .iter()
@@ -1183,7 +1612,7 @@ fn endpoint_contact(first: &Edge, second: &Edge, roundoff: f64) -> Mapping<bool>
             let a_span = first.range[1] - first.range[0];
             let b_span = second.range[1] - second.range[0];
             let offset = (second.range[0] - first.range[0]).rem_euclid(tau);
-            let tolerance = BOUNDARY_ROUNDOFF_FACTOR * f64::EPSILON * tau;
+            let tolerance = roundoff / ca.radii[0].min(ca.radii[1]);
             Ok(offset >= a_span - tolerance && offset + b_span <= tau + tolerance)
         }
     }
@@ -1220,6 +1649,57 @@ impl Ring {
         }
         let tolerance = BOUNDARY_ROUNDOFF_FACTOR * f64::EPSILON * minimum.abs().max(1.0);
         let mut sign = None;
+        // At a corner the two one-sided derivatives need not have the same
+        // vertical sign. Their ordering at the support, rather than either
+        // derivative alone, determines the material side. Keep checking every
+        // support against the resulting sign below.
+        let tangent = |edge: &Edge, reversed: bool, end: bool| -> Mapping<[f64; 2]> {
+            let d = if let Some(conic) = edge.conic()? {
+                let t = if end != reversed {
+                    edge.range[1]
+                } else {
+                    edge.range[0]
+                };
+                let (c, s) = conic.vectors();
+                [
+                    -c[0] * t.sin() + s[0] * t.cos(),
+                    -c[1] * t.sin() + s[1] * t.cos(),
+                ]
+            } else {
+                [edge.b[0] - edge.a[0], edge.b[1] - edge.a[1]]
+            };
+            let length = d[0].hypot(d[1]);
+            if !length.is_finite() || length == 0.0 {
+                return Err("a boundary support has no finite tangent".into());
+            }
+            let sense = if reversed { -1.0 } else { 1.0 };
+            Ok([sense * d[0] / length, sense * d[1] / length])
+        };
+        for (index, (edge, reversed)) in self.edges.iter().enumerate() {
+            let endpoint = if *reversed { edge.a } else { edge.b };
+            if (endpoint[0] - minimum).abs() > tolerance {
+                continue;
+            }
+            let next = self
+                .edges
+                .get(index + 1)
+                .or_else(|| self.edges.first())
+                .ok_or("a boundary support has no following edge")?;
+            let incoming = tangent(edge, *reversed, true)?;
+            let outgoing = tangent(&next.0, next.1, false)?;
+            let turn = cross(incoming, outgoing);
+            let angular_roundoff = BOUNDARY_ROUNDOFF_FACTOR * f64::EPSILON;
+            if turn.abs() <= angular_roundoff {
+                continue;
+            }
+            let positive = turn > 0.0;
+            if sign.is_some_and(|previous| previous != positive) {
+                return Err(
+                    "the stored boundary direction is contradictory at its analytic support".into(),
+                );
+            }
+            sign = Some(positive);
+        }
         for (edge, reversed) in &self.edges {
             let mut derivatives = Vec::new();
             if let Some(conic) = edge.conic()? {
@@ -1232,12 +1712,15 @@ impl Ring {
                     .flatten()
                 {
                     let x = conic.center[0] + cosine[0] * t.cos() + sine[0] * t.sin();
-                    if (x - minimum).abs() <= tolerance {
+                    let dx = -cosine[0] * t.sin() + sine[0] * t.cos();
+                    // A nonvertical endpoint was checked as a corner above.
+                    if (x - minimum).abs() <= tolerance && dx.abs() <= tolerance {
                         derivatives.push(-cosine[1] * t.sin() + sine[1] * t.cos());
                     }
                 }
-            } else if (edge.a[0] - minimum).abs() <= tolerance
-                || (edge.b[0] - minimum).abs() <= tolerance
+            } else if ((edge.a[0] - minimum).abs() <= tolerance
+                || (edge.b[0] - minimum).abs() <= tolerance)
+                && (edge.b[0] - edge.a[0]).abs() <= tolerance
             {
                 derivatives.push(edge.b[1] - edge.a[1]);
             }
@@ -1890,5 +2373,304 @@ mod closed_form_tests {
         assert!(intersections(&line, &circle)
             .unwrap_err()
             .contains("contradicts"));
+    }
+}
+
+#[cfg(test)]
+mod circle_trim_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+
+    #[test]
+    fn circle_trim_uses_unique_segment_crossings_and_stored_tangency() {
+        let native = "synthetic-sketch";
+        let entity = |name: &str, geometry: Value| json!({"id":id("entity", &format!("{native}/{name}")), "geometry":geometry});
+        let mut model = History::default();
+        model.sketch_entities = vec![
+            entity(
+                "round",
+                json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":2.0}),
+            ),
+            entity(
+                "contact",
+                json!({"kind":"circle","center":{"u":3.0,"v":0.0},"radius":1.0}),
+            ),
+            entity(
+                "cut",
+                json!({"kind":"line","start":{"u":0.0,"v":1.0},"end":{"u":0.0,"v":3.0}}),
+            ),
+        ];
+        model
+            .sketch_constraints
+            .push(json!({"definition":{"kind":"tangent",
+            "first":id("entity", &format!("{native}/round")),
+            "second":id("entity", &format!("{native}/contact"))}}));
+        let source = |name| json!({"entityType":"EDGE","historyType":"CREATION","queryType":"SKETCH_ENTITY","operationId":[format!("{native}.wireOp")],"sketchEntityId":name});
+        let vertex = |partner, side| json!([{"entityType":"VERTEX","historyType":"CREATION","queryType":"INTERSECT","operationId":[format!("{native}.imprint")],"derivedFrom":[source("round"), source(partner)]},side]);
+        let edge = json!({"disambiguationData":[{"disambiguationType":"TOPOLOGY","entities":[vertex("contact",1),vertex("cut",-1)]}]});
+        let resolve = |edge: &Value, model: &History, clockwise| {
+            circle_interval_in_model(
+                edge,
+                native,
+                "round",
+                model,
+                clockwise,
+                &mut Recovery::default().budget,
+            )
+        };
+        let range = resolve(&edge, &model, false).unwrap();
+        assert!((range[0] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((range[1] - std::f64::consts::TAU).abs() < 1e-12);
+        let reversed = resolve(&edge, &model, true).unwrap();
+        assert!(reversed[0].abs() < 1e-12);
+        assert!((reversed[1] - std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        let mut equal = edge.clone();
+        equal["disambiguationData"][0]["entities"][1][1] = json!(1);
+        assert!(resolve(&equal, &model, false).is_err());
+        let mut one = edge.clone();
+        one["disambiguationData"][0]["entities"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert!(resolve(&one, &model, false).is_err());
+        model.sketch_entities[2]["geometry"]["start"]["v"] = json!(-3.0);
+        let mut recovery = Recovery::default();
+        let range =
+            circle_interval_in_model(&edge, native, "round", &model, false, &mut recovery.budget)
+                .unwrap();
+        assert!((range[0] - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((range[1] - std::f64::consts::TAU).abs() < 1e-12);
+        assert_eq!(recovery.take_crossing_assumptions(), 1);
+        assert_eq!(recovery.take_crossing_assumptions(), 0);
+        // A diameter crosses the circle twice. Opposite vertex sides retain
+        // the canonical interval between the two crossings, with a named assumption.
+        let twice = json!({"disambiguationData":[{"disambiguationType":"TOPOLOGY",
+            "entities":[vertex("cut",1), vertex("cut",-1)]}]});
+        let range =
+            circle_interval_in_model(&twice, native, "round", &model, false, &mut recovery.budget)
+                .unwrap();
+        assert!((range[0] - 3.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert!((range[1] - 5.0 * std::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert_eq!(recovery.take_crossing_assumptions(), 2);
+    }
+}
+
+#[cfg(test)]
+mod circle_endpoint_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    #[test]
+    fn circle_trim_keeps_roundoff_endpoint_but_rejects_an_actual_gap() {
+        let circle = Edge::new(
+            "round".into(),
+            &json!({"geometry":{
+            "kind":"circle","center":{"u":0.0,"v":0.0},"radius":5.0}}),
+        )
+        .unwrap();
+        // A generic 3-4-5 triangle: the segment ends a few ulps before its crossing.
+        for (gap, expected) in [(8.0 * f64::EPSILON, 1), (0.001, 0)] {
+            let line = Edge::new(
+                "cut".into(),
+                &json!({"geometry":{
+                "kind":"line","start":{"u":3.0,"v":7.0},
+                "end":{"u":3.0,"v":4.0+gap}}}),
+            )
+            .unwrap();
+            let points = circle_trim_intersections(&circle, &line).unwrap();
+            assert_eq!(points.len(), expected);
+            if expected == 1 {
+                assert_eq!(points[0], line.b);
+            }
+            let reversed = Edge::new(
+                "reverse".into(),
+                &json!({"geometry":{
+                "kind":"line","start":{"u":3.0,"v":4.0+gap},
+                "end":{"u":3.0,"v":7.0}}}),
+            )
+            .unwrap();
+            assert_eq!(
+                circle_trim_intersections(&circle, &reversed).unwrap().len(),
+                expected
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tangent_profile_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    fn edge(name: &str, geometry: Value) -> Edge {
+        Edge::new(name.into(), &json!({"geometry":geometry})).unwrap()
+    }
+    fn arc(name: &str, x: f64, radius: f64, from: f64, to: f64) -> Edge {
+        edge(
+            name,
+            json!({"kind":"arc","center":{"u":x,"v":0.0},"radius":radius,"start_angle":from,"end_angle":to}),
+        )
+    }
+    fn line(name: &str, a: [f64; 2], b: [f64; 2]) -> Edge {
+        edge(
+            name,
+            json!({"kind":"line","start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}),
+        )
+    }
+    #[test]
+    fn tangent_line_circle_contacts_close_a_region_profile() {
+        let pi = std::f64::consts::PI;
+        let mut left = arc("left", 0.0, 1.0, pi / 2.0, 3.0 * pi / 2.0);
+        let mut right = arc("right", 4.0, 1.0, -pi / 2.0, pi / 2.0);
+        let top = line("top", [4.0, 1.0], [0.0, 1.0]);
+        let bottom = line("bottom", [0.0, -1.0], [4.0, -1.0]);
+        for curve in [&mut left, &mut right] {
+            curve.tangent_peers.extend(["top".into(), "bottom".into()]);
+        }
+        let profile = region(vec![left, bottom, right, top]).unwrap();
+        assert_eq!(profile["outer_boundary"].as_array().unwrap().len(), 4);
+        // A constrained contact just outside a finite segment remains one point.
+        let mut circle = edge(
+            "circle",
+            json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":1.0}),
+        );
+        let near = line("near", [1.0 + 1e-10, 1e-8], [1.0 + 1e-10, 2.0]);
+        circle.tangent_peers.insert("near".into());
+        assert_eq!(intersections(&circle, &near).unwrap().len(), 1);
+    }
+    #[test]
+    fn internally_tangent_circles_close_a_region_profile() {
+        let pi = std::f64::consts::PI;
+        let mut outer = arc("outer", 0.0, 3.0, 0.0, pi / 2.0);
+        let mut inner = arc("inner", 1.0, 2.0, 0.0, pi / 2.0);
+        inner.side = -1;
+        outer.tangent_peers.insert("inner".into());
+        inner.tangent_peers.insert("outer".into());
+        let points = intersections(&outer, &inner).unwrap();
+        assert_eq!(points.len(), 1);
+        let profile = region(vec![outer, line("join", [0.0, 3.0], [1.0, 2.0]), inner]).unwrap();
+        assert_eq!(profile["outer_boundary"].as_array().unwrap().len(), 3);
+    }
+}
+
+#[cfg(test)]
+mod same_circle_profile_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    fn arc(name: &str, from: f64, to: f64) -> Edge {
+        Edge::new(
+            name.into(),
+            &json!({"geometry":{"kind":"arc",
+            "center":{"u":0.0,"v":0.0},"radius":2.0,
+            "start_angle":from,"end_angle":to}}),
+        )
+        .unwrap()
+    }
+    #[test]
+    fn two_same_circle_arcs_and_a_chord_resolve_as_a_region_profile() {
+        let pi = std::f64::consts::PI;
+        for (a, b, start, end) in [
+            ([0.0, pi / 2.0], [pi / 2.0, pi], [-2.0, 0.0], [2.0, 0.0]),
+            (
+                [3.0 * pi / 2.0, 2.0 * pi],
+                [0.0, pi / 2.0],
+                [0.0, 2.0],
+                [0.0, -2.0],
+            ),
+        ] {
+            let chord = Edge::new(
+                "chord".into(),
+                &json!({"geometry":{"kind":"line",
+                "start":{"u":start[0],"v":start[1]},"end":{"u":end[0],"v":end[1]}}}),
+            )
+            .unwrap();
+            let profile = region(vec![
+                arc("first", a[0], a[1]),
+                arc("second", b[0], b[1]),
+                chord,
+            ])
+            .unwrap();
+            assert_eq!(profile["outer_boundary"].as_array().unwrap().len(), 3);
+        }
+    }
+    #[test]
+    fn same_circle_angular_overlap_stays_refused_in_both_pair_orders() {
+        let pi = std::f64::consts::PI;
+        for reverse in [false, true] {
+            let mut edges = vec![
+                (arc("first", 0.0, pi), false),
+                (arc("second", pi / 2.0, 3.0 * pi / 2.0), false),
+            ];
+            if reverse {
+                edges.reverse();
+            }
+            assert!(admit_ring(&Ring { edges }, 1e-12)
+                .unwrap_err()
+                .contains("overlapping angular interiors"));
+        }
+        let a = Ring {
+            edges: vec![(arc("first", 0.0, pi / 2.0), false)],
+        };
+        let b = Ring {
+            edges: vec![(arc("second", pi / 2.0, pi), false)],
+        };
+        assert!(admit_separate_rings(&a, &b).is_err());
+    }
+}
+
+#[cfg(test)]
+mod split_circle_sense_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    #[test]
+    fn tagged_trim_vertices_partition_one_circle_once_with_a_hole() {
+        let native = "split-circle";
+        let entity = |name: &str, geometry: Value| json!({"id":id("entity", &format!("{native}/{name}")),"geometry":geometry});
+        let mut model = History::default();
+        model.sketch_entities = vec![
+            entity(
+                "round",
+                json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":2.0}),
+            ),
+            entity(
+                "east",
+                json!({"kind":"line","start":{"u":1.0,"v":0.0},"end":{"u":3.0,"v":0.0}}),
+            ),
+            entity(
+                "north",
+                json!({"kind":"line","start":{"u":0.0,"v":1.0},"end":{"u":0.0,"v":3.0}}),
+            ),
+            entity(
+                "west",
+                json!({"kind":"line","start":{"u":-1.0,"v":0.0},"end":{"u":-3.0,"v":0.0}}),
+            ),
+        ];
+        let source = |name| json!({"entityType":"EDGE","historyType":"CREATION","queryType":"SKETCH_ENTITY","operationId":[format!("{native}.wireOp")],"sketchEntityId":name});
+        let vertex = |partner, side| json!([{"entityType":"VERTEX","historyType":"CREATION","queryType":"INTERSECT","operationId":[format!("{native}.imprint")],"derivedFrom":[source("round"),source(partner)]},side]);
+        let mut edges = Vec::new();
+        let mut sweep = 0.0;
+        for (start, end) in [("east", "north"), ("north", "west"), ("west", "east")] {
+            let query = json!({"disambiguationData":[{"disambiguationType":"TOPOLOGY","entities":[vertex(start,-1),vertex(end,1)]}]});
+            let range = circle_interval_in_model(
+                &query,
+                native,
+                "round",
+                &model,
+                false,
+                &mut Recovery::default().budget,
+            )
+            .unwrap();
+            sweep += range[1] - range[0];
+            edges.push(Edge::new("round".into(),&json!({"geometry":{"kind":"arc","center":{"u":0.0,"v":0.0},"radius":2.0,"start_angle":range[0],"end_angle":range[1]}})).unwrap());
+        }
+        assert!((sweep - std::f64::consts::TAU).abs() < 1e-12);
+        let mut hole = Edge::new(
+            "hole".into(),
+            &json!({"geometry":{"kind":"circle","center":{"u":0.0,"v":0.0},"radius":0.5}}),
+        )
+        .unwrap();
+        hole.side = -1;
+        edges.push(hole);
+        let profile = region(edges).unwrap();
+        assert_eq!(profile["outer_boundary"].as_array().unwrap().len(), 3);
+        assert_eq!(profile["hole_boundaries"].as_array().unwrap().len(), 1);
     }
 }

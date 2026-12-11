@@ -2517,3 +2517,12 @@ label), and `body` (the reply's kind from its Content-Type header: `JSON`, `HTML
 request identifiers or response body text.
 
 Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched. Versioned external Part Studios successfully stored in the bundle are excluded from this count; the report schema and fields are unchanged.
+
+The loss code `onshape/sketch.text-not-supported` reports skipped Onshape sketch
+text entities. Other solved entities in the sketch remain available for history.
+
+`onshape/sketch-region.crossing-order-assumed` records a fallback for circular
+trim vertices with two solved crossings and no stored crossing order. Crossings
+are sorted by canonical circle angle in [0, 2π): side +1 selects the lower angle,
+side -1 the higher. Region closure and geometry checks still apply; the loss
+identifies this assumed reading even when later region recovery refuses it.

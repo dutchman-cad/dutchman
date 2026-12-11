@@ -220,3 +220,58 @@ fn bounded_depth(value: &Value, depth: usize) -> Mapping<()> {
         _ => Ok(()),
     }
 }
+
+/// Expand a bounded union without evaluating FeatureScript.
+pub(super) fn resolved_leaves(query: &Value) -> Mapping<Vec<Value>> {
+    let root = resolved(query)?;
+    let mut pending = vec![&root];
+    let mut leaves = Vec::new();
+    let mut work = 0usize;
+    while let Some(value) = pending.pop() {
+        work = work.checked_add(1).ok_or(REFUSED)?;
+        if work > super::ROWS {
+            return Err(REFUSED.into());
+        }
+        if value.get("queryType").and_then(Value::as_str) == Some("UNION") {
+            let children = super::rows(value, "subqueries")?;
+            if children.is_empty() || pending.len().saturating_add(children.len()) > super::ROWS {
+                return Err(REFUSED.into());
+            }
+            pending.extend(children.iter().rev());
+        } else {
+            leaves.push(value.clone());
+        }
+    }
+    Ok(leaves)
+}
+
+/// Return whether a resolved pick is new; never deduplicate conflicting targets.
+pub(super) fn new_selection<T: PartialEq>(
+    previous: Option<&T>,
+    resolved: &T,
+    conflict: &str,
+) -> Mapping<bool> {
+    match previous {
+        None => Ok(true),
+        Some(previous) if previous == resolved => Ok(false),
+        Some(_) => Err(conflict.into()),
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::new_selection;
+
+    #[test]
+    fn repeated_picks_compare_resolved_targets() {
+        assert_eq!(new_selection(None, &"edge-a", "conflict"), Ok(true));
+        assert_eq!(
+            new_selection(Some(&"edge-a"), &"edge-a", "conflict"),
+            Ok(false)
+        );
+        assert_eq!(
+            new_selection(Some(&"edge-a"), &"edge-b", "conflict"),
+            Err("conflict".into())
+        );
+    }
+}
