@@ -385,9 +385,13 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
     let op = match design.pointer("/output/boolean") {
         Some(b) if b.get("kind").and_then(Value::as_str) == Some("new_body") => "new_body",
         Some(b) if b.get("kind").and_then(Value::as_str) == Some("apply") => {
-            if b.get("targets")
-                .is_some_and(|t| t.get("kind").and_then(Value::as_str) != Some("all"))
-            {
+            // "all", or a selection cadmpeg could not read: the boolean then applies as the
+            // non-thin extrude's does (to the bodies it meets). Named target bodies are not
+            // mapped yet.
+            if b.get("targets").is_some_and(|t| {
+                t.get("kind").and_then(Value::as_str) != Some("all")
+                    && t.pointer("/picks/kind").and_then(Value::as_str) != Some("unread")
+            }) {
                 return Err(refusal("boolean targets"));
             }
             match b.pointer("/op/kind").and_then(Value::as_str) {
@@ -705,6 +709,11 @@ mod tests {
             (
                 json!({"kind":"apply","op":{"kind":"cut"},"targets":{"kind":"all"}}),
                 "cut",
+            ),
+            (
+                json!({"kind":"apply","op":{"kind":"join"},"targets":{"kind":"selected",
+                    "at":{"kind":"input"},"picks":{"kind":"unread"}}}),
+                "join",
             ),
             (
                 json!({"kind":"apply","op":{"kind":"intersect"}}),
