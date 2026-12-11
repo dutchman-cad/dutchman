@@ -1043,22 +1043,39 @@ impl<'a> Context<'a> {
         })
     }
 
-    /// The SolidCraft name of the parameter the source feature names under the
-    /// `source_properties` key `key`, when that parameter holds `magnitude` (mm or radians)
-    /// as its own value. The name is inside `abs()` when the source signs it.
-    fn bound_parameter(&self, feature: &Value, key: &str, magnitude: f64) -> Option<String> {
-        let id = feature.pointer("/source_properties")?.get(key)?.as_str()?;
-        let row = self.row("parameters", id)?;
-        let value = row.pointer("/value/value")?.as_f64()?;
-        if (value.abs() - magnitude).abs() > 1e-6 * magnitude.max(1.0) {
-            return None;
+    /// The SolidCraft name of the parameter the projected feature binds (its source property
+    /// `bound_parameter`, the parameters' source names joined by `, `) that holds `magnitude`
+    /// (mm or radians) as its own value. The name is inside `abs()` when the source signs it.
+    /// `None` when no bound parameter, or several, hold that value.
+    fn bound_parameter(&self, feature: &Value, magnitude: f64) -> Option<String> {
+        let names = feature
+            .pointer("/source_properties/bound_parameter")?
+            .as_str()?;
+        let mut found = None;
+        for name in names.split(", ") {
+            for row in self.arena("parameters") {
+                if row.get("name").and_then(Value::as_str) != Some(name) {
+                    continue;
+                }
+                let Some(value) = row.pointer("/value/value").and_then(Value::as_f64) else {
+                    continue;
+                };
+                if (value.abs() - magnitude).abs() > 1e-6 * magnitude.max(1.0) {
+                    continue;
+                }
+                let id = row.get("id").and_then(Value::as_str)?;
+                let name = self.params.get(id)?;
+                let expression = if value < 0.0 {
+                    format!("abs({name})")
+                } else {
+                    name.clone()
+                };
+                if found.replace(expression).is_some() {
+                    return None;
+                }
+            }
         }
-        let name = self.params.get(id)?;
-        Some(if value < 0.0 {
-            format!("abs({name})")
-        } else {
-            name.clone()
-        })
+        found
     }
 
     fn id(&mut self) -> u64 {

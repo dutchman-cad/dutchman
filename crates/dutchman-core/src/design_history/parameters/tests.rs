@@ -300,3 +300,66 @@ fn a_reference_the_design_does_not_state_declines_the_scope() {
     );
     assert_eq!(result.source, Source::Declined);
 }
+
+fn scoped(id: &str, scope: &str, value: Option<f64>) -> Value {
+    let mut row = json!({"id": id, "scope": scope, "name": "Depth",
+        "kind": {"kind": "quantity", "value": {"length":1,"mass":0,"angle":0,"time":0}},
+        "unit": [{"symbol":"mm","power":1}], "definition": {"kind":"driven"}});
+    if let Some(value) = value {
+        row["value"] = json!({"kind":"number","value":value});
+    }
+    row
+}
+
+#[test]
+fn a_binding_finds_its_parameter_in_every_scope_and_id_form() {
+    let root = "f3d:model:parameter#1";
+    let component = "f3d:model:parameter#2";
+    let member = "f3d:abc.f3d@model:parameter#3:Stream.dat261";
+    let design = json!({"parameters": [
+        scoped(root, "root", Some(1.0)),
+        scoped(component, "component", Some(2.0)),
+        scoped(member, "component", Some(3.0)),
+        scoped("f3d:other.f3d@model:parameter#9", "component", Some(4.0)),
+        scoped("f3d:model:parameter#9", "root", Some(5.0)),
+        scoped("f3d:model:parameter#8", "root", None),
+    ]});
+    let value = |kind: &str, id: &str| {
+        bound(&design, &json!({"kind": kind, "value": id}))
+            .map(|found| found.map(|found| (found.name, found.value)))
+    };
+    // A literal binds nothing; a parameter of the root or of a component scope is found.
+    assert_eq!(
+        bound(&design, &json!({"kind":"literal","value":3.0})),
+        Ok(None)
+    );
+    assert_eq!(value("parameter", root), Ok(Some(("Depth".into(), 1.0))));
+    assert_eq!(
+        value("parameter", component),
+        Ok(Some(("Depth".into(), 2.0)))
+    );
+    // The member-document-qualified form, as stated and without its qualifier.
+    assert_eq!(value("negated", member), Ok(Some(("Depth".into(), -3.0))));
+    assert_eq!(
+        value("parameter", "f3d:model:parameter#3:Stream.dat261"),
+        Ok(Some(("Depth".into(), 3.0)))
+    );
+    assert_eq!(
+        value("parameter", "f3d:abc.f3d@model:parameter#2"),
+        Ok(Some(("Depth".into(), 2.0)))
+    );
+    // Two parameters that differ only by qualifier are not guessed between.
+    assert!(value("parameter", "f3d:model:parameter#9")
+        .unwrap()
+        .is_some());
+    assert!(value("parameter", "f3d:third.f3d@model:parameter#9")
+        .unwrap_err()
+        .contains("ambiguous"));
+    // Never a guess: no such parameter, and no resolved value.
+    assert!(value("parameter", "f3d:model:parameter#7")
+        .unwrap_err()
+        .contains("missing"));
+    assert!(value("parameter", "f3d:model:parameter#8")
+        .unwrap_err()
+        .contains("no resolved value"));
+}

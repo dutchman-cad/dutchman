@@ -2,7 +2,7 @@
 
 use serde_json::{json, Map, Value};
 
-use super::json::{kind, literal, number, payload, text, vector, xyz};
+use super::json::{kind, literal, payload, text, vector, xyz};
 use super::parameters::Binder;
 use super::sketch::Sketches;
 use super::{extent, Plan};
@@ -43,9 +43,13 @@ pub(super) fn project(
         }
         Some("extrude") => extrude(payload(operation), feature, plan, sketches, binder),
         Some("revolve") => revolve(payload(operation), feature, plan, sketches, binder),
-        Some(kind @ ("fillet" | "chamfer")) => {
-            blend(kind, payload(operation), feature, &plan.input_topologies)
-        }
+        Some(kind @ ("fillet" | "chamfer")) => blend(
+            kind,
+            payload(operation),
+            feature,
+            &plan.input_topologies,
+            binder,
+        ),
         Some("hole") => super::hole::project(payload(operation), feature, plan, sketches, binder),
         Some("thread") => super::hole::thread(payload(operation), feature),
         Some("pattern") => {
@@ -609,7 +613,13 @@ fn revolve(
 }
 
 /// Preserve resolved blend groups; never infer historical picks from the final body.
-fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> Projection {
+fn blend(
+    kind: &str,
+    operation: &Value,
+    feature: &str,
+    topologies: &[Value],
+    binder: &Binder<'_>,
+) -> Projection {
     // Current cadmpeg writes typed sets; normalize only the operands this reader
     // can represent, then use the same topology and dimension checks below.
     if let Some(sets) = operation.get("sets").and_then(Value::as_array) {
@@ -706,7 +716,7 @@ fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> 
                 map.insert("flip_direction".to_owned(), flip);
             }
         }
-        return blend(kind, &normalized, feature, topologies);
+        return blend(kind, &normalized, feature, topologies, binder);
     }
     refuse_stated(
         operation,
@@ -762,11 +772,11 @@ fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> 
             let value = dimension
                 .get(*field)
                 .ok_or("its blend dimension is missing")?;
-            converted.insert((*field).to_owned(), json!(number(value)?));
+            converted.insert((*field).to_owned(), json!(binder.number(value)?));
         }
         row.insert(key.to_owned(), Value::Object(converted));
         if let Some(weight) = group.get("tangency_weight").filter(|v| !v.is_null()) {
-            row.insert("tangency_weight".to_owned(), json!(number(weight)?));
+            row.insert("tangency_weight".to_owned(), json!(binder.number(weight)?));
         }
         rows.push(row);
     }
@@ -900,7 +910,14 @@ mod blend_tests {
         let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":"edge"}}]}});
         let operation = json!({"sets":[{"kind":"edges","edges":selection,"section":{"size":{"kind":"radius","value":{"kind":"literal","value":2.0}}},"hold":[null,null]}],"controls":{"corners":[],"limits":[],"transitions":[]},"native_options":{},"source_settings":{}});
         let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
-        let (row, _) = blend("fillet", &operation, "blend", &[state]).unwrap();
+        let (row, _) = blend(
+            "fillet",
+            &operation,
+            "blend",
+            &[state],
+            &Binder::new(&Value::Null),
+        )
+        .unwrap();
         assert_eq!(
             row["value"]["groups"][0]["radius"],
             json!({"kind":"constant","radius":2.0})
@@ -952,6 +969,58 @@ mod blend_tests {
     }
 
     #[test]
+    fn blends_resolve_parameter_dimensions_without_evaluating_expressions() {
+        for (kind, key, field, law) in [
+            ("fillet", "radius", "radius", "constant"),
+            ("chamfer", "spec", "distance", "distance"),
+        ] {
+            for binding in ["literal", "parameter", "negated"] {
+                for resolved in [true, false] {
+                    let mut design = json!({"parameters":[{
+                        "id":"size", "name":"Blend size",
+                        "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+                        "unit":[{"symbol":"mm","power":1}],
+                        "definition":{"kind":"driven"},
+                        "value": if resolved { json!({"kind":"number","value":2.0}) } else { Value::Null }
+                    }]});
+                    if !resolved {
+                        design["parameters"][0]
+                            .as_object_mut()
+                            .unwrap()
+                            .remove("value");
+                    }
+                    let binder = Binder::new(&design);
+                    let mut dimension = json!({"kind":law});
+                    dimension[field] = json!({"kind":binding,"value":
+                        if binding == "literal" { json!(2.0) } else { json!("size") }});
+                    let mut group = json!({"edges":{"kind":"historical","value":{"state":"input","edges":["edge"]}}});
+                    group[key] = dimension;
+                    let result = blend(kind, &json!({"groups":[group]}), "blend", &[], &binder);
+                    if resolved || binding == "literal" {
+                        let (row, _) = result.unwrap();
+                        assert_eq!(
+                            row["value"]["groups"][0][key][field],
+                            if binding == "negated" { -2.0 } else { 2.0 }
+                        );
+                        assert_eq!(
+                            binder.take(),
+                            if binding == "literal" {
+                                vec![]
+                            } else {
+                                vec!["Blend size"]
+                            }
+                        );
+                    } else {
+                        let reason = result.unwrap_err();
+                        assert!(reason.contains("Blend size"), "{reason}");
+                        assert!(reason.contains("no resolved value"), "{reason}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
     fn design_blends_keep_input_selections_and_literal_dimensions() {
         for (kind, key, law) in [
             (
@@ -970,7 +1039,8 @@ mod blend_tests {
             let mut group = json!({"edges": edges});
             group[key] = law;
             let operation = json!({"groups": [group]});
-            let (mapped, _) = blend(kind, &operation, "blend", &[]).unwrap();
+            let (mapped, _) =
+                blend(kind, &operation, "blend", &[], &Binder::new(&Value::Null)).unwrap();
             assert_eq!(mapped["value"]["groups"][0]["edges"], edges);
             assert!(mapped["value"]["groups"][0][key][if kind == "fillet" {
                 "radius"
@@ -980,23 +1050,29 @@ mod blend_tests {
             .is_number());
             let mut missing = operation.clone();
             missing["groups"][0]["edges"] = json!({"kind": "native", "value": "pick"});
-            assert!(blend(kind, &missing, "blend", &[])
-                .unwrap_err()
-                .contains("historical input topology"));
+            assert!(
+                blend(kind, &missing, "blend", &[], &Binder::new(&Value::Null))
+                    .unwrap_err()
+                    .contains("historical input topology")
+            );
             let mut setback = operation.clone();
             setback["setbacks"] = json!([{"vertex": "corner"}]);
-            assert!(blend(kind, &setback, "blend", &[])
-                .unwrap_err()
-                .contains("vertex setbacks"));
+            assert!(
+                blend(kind, &setback, "blend", &[], &Binder::new(&Value::Null))
+                    .unwrap_err()
+                    .contains("vertex setbacks")
+            );
             let mut bound = operation;
             bound["groups"][0][key][if kind == "fillet" {
                 "radius"
             } else {
                 "distance"
             }] = json!({"kind": "parameter", "value": "size"});
-            assert!(blend(kind, &bound, "blend", &[])
-                .unwrap_err()
-                .contains("parameter"));
+            assert!(
+                blend(kind, &bound, "blend", &[], &Binder::new(&Value::Null))
+                    .unwrap_err()
+                    .contains("parameter")
+            );
         }
     }
 }

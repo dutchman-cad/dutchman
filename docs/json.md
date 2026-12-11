@@ -2532,3 +2532,15 @@ reads stored input topology for extrusions and revolves. No report fields change
 SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk to curved
 boundaries and recommend checking the source. They retain cadmpeg's fit evidence. The loss
 code, severity, stage, and JSON fields are unchanged; this is not a surface-faceting diagnosis.
+
+
+Design-history blend radii, chamfer distances and angles, and tangency weights use the
+same parameter binding projection as extrusion and revolution dimensions, for every
+input format. A binding uses the parameter's resolved IR value (including a negated
+binding) and retains its source name in the projected row's existing
+`source_properties.bound_parameter` property. An expression without a resolved value
+is refused with the parameter's name; Dutchman does not evaluate it or guess a value.
+A binding finds its parameter in whichever design scope states it (the root or a component),
+by its id, or by the id without a member-document qualifier (`f3d:<document>@model:...` and
+`f3d:model:...`) when exactly one parameter matches. The SolidCraft history writer reads the
+bound parameter names from `source_properties.bound_parameter`, for every feature kind.

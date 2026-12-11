@@ -505,6 +505,41 @@ pub(super) struct Bound {
     pub value: f64,
 }
 
+/// The id without its member-document qualifier: `f3d:<document>@model:parameter#1` and
+/// `f3d:model:parameter#1` name the same parameter of a document read on its own and read as
+/// a member of an assembly.
+fn unqualified(id: &str) -> std::borrow::Cow<'_, str> {
+    match id.split_once(':') {
+        Some((codec, rest)) => match rest.split_once('@') {
+            Some((_, local)) => std::borrow::Cow::Owned(format!("{codec}:{local}")),
+            None => std::borrow::Cow::Borrowed(id),
+        },
+        None => std::borrow::Cow::Borrowed(id),
+    }
+}
+
+/// The parameter row `id` names, in whichever scope of the design holds it: the row of that
+/// exact id, else the one row that differs from it only by a member-document qualifier.
+fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
+    let all = || super::json::rows(design, "parameters");
+    let mut exact = all().filter(|row| text(row, "id") == Some(id));
+    if let Some(row) = exact.next() {
+        return match exact.next() {
+            None => Ok(row),
+            Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
+        };
+    }
+    let wanted = unqualified(id);
+    let mut near = all().filter(|row| text(row, "id").is_some_and(|c| unqualified(c) == wanted));
+    let row = near
+        .next()
+        .ok_or_else(|| format!("dimension parameter {id} is missing"))?;
+    match near.next() {
+        None => Ok(row),
+        Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
+    }
+}
+
 /// The parameter a dimension binds, by identity, with the value the design resolved it to.
 /// `None` for a literal. A parameter that does not state a resolved number is an `Err` that
 /// names it, so the feature is declined with a reason the user can act on.
@@ -518,14 +553,7 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
     let id = payload(dimension)
         .as_str()
         .ok_or("a dimension has no parameter id")?;
-    let mut matches =
-        super::json::rows(design, "parameters").filter(|row| text(row, "id") == Some(id));
-    let row = matches
-        .next()
-        .ok_or_else(|| format!("dimension parameter {id} is missing"))?;
-    if matches.next().is_some() {
-        return Err(format!("dimension parameter {id} is ambiguous"));
-    }
+    let row = find(design, id)?;
     let name = text(row, "name").unwrap_or(id);
     let (cache, _) =
         amount(row).map_err(|reason| format!("the parameter {name} is not readable: {reason}"))?;
