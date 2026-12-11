@@ -7,8 +7,9 @@ use serde_json::{json, Value};
 fn pick(kind: &str, ids: &[Value]) -> Value {
     let picks: Vec<_> = ids
         .iter()
-        .map(|id| if matches!(kind, "body" | "face" | "edge") {
-            json!({"target":{"kind":"feature_result","value":super::super::feature_id(1)},"resolved":[{"kind":kind,"value":id}]})
+        .enumerate()
+        .map(|(index, id)| if matches!(kind, "body" | "face" | "edge") {
+            json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":kind,"feature":super::super::feature_id(1),"index":index}}},"resolved":[{"kind":kind,"value":id}]})
         } else {
             json!({"target":{"kind":kind,"value":id}})
         })
@@ -145,6 +146,23 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn separate_faces_have_distinct_member_keys() {
+        let selected = selection(
+            &json!({"kind":"faces","value":["test:model:face#1","test:model:face#2"]}),
+            "face",
+        )
+        .unwrap();
+        let typed: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(selected.clone()).unwrap();
+        let roundtrip = serde_json::to_value(typed).unwrap();
+        assert_eq!(roundtrip["picks"]["value"].as_array().unwrap().len(), 2);
+        assert_ne!(
+            selected["picks"]["value"][0]["target"],
+            selected["picks"]["value"][1]["target"]
+        );
+    }
 
     #[test]
     fn resolved_sets_keep_body_identities() {
