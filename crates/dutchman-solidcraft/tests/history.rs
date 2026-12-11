@@ -21937,7 +21937,6 @@ fn an_open_selected_curve_candidate_can_fall_back_to_a_confirmed_carrier() {
 }
 
 #[test]
-#[ignore = "stored-state face counts are not read from cadmpeg design evaluations on this branch yet"]
 fn an_inferred_partial_profile_checks_stored_shape_measures() {
     for (faces, different, mapped, reason) in [
         (Some(6), false, true, ""),
@@ -21948,34 +21947,50 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"][1]["source_properties"] =
             json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
+        wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:cube:feature#later", "ordinal": 2, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Reference blocker", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         if let Some(faces) = faces {
-            // Use the same nested B-rep helper as stored base-feature imports.
-            let stored = based_cube_changed_later(true);
-            let nests = dutchman_core::ir_wire::to_value(&stored.ir).unwrap();
-            let mut nest = nests["model"]["history_bodies"][0].clone();
-            nest["produced_by"] = wire["model"]["features"][1]["id"].clone();
-            let body = nest["topology"]["body"]["id"].as_str().unwrap();
+            let mut records = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
+            let body = records.bodies[0].id.as_str().to_owned();
+            if faces == 7 {
+                let mut extra = records.faces[0].clone();
+                extra.id = cadmpeg_ir::ids::FaceId::new("synthetic:nest:face#extra").unwrap();
+                records.faces.push(extra);
+            }
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["features"][1]["source_properties"] = json!({
                 "body_centers": format!("{body}:5,5,5"), "body_centers_exact": body
             });
-            if faces == 7 {
-                let mut extra = nest["topology"]["faces"][0].clone();
-                extra["id"] = json!("synthetic:nest:face#extra");
-                nest["topology"]["faces"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(extra);
-            }
-            wire["model"]["history_bodies"] = json!([nest]);
-        }
-        wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:cube:feature#later", "ordinal": 2, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Reference blocker", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
-        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-        if let Some(faces) = faces {
-            let nest = &model.ir.model.history_bodies[0];
-            assert_eq!(nest.topology.faces.len(), faces);
+            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            let mut delta = cadmpeg_ir::design::evaluation::StateDelta::default();
+            delta.records = records;
+            wire["design"]["evaluations"] = json!([{
+                "id": "synthetic:cube:evaluation#output",
+                "scope": wire["design"]["scopes"][0]["definition"],
+                "of": {"kind": "state", "value": {"kind": "after", "value": {
+                    "kind": "feature", "value": wire["design"]["features"][1]["id"]}}},
+                "status": "current", "content": {"base": {"kind": "empty"}, "delta": delta}
+            }]);
+            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            let evaluation = &model.ir.design.evaluations[0];
+            let state = model
+                .ir
+                .resolved_evaluation_state(
+                    &evaluation.id,
+                    &cadmpeg_core::decode::ResourceLimits::default(),
+                )
+                .unwrap();
+            assert_eq!(state.records().faces.len(), faces);
             assert_eq!(
-                nest.produced_by.as_ref(),
-                Some(&model.ir.model.features[1].id)
+                evaluation.of,
+                cadmpeg_ir::design::refs::Evaluated::State(
+                    cadmpeg_ir::design::refs::Position::After(
+                        cadmpeg_ir::design::refs::Member::Feature(
+                            model.ir.design.features[1].id.clone()
+                        )
+                    )
+                )
             );
         }
         let (_, report) = convert(

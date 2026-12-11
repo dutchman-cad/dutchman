@@ -272,9 +272,86 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
 }
 
 /// Pair measures only with the stored B-rep at this feature, never final geometry.
-fn stored_body_faces(_feature: &Value, _ctx: &Context, _centers: &mut [crate::verify::StoredBody]) {
-    // The stored-state face count comes from cadmpeg's design evaluations on this branch;
-    // until that is read, no face count is paired and the face-count refusal does not apply.
+fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verify::StoredBody]) {
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let (Some(source), Some(id), Some(entries)) = (
+        ctx.source,
+        feature.get("id").and_then(Value::as_str),
+        feature
+            .pointer("/source_properties/body_centers")
+            .and_then(Value::as_str),
+    ) else {
+        return;
+    };
+    let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let ir = &source.ir;
+    if u64::try_from(ir.design.evaluations.len()).map_or(true, |n| n > limits.max_entities) {
+        return;
+    }
+    let mut matches = ir.design.evaluations.iter().filter(|evaluation| {
+        evaluation.content.is_some()
+            && matches!(&evaluation.of, Evaluated::State(Position::After(Member::Feature(feature))) if feature.as_str() == id)
+    });
+    let Some(evaluation) = matches.next() else {
+        return;
+    };
+    if matches.next().is_some() {
+        return;
+    }
+    let Ok(state) = ir.resolved_evaluation_state(&evaluation.id, &limits) else {
+        return;
+    };
+    let records = state.records();
+    if [
+        records.bodies.len(),
+        records.regions.len(),
+        records.shells.len(),
+        records.faces.len(),
+    ]
+    .into_iter()
+    .any(|n| u64::try_from(n).map_or(true, |n| n > limits.max_entities))
+    {
+        return;
+    }
+    for (entry, center) in entries
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .zip(centers)
+    {
+        let Some((body, _)) = entry.rsplit_once(':') else {
+            continue;
+        };
+        let body = body.trim();
+        if records
+            .bodies
+            .iter()
+            .filter(|row| row.id.as_str() == body)
+            .count()
+            != 1
+        {
+            continue;
+        }
+        let regions: std::collections::BTreeSet<_> = records
+            .regions
+            .iter()
+            .filter(|row| row.body.as_str() == body)
+            .map(|row| &row.id)
+            .collect();
+        let shells: std::collections::BTreeSet<_> = records
+            .shells
+            .iter()
+            .filter(|row| regions.contains(&row.region))
+            .map(|row| &row.id)
+            .collect();
+        center.faces = u64::try_from(
+            records
+                .faces
+                .iter()
+                .filter(|row| shells.contains(&row.shell))
+                .count(),
+        )
+        .ok();
+    }
 }
 
 impl History {

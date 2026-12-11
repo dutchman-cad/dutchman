@@ -1660,3 +1660,7 @@ named; a neutral sheet bend does not establish that correspondence.
 
 Explicit loft section profile selections retain their named sketch boundaries during
 history conversion. Sections that mix sketches, or regions with holes, are not supported yet.
+
+Inferred partial-history profiles are checked against face counts in the stored design
+evaluation after their feature, when a unique stored body matches the source body id.
+A different face count keeps the original geometry with a named refusal reason.
