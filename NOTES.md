@@ -1,34 +1,22 @@
 # Fusion combined Hole and Thread
 
-Blocked by the brief's reserved-file rule. No implementation files were changed.
+Change: `crates/dutchman-solidcraft/src/history/mod.rs` only (the cleared exception).
+`map_feature` returns the new `Mapped::Carried(reason)` for a native Thread operation whose
+target is a Hole carrying a thread in the same design; the outcome loop records it as
+`not_needed` with the reason "the hole carries this thread". Any other native Thread keeps
+the existing refusal ("native is not mapped yet").
 
-The design-layer projection dispatches operations in
-`crates/dutchman-core/src/design_history/mod.rs` (`Plan::feature`) and currently
-refuses native operations through `ops::project`. A reference-based recognition
-step could be added outside the reserved files, but completing the requested
-`not_needed` outcome with the reason “the hole carries this thread” requires
-changing `crates/dutchman-solidcraft/src/history/mod.rs`, which the brief reserves
-for another session:
+Matching (`thread_carried_by_hole`): the design record with the row's id must be a native
+operation whose kind is `<codec>:Thread` (or the Thread type GUID); its `native_options`
+`target` or `parent` must be the id of a design feature whose operation is `hole` with a
+non-null `thread`. Names never match.
 
-- `map_feature` currently refuses native projected rows with `projection_reason`
-  and otherwise refuses native Thread rows. It needs to recognize the narrowly
-  proven carried-thread case without accepting a lone Thread.
-- The mapping outcome loop emits `FeatureStatus::NotNeeded` with no reason for
-  `Mapped::Nothing`; the existing reason-bearing `Mapped::Consumed` case is
-  specific to sheet-metal plates. The carried-thread case needs its own reason.
+Unverified assumption: the pinned cadmpeg (5f5928f) writes no target/parent reference on a
+native Thread in anything I could read; the option keys `target`/`parent` follow the brief.
+If cadmpeg#3431 spells the reference differently, change only the key list in
+`thread_carried_by_hole`.
 
-Reusing a tree-node or empty-body operation would misrepresent a Thread and would
-still lose the requested reason. No such workaround was added.
-
-To resume, coordinate permission to change the reserved SolidCraft history
-module. Then verify the pinned cadmpeg native Thread target/parent reference
-representation, match that reference to a Hole carrying a thread in the same
-design, and preserve refusal when that evidence is absent. Add synthetic tests
-for the carried pair, a lone Thread, a different target, and matching names with
-nonmatching references. Add the user changelog fragment with the implementation.
-
-Acceptance status: implementation, synthetic tests, and changelog are blocked by
-the reserved-file restriction; these notes and the commit-message handoff are
-done. No cargo, builds, or tests were run, as instructed. No native input files
-were read or added. All implementation validation remains to be run after the
-blocker is resolved.
+Tests (unit, synthetic): carried by `target` and by `parent`; refused for a thread-less hole,
+another target, a name instead of an id, no reference, a non-Thread kind; a lone Thread
+row still refused through `map`. Checks: `cargo fmt -p dutchman-solidcraft` ran clean. No
+cargo build/test (fleet host); CI runs the tests.

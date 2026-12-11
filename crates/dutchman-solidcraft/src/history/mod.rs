@@ -399,6 +399,8 @@ enum Mapped {
     Feature(Value),
     /// Written with an earlier feature (an attached plate's bend).
     Consumed,
+    /// Needs no feature of its own, for the stated reason (a thread its hole carries).
+    Carried(&'static str),
 }
 
 impl History {
@@ -1839,6 +1841,11 @@ fn map_into(
                     Some("mapped with its plate".to_owned()),
                 ));
             }
+            Ok(Mapped::Carried(reason)) => {
+                history.mapped += 1;
+                history.not_needed += 1;
+                out.push(outcome(FeatureStatus::NotNeeded, Some(reason.to_owned())));
+            }
             Ok(Mapped::Feature(mut mapped)) => {
                 if let Some(fields) = mapped.as_object_mut() {
                     for key in [extrude::BASE_FACE_RESULT, extrude::SHAPE_RESULT] {
@@ -3128,6 +3135,11 @@ fn map_feature(
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
+        // A Fusion Thread the design states only as a native operation, whose hole already
+        // carries the thread (matched by the hole it targets, never by name).
+        Some("native") if thread_carried_by_hole(feature, ctx) => {
+            Ok(Mapped::Carried("the hole carries this thread"))
+        }
         Some("native") if definition.get("projection_reason").and_then(Value::as_str).is_some() => {
             Err(definition.get("projection_reason").and_then(Value::as_str).unwrap_or("its projection is not supported yet").to_owned())
         }
@@ -3172,6 +3184,59 @@ fn map_feature(
         }
         _ => Err(format!("{} is not mapped yet", kind(feature))),
     }
+}
+
+/// Whether `feature` is a native Thread operation whose target feature is a Hole of the same
+/// design that carries a thread. The target is the feature id the operation's native options
+/// state as `target` or `parent`; a name never matches.
+fn thread_carried_by_hole(feature: &Value, ctx: &Context) -> bool {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    let features = ctx
+        .design
+        .get("features")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let Some(native) = features
+        .iter()
+        .find(|row| row.get("id").and_then(Value::as_str) == Some(id))
+        .and_then(|row| row.pointer("/definition/operation"))
+        .filter(|op| op.get("kind").and_then(Value::as_str) == Some("native"))
+        .and_then(|op| op.get("value"))
+    else {
+        return false;
+    };
+    let is_thread = native
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(|kind| kind.split_once(':'))
+        .is_some_and(|(_, name)| {
+            name.eq_ignore_ascii_case("thread")
+                || name.eq_ignore_ascii_case("584D9526-EF22-4F6F-9FE1-5FCF1F3CE575")
+        });
+    if !is_thread {
+        return false;
+    }
+    let Some(target) = ["target", "parent"]
+        .iter()
+        .find_map(|key| native.pointer(&format!("/native_options/{key}")))
+        .and_then(Value::as_str)
+    else {
+        return false;
+    };
+    target != id
+        && features.iter().any(|row| {
+            row.get("id").and_then(Value::as_str) == Some(target)
+                && row
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str)
+                    == Some("hole")
+                && row
+                    .pointer("/definition/operation/value/thread")
+                    .is_some_and(|thread| !thread.is_null())
+        })
 }
 
 /// Assembly timeline rows build no part geometry; occurrences and joints carry them. A
@@ -4271,6 +4336,84 @@ mod tests {
         )
         .result
         .is_err());
+    }
+
+    fn thread_op(options: Value) -> Value {
+        let mut op = design::native_operation("f3d:Thread");
+        op["value"]["native_options"] = options;
+        op
+    }
+
+    fn hole_op(thread: Value) -> Value {
+        json!({"kind": "hole", "value": {"thread": thread}})
+    }
+
+    #[test]
+    fn a_native_thread_is_carried_only_by_the_hole_it_targets() {
+        let hole_id = design::feature_id(2);
+        let design_rows = |thread: Value, options: Value| {
+            json!({"features": [
+                design::feature(2, "Hole 1", hole_op(thread)),
+                design::feature(3, "Thread 1", thread_op(options)),
+            ]})
+        };
+        let model = Value::Null;
+        let check = |design: &Value, key: u32| {
+            let mut ctx = Context::new(&model);
+            ctx.design = design;
+            let feature = json!({"id": design::feature_id(key)});
+            thread_carried_by_hole(&feature, &ctx)
+        };
+        // The thread names its hole by reference; the hole carries a thread.
+        assert!(check(
+            &design_rows(json!({"size": "M6"}), json!({"target": hole_id})),
+            3
+        ));
+        assert!(check(
+            &design_rows(json!({"size": "M6"}), json!({"parent": hole_id})),
+            3
+        ));
+        // A hole without a thread, a different target, a name instead of a reference,
+        // and no reference at all each stay refused.
+        assert!(!check(
+            &design_rows(Value::Null, json!({"target": hole_id})),
+            3
+        ));
+        assert!(!check(
+            &design_rows(
+                json!({"size": "M6"}),
+                json!({"target": design::feature_id(9)})
+            ),
+            3
+        ));
+        assert!(!check(
+            &design_rows(json!({"size": "M6"}), json!({"target": "Hole 1"})),
+            3
+        ));
+        assert!(!check(&design_rows(json!({"size": "M6"}), json!({})), 3));
+        // The mapper also takes it only for a Thread operation.
+        let mut rows = design_rows(json!({"size": "M6"}), json!({"target": hole_id}));
+        rows["features"][1]["definition"]["operation"]["value"]["kind"] = json!("f3d:Canvas");
+        assert!(!check(&rows, 3));
+    }
+
+    #[test]
+    fn a_lone_native_thread_is_still_refused() {
+        let thread = design::feature(
+            2,
+            "Thread 1",
+            thread_op(json!({"target": design::feature_id(9)})),
+        );
+        let model = with(cube(), vec![datum(1), thread], Vec::new());
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(
+            mapping.result.unwrap_err(),
+            "feature \"Thread 1\": native is not mapped yet"
+        );
     }
 
     #[test]
