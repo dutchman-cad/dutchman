@@ -49,7 +49,7 @@ pub const INVESTIGATE: &str = "dutchman.investigate/1";
 pub fn version() -> Value {
     json!({"version": crate::BUILD_VERSION, "commit": crate::identity::commit(),
         "report_schemas": [CONVERT, INSPECT, CONTENTS, PREFLIGHT, DIAGNOSE, NARROW, SAME_FAILURE, MADE_REPORT, PART_TRIAL, REPORT_SEND, REPRO, INVESTIGATE, crate::formats::SCHEMA, crate::batch::SCHEMA, crate::onshape::SCHEMA, "dutchman.progress/1"],
-        "formats": crate::formats::json()["formats"]})
+        "formats": crate::formats::json().get("formats").cloned().unwrap_or(Value::Null)})
 }
 
 /// Shareable reproduction facts; callers supply only allowlisted failure facts and fixed
