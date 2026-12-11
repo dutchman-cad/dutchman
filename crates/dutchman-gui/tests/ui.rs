@@ -1335,7 +1335,7 @@ fn screenshots() {
     let failed_input = designs.join("container_metadata_only.f3d");
     std::fs::copy(fixture("container_metadata_only.f3d"), &failed_input).unwrap();
     let mut index = format!(
-        "# Dutchman desktop UI review\n\nBuilt from Dutchman {}. Usually 1100 × 800 logical pixels; long-loss frames use 520 or 1000 × 900. One PNG per state and theme. Day = light; Night = dark.\n\n",
+        "# Dutchman desktop UI review\n\nBuilt from Dutchman {}. Landscape logical pixels; long-loss frames use 1280 × 800. One PNG per state and theme. Day = light; Night = dark.\n\n",
         env!("CARGO_PKG_VERSION")
     );
     for (theme, name) in [
@@ -1381,7 +1381,7 @@ fn screenshots() {
         #[cfg(feature = "test-support")]
         for width in [520.0, 1000.0] {
             let mut harness = screenshot_harness(theme);
-            harness.set_size(egui::vec2(width, 900.0));
+            harness.set_size(egui::vec2(1280.0, 800.0));
             harness.state_mut().set_checker_for_test(true);
             harness
                 .state_mut()
@@ -1692,6 +1692,20 @@ fn screenshots() {
     }
     index.push_str("\nAll conversions use repository fixtures copied into a temporary folder. Native file/folder pickers and external folder/app launches are not invoked. Diagnostics are read from a temporary XDG_STATE_HOME in a child test process.\n");
     std::fs::write(dir.join("INDEX.md"), index).unwrap();
+}
+
+/// Version/path fixture only: never pretend to replay a SolidCraft design.
+fn write_screenshot_cli(path: &Path, version: &str) {
+    std::fs::write(
+        path,
+        format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli {version}'; else exit 1; fi\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
 }
 
 fn screenshot_harness(theme: ThemePreference) -> Harness<'static, App> {
@@ -2219,13 +2233,8 @@ fn readme_screenshots() {
         .unwrap();
         let tools = home.path().join("~/Applications/SolidCraft");
         std::fs::create_dir_all(&tools).unwrap();
-        // Preserve the real check while keeping the machine's installation path private.
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(
-            std::env::var_os("SOLIDCRAFT_CLI").unwrap(),
-            tools.join("solidcraft-cli"),
-        )
-        .unwrap();
+        // Only version discovery needs an executable; conversion below skips replay.
+        write_screenshot_cli(&tools.join("solidcraft-cli"), "0.50.9");
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "readme_screenshots", "--nocapture"])
             .current_dir(home.path())
@@ -2277,6 +2286,7 @@ fn readme_screenshots() {
                 "Standard preset and live estimate.",
             );
         }
+        harness.state_mut().set_verify(false);
         convert(&mut harness);
         let row = &harness.state().rows()[0];
         assert_eq!(row.status, Status::Converted);
@@ -2347,10 +2357,24 @@ fn solidworks_folder_shows_the_plan_and_hides_inventor_settings() {
 }
 
 #[test]
-#[ignore = "renders a supplied project zip with a GPU; set DUTCHMAN_GUI_SCREENSHOTS and DUTCHMAN_PROJECT_ZIP"]
+#[ignore = "renders a synthetic project zip with a GPU; optionally set DUTCHMAN_PROJECT_ZIP"]
 fn project_zip_screenshots() {
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
-    let input = PathBuf::from(std::env::var_os("DUTCHMAN_PROJECT_ZIP").unwrap());
+    // A supplied project remains useful for manual review; CI uses public synthetic input.
+    let work = tempfile::tempdir().unwrap();
+    let input = std::env::var_os("DUTCHMAN_PROJECT_ZIP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            use std::io::Write;
+            let path = work.path().join("Synthetic project.zip");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            zip.start_file("cube.f3d", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&std::fs::read(fixture("generated_unit_cube.f3d")).unwrap())
+                .unwrap();
+            zip.finish().unwrap();
+            path
+        });
     std::fs::create_dir_all(&dir).unwrap();
     let mut harness = screenshot_harness(ThemePreference::Light);
     let expected_plan =
@@ -3764,12 +3788,9 @@ fn converted_report_screenshots() {
         return;
     }
     let work = tempfile::tempdir().unwrap();
-    // Use the real checker through a temporary alias so its displayed path has no home name.
+    // The displayed checker path exists on hosted runners too; replay is disabled below.
     let screenshot_cli = work.path().join("solidcraft-cli");
-    #[cfg(unix)]
-    if let Ok(cli) = dutchman_solidcraft::usable_cli(&dutchman_solidcraft::Verification::Auto) {
-        std::os::unix::fs::symlink(cli, &screenshot_cli).unwrap();
-    }
+    write_screenshot_cli(&screenshot_cli, "0.50.9");
     let input = work.path().join("Synthetic cube.f3d");
     std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
     let mut index =
@@ -3778,9 +3799,9 @@ fn converted_report_screenshots() {
         (ThemePreference::Light, "day"),
         (ThemePreference::Dark, "night"),
     ] {
-        for (width, label) in [(1100.0, "wide"), (520.0, "520")] {
+        for label in ["wide", "520"] {
             let mut h = Harness::builder()
-                .with_size(egui::vec2(width, 1100.0))
+                .with_size(egui::vec2(1280.0, 800.0))
                 .build_eframe(|cc| test_app(cc));
             h.ctx.set_theme(theme);
             h.state_mut()
@@ -4124,7 +4145,7 @@ fn unchecked_regions_screenshots() {
     ] {
         for width in [520.0, 1000.0] {
             let mut harness = screenshot_harness(theme);
-            harness.set_size(egui::vec2(width, 700.0));
+            harness.set_size(egui::vec2(1280.0, 800.0));
             harness.state_mut().set_checker_for_test(true);
             harness
                 .state_mut()
@@ -4187,7 +4208,7 @@ fn body_mismatch_screenshots() {
     ] {
         for width in [520.0, 1000.0] {
             let mut harness = screenshot_harness(theme);
-            harness.set_size(egui::vec2(width, 700.0));
+            harness.set_size(egui::vec2(1280.0, 800.0));
             harness.state_mut().set_checker_for_test(true);
             harness
                 .state_mut()
@@ -4894,6 +4915,8 @@ fn solidcraft_window_screenshots() {
     // Isolate settings and paths so no image shows the owner's home folder.
     if std::env::var_os("DUTCHMAN_FIT_CHILD").is_none() {
         let home = tempfile::tempdir().unwrap();
+        let cli = home.path().join("solidcraft-cli");
+        write_screenshot_cli(&cli, "0.50.9");
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--ignored",
@@ -4902,6 +4925,7 @@ fn solidcraft_window_screenshots() {
                 "--nocapture",
             ])
             .env("DUTCHMAN_FIT_CHILD", "1")
+            .env("SOLIDCRAFT_CLI", &cli)
             .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", home.path())
             .env_remove("DUTCHMAN_USER_DIR")
@@ -8488,7 +8512,7 @@ fn inner_copper_screenshots() {
         ),
     ] {
         let input = designs.join(name);
-        std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+        std::fs::copy(fixture("synthetic_cube.ipt"), &input).unwrap();
         for (theme, label) in [
             (ThemePreference::Light, "day"),
             (ThemePreference::Dark, "night"),
@@ -8622,10 +8646,10 @@ fn electronics_settings_screenshots() {
         h.ctx.set_theme(theme);
         h.get_by_label("Settings").click_accesskit();
         h.run();
-        let text = if state == "found" {
-            "Version 0.1.0 (your modules folder)"
-        } else {
-            "Electronics module: not found"
+        let text = match state.as_str() {
+            "bundled" => "Version 1.0.0 (included)",
+            "user-newer" => "Version 2.0.0 (your modules folder)",
+            _ => "Electronics module: not found",
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         while h.query_by_label(text).is_none() && Instant::now() < deadline {
@@ -9359,12 +9383,13 @@ fn dropzone_screenshots() {
             .with_size(egui::vec2(1280.0, 800.0))
             .build_eframe(|cc| test_app(cc));
         h.ctx.set_theme(theme);
+        h.state_mut().preview_solidcraft(Some("0.57.0"));
         h.run_steps(8);
         std::thread::sleep(std::time::Duration::from_secs(3));
         h.run_steps(8);
         assert!(
             h.query_by_label("SolidCraft 0.57").is_some(),
-            "set SOLIDCRAFT_CLI to the 0.57 release"
+            "the fixed SolidCraft preview should be visible"
         );
         assert!(h
             .query_by_label("Circuit boards: Altium, KiCad, tscircuit and Gerber")

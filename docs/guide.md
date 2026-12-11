@@ -1630,4 +1630,5 @@ Dutchman replaces without asking a design Dutchman made from this same file and 
 When conversion reports a `numeric-range guard`, a decoded or computed measurement exceeds
 what the design writer supports. Check the source dimensions and placement, then retry.
 The writer refuses excessive measurements rather than saving a design that cannot open;
-sketch planes outside the length range are omitted with a history loss reason.
+sketch planes whose origin is outside the length range (including negative and non-finite
+coordinates) are omitted with a history loss reason.

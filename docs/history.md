@@ -27,7 +27,8 @@ history, with no flattened-history warning.
     a hole placed at several sketch points, drilled at each when its placements are exactly
     those points and all drill the same way;
     drill points on plain drilled holes, and on counterbores and countersinks for SolidCraft
-    0.22.1 and newer;
+    0.22.1 and newer; a hole whose entry face the source merged into a larger coplanar face,
+    when that face contains the hole's boundary and placements;
   - sweeps, lofts, and coils;
   - linear, circular, and path patterns of features or bodies, body mirrors, and body
     booleans;
