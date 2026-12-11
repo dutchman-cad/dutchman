@@ -1312,7 +1312,7 @@ impl Updater {
                 ui.label(t(Text::UpdateWindowProgramsRestarting));
             }
             Phase::Failed(error) => {
-                ui.label(package::failure_headline(error));
+                ui.label(package::failure_headline(&error));
                 ui.horizontal(|ui| {
                     if ui.button(t(Text::UpdateWindowTryAgain)).clicked() {
                         self.job = Job::new();

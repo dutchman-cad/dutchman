@@ -26,7 +26,7 @@ pub(super) fn unreachable_message() -> &'static str {
 
 /// Button cards show the failure alone; logs and standalone errors keep recovery advice.
 /// Match only known trailing advice, so periods in OS reasons and paths are preserved.
-pub(super) fn failure_headline(error: &str) -> &str {
+pub(crate) fn failure_headline(error: &str) -> &str {
     for (full, headline) in [
         (
             Text::UpdatePackageMetadataTooLarge,
