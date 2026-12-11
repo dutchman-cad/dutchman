@@ -3,6 +3,8 @@
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
 
 Component catalogs follow assembly nesting, including repeated insertions.
+Saved free edges beside a solid preserve its component import name and appearance.
+Reference sketches owned by a component stay under that component.
 Assembly files claim their referenced parts, so a project converts its roots
 and then its unused parts. Nested placement, visibility, and suppression
 overrides apply separately to each insertion.

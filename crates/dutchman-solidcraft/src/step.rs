@@ -213,7 +213,16 @@ fn component_product_name(text: String, design: &str) -> String {
         == 1
     {
         if let Some(id) = import_name(&text) {
-            let old = format!("PRODUCT('{}',", id.replace('\'', "''"));
+            let prefix = format!("PRODUCT('{}',", id.replace('\'', "''"));
+            // SolidCraft reads the display name too. Retained product metadata must
+            // not split the import's body name from its appearance correspondence.
+            let label = text
+                .split_once(&prefix)
+                .and_then(|(_, rest)| import_name(&format!("#1=PRODUCT({rest}")));
+            let paired = label.as_deref() == Some(id.as_str());
+            let old = label.filter(|_| paired).map_or(prefix.clone(), |label| {
+                format!("{prefix}'{}'", label.replace('\'', "''"))
+            });
             let name: String = design
                 .chars()
                 .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
@@ -221,7 +230,12 @@ fn component_product_name(text: String, design: &str) -> String {
             if name.trim().is_empty() {
                 text
             } else {
-                text.replacen(&old, &format!("PRODUCT('{name}',"), 1)
+                let replacement = if paired {
+                    format!("PRODUCT('{name}','{name}'")
+                } else {
+                    format!("PRODUCT('{name}',")
+                };
+                text.replacen(&old, &replacement, 1)
             }
         } else {
             text
@@ -313,6 +327,14 @@ mod tests {
         assert!(named.contains("'Part label'"));
         let multi = format!("{step}\n#2 = PRODUCT('second','Second','',());");
         assert_eq!(component_product_name(multi.clone(), "Block"), multi);
+    }
+
+    #[test]
+    fn retained_product_names_follow_the_component_import_name() {
+        let step = "#1 = PRODUCT('source','source','',());";
+        let named = component_product_name(step.into(), "Block");
+        assert!(named.contains("PRODUCT('Block','Block'"));
+        assert_eq!(import_name(&named).as_deref(), Some("Block"));
     }
 
     #[test]
