@@ -206,10 +206,8 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
                 .as_ref()
                 .and_then(|o| bodies.iter().position(|b| *b == o["body"]))
                 .unwrap_or(0);
-            records["shells"][body_index]["members"]
-                .as_array_mut()
-                .unwrap()
-                .push(json!({"kind":"face","id":face}));
+            // Faces belong to shells through Face.shell; shell members hold only
+            // wire edges, free vertices and SubD, not duplicate face references.
             records["faces"].as_array_mut().unwrap().push(json!({"id":face,"shell":id("shell",body_index),"surface":surface,"sense":if geometry.as_ref().is_some_and(|g|g["reversed"]==true){"reversed"}else{"forward"},"loops":if coedges.is_empty() {json!({"kind":"partial_unspecified","loops":[]})} else {json!({"kind":"classified","outer":ring,"inner":[]})}}));
         }
         // Edges without face adjacency are explicit wire members, not orphan records.
@@ -410,7 +408,7 @@ mod tests {
     }
 
     #[test]
-    fn captured_faces_are_members_of_their_owning_shell() {
+    fn captured_faces_record_their_owning_shell() {
         let mut wire = json!({"geometry":{"bodies":[]}, "design":{
             "containers":[{"kind":"ordered","value":{"id":"test:design:container#1",
                 "members":[{"kind":"feature","value":"test:design:feature#1"}]}}],
@@ -424,11 +422,12 @@ mod tests {
                 "normal":xyz([0.,0.,1.]),"u_axis":xyz([1.,0.,0.])}}]}]),
         );
         let records = &wire["design"]["evaluations"][0]["content"]["delta"]["records"];
-        assert_eq!(
-            records["shells"][0]["members"],
-            json!([{"kind":"face","id":"test:design:face#1"}])
-        );
+        assert_eq!(records["shells"][0]["members"], json!([]));
+        assert_eq!(records["faces"][0]["id"], "test:design:face#1");
+        assert_eq!(records["faces"][0]["shell"], records["shells"][0]["id"]);
         let _: cadmpeg_ir::document::Topology = serde_json::from_value(records.clone()).unwrap();
+        let _: cadmpeg_ir::design::evaluation::Evaluation =
+            serde_json::from_value(wire["design"]["evaluations"][0].clone()).unwrap();
     }
 
     #[test]
