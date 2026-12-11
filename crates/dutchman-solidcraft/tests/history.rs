@@ -21970,8 +21970,10 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
             });
             model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-            let mut delta = cadmpeg_ir::design::evaluation::StateDelta::default();
-            delta.records = records;
+            let delta = cadmpeg_ir::design::evaluation::StateDelta {
+                records,
+                ..Default::default()
+            };
             wire["design"]["evaluations"] = json!([{
                 "id": "synthetic:cube:evaluation#output",
                 "scope": wire["design"]["scopes"][0]["definition"],
