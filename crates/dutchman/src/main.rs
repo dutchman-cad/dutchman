@@ -1888,6 +1888,7 @@ fn convert(
             println!("{meaning}");
         }
         // Notes that change nothing the person sees wait for --verbose.
+        let developer_count = json::developer_details(&report).len();
         let losses = json::listed_losses(&report, verbose);
         if verbose || losses.len() <= json::LISTED {
             print_losses(&losses, verbose);
@@ -1901,6 +1902,9 @@ fn convert(
                     "dutchman: (--verbose prints every loss; --log FILE writes them to FILE)"
                 ),
             }
+        }
+        if !verbose && developer_count > 0 {
+            eprintln!("Developer details ({developer_count})");
         }
     }
     if !as_json && !quiet {

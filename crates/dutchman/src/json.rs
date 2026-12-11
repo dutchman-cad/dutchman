@@ -239,17 +239,68 @@ pub fn is_shown(loss: &Value) -> bool {
     plain_view(loss).shown
 }
 
-/// A report's losses as the default text view lists them: all of them with `verbose`, else
-/// without the notes that change nothing.
-pub fn listed_losses(report: &Value, verbose: bool) -> Vec<Value> {
+/// Changed notes whose subject contains only a decoder identity belong in developer details.
+/// Named bodies and features deliberately stay in the main report.
+pub fn developer_detail(loss: &Value) -> bool {
+    if loss.get("level").and_then(Value::as_str) != Some("Degraded") {
+        return false;
+    }
+    let subject = loss.get("subject").and_then(Value::as_str).unwrap_or("");
+    let subject = subject.rsplit(": ").next().unwrap_or(subject);
+    if subject.contains('"') {
+        return false;
+    }
+    let numeric = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    ["face ", "edge ", "vertex ", "entity ", "face#", "edge#"]
+        .iter()
+        .any(|prefix| subject.strip_prefix(prefix).is_some_and(numeric))
+        || (subject.contains(":model:") && subject.contains('#') && !subject.contains(' '))
+}
+
+/// Stable priority for missing and open bodies; reasons remain attached to each note.
+pub fn body_priority(loss: &Value) -> u8 {
+    let subject = loss
+        .get("subject")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    let message = loss
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    u8::from(
+        !(subject.contains("body") || subject.contains("bodies"))
+            || !(loss.get("level").and_then(Value::as_str) == Some("Dropped")
+                || ["open", "missing", "not written", "left out"]
+                    .iter()
+                    .any(|s| message.contains(s))),
+    )
+}
+
+pub fn developer_details(report: &Value) -> Vec<&Value> {
     report
         .get("losses")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|loss| verbose || is_shown(loss))
-        .cloned()
+        .filter(|loss| developer_detail(loss))
         .collect()
+}
+
+/// A report's losses as the default text view lists them: all of them with `verbose`, else
+/// without the notes that change nothing.
+pub fn listed_losses(report: &Value, verbose: bool) -> Vec<Value> {
+    let mut losses: Vec<Value> = report
+        .get("losses")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|loss| verbose || (is_shown(loss) && !developer_detail(loss)))
+        .cloned()
+        .collect();
+    losses.sort_by_key(body_priority);
+    losses
 }
 
 /// One loss of a report as the text reports print it. With `verbose` it is the raw
@@ -410,7 +461,7 @@ fn components_of(report: &Value, every_note: bool) -> Vec<Component<'_>> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|loss| every_note || is_shown(loss))
+        .filter(|loss| every_note || (is_shown(loss) && !developer_detail(loss)))
     {
         let file = component_of(loss);
         let component = by_file.entry(file.clone()).or_insert_with(|| Component {
@@ -439,6 +490,9 @@ fn components_of(report: &Value, every_note: bool) -> Vec<Component<'_>> {
             }
         }
         component.losses.push(loss);
+    }
+    for component in by_file.values_mut() {
+        component.losses.sort_by_key(|loss| body_priority(loss));
     }
     let mut out: Vec<Component<'_>> = by_file.into_values().collect();
     out.sort_by(|a, b| {
@@ -493,6 +547,12 @@ pub fn grouped_lines(report: &Value) -> Vec<String> {
         components.len(),
         if components.len() == 1 { "" } else { "s" }
     )];
+    for loss in listed_losses(report, false)
+        .iter()
+        .filter(|loss| body_priority(loss) == 0)
+    {
+        lines.push(format!("  {}", loss_line(loss, false).0));
+    }
     for component in components.iter().take(COMPONENTS_SHOWN) {
         let name = component.file.as_deref().unwrap_or("the design");
         lines.push(format!("  {name}: {}", component.summary()));
@@ -517,10 +577,18 @@ pub fn full_log(report: &Value, line: &str) -> String {
     for component in components(report) {
         let name = component.file.as_deref().unwrap_or("the design");
         out.push_str(&format!("\n{name}: {}\n", component.summary()));
-        for loss in component.losses {
+        for loss in component
+            .losses
+            .into_iter()
+            .filter(|loss| !developer_detail(loss))
+        {
             let (line, _) = loss_line(loss, true);
             out.push_str(&format!("  {line}\n"));
         }
+    }
+    let count = developer_details(report).len();
+    if count > 0 {
+        out.push_str(&format!("Developer details ({count})\n"));
     }
     out
 }
@@ -3212,5 +3280,54 @@ mod integration_contract_tests {
             ("losses", "array"),
         ]);
         assert_eq!(actual, expected);
+    }
+}
+
+#[cfg(test)]
+mod missing_first_tests {
+    use super::*;
+    #[test]
+    fn missing_bodies_precede_named_changes_and_ids_fold_without_changing_json() {
+        let report = json!({"ok": true, "losses": [
+            {"level":"Degraded", "subject":"face 42", "message":"surface changed"},
+            {"level":"Degraded", "subject":"feature \"Fillet\"", "message":"radius changed"},
+            {"level":"Dropped", "subject":"body \"Pin\"", "message":"no writable geometry"},
+            {"level":"Degraded", "subject":"body \"Shell\"", "message":"open shell"}
+        ]});
+        let original = report.clone();
+        let listed = listed_losses(&report, false);
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0]["subject"], "body \"Pin\"");
+        assert_eq!(listed[1]["subject"], "body \"Shell\"");
+        let view = crate::present::FileView::from_report(&report);
+        assert_eq!(view.developer_details.len(), 1);
+        assert!(view.components[0].lines[0].text.contains("Pin"));
+        let log = full_log(&report, "converted");
+        assert!(log.find("Pin").unwrap() < log.find("Fillet").unwrap());
+        assert!(log.ends_with("Developer details (1)\n"));
+        assert!(!log.contains("face 42"));
+        assert_eq!(report, original);
+        assert_eq!(listed_losses(&report, true).len(), 4);
+    }
+    #[test]
+    fn only_internal_changed_subjects_fold() {
+        for subject in ["face 1", "edge#2", "f3d:model:face#123:0"] {
+            assert!(developer_detail(
+                &json!({"level":"Degraded","subject":subject})
+            ));
+            assert!(!developer_detail(
+                &json!({"level":"Dropped","subject":subject})
+            ));
+        }
+        for subject in [
+            "body \"Body 1\"",
+            "feature \"face 1\"",
+            "face plate",
+            "history",
+        ] {
+            assert!(!developer_detail(
+                &json!({"level":"Degraded","subject":subject})
+            ));
+        }
     }
 }

@@ -96,6 +96,7 @@ pub struct FileView {
     /// sentence, for the "Details" toggle. A note with no plain sentence that changes nothing
     /// the person sees is in neither list.
     pub details: Vec<LossLine>,
+    pub developer_details: Vec<LossLine>,
     /// Whether the report has any note, so the full log is worth saving.
     pub has_log: bool,
     pub can_report: bool,
@@ -370,7 +371,7 @@ impl FileView {
         let raw: Vec<&Value> = every_note
             .iter()
             .copied()
-            .filter(|loss| json::is_shown(loss))
+            .filter(|loss| json::is_shown(loss) && !json::developer_detail(loss))
             .collect();
         let flattened = report
             .and_then(|r| r.pointer("/verification/status"))
@@ -515,6 +516,11 @@ impl FileView {
             details: raw
                 .iter()
                 .filter(|loss| json::plain_view(loss).rewritten)
+                .map(|loss| raw_loss_line(loss))
+                .collect(),
+            developer_details: every_note
+                .iter()
+                .filter(|loss| json::developer_detail(loss))
                 .map(|loss| raw_loss_line(loss))
                 .collect(),
             has_log: !every_note.is_empty(),
