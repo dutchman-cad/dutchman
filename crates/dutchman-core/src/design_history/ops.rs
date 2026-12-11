@@ -43,7 +43,6 @@ pub(super) fn project(
         }
         Some("extrude") => extrude(payload(operation), feature, plan, sketches, binder),
         Some("revolve") => revolve(payload(operation), feature, plan, sketches, binder),
-        Some("loft") => loft(payload(operation), feature, plan, sketches),
         Some(kind @ ("fillet" | "chamfer")) => {
             blend(kind, payload(operation), feature, &plan.input_topologies)
         }
@@ -543,47 +542,6 @@ fn extrude(
         return Err("it states no extent".to_owned());
     }
     Ok((json!({"kind": "extrude", "value": row}), dependencies))
-}
-
-/// A plain loft through whole sketches. Omitted source settings are never guessed.
-fn loft(operation: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_>) -> Projection {
-    refuse_stated(
-        operation,
-        &["sections", "output"],
-        &[
-            ("native_options", "native loft options"),
-            ("source_settings", "source loft settings"),
-        ],
-    )?;
-    let output = operation.get("output").unwrap_or(&Value::Null);
-    let op = operation_of(output)?.ok_or("its loft output Boolean is not resolved")?;
-    let solid = solid(output)?.ok_or("its loft output body form is not resolved")?;
-    let sections = operation
-        .get("sections")
-        .and_then(Value::as_array)
-        .filter(|sections| (2..=50).contains(&sections.len()))
-        .ok_or("its loft needs between two and fifty sections")?;
-    let mut profiles = Vec::new();
-    let mut dependencies = Vec::new();
-    for section in sections {
-        refuse_stated(section, &["form"], &[])?;
-        let form = section.get("form").ok_or("its loft section has no form")?;
-        if kind(form) != Some("profile") {
-            return Err("its loft section is not a sketch profile".to_owned());
-        }
-        refuse_stated(form, &["kind", "at", "picks"], &[])?;
-        let (sketch, carrier) = profile(Some(form), feature, plan, sketches)?;
-        profiles.push(json!({"kind": "profile", "value": profile_row(sketch)}));
-        dependencies.push(carrier.to_owned());
-    }
-    Ok((
-        json!({"kind": "loft", "value": {
-            "sections": profiles, "op": op, "solid": solid,
-            "guidance": {"kind": "guides", "value": []},
-            "closed": false, "ruled": false, "linearize": false
-        }}),
-        dependencies,
-    ))
 }
 
 fn revolve(
