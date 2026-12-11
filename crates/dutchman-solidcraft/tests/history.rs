@@ -28506,7 +28506,7 @@ fn unordered_snapshots_import_bodies_and_keep_reference_sketches() {
         "id": "se:design:container#1", "kind": "group", "members": []
     }});
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    dutchman_core::design_history::project(&mut model.ir, &mut Report::default()).unwrap();
+    dutchman_core::design_history::project(&model.ir, &mut Report::default()).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
