@@ -13,39 +13,34 @@ const MAX_DEPTH: usize = 16;
 
 /// The features of the history in order.
 pub(super) struct Order {
+    /// Every scope's members, scope after scope in the order the design states the scopes.
     pub members: Vec<String>,
     /// The members the source rolled back: the one the rollback names and every later one.
     pub rolled_back: BTreeSet<String>,
+    /// Each scope's own history, in the order the design states the scopes.
+    pub scopes: Vec<ScopeOrder>,
 }
 
+/// The history of one scope.
+pub(super) struct ScopeOrder {
+    /// The product definition whose design the scope is.
+    pub definition: String,
+    pub members: Vec<String>,
+    pub rolled_back: BTreeSet<String>,
+}
+
+/// The order of every scope's history. A design of several scopes, one per product
+/// definition, states each component's own history; a scope with no root container has none.
 pub(super) fn order(design: &Value) -> Result<Order, String> {
     let scopes: Vec<&Value> = rows(design, "scopes").collect();
-    let [scope] = scopes.as_slice() else {
-        return Err(format!(
-            "the design states {} scopes and only one is projected",
-            scopes.len()
-        ));
-    };
-    if scope.get("active_configuration").is_some() {
-        return Err(
-            "the scope has an active configuration, whose overrides are not projected yet"
-                .to_owned(),
-        );
+    if scopes.is_empty() {
+        return Err("the design states no scope".to_owned());
     }
-    let roots = scope
-        .get("roots")
-        .and_then(Value::as_array)
-        .map_or(&[][..], Vec::as_slice);
-    let [root] = roots else {
-        return Err(format!(
-            "the scope has {} root containers and only one timeline is projected",
-            roots.len()
-        ));
-    };
+    let configurations: Vec<&Value> = rows(design, "configurations").collect();
     let containers: BTreeMap<&str, &Value> = rows(design, "containers")
         .filter_map(|container| Some((text(payload(container), "id")?, container)))
         .collect();
-    let root_id = root.as_str().ok_or("the scope's root is not an id")?;
+    let several = scopes.len() > 1;
     let mut flat = Flat {
         sketches: rows(design, "features")
             .filter(|feature| {
@@ -56,15 +51,71 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
             .collect(),
         ..Flat::default()
     };
-    let rollback = timeline(&containers, root_id, 0, &mut flat)?;
-    let mut rolled_back = BTreeSet::new();
-    if let Some(start) = rollback {
-        rolled_back.extend(flat.members.iter().skip(start).cloned());
+    let mut order = Order {
+        members: Vec::new(),
+        rolled_back: BTreeSet::new(),
+        scopes: Vec::new(),
+    };
+    for scope in scopes {
+        if let Some(reason) = super::configuration::overridden(&configurations, scope) {
+            return Err(reason);
+        }
+        let definition = text(scope, "definition").unwrap_or_default().to_owned();
+        let roots = scope
+            .get("roots")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let first = flat.members.len();
+        let mut rolled_back = BTreeSet::new();
+        match roots {
+            [] if several => {}
+            [root] => {
+                let root_id = root.as_str().ok_or("the scope's root is not an id")?;
+                if let Some(start) = timeline(&containers, root_id, 0, &mut flat)? {
+                    rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                }
+            }
+            // One timeline beside root groups of sketch owners (Creo states its sections no
+            // feature lists as a group beside the feature timeline). The timeline comes first;
+            // a group of sketches builds nothing another sketch reads, so its place after the
+            // timeline changes no result.
+            [_, _, ..] => {
+                let ids = roots
+                    .iter()
+                    .map(|root| root.as_str().ok_or("the scope's root is not an id"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (groups, timelines): (Vec<&str>, Vec<&str>) = ids
+                    .into_iter()
+                    .partition(|id| is_group(containers.get(id).copied()));
+                let [only] = timelines.as_slice() else {
+                    return Err(format!(
+                        "the scope has {} root containers and only one timeline is projected",
+                        roots.len()
+                    ));
+                };
+                if let Some(start) = timeline(&containers, only, 0, &mut flat)? {
+                    rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                }
+                for id in groups {
+                    group(&containers, id, &mut flat)?;
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "the scope has {} root containers and only one timeline is projected",
+                    roots.len()
+                ));
+            }
+        }
+        order.rolled_back.extend(rolled_back.iter().cloned());
+        order.scopes.push(ScopeOrder {
+            definition,
+            members: flat.members.get(first..).unwrap_or_default().to_vec(),
+            rolled_back,
+        });
     }
-    Ok(Order {
-        members: flat.members,
-        rolled_back,
-    })
+    order.members = flat.members;
+    Ok(order)
 }
 
 #[derive(Default)]
@@ -138,9 +189,34 @@ fn timeline(
         .get(id)
         .ok_or_else(|| format!("the container {id} is not stated"))?;
     let body = payload(container);
-    if kind(container) != Some("ordered") || text(body, "kind") != Some("timeline") {
+    // A source that states no order among its features (Fusion's sketch-only designs keep their
+    // sketches in a group) is read in the order the group lists them. Only a root group is: a
+    // group nested in a timeline would put its members at an order the source does not state.
+    if depth == 0 && kind(container) == Some("unordered") && text(body, "kind") == Some("group") {
+        for entry in body
+            .get("members")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            match member(entry) {
+                Some(("feature", target)) => {
+                    if !flat.seen.insert(target.to_owned()) {
+                        return Err(format!("the feature {target} appears twice in the history"));
+                    }
+                    flat.members.push(target.to_owned());
+                }
+                _ => return Err(format!("a member of the group {id} is not a feature")),
+            }
+        }
+        return Ok(None);
+    }
+    // A body container (a FreeCAD PartDesign body) is an ordered history like a timeline whose
+    // solid features all build one body.
+    if kind(container) != Some("ordered")
+        || !matches!(text(body, "kind"), Some("timeline" | "body"))
+    {
         return Err(format!(
-            "the container {id} is not a timeline, and only timelines are projected"
+            "the container {id} is not a timeline or a body, and only those are projected"
         ));
     }
     let members = body

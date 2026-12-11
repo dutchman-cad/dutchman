@@ -76,6 +76,11 @@ plane behavior remain supported.
 
 ## Editable history
 
+Design-layer history follows the timeline even when final parts cannot be matched to
+producing features. `design-history/parts-unbound` names the missing bindings: rows
+remain, but part identities and colours cannot be attached to those rows. Resolved
+body bindings are retained. Unsupported operations still carry their own named refusal.
+
 | Source construction | Reader mapping | Limits and named losses |
 |---|---|---|
 | Planar sketch | CADIR sketch and solved curves | Built-in Top, Front and Right planes supply complete frames. Face and cap attachments map a stored complete attachment frame on a resolved planar input face; a face plane alone is insufficient. |

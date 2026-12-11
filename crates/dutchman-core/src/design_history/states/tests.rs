@@ -1,0 +1,150 @@
+//! Tests of the bodies only a stored state holds, on synthetic CADIR built in code.
+
+#![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+use cadmpeg_ir::CadIr;
+use serde_json::{json, Value};
+
+use super::{consumed_by, input_topology, made_by, topology};
+use crate::design_history::tests::{
+    blind, cut, design_only, extrude, feature, feature_id, new_body, square_sketch,
+};
+
+const SCOPE: &str = "test:design:product-definition#1";
+
+/// The unit cube's geometry with every id renamed, so that it is a body the final geometry
+/// does not hold.
+fn elsewhere(ir: &CadIr) -> Value {
+    let text = serde_json::to_string(&ir.geometry).unwrap();
+    serde_json::from_str(&text.replace("synthetic:cube:", "synthetic:earlier:")).unwrap()
+}
+
+/// An evaluation of the state after `feature` holding `records`.
+fn state(n: u32, feature: u32, records: &Value) -> Value {
+    json!({
+        "id": format!("test:design:evaluation#{n}"), "scope": SCOPE, "status": "current",
+        "of": {"kind": "state", "value": {"kind": "after",
+            "value": {"kind": "feature", "value": feature_id(feature)}}},
+        "content": {"base": {"kind": "empty"}, "delta": {"records": records, "removed": [],
+            "names": [], "owners": {}, "members": {}, "instance_bodies": [], "poses": []}}
+    })
+}
+
+/// The cube, then a cut of it, with the evaluations `evaluations` states.
+fn history(evaluations: impl FnOnce(&Value, &Value) -> Vec<Value>) -> CadIr {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Hole", extrude(2, Some(blind(2.0)), cut())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let earlier = elsewhere(&ir);
+    let mut nothing = earlier.clone();
+    for arena in nothing.as_object_mut().unwrap().values_mut() {
+        *arena = json!([]);
+    }
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = Value::Array(evaluations(&earlier, &nothing));
+    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+}
+
+#[test]
+fn a_body_only_a_stored_state_holds_is_the_one_its_feature_made() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let made = made_by(&ir, &feature_id(1));
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0].id, "synthetic:earlier:body#0");
+    assert_eq!(made[0].state_of, None);
+    // The second feature made nothing: its state holds no body.
+    assert!(made_by(&ir, &feature_id(2)).is_empty());
+}
+
+#[test]
+fn a_body_the_state_before_a_feature_holds_and_after_it_does_not_is_consumed_by_it() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let consumed = consumed_by(&ir, &feature_id(2));
+    assert_eq!(consumed.len(), 1, "{consumed:?}");
+    assert_eq!(consumed[0].id, "synthetic:earlier:body#0");
+    assert!(consumed_by(&ir, &feature_id(1)).is_empty());
+    let records = topology(&ir, &consumed[0]).unwrap();
+    assert_eq!(records.bodies.len(), 1);
+    assert_eq!(records.bodies[0].id.as_str(), "synthetic:earlier:body#0");
+    assert!(!records.faces.is_empty());
+}
+
+#[test]
+fn no_stored_state_means_no_history_body() {
+    let ir = history(|_, _| Vec::new());
+    assert!(made_by(&ir, &feature_id(1)).is_empty());
+    assert!(consumed_by(&ir, &feature_id(2)).is_empty());
+    // Only the state after the consumer is stored: nothing says what it consumed.
+    let ir = history(|_, nothing| vec![state(2, 2, nothing)]);
+    assert!(consumed_by(&ir, &feature_id(2)).is_empty());
+    assert!(made_by(&ir, &feature_id(3)).is_empty());
+}
+
+#[test]
+fn the_earlier_state_of_a_body_the_final_geometry_still_holds_is_kept_only_when_it_differs() {
+    // The same body, the same faces: nothing to keep.
+    let same = history(|_, _| Vec::new());
+    let geometry = serde_json::to_value(&same.geometry).unwrap();
+    let ir = history(|_, nothing| vec![state(1, 1, &geometry), state(2, 2, nothing)]);
+    assert!(made_by(&ir, &feature_id(1)).is_empty());
+    // The same body with one face fewer: the state a later feature changed.
+    let mut fewer = geometry.clone();
+    fewer["faces"].as_array_mut().unwrap().pop();
+    let ir = history(|_, nothing| vec![state(1, 1, &fewer), state(2, 2, nothing)]);
+    let made = made_by(&ir, &feature_id(1));
+    assert_eq!(made.len(), 1, "{made:?}");
+    assert_eq!(made[0].state_of.as_deref(), Some("synthetic:cube:body#0"));
+}
+
+#[test]
+fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    assert_eq!(input["input_of"], feature_id(2));
+    assert_eq!(input["faces"].as_array().unwrap().len(), 6, "{input}");
+    assert_eq!(input["edges"].as_array().unwrap().len(), 12);
+    let samples = input["edge_geometry"].as_array().unwrap();
+    assert_eq!(samples.len(), 12);
+    // Each cube edge borders two faces.
+    assert!(samples
+        .iter()
+        .all(|sample| sample["faces"].as_array().unwrap().len() == 2));
+    let view = crate::ir_wire::to_value(&ir).unwrap();
+    assert_eq!(view["model"]["feature_input_topologies"], json!([input]));
+    let again = crate::ir_wire::from_value(view).unwrap();
+    assert_eq!(
+        input_topology(&again, &feature_id(2)),
+        input_topology(&ir, &feature_id(2))
+    );
+    // The first feature has no stored state before it.
+    assert!(input_topology(&ir, &feature_id(1)).is_none());
+}
+
+#[test]
+fn final_outputs_bind_only_bodies_first_appearing_after_the_feature() {
+    let mut ir = history(|_, _| Vec::new());
+    let geometry = serde_json::to_value(&ir.geometry).unwrap();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 1, &geometry), state(2, 2, &geometry)]);
+    ir = crate::ir_wire::from_value(wire).unwrap();
+    assert_eq!(
+        super::final_outputs(&ir, &feature_id(1)),
+        vec!["synthetic:cube:body#0"]
+    );
+    assert!(super::final_outputs(&ir, &feature_id(2)).is_empty());
+    let mut report = crate::Report::default();
+    let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+    assert_eq!(
+        rows["features"][1]["outputs"],
+        json!(["synthetic:cube:body#0"])
+    );
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(crate::design_history::CODE_UNBOUND_PARTS)));
+}

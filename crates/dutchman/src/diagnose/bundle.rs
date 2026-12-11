@@ -37,10 +37,8 @@ pub fn save(
     if folder.join("prepared.json").exists() {
         return Ok(Prepared::load(folder)?.preview());
     }
-    let options = repro::CutOptions {
-        context,
-        ..Default::default()
-    };
+    let mut options = repro::CutOptions::default();
+    options.context = context;
     let Some(bundle) = repro::bundle(document, &options, budget, cancel)? else {
         return Ok(no_bundle());
     };

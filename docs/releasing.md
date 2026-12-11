@@ -198,7 +198,7 @@ builds, since it publishes nothing.
 | Release tag `vX.Y.Z` | Full CI and release builds; the release waits only for a successful `ci-result` job from a push, merge queue or tag CI run on the exact release commit (`scripts/require-green-ci.py`), never for reported-only jobs such as the Docker image build; independently, `release.yml` promotes the candidate's files into a draft release |
 | Tag `v0.0.0-dryrun*` | The same, but no release is created and the elapsed time is logged |
 | Pull request (including packaging changes and labels) | Fast Linux checks in `ci.yml`; docs-only changes use focused docs tests. The macOS test runs only when the pull request touches macOS-specific code or packaging (a path naming macOS, Darwin, a `.plist`, `.dmg` or `.icns`, or a `target_os = "macos"` line) |
-| Merge queue group | Full CI matrix except the macOS test (it runs on every push to main, nightly and on pull requests that touch macOS paths, because a hosted macOS runner is rarely free), all placements and full release builds, required by `ci-result` |
+| Merge queue group | Full CI matrix, including the macOS test for Rust changes, all placements and full release builds, required by `ci-result` |
 | Push to `main` | `ci.yml` only; it saves the debug Rust caches that pull requests restore |
 | Run by hand (`gh workflow run ci.yml --ref <branch>`) | Full queue matrix, including placements and release builds |
 | Run by hand (`gh workflow run release-build.yml --ref <branch>`) | Release builds only |
@@ -356,31 +356,10 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins `raykholo/cadmpeg` at `1dab55aa135a966d1ba5b6417237de71568fa1d7`: tag
-`dutchman-pin-2026-12-09` with its two Fusion two-sided through-all Extrude commits reverted
-(the taper-owner binding and the decoding backport). Each mapped a two-sided extrude in a
-Fusion design by a route that left the rebuilt body short of the original's volume, which
-stopped that design's history at its first extrude; without them the design rebuilds as it did
-before the pin, and the public corpus, RailCore and placements are unchanged. The tag
-`dutchman-pin-2026-12-09` is `dutchman-pin-2026-12-08d` plus Fusion two-sided through-all Extrude
-decoding (#2933), attributed legacy placements with leading path elements (#3124) and SolidWorks
-revolve profiles and axes from their stored references (#2927, #2829, #2904), with the Fusion
-Thread input-face commits reverted: in a public assembly they marked a Thread pick resolved against
-a state the document no longer stores, which stopped its history at that Thread. The
-`dutchman-pin-2026-12-08d` tag was `dutchman-pin-2026-12-02k2` plus two-sided through-all extent and Thread
-input-face fixes, the Onshape bundle check from cadmpeg PR https://github.com/cadmpeg/cadmpeg/pull/2922,
-FreeCAD Group and Body member states, Solid Edge assembly occurrences and relations, Inventor revolve
-directions, SolidWorks sketch block placement (https://github.com/cadmpeg/cadmpeg/pull/2666), the Fusion
-Sweep section orientation (https://github.com/cadmpeg/cadmpeg/pull/2735) and Onshape face edits
-(https://github.com/cadmpeg/cadmpeg/pull/2858). It leaves out the Fusion archive timeline-state backport
-and the FreeCAD legacy-pick commits that changed the shared validator: on a public corpus they lost
-rebuilt features (archives) and made large designs time out (validator). The
-`dutchman-pin-2026-12-02k2` tag was the `dutchman-pin-2026-11-30j` stack plus Fusion fixes (#2741, #2743,
-#2753, #2734, #2739, #2598, #2063 and member-file fixes), Onshape codec fixes (#2608, #2777, #2778,
-#2779) and Inventor older-part features (#2756). cadmpeg main has since removed the history-body,
-spreadsheet and drawing-kind APIs Dutchman reads, so this pin stays on the 0.4.x API line until
-Dutchman moves to the new API (#1271). Move back to cadmpeg main then. This tagged fork stack is an
-exception to the stable-release policy below.
+Dutchman pins cadmpeg `main` at `5f5928f3348de97b74fa18ac789db7a1385a3fad`. Dutchman reads every
+design's history through cadmpeg's design layer, which replaced the history-body, spreadsheet and
+drawing-kind APIs the earlier tagged fork stacks (`dutchman-pin-2026-12-09` and before) were kept for
+(https://github.com/dutchman-cad/dutchman/issues/1271).
 
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's
 own repository (`https://github.com/cadmpeg/cadmpeg`) and pinned as the same `rev` for every

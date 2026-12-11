@@ -9,8 +9,6 @@
 use std::collections::{BTreeSet, HashMap};
 use std::io::{Cursor, Read};
 
-use cadmpeg_ir::features::mesh::MeshSelection;
-use cadmpeg_ir::features::FeatureOperation;
 use cadmpeg_ir::tessellation::Meshed;
 use dutchman_core::{Error, Model, Report, Severity};
 use serde_json::{json, Value};
@@ -47,18 +45,9 @@ pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody>
     // An assembly can have no root bodies while placing solid parts. Its display
     // meshes must not become extra bodies alongside those placed solids.
     let only_meshes = ir.geometry.bodies.is_empty() && model.assembly.is_none();
-    let mut suppressed = BTreeSet::new();
-    for feature in &ir.model.features {
-        if feature.suppressed != Some(true) {
-            continue;
-        }
-        if let FeatureOperation::MeshImport {
-            tessellations: MeshSelection::Tessellations(ids),
-        } = feature.evaluation.definition().operation()
-        {
-            suppressed.extend(ids.iter().map(|id| id.as_str()));
-        }
-    }
+    // A mesh-import feature's suppression is not stated in the design layer: every mesh
+    // the source stores stays a body.
+    let suppressed: BTreeSet<&str> = BTreeSet::new();
     let mut bodies = Vec::new();
     for tessellation in &ir.model.tessellations {
         if tessellation.state.is_some() || suppressed.contains(tessellation.id.as_str()) {
@@ -109,7 +98,7 @@ pub(crate) fn bodies(model: &Model, version: SolidCraftVersion) -> Vec<MeshBody>
 /// positions, the triangles over them (degenerate and out-of-range ones dropped), and for each
 /// kept triangle the index it had in the source.
 fn weld(
-    vertices: &[cadmpeg_ir::features::geometry::FinitePoint3],
+    vertices: &[cadmpeg_ir::units::FinitePoint3],
     triangles: &[[u32; 3]],
 ) -> (Vec<f64>, Vec<u32>, Vec<usize>) {
     let mut index: HashMap<[u64; 3], u32> = HashMap::new();
@@ -144,7 +133,7 @@ fn weld(
 /// The shading normals of the kept triangles' corners, or none when the source states a normal
 /// for no corner, for too few, or an unusable one.
 fn normals(
-    source: &[cadmpeg_ir::features::geometry::FiniteVector3],
+    source: &[cadmpeg_ir::units::FiniteVector3],
     kept: &[usize],
     indices: usize,
 ) -> Vec<f64> {

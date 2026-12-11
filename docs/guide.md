@@ -82,6 +82,12 @@ with reason "changes no geometry in the source"; later features can keep editabl
 
 If a reader supplies only CADIR v11 design history, the final geometry is kept and
 the report says its ordered selections and evaluation states are not mapped yet.
+Typed design sketches retain NURBS curves, selected sketch curves used by revolves,
+and sketch-line axis references. Grouped extrusion-limit face identities reach the
+mapper together, so unsupported multiple-face targets keep their specific reason.
+Drafts without output identities select their target from face ownership in their
+captured input state; ambiguous ownership still stops history.
+Unresolved revolve operands and unsupported revolve ends keep specific refusal reasons.
 See [the port audit](cadir-v11.md) for the pinned reader contract.
 
 Local Onshape bundles (`.onshape-bundle`) convert through the same command:
@@ -866,6 +872,9 @@ both outer trims and holes. An offset-face body blocker means ownership is not p
 selecting among several input bodies is not supported yet. The original geometry is kept.
 Older targets keep the previous point-only representation.
 
+Extrusions whose design span states through-all at both ends keep a symmetric
+through-all extent. A span unbounded at only one end keeps its stated direction.
+
 Shells require removed faces from their own historical input topology, a resolved
 thickness and inward or outward direction, and one earlier named body. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
@@ -1218,6 +1227,8 @@ the source body check confirms it. A message saying its planar 3D sketch profile
 has not been confirmed means the original shape is retained. Earlier targets
 keep their existing output. See [Fusion conversion](fusion.md) for the
 remaining spatial constraints and profile limits.
+Design-layer spatial length and point-distance dimensions retain their decoded parameter
+references; directed or doubled distance dimensions remain unsupported.
 
 A planar 3D sketch profile copy carries at most 400,000 constraints, including
 repeated line occurrences across all relations. If it exceeds that copy limit,
@@ -1627,7 +1638,25 @@ Matching STEP recovery replaces an unchanged partial native design automatically
 A design you edited or put in its place still requires your replacement choice.
 Dutchman replaces without asking a design Dutchman made from this same file and that is unchanged since; anything else asks. The mark checks the source path and the document.json CRC, so an untouched older conversion from that same path also qualifies. Immediately before replacement, the entire file must still match the content digest and file identity checked before conversion or retry.
 
+Resolved bounded parabolic and hyperbolic sketch curves retain their axes, dimensions,
+and parameter ranges when projected from design history. Missing curve operands stop
+projection with a named reason.
+
 When conversion reports a `numeric-range guard`, a decoded or computed measurement exceeds
 what the design writer supports. Check the source dimensions and placement, then retry.
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes outside the length range are omitted with a history loss reason.
+
+A hole on an earlier extrusion cap can remain editable when the source names a
+whole sketch without storing its profile regions. The cap is accepted only when
+all of that sketch's boundary lines match distinct edges of the earlier face.
+
+### Design sheet and helix history
+
+Design-history projection keeps helix law parameter bindings and represents a
+negative contour span by reversing its travel axis. Attached plates supplied only
+as a native kind are refused with the missing attachment and paired-bend operands
+named; a neutral sheet bend does not establish that correspondence.
+
+Explicit loft section profile selections retain their named sketch boundaries during
+history conversion. Sections that mix sketches, or regions with holes, are not supported yet.

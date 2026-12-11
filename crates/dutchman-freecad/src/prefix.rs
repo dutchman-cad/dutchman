@@ -14,7 +14,7 @@ pub(crate) struct Prefix {
 }
 
 pub(crate) fn recover(
-    model: &Model,
+    _model: &Model,
     rows: Option<Vec<Value>>,
     sketches: Vec<Value>,
     outcomes: &mut [FeatureOutcome],
@@ -26,23 +26,10 @@ pub(crate) fn recover(
         .iter()
         .position(|feature| feature.status == FeatureStatus::Blocked)
         .unwrap_or(outcomes.len());
-    let rows = if let Some(rows) = rows {
-        rows
-    } else {
-        // Keep the original arenas and topology. Only evaluation of the suffix is disabled;
-        // references, ownership and feature ids still resolve through the normal mapper.
-        let mut prefix = model.clone();
-        prefix
-            .ir
-            .model
-            .features
-            .sort_by_key(|feature| feature.ordinal);
-        for feature in prefix.ir.model.features.iter_mut().skip(boundary) {
-            feature.suppressed = Some(true);
-        }
-        let mapping = dutchman_solidcraft::mapped_history(&prefix, &mut Report::default());
-        mapping.features.unwrap_or(mapping.sketches)
-    };
+    // Rebuilding the history up to the first feature that does not map needs the design layer's
+    // features suppressed from there on, which is not done yet: without the rows the caller
+    // already has, there is no prefix to keep.
+    let rows = rows?;
     let mut accepted = Vec::new();
     let mut names = BTreeSet::new();
     let mut refusal = None;

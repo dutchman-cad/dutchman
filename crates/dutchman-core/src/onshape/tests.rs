@@ -770,7 +770,7 @@ fn variables_keep_dependencies_and_drive_a_symmetric_extrusion() {
 #[test]
 fn variable_arithmetic_refuses_forward_references_wrong_units_and_excessive_nesting() {
     use super::expression::{evaluate, Dimension};
-    let model = cadmpeg_ir::document::Model::default();
+    let model = History::default();
     for source in ["#missing", "1 mm + 2 deg", "1 mm / 0", "sin(2 mm)"] {
         assert!(
             evaluate(source, Dimension::Length, &model, &Default::default()).is_err(),
@@ -935,8 +935,8 @@ fn two_part_studio(x: f64) -> Model {
         .unwrap()
         .remove("name");
     wire["model"]["product_definitions"] = json!([
-        {"id": "synthetic:test:component#first", "kind": "part", "label": "Part 1", "bodies": [body], "bom_properties": {}, "sketches": []},
-        {"id": "synthetic:test:component#second", "kind": "part", "label": "Part 2", "bodies": [], "bom_properties": {}, "sketches": []},
+        {"id": "synthetic:test:component#first", "kind": "part", "label": "Part 1", "bodies": [body], "bom_properties": {}},
+        {"id": "synthetic:test:component#second", "kind": "part", "label": "Part 2", "bodies": [], "bom_properties": {}},
     ]);
     let placed = |key: u32, definition: &str, x: f64| {
         json!({"id": format!("synthetic:test:occurrence#{key}"),
@@ -956,7 +956,7 @@ fn two_part_studio(x: f64) -> Model {
         .unwrap()
         .push(json!({
             "id":"synthetic:test:component#zfile", "storage":{"kind":"file", "document":{}},
-            "bodies":[], "sketches":[], "bom_properties":{},
+            "bodies":[], "bom_properties":{},
             "occurrences":["synthetic:test:occurrence#0", "synthetic:test:occurrence#1"],
             "instance_bodies":[]
         }));
@@ -978,7 +978,6 @@ fn part_studio_parts_are_one_design_but_moved_parts_stay_placed() {
         model.ir.model.product_definitions[0].bodies.len(),
         model.ir.geometry.bodies.len()
     );
-    assert!(thin::owner(&model.ir).is_ok());
     assert!(crate::local_assembly(&model).unwrap().is_none());
     assert_eq!(model.ir.geometry.bodies[0].name.as_deref(), Some("Part 1"));
 
@@ -1031,23 +1030,6 @@ fn part_studio_flattening_keeps_insertion_state_and_nested_ownership() {
         part_studio_bodies(&mut model);
         assert_eq!(model.ir, before, "{state}");
     }
-}
-
-#[test]
-fn thin_scope_requires_direct_body_ownership_without_child_insertions() {
-    let mut model = two_part_studio(0.0);
-    model.ir.model.product_definitions.truncate(1);
-    model.ir.model.occurrences.clear();
-    let definition = model.ir.model.product_definitions[0].id.clone();
-    assert_eq!(thin::owner(&model.ir).unwrap(), definition);
-
-    model.ir.model.product_definitions[0]
-        .occurrences
-        .push(cadmpeg_ir::ids::OccurrenceId::mint("synthetic:test:occurrence#child").unwrap());
-    assert!(thin::owner(&model.ir).is_err());
-    model.ir.model.product_definitions[0].occurrences.clear();
-    model.ir.model.product_definitions[0].bodies.clear();
-    assert!(thin::owner(&model.ir).is_err());
 }
 
 #[test]
@@ -1976,177 +1958,6 @@ fn stored_thin_bundle(
         );
     })
 }
-#[test]
-fn stored_thin_scope_and_controls_map_a_typed_design() {
-    for operation in ["NEW", "ADD", "REMOVE", "INTERSECT"] {
-        for reverse in [false, true] {
-            for flip in [false, true] {
-                let result =
-                    super::review::decode(&stored_thin_bundle(reverse, flip, operation, None));
-                let wire = super::review::wire(&result);
-                assert_eq!(
-                    wire["model"]["features"][2]["definition"]["value"]["kind"],
-                    "extrude",
-                    "{:?}",
-                    result.report().losses()
-                );
-                let design = &wire["design"]["features"][2]["definition"]["operation"]["value"];
-                assert_eq!(
-                    design["output"]["body"]["thickness"]["value"]["side"]["kind"],
-                    if flip { "left" } else { "right" }
-                );
-                assert_eq!(design["direction"]["reversed"]["value"], reverse);
-                super::review::validate(result);
-            }
-        }
-    }
-}
-#[test]
-fn thin_ellipse_profiles_keep_solved_curves_and_design_ownership() {
-    let bytes = super::review::edit(
-        &stored_thin_bundle(false, false, "NEW", None),
-        |path, response| {
-            if !path.ends_with("features.json") {
-                return;
-            }
-            response["features"][0]["entities"]
-                .as_array_mut()
-                .unwrap()
-                .truncate(1);
-            let entity = &mut response["features"][0]["entities"][0];
-            entity["btType"] = json!("BTMSketchCurve-4");
-            entity["geometry"] = json!({"btType":"BTCurveGeometryEllipse-1189",
-                "xCenter":0.001,"yCenter":0.002,"xDir":1.0,"radius":0.005,"minorRadius":0.003,"clockwise":false});
-        },
-    );
-    let result = super::review::decode(&bytes);
-    let wire = super::review::wire(&result);
-    assert_eq!(
-        wire["model"]["features"][2]["definition"]["value"]["kind"],
-        "extrude",
-        "{:?}",
-        result.report().losses()
-    );
-    let design = &wire["design"];
-    assert_eq!(design["sketches"].as_array().unwrap().len(), 1);
-    assert_eq!(design["sketch_entities"].as_array().unwrap().len(), 1);
-    assert_eq!(design["sketches"][0]["owner"], design["features"][0]["id"]);
-    assert_eq!(
-        design["sketch_entities"][0]["sketch"],
-        design["sketches"][0]["id"]
-    );
-    assert_eq!(
-        design["sketch_entities"][0]["definition"]["value"]["solved"],
-        json!({
-            "kind":"ellipse","value":{"center":{"u":1.0,"v":2.0},"major":[1.0,0.0],"radii":[5.0,3.0]}
-        })
-    );
-    assert_eq!(
-        design["features"][2]["definition"]["operation"]["value"]["profile"]["picks"]["value"][0]
-            ["target"]["value"],
-        design["sketch_entities"][0]["id"]
-    );
-    super::review::validate(result);
-}
-
-#[test]
-fn thin_current_state_membership_sides_and_missing_product_scope_are_proved() {
-    for datum in [
-        "open",
-        "equal",
-        "closed",
-        "missing-sense",
-        "missing-product",
-    ] {
-        let bytes = super::review::edit(
-            &stored_thin_bundle(false, false, "NEW", None),
-            |path, response| {
-                if !path.ends_with("features.json") {
-                    return;
-                }
-                if datum == "equal" {
-                    super::review::parameter(&mut response["features"][2], "thickness2")
-                        ["expression"] = json!("1 mm");
-                }
-                if matches!(datum, "closed" | "missing-sense") {
-                    response["features"][0]["entities"]
-                        .as_array_mut()
-                        .unwrap()
-                        .truncate(1);
-                    let entity = &mut response["features"][0]["entities"][0];
-                    entity["btType"] = json!("BTMSketchCurve-4");
-                    entity["geometry"] = json!({"btType":"BTCurveGeometryCircle-115","radius":0.005,"clockwise":false});
-                    if datum == "missing-sense" {
-                        entity["geometry"]
-                            .as_object_mut()
-                            .unwrap()
-                            .remove("clockwise");
-                    }
-                }
-            },
-        );
-        let bytes = if datum == "missing-product" {
-            super::review::members(&bytes, |members| {
-                members.remove("partstudios/studio/export.step");
-            })
-        } else {
-            bytes
-        };
-        let result = super::review::decode(&bytes);
-        let output = super::review::wire(&result);
-        if datum.starts_with("missing") {
-            assert_eq!(
-                output["model"]["features"][2]["definition"]["value"]["kind"],
-                "native"
-            );
-            assert!(result
-                .report()
-                .losses()
-                .iter()
-                .any(|loss| loss.code.as_deref() == Some("onshape/extrude.thin-not-supported")));
-        } else {
-            let design = &output["design"];
-            assert_eq!(design["scopes"].as_array().unwrap().len(), 1);
-            assert_eq!(design["containers"].as_array().unwrap().len(), 1);
-            assert_eq!(
-                design["containers"][0]["value"]["members"]
-                    .as_array()
-                    .unwrap()
-                    .len(),
-                3
-            );
-            let last = &design["features"][2]["id"];
-            assert_eq!(
-                design["scopes"][0]["current"][0]["at"]["value"]["value"],
-                *last
-            );
-            let bodies: Vec<_> = result
-                .ir()
-                .geometry
-                .bodies
-                .iter()
-                .map(|body| body.id.clone())
-                .collect();
-            assert_eq!(design["scopes"][0]["current"][0]["bodies"], json!(bodies));
-            let thickness = &design["features"][2]["definition"]["operation"]["value"]["output"]
-                ["body"]["thickness"];
-            if datum == "equal" {
-                assert_eq!(thickness["kind"], "symmetric");
-                assert_eq!(thickness["value"]["value"], json!(2.0));
-            } else {
-                assert_eq!(
-                    thickness["value"]["side"]["kind"],
-                    if datum == "closed" {
-                        "outside"
-                    } else {
-                        "right"
-                    }
-                );
-            }
-        }
-        super::review::validate(result);
-    }
-}
 
 #[test]
 fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
@@ -2256,50 +2067,6 @@ fn exact_conic_intersections_map_closed_lenses_and_refuse_missing_intervals() {
             }
             super::review::validate(result);
         }
-    }
-}
-
-#[test]
-fn stored_symmetric_thickness_maps_with_explicit_wall_controls() {
-    for present in [true, false] {
-        let bytes = super::review::edit(
-            &stored_thin_bundle(false, false, "NEW", None),
-            |path, response| {
-                if !path.ends_with("features.json") {
-                    return;
-                }
-                let feature = &mut response["features"][2];
-                super::review::parameter(feature, "midplane")["value"] = json!(true);
-                if present {
-                    feature["parameters"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!({"parameterId":"thickness","expression":"2 mm"}));
-                }
-            },
-        );
-        let result = super::review::decode(&bytes);
-        let wire = super::review::wire(&result);
-        assert_eq!(
-            wire["model"]["features"][2]["definition"]["value"]["kind"],
-            if present { "extrude" } else { "native" },
-            "{:?}",
-            result.report().losses()
-        );
-        if present {
-            assert_eq!(
-                wire["design"]["features"][2]["definition"]["operation"]["value"]["output"]["body"]
-                    ["thickness"]["kind"],
-                "symmetric"
-            );
-        } else {
-            assert!(result
-                .report()
-                .losses()
-                .iter()
-                .any(|l| l.code.as_deref() == Some("onshape/extrude.thin-not-supported")));
-        }
-        super::review::validate(result);
     }
 }
 

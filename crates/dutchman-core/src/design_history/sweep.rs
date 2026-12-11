@@ -1,140 +1,55 @@
-//! Internal sweep operand transaction. No converter calls this reader.
-use std::collections::BTreeMap;
-
-use serde_json::{json, Value};
-
+//! Design operands projected for the existing history mapper.
 use super::json::{kind, number, payload, text, vector, xyz};
-use crate::input_edges::stored_state::{self, Request};
-use crate::ir_read::{ReadView, Scope, ScopeRead, Source};
-
-#[derive(Debug, Clone, PartialEq)]
-pub struct Sweep {
-    /// Complete source identity, suppression, parameters and provenance.
-    pub feature: Value,
-    /// Legacy-shaped operands for the existing sweep mapper, never a new writer.
-    pub operation: Value,
+use super::{parameters::Binder, sketch::Sketches, Plan};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+pub(super) fn project(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    _sketches: &Sketches<'_>,
+    _binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
+    let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone())
+        .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
+    let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
+        .chain(super::json::rows(&plan.design, "spatial_sketches"))
+        .cloned()
+        .collect();
+    let entity_rows: Vec<Value> = super::json::rows(&plan.design, "sketch_entities")
+        .chain(super::json::rows(&plan.design, "spatial_sketch_entities"))
+        .cloned()
+        .collect();
+    let sketches = index(&sketches_rows)?;
+    let entities = index(&entity_rows)?;
+    let positions = plan
+        .positions
+        .iter()
+        .map(|(k, v)| (k.as_str(), *v))
+        .collect();
+    let selections = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: feature,
+        topologies: &plan.input_topologies,
+    };
+    for field in ["native_options", "source_settings"] {
+        if operation
+            .get(field)
+            .and_then(Value::as_object)
+            .is_none_or(|m| !m.is_empty())
+        {
+            return Err(format!("sweep {field} are not supported yet"));
+        }
+    }
+    let row = normalize(operation, &selections)?;
+    let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
+    Ok((
+        json!({"kind":"sweep","value":row.get("kind").map_or_else(|| row.clone(), |_| { let mut r = row.clone(); if let Some(o) = r.as_object_mut() { o.remove("kind"); } r })}),
+        dependencies,
+    ))
 }
-
-pub fn read(
-    view: &ReadView,
-    definition: &str,
-    legacy: impl FnOnce(Scope<'_>) -> Vec<Sweep>,
-) -> ScopeRead<Sweep, String> {
-    view.read_design_first(definition, legacy, |scope, _| {
-        let mut budget = 1_000_000;
-        for arena in [
-            "features",
-            "sketches",
-            "sketch_entities",
-            "spatial_sketches",
-            "spatial_sketch_entities",
-        ] {
-            let rows = scope.design.rows(arena);
-            if rows.len() > 100_000 {
-                return Err(format!("too many {arena} records to read sweeps"));
-            }
-            for row in rows {
-                super::sketch_geometry::bounded(row, 0, &mut budget)?;
-            }
-        }
-        let timeline = super::timeline::scoped::read(view, definition, |_| vec![]);
-        if timeline.source != Source::Design {
-            return Err(format!(
-                "sweep timeline is not complete: {:?}",
-                timeline.fallback
-            ));
-        }
-        let owners = super::sketch_geometry::owners(scope)?;
-        for member in timeline.rows.iter().flat_map(|row| &row.members) {
-            if owners.get(member).is_none_or(|claims| {
-                claims.len() != 1 || claims.first().is_none_or(|claim| claim != definition)
-            }) {
-                return Err("sweep feature ownership is ambiguous".into());
-            }
-        }
-        let features = index(scope.design.rows("features"))?;
-        let mut sketches = index(scope.design.rows("sketches"))?;
-        for (id, row) in index(scope.design.rows("spatial_sketches"))? {
-            if sketches.insert(id, row).is_some() {
-                return Err("sweep sketch identities are ambiguous".into());
-            }
-        }
-        let mut entities = index(scope.design.rows("sketch_entities"))?;
-        for (id, row) in index(scope.design.rows("spatial_sketch_entities"))? {
-            if entities.insert(id, row).is_some() {
-                return Err("sweep curve identities are ambiguous".into());
-            }
-        }
-        let members: Vec<_> = timeline.rows.iter().flat_map(|row| &row.members).collect();
-        let positions: BTreeMap<_, _> = members
-            .iter()
-            .enumerate()
-            .map(|(i, id)| (id.as_str(), i))
-            .collect();
-        let mut out = Vec::new();
-        let mut requests = Vec::new();
-        for id in members {
-            let feature = features
-                .get(id.as_str())
-                .ok_or("a sweep feature is missing")?;
-            let Some(op) = feature.pointer("/definition/operation") else {
-                continue;
-            };
-            if matches!(kind(op), Some("native" | "unresolved")) {
-                return Err("a sweep operation is not resolved".into());
-            }
-            if kind(op) != Some("sweep") {
-                continue;
-            }
-            if ["unstated", "placement", "driven_by"]
-                .iter()
-                .any(|k| feature.get(k).is_some())
-            {
-                return Err("sweep overrides are not supported yet".into());
-            }
-            let operation = payload(op);
-            let _: cadmpeg_ir::design::ops::swept::Sweep =
-                serde_json::from_value(operation.clone())
-                    .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
-            for field in ["native_options", "source_settings"] {
-                if operation
-                    .get(field)
-                    .and_then(Value::as_object)
-                    .is_none_or(|v| !v.is_empty())
-                {
-                    return Err(format!("sweep {field} are not supported yet"));
-                }
-            }
-            let selection = Selections {
-                sketches: &sketches,
-                entities: &entities,
-                positions: &positions,
-                consumer: id,
-            };
-            let row = normalize(operation, &selection)?;
-            out.push(Sweep {
-                feature: (*feature).clone(),
-                operation: row,
-            });
-            requests.push(Request {
-                feature: id.clone(),
-                input: position(id, "before"),
-                result: position(id, "after"),
-            });
-        }
-        if !requests.is_empty() {
-            let states = stored_state::read(view, definition, None, &requests, Vec::new);
-            if states.source != Source::Design {
-                return Err(format!(
-                    "sweep state is not complete: {:?}",
-                    states.fallback
-                ));
-            }
-        }
-        Ok(out)
-    })
-}
-
 fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     let mut out = BTreeMap::new();
     for row in rows {
@@ -146,18 +61,66 @@ fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
     Ok(out)
 }
 
-fn position(id: &str, side: &str) -> Value {
-    json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
-}
-
 struct Selections<'a> {
     sketches: &'a BTreeMap<&'a str, &'a Value>,
     entities: &'a BTreeMap<&'a str, &'a Value>,
     positions: &'a BTreeMap<&'a str, usize>,
     consumer: &'a str,
+    /// The input states of the design's features, for a path picked among input edges.
+    topologies: &'a [Value],
 }
 
+/// The most input edges one path names, and the most input states searched for it.
+const MAX_EDGES: usize = 256;
+const MAX_STATES: usize = 10_000;
+
 impl Selections<'_> {
+    /// A path of whole named edges of the sweep's own input state, as the history row states
+    /// it: the state and the edges, resolved against nothing else.
+    fn input_edges(&self, picks: &[Value]) -> Result<Value, String> {
+        if picks.len() > MAX_EDGES {
+            return Err("its path names more input edges than are projected".to_owned());
+        }
+        let mut edges = Vec::new();
+        for pick in picks {
+            let target = pick.get("target").unwrap_or(&Value::Null);
+            if kind(target) != Some("edge") || !pick.as_object().is_some_and(|p| p.len() == 1) {
+                return Err("its path is not whole named edges of the input state".to_owned());
+            }
+            edges.push(
+                payload(target)
+                    .as_str()
+                    .ok_or("its input edge name is missing")?,
+            );
+        }
+        if self.topologies.len() > MAX_STATES {
+            return Err("its input topology exceeds the resolution limit".to_owned());
+        }
+        let mut states = self
+            .topologies
+            .iter()
+            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(self.consumer));
+        let state = states
+            .next()
+            .ok_or("its resolved historical input topology is missing")?;
+        if states.next().is_some() {
+            return Err("its historical input topology is ambiguous".to_owned());
+        }
+        let members = state
+            .get("edges")
+            .and_then(Value::as_array)
+            .ok_or("its input edges are missing")?;
+        if !edges
+            .iter()
+            .all(|edge| members.iter().any(|member| member.as_str() == Some(edge)))
+        {
+            return Err("its selected edges are not in its historical input topology".to_owned());
+        }
+        Ok(json!({"kind":"historical_edges","value":{
+            "state":state.get("id").ok_or("its input topology has no id")?,
+            "edges":edges,"native":"design input edges"}}))
+    }
+
     fn read(&self, selection: &Value, what: &str) -> Result<Value, String> {
         if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
             || selection.get("native").is_some()
@@ -173,6 +136,12 @@ impl Selections<'_> {
         }
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("its {what} is not resolved"))?;
+        if picks
+            .iter()
+            .any(|pick| pick.get("target").and_then(kind) == Some("edge"))
+        {
+            return self.input_edges(picks);
+        }
         let mut sketch_id = None;
         let mut curves = Vec::new();
         let mut spatial = false;
@@ -378,160 +347,40 @@ fn extent_row(extent: &Value) -> Result<Value, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::ir_read::Fallback;
+mod tests;
 
-    fn selection(id: &str) -> Value {
-        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
-            {"target":{"kind":"sketch","value":id}}]}})
-    }
-
-    fn document() -> Value {
-        let mut section = selection("test:model:sketch#s");
-        section["kind"] = json!("profile");
-        let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
-        json!({"design":{
-            "scopes":[{"definition":"part","roots":["t"]}],
-            "containers":[{"kind":"ordered","value":{"id":"t","members":[
-                {"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}],
-            "features":[{"id":"sw","name":"Sweep","suppressed":false,
-                "definition":{"operation":{"kind":"sweep","value":{
-                    "section":section,"path":selection("test:model:sketch#s"),"controls":{},"guides":[],
-                    "limits":{},"output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
-                    "native_options":{},"source_settings":{}}}}}, {"id":"sk"}],
-            "sketches":[{"id":"test:model:sketch#s","owner":"sk"}],
-            "evaluations":[
-                {"id":"in","scope":"part","status":"current","of":position("sw","before"),"content":{"base":{"kind":"empty"},"delta":delta}},
-                {"id":"out","scope":"part","status":"current","of":position("sw","after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":delta}}]
-        }})
-    }
-
-    fn baseline(doc: &Value) -> Vec<Sweep> {
-        vec![Sweep {
-            feature: doc["design"]["features"][0].clone(),
-            operation: json!({
-            "kind":"sweep","shape":{"kind":"solid","section":{"kind":"profile","value":{
-                "kind":"planar","value":{"kind":"sketch","value":"test:model:sketch#s"}}},"op":"new_body"},
-            "path":{"kind":"sketch","value":"test:model:sketch#s"}}),
-        }]
-    }
-
-    #[test]
-    fn ordered_rows_match_the_baseline_without_legacy_arenas() {
-        for with_legacy in [true, false] {
-            let mut doc = document();
-            let expected = baseline(&doc);
-            if with_legacy {
-                doc["model"] = json!({"features":expected[0].feature});
+/// Name every sketch carrier read by the normalized operand and verify its rows.
+pub(super) fn dependencies(
+    row: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+) -> Result<Vec<String>, String> {
+    let mut refs = Vec::new();
+    crate::assembly::strings(row, &mut refs);
+    let mut dependencies = std::collections::BTreeSet::new();
+    for id in refs {
+        if let Some(carrier) = plan.sketch_features.get(id) {
+            sketches.build(id)?;
+            dependencies.insert(carrier.clone());
+        } else if let Some(record) =
+            super::json::rows(&plan.design, "spatial_sketches").find(|r| text(r, "id") == Some(id))
+        {
+            let owner = text(record, "owner").ok_or("a spatial sketch has no owner")?;
+            let producer = plan
+                .positions
+                .get(owner)
+                .ok_or("a spatial sketch owner is outside the scope")?;
+            let consumer = plan
+                .positions
+                .get(feature)
+                .ok_or("its feature is not in the timeline")?;
+            if producer >= consumer {
+                return Err("its path sketch is not available at input".into());
             }
-            let result = read(&ReadView::from_test_document(doc), "part", |_| {
-                expected.clone()
-            });
-            assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
-            assert_eq!(result.rows, expected);
-            assert_eq!(result.fallback, None);
+            super::spatial::project(&plan.design, id)?;
+            dependencies.insert(owner.to_owned());
         }
     }
-
-    #[test]
-    fn solid_surface_boolean_twist_and_extent_operands_are_preserved() {
-        for (body, shape) in [("solid", "solid"), ("sheet", "surface")] {
-            for boolean in ["new_body", "join", "cut", "intersect"] {
-                let mut doc = document();
-                let op = &mut doc["design"]["features"][0]["definition"]["operation"]["value"];
-                op["output"]["body"] = json!({"kind":body});
-                op["output"]["boolean"] = if boolean == "new_body" {
-                    json!({"kind":boolean})
-                } else {
-                    json!({"kind":"apply","op":{"kind":boolean}})
-                };
-                op["controls"] = json!({"orientation":{"kind":"fixed"},"twist":{"kind":"angle","value":{"kind":"literal","value":0.5}}});
-                op["extent"] = json!({"along":{"kind":"literal","value":0.5}});
-                let result = read(&ReadView::from_test_document(doc), "part", |_| vec![]);
-                assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
-                let op = &result.rows[0].operation;
-                assert_eq!(op["shape"]["kind"], shape);
-                assert_eq!(op["shape"]["op"], boolean);
-                assert_eq!(op["orientation"]["kind"], "fixed");
-                assert_eq!(op["twist"], 0.5);
-                assert_eq!(op["path_extent"]["along_fraction"], 0.5);
-            }
-        }
-    }
-
-    #[test]
-    fn unresolved_path_or_section_keeps_the_whole_scope_and_reason() {
-        for field in ["path", "section"] {
-            let mut doc = document();
-            let expected = baseline(&doc);
-            doc["design"]["features"][0]["definition"]["operation"]["value"][field]["picks"] =
-                json!({"kind":"unread"});
-            let result = read(&ReadView::from_test_document(doc), "part", |_| {
-                expected.clone()
-            });
-            assert_eq!(result.rows, expected);
-            assert_eq!(result.source, Source::Legacy);
-            assert_eq!(
-                result.fallback,
-                Some(Fallback::Incomplete(format!("its {field} is not resolved")))
-            );
-        }
-    }
-
-    #[test]
-    fn stale_missing_and_cyclic_states_never_publish_a_prefix() {
-        for mode in ["missing", "stale", "cycle"] {
-            let mut doc = document();
-            let expected = baseline(&doc);
-            match mode {
-                "missing" => doc["design"]["evaluations"] = json!([]),
-                "stale" => doc["design"]["evaluations"][0]["status"] = json!("stale"),
-                _ => {
-                    doc["design"]["evaluations"][0]["content"]["base"] =
-                        json!({"kind":"evaluation","value":"out"})
-                }
-            }
-            let result = read(&ReadView::from_test_document(doc), "part", |_| {
-                expected.clone()
-            });
-            assert_eq!(result.source, Source::Legacy);
-            assert_eq!(result.rows, expected);
-            assert!(
-                matches!(result.fallback, Some(Fallback::Incomplete(ref r)) if r.contains("state"))
-            );
-        }
-    }
-
-    #[test]
-    fn duplicate_scope_ids_forward_sketches_and_depth_are_refused() {
-        for mode in ["scope", "id", "forward", "depth"] {
-            let mut doc = document();
-            let expected = baseline(&doc);
-            match mode {
-                "scope" => {
-                    let row = doc["design"]["scopes"][0].clone();
-                    doc["design"]["scopes"].as_array_mut().unwrap().push(row);
-                }
-                "id" => {
-                    let row = doc["design"]["sketches"][0].clone();
-                    doc["design"]["sketches"].as_array_mut().unwrap().push(row);
-                }
-                "forward" => doc["design"]["sketches"][0]["owner"] = json!("sw"),
-                _ => {
-                    let mut value = json!(0);
-                    for _ in 0..20 {
-                        value = json!([value]);
-                    }
-                    doc["design"]["features"][0]["extra"] = value;
-                }
-            }
-            let result = read(&ReadView::from_test_document(doc), "part", |_| {
-                expected.clone()
-            });
-            assert_eq!(result.source, Source::Legacy);
-            assert_eq!(result.rows, expected);
-            assert!(result.fallback.is_some());
-        }
-    }
+    Ok(dependencies.into_iter().collect())
 }

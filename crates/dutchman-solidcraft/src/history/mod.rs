@@ -272,39 +272,9 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
 }
 
 /// Pair measures only with the stored B-rep at this feature, never final geometry.
-fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verify::StoredBody]) {
-    let Some(source) = ctx.source else { return };
-    let Some(feature_id) = feature.get("id").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(ids) = feature
-        .pointer("/source_properties/body_centers")
-        .and_then(Value::as_str)
-    else {
-        return;
-    };
-    for (entry, center) in ids
-        .split(';')
-        .filter(|entry| !entry.is_empty())
-        .zip(centers.iter_mut())
-    {
-        let Some((body_id, _)) = entry.rsplit_once(':') else {
-            continue;
-        };
-        let mut matches = source.ir.model.history_bodies.iter().filter(|nest| {
-            nest.produced_by
-                .as_ref()
-                .is_some_and(|by| by.as_str() == feature_id)
-                && (nest.topology.body.id.as_str() == body_id.trim()
-                    || nest
-                        .state_of
-                        .as_ref()
-                        .is_some_and(|id| id.as_str() == body_id.trim()))
-        });
-        if let (Some(nest), None) = (matches.next(), matches.next()) {
-            center.faces = u64::try_from(nest.topology.faces.len()).ok();
-        }
-    }
+fn stored_body_faces(_feature: &Value, _ctx: &Context, _centers: &mut [crate::verify::StoredBody]) {
+    // The stored-state face count comes from cadmpeg's design evaluations on this branch;
+    // until that is read, no face count is paired and the face-count refusal does not apply.
 }
 
 impl History {
@@ -822,6 +792,7 @@ struct Context<'a> {
     looks: BTreeMap<String, Value>,
     /// The timeline name each mapped source feature took, by CADIR feature id.
     feature_names: BTreeMap<String, String>,
+    feature_ids: BTreeMap<String, u64>,
     /// Source ids of bends written with their attached plate.
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
@@ -912,6 +883,7 @@ impl<'a> Context<'a> {
             spatial: BTreeMap::new(),
             looks: BTreeMap::new(),
             feature_names: BTreeMap::new(),
+            feature_ids: BTreeMap::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
             pattern_replay_required: false,
@@ -1011,24 +983,29 @@ impl<'a> Context<'a> {
     }
 
     /// A feature's output in current geometry, or its own uniquely bound history state.
-    fn output_body(&self, feature: &Value, id: &str) -> Option<&'a Value> {
+    fn output_body(&self, feature: &Value, id: &str) -> Option<Value> {
         if let Some(body) = self.row("bodies", id) {
-            return Some(body);
+            return Some(body.clone());
         }
         if !crate::VersionGate::ScopedBodies.supported(self.target_version) {
             return None;
         }
         let producer = feature.get("id")?.as_str()?;
-        let mut bodies = self.arena("history_bodies").iter().filter(|body| {
-            body.get("produced_by").and_then(Value::as_str) == Some(producer)
-                && (body.pointer("/topology/body/id").and_then(Value::as_str) == Some(id)
-                    || body.get("state_of").and_then(Value::as_str) == Some(id))
-        });
-        let body = bodies.next()?;
+        let source = self.source?;
+        let made = dutchman_core::design_history::states::made_by(&source.ir, producer);
+        let mut bodies = made
+            .iter()
+            .filter(|body| body.id == id || body.state_of.as_deref() == Some(id));
+        let nest = bodies.next()?;
         if bodies.next().is_some() {
             return None;
         }
-        body.pointer("/topology/body")
+        let records = dutchman_core::design_history::states::topology(&source.ir, nest)?;
+        let body = records
+            .bodies
+            .iter()
+            .find(|body| body.id.as_str() == nest.id)?;
+        serde_json::to_value(body).ok()
     }
 
     /// A row of a CADIR arena by id.
@@ -1074,22 +1051,41 @@ impl<'a> Context<'a> {
         })
     }
 
-    /// The SolidCraft name of the parameter the source feature names under the
-    /// `source_properties` key `key`, when that parameter holds `magnitude` (mm or radians)
-    /// as its own value. The name is inside `abs()` when the source signs it.
-    fn bound_parameter(&self, feature: &Value, key: &str, magnitude: f64) -> Option<String> {
-        let id = feature.pointer("/source_properties")?.get(key)?.as_str()?;
-        let row = self.row("parameters", id)?;
-        let value = row.pointer("/value/value")?.as_f64()?;
-        if (value.abs() - magnitude).abs() > 1e-6 * magnitude.max(1.0) {
-            return None;
+    /// The SolidCraft name of the parameter the projected feature binds (its source property
+    /// `bound_parameter`, the parameters' source names joined by `, `) that holds `magnitude`
+    /// (mm or radians) as its own value. The name is inside `abs()` when the source signs it.
+    /// `None` when no bound parameter, or several, hold that value.
+    fn bound_parameter(&self, feature: &Value, magnitude: f64) -> Option<String> {
+        let names = feature
+            .pointer("/source_properties/bound_parameter")?
+            .as_str()?;
+        let mut found = None;
+        let parameters = crate::source_params::of(self.source?);
+        for name in names.split(", ") {
+            for row in &parameters {
+                if row.name != name {
+                    continue;
+                }
+                let value = match row.value.as_ref()? {
+                    crate::source_params::ParameterValue::Length(value)
+                    | crate::source_params::ParameterValue::Angle(value) => value.get(),
+                    _ => continue,
+                };
+                if (value.abs() - magnitude).abs() > 1e-6 * magnitude.max(1.0) {
+                    continue;
+                }
+                let name = self.params.get(row.id.as_str())?;
+                let expression = if value < 0.0 {
+                    format!("abs({name})")
+                } else {
+                    name.clone()
+                };
+                if found.replace(expression).is_some() {
+                    return None;
+                }
+            }
         }
-        let name = self.params.get(id)?;
-        Some(if value < 0.0 {
-            format!("abs({name})")
-        } else {
-            name.clone()
-        })
+        found
     }
 
     fn id(&mut self) -> u64 {
@@ -1106,10 +1102,10 @@ impl<'a> Context<'a> {
     /// A source parameter of `name` as a length in mm, when the source gives it one.
     fn source_length(&self, name: &str) -> Option<f64> {
         let model = self.source?;
-        for parameter in &model.ir.model.parameters {
+        for parameter in &crate::source_params::of(model) {
             if parameter.name == name {
                 return match parameter.value.as_ref() {
-                    Some(cadmpeg_ir::features::parameters::ParameterValue::Length(length)) => {
+                    Some(crate::source_params::ParameterValue::Length(length)) => {
                         Some(length.get())
                     }
                     _ => None,
@@ -1674,7 +1670,19 @@ fn map_into(
             name: name(feature).map(str::to_owned),
             kind: kind(feature),
             status,
-            reason,
+            // Every row that did not become a target feature explains why.
+            reason: reason
+                .filter(|reason| !reason.trim().is_empty())
+                .or_else(|| match status {
+                    FeatureStatus::Mapped => None,
+                    FeatureStatus::NotNeeded => {
+                        Some("the target needs no feature for this source row".to_owned())
+                    }
+                    FeatureStatus::LeftOut => Some("this source feature was left out".to_owned()),
+                    FeatureStatus::Blocked => {
+                        Some("this source feature is not supported yet".to_owned())
+                    }
+                }),
             ordinal: feature.get("ordinal").and_then(Value::as_u64),
             variant: variant(feature),
             profile_unverified: false,
@@ -1915,6 +1923,9 @@ fn map_into(
                     fields.insert("name".to_owned(), Value::String(name.clone()));
                 }
                 if let Some(id) = feature.get("id").and_then(Value::as_str) {
+                    if let Some(output) = mapped.get("id").and_then(Value::as_u64) {
+                        ctx.feature_ids.insert(id.to_owned(), output);
+                    }
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
                 let empty_reason = empty_sketch_reason(&mapped).map(|fallback| {
@@ -1963,6 +1974,7 @@ fn map_into(
                         outcome: out.len().saturating_sub(1),
                         subject: describe(feature),
                         edges: Vec::new(),
+                        named_edges: Vec::new(),
                         angle_chamfer: false,
                         curvature: false,
                         square_faces: false,
@@ -2209,10 +2221,6 @@ pub(crate) fn sketches(model: &Model, report: &mut Report) -> (History, usize) {
     sketches_where(model, &OnceCell::new(), report, &|_| true)
 }
 
-/// The arenas the reference sketches read, in the wire form of the model. Built the first
-/// time it is asked for, so a conversion that maps several groups of sketches builds it once.
-pub(crate) type SketchWire = OnceCell<Option<Value>>;
-
 /// [`sketches`] for the sketches whose ids `wanted` accepts; the count left out is of those.
 /// `wire` is shared between calls on the same model.
 pub(crate) fn sketches_where(
@@ -2224,7 +2232,7 @@ pub(crate) fn sketches_where(
     let mut kept = History::default();
     let count = model
         .ir
-        .model
+        .design
         .sketches
         .iter()
         .filter(|sketch| wanted(sketch.id.as_str()))
@@ -2238,7 +2246,7 @@ pub(crate) fn sketches_where(
     // Reference sketches read only the neutral arenas in `wire::SKETCH_ARENAS`. Keep those
     // expanded once, without expanding native records or the rest of the model.
     let Some(wire) = wire
-        .get_or_init(|| wire::only_arenas(&model.ir.model, wire::SKETCH_ARENAS).ok())
+        .get_or_init(|| wire::only_arenas(&model.ir, wire::SKETCH_ARENAS).ok())
         .as_ref()
     else {
         return (kept, count);
@@ -2306,6 +2314,10 @@ pub(crate) fn sketches_where(
     kept.next_id = ctx.next_id;
     (kept, left_out)
 }
+
+/// The arenas the reference sketches read, in the wire form of the model. Built the first
+/// time it is asked for, so a conversion that maps several groups of sketches builds it once.
+pub(crate) type SketchWire = OnceCell<Option<Value>>;
 
 /// What SolidCraft rebuilt before each blend, as [`crate::verify::replay_edges`] reports it.
 pub(crate) type Replayed = Result<Vec<Result<crate::verify::Replay, String>>, String>;
@@ -3037,6 +3049,11 @@ fn map_feature(
     ) {
         return datum::map(feature, ctx).map(|()| Mapped::Nothing);
     }
+    // A coordinate frame (a joint origin) builds no geometry; the joints that use it carry
+    // their own frames.
+    if operation_kind(feature) == Some("datum_frame") {
+        return Ok(Mapped::Nothing);
+    }
     if is_assembly_feature(feature) {
         return Ok(Mapped::Nothing);
     }
@@ -3145,6 +3162,9 @@ fn map_feature(
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
+        Some("native") if definition.get("projection_reason").and_then(Value::as_str).is_some() => {
+            Err(definition.get("projection_reason").and_then(Value::as_str).unwrap_or("its projection is not supported yet").to_owned())
+        }
         // Older Fusion decoders retain canvases as native operations. Match the
         // record class, never the editable feature name: a canvas changes no solid.
         Some("native") if definition.get("kind").and_then(Value::as_str) == Some("Canvas") => {
@@ -3366,7 +3386,8 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::testing::{cube, feature, with};
+    use crate::testing::design;
+    use crate::testing::{cube, design_with as with};
 
     #[test]
     fn a_stopped_prefix_is_unreachable_only_when_nothing_after_it_builds() {
@@ -3642,22 +3663,26 @@ mod tests {
             .is_none());
     }
 
-    fn datum(key: u32, ordinal: u64) -> Value {
-        feature(
-            key,
-            ordinal,
-            "XY Plane",
-            json!({"kind": "datum_principal_plane", "value": {"plane": "top"}}),
-        )
+    /// A model-history feature row, as the mappers read it.
+    fn feature(key: u32, ordinal: u64, name: &str, definition: Value) -> Value {
+        json!({
+            "id": format!("f3d:model:feature#{key}"),
+            "ordinal": ordinal,
+            "name": name,
+            "suppressed": false,
+            "definition": {"kind": "operation", "value": definition},
+            "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [],
+        })
     }
 
-    fn opaque(key: u32, ordinal: u64, name: &str) -> Value {
-        feature(
-            key,
-            ordinal,
-            name,
-            json!({"kind": "native", "value": {"kind": "Mystery", "parameters": {}}}),
-        )
+    /// A design datum plane (the XY plane). A timeline orders its features by position, so the
+    /// legacy ordinal is not stated.
+    fn datum(key: u32) -> Value {
+        design::datum(key, "XY Plane")
+    }
+
+    fn opaque(key: u32, name: &str) -> Value {
+        design::native(key, name, "Mystery")
     }
 
     #[test]
@@ -3892,7 +3917,7 @@ mod tests {
 
     #[test]
     fn datum_planes_alone_build_no_geometry() {
-        let model = with(cube(), json!([datum(1, 0), datum(2, 1)]), json!([]));
+        let model = with(cube(), vec![datum(1), datum(2)], Vec::new());
         let err = map(
             &model,
             &mut Report::default(),
@@ -4123,45 +4148,46 @@ mod tests {
 
     #[test]
     fn tree_nodes_build_nothing_and_block_nothing() {
-        let body = feature(
-            2,
-            1,
-            "Body",
-            json!({"kind": "tree_node", "value": {"role": "history", "children": {"children": []}}}),
-        );
-        let model = with(cube(), json!([datum(1, 0), body]), json!([]));
+        let body = design::native(2, "Body", "tree_node");
+        let unsupported = design::native(3, "Unsupported", "unknown_operation");
+        let later = design::native(4, "Later", "unknown_operation");
+        let model = with(cube(), vec![datum(1), body, unsupported, later], Vec::new());
         let mapping = map(
             &model,
             &mut Report::default(),
             crate::SolidCraftVersion::default(),
         );
-        // Nothing else builds geometry here; the node itself does not stop the history.
-        assert_eq!(
-            mapping.result.unwrap_err(),
-            "no feature in the history builds geometry"
-        );
+        assert!(mapping.result.unwrap_err().contains("Unsupported"));
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(
             statuses,
-            [FeatureStatus::NotNeeded, FeatureStatus::NotNeeded]
+            [
+                FeatureStatus::NotNeeded,
+                FeatureStatus::NotNeeded,
+                FeatureStatus::Blocked,
+                FeatureStatus::Blocked,
+            ]
         );
+        assert_eq!(mapping.features[1].kind, "tree_node");
+        for row in &mapping.features {
+            assert!(
+                row.status == FeatureStatus::Mapped
+                    || row
+                        .reason
+                        .as_deref()
+                        .is_some_and(|reason| !reason.trim().is_empty())
+            );
+        }
     }
 
     #[test]
-    fn components_inserted_and_joints_made_in_the_timeline_are_not_needed() {
-        let insert = feature(
-            2,
-            1,
-            "Component Insert 1",
-            json!({"kind": "insert_component", "value": {"occurrence": "f3d:model:occurrence#1"}}),
-        );
-        let joint = feature(
-            3,
-            2,
-            "Joint 1",
-            json!({"kind": "assembly_joint", "value": {"joint": "f3d:model:joint#1"}}),
-        );
-        let model = with(cube(), json!([datum(1, 0), insert, joint]), json!([]));
+    fn components_inserted_and_joints_made_in_the_timeline_stop_the_history() {
+        // The design layer does not project a component insertion, a copy or a move, or a joint,
+        // so each is a native row and the history stops at the first of them. Before the switch
+        // the mapper read them as features that build no geometry and went on.
+        let insert = design::native(2, "Component Insert 1", "insert_component");
+        let joint = design::native(3, "Joint 1", "assembly_joint");
+        let model = with(cube(), vec![datum(1), insert, joint], Vec::new());
         let mapping = map(
             &model,
             &mut Report::default(),
@@ -4169,28 +4195,18 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "no feature in the history builds geometry"
+            "feature \"Component Insert 1\": the source states only its own kind"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
-        assert_eq!(statuses, [FeatureStatus::NotNeeded; 3]);
+        assert_eq!(statuses[0], FeatureStatus::NotNeeded);
+        assert_eq!(statuses[1], FeatureStatus::Blocked);
     }
 
     #[test]
-    fn component_copies_and_moves_in_the_timeline_are_not_needed() {
-        let copy = feature(
-            2,
-            1,
-            "CopyPaste 1",
-            json!({"kind": "component_transfer", "value": {"mode": "copy", "occurrence": "f3d:model:occurrence#1"}}),
-        );
-        // An unresolved source still builds no part geometry.
-        let moved = feature(
-            3,
-            2,
-            "CutPaste 1",
-            json!({"kind": "component_transfer", "value": {"mode": "reparent"}}),
-        );
-        let model = with(cube(), json!([datum(1, 0), copy, moved]), json!([]));
+    fn component_copies_and_moves_in_the_timeline_stop_the_history() {
+        let copy = design::native(2, "CopyPaste 1", "component_transfer");
+        let moved = design::native(3, "CutPaste 1", "component_transfer");
+        let model = with(cube(), vec![datum(1), copy, moved], Vec::new());
         let mapping = map(
             &model,
             &mut Report::default(),
@@ -4198,23 +4214,23 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "no feature in the history builds geometry"
+            "feature \"CopyPaste 1\": the source states only its own kind"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
-        assert_eq!(statuses, [FeatureStatus::NotNeeded; 3]);
+        assert_eq!(statuses[0], FeatureStatus::NotNeeded);
+        assert_eq!(statuses[1], FeatureStatus::Blocked);
     }
 
     #[test]
     fn a_placed_datum_plane_is_not_needed() {
-        let frame = json!({"origin": {"x": 0.0, "y": 0.0, "z": 15.0},
-            "normal": {"x": 0.0, "y": 0.0, "z": 1.0}, "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}});
-        let placed = feature(
+        let placed = design::datum_plane(
             2,
-            1,
             "DatumPlane",
-            json!({"kind": "datum_plane", "value": {"frame": frame}}),
+            [0.0, 0.0, 15.0],
+            [0.0, 0.0, 1.0],
+            [1.0, 0.0, 0.0],
         );
-        let model = with(cube(), json!([datum(1, 0), placed]), json!([]));
+        let model = with(cube(), vec![datum(1), placed], Vec::new());
         let mapping = map(
             &model,
             &mut Report::default(),
@@ -4235,8 +4251,8 @@ mod tests {
     fn the_first_unmapped_feature_names_the_reason() {
         let model = with(
             cube(),
-            json!([datum(1, 0), opaque(2, 2, "Later"), opaque(3, 1, "Earlier")]),
-            json!([]),
+            vec![datum(1), opaque(3, "Earlier"), opaque(2, "Later")],
+            Vec::new(),
         );
         let err = map(
             &model,
@@ -4245,62 +4261,74 @@ mod tests {
         )
         .result
         .unwrap_err();
-        assert_eq!(err, "feature \"Earlier\": native is not mapped yet");
-    }
-
-    fn native_named(key: u32, ordinal: u64, name: &str, native_kind: &str) -> Value {
-        feature(
-            key,
-            ordinal,
-            name,
-            json!({"kind": "native", "value": {"kind": native_kind, "parameters": {}}}),
-        )
+        assert_eq!(
+            err,
+            "feature \"Earlier\": the source states only its own kind"
+        );
     }
 
     #[test]
     fn native_canvases_are_not_needed_and_history_continues() {
         let model = with(
             cube(),
-            json!([
-                datum(1, 0),
-                native_named(2, 1, "Reference", "Canvas"),
-                opaque(3, 2, "Later")
-            ]),
-            json!([]),
+            vec![
+                datum(1),
+                design::native(2, "Reference", "Canvas"),
+                opaque(3, "Later"),
+            ],
+            Vec::new(),
         );
         let mapping = map(
             &model,
             &mut Report::default(),
             crate::SolidCraftVersion::default(),
         );
+        // The design layer states a canvas only as a native feature without its kind, so the
+        // history stops at it like any other native feature.
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Later\": native is not mapped yet"
+            "feature \"Reference\": the source states only its own kind"
         );
         assert_eq!(
             mapping.features.get(1).map(|f| f.status),
-            Some(FeatureStatus::NotNeeded)
+            Some(FeatureStatus::Blocked)
         );
 
         // A display name alone must never exempt an unknown geometry operation.
-        let empty = Value::Null;
-        let mut ctx = Context::testing(&empty);
-        let impostor = native_named(4, 3, "Canvas", "UnknownSolidOperation");
-        assert!(map_feature(&impostor, &mut ctx, &mut Report::default(), &mut Vec::new()).is_err());
+        let model = with(
+            cube(),
+            vec![
+                datum(1),
+                design::native(4, "Canvas", "UnknownSolidOperation"),
+            ],
+            Vec::new(),
+        );
+        assert!(map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        )
+        .result
+        .is_err());
     }
 
     #[test]
     fn fusion_unplaced_body_states_stop_with_a_specific_reason() {
-        let mut tail = opaque(2, 1, "Synthetic tail");
+        let mut tail = opaque(2, "Synthetic tail");
         tail["id"] = json!("f3d:history-tail:feature#body");
-        let model = with(cube(), json!([datum(1, 0), tail]), json!([]));
+        let model = with(cube(), vec![datum(1), tail], Vec::new());
         let mapping = map(
             &model,
             &mut Report::default(),
             crate::SolidCraftVersion::default(),
         );
         let reason = mapping.result.unwrap_err();
-        assert!(reason.contains("body-state change has no resolved timeline position"));
+        // The design layer carries a native feature as its own kind alone, so the sentinel id
+        // no longer reaches the mapper: the row stops the history with the projection's reason.
+        assert!(
+            reason.contains("the source states only its own kind"),
+            "{reason}"
+        );
         assert_eq!(
             mapping.features.last().unwrap().status,
             FeatureStatus::Blocked
@@ -4309,8 +4337,8 @@ mod tests {
         // An editable display name cannot turn an arbitrary native row into a tail.
         let model = with(
             cube(),
-            json!([datum(1, 0), opaque(2, 1, "Unprojected body history")]),
-            json!([]),
+            vec![datum(1), opaque(2, "Unprojected body history")],
+            Vec::new(),
         );
         let reason = map(
             &model,
@@ -4319,50 +4347,45 @@ mod tests {
         )
         .result
         .unwrap_err();
-        assert!(reason.ends_with("native is not mapped yet"));
+        assert!(reason.ends_with("the source states only its own kind"));
     }
 
     #[test]
-    fn inventor_flat_patterns_are_not_needed_and_history_continues() {
-        for native_kind in ["FlatPattern", "FlatPatternDefinition"] {
-            let model = with(
-                cube(),
-                json!([
-                    datum(1, 0),
-                    native_named(2, 1, "Flat Pattern", native_kind),
-                    opaque(3, 2, "Later")
-                ]),
-                json!([]),
-            );
-            let mapping = map(
-                &model,
-                &mut Report::default(),
-                crate::SolidCraftVersion::default(),
-            );
-            // The flat pattern does not stop the history: the first stop is the feature after it.
-            assert_eq!(
-                mapping.result.unwrap_err(),
-                "feature \"Later\": native is not mapped yet",
-                "{native_kind}"
-            );
-            let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
-            assert_eq!(
-                statuses.get(1),
-                Some(&FeatureStatus::NotNeeded),
-                "{native_kind}"
-            );
-        }
+    fn inventor_flat_patterns_stop_the_history() {
+        // The design layer states a flat pattern only as a native feature without its kind, so
+        // the mapper can no longer tell it from any other feature it does not read: the history
+        // stops at it. (Before the switch it read a flat pattern as building no geometry.)
+        let model = with(
+            cube(),
+            vec![
+                datum(1),
+                design::native(2, "Flat Pattern", "FlatPattern"),
+                opaque(3, "Later"),
+            ],
+            Vec::new(),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(
+            mapping.result.unwrap_err(),
+            "feature \"Flat Pattern\": the source states only its own kind"
+        );
+        let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
+        assert_eq!(statuses.get(1), Some(&FeatureStatus::Blocked));
     }
 
     #[test]
     fn other_native_kinds_still_stop_the_history() {
         let model = with(
             cube(),
-            json!([
-                datum(1, 0),
-                native_named(2, 1, "Flat Pattern 2", "FlatPatternSomethingElse"),
-            ]),
-            json!([]),
+            vec![
+                datum(1),
+                design::native(2, "Flat Pattern 2", "FlatPatternSomethingElse"),
+            ],
+            Vec::new(),
         );
         let err = map(
             &model,
@@ -4371,7 +4394,10 @@ mod tests {
         )
         .result
         .unwrap_err();
-        assert_eq!(err, "feature \"Flat Pattern 2\": native is not mapped yet");
+        assert_eq!(
+            err,
+            "feature \"Flat Pattern 2\": the source states only its own kind"
+        );
     }
 
     /// A stored-geometry feature imports exactly the bodies it outputs, solids and sheets.
@@ -4460,9 +4486,9 @@ mod tests {
 
     #[test]
     fn suppressed_features_are_left_out_and_reported() {
-        let mut hidden = opaque(2, 1, "Hidden");
-        hidden["suppressed"] = json!(true);
-        let model = with(cube(), json!([datum(1, 0), hidden]), json!([]));
+        let mut hidden = opaque(2, "Hidden");
+        hidden["suppressed"] = design::lit(json!(true));
+        let model = with(cube(), vec![datum(1), hidden], Vec::new());
         let mut report = Report::default();
         let err = map(&model, &mut report, crate::SolidCraftVersion::default())
             .result

@@ -18,9 +18,6 @@ pub mod contents;
 mod decode;
 pub use decode::mesh_only_refusal;
 pub mod design_history;
-#[cfg(feature = "design-port-tests")]
-#[doc(hidden)]
-pub use design_history::design_port;
 pub mod drawing;
 mod error;
 pub mod estimate;
@@ -29,11 +26,9 @@ mod format;
 mod fusion_archive;
 mod hidden;
 mod input_edges;
-#[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
 mod ir_read;
 mod ir_retain;
 pub mod ir_wire;
-#[allow(dead_code)]
 mod joints;
 mod locate;
 mod memory;
@@ -1153,7 +1148,7 @@ mod tests {
             bodies.push(body);
             definitions.push(json!({
                 "id": format!("synthetic:test:component#block-{index}"), "kind": "part",
-                "bodies": [id], "sketches": [], "bom_properties": {},
+                "bodies": [id], "bom_properties": {},
                 "storage": {"kind": "embedded"}, "occurrences": [],
                 "instance_bodies": []
             }));
@@ -1229,7 +1224,7 @@ mod tests {
         // with no bodies, as in `missing_links_are_reported_but_embedded_components_are_complete`.
         wire["model"]["product_definitions"] = json!([{
             "id": "synthetic:assembly:component#part/unresolved", "kind": "part",
-            "bodies": [], "sketches": [], "bom_properties": {}
+            "bodies": [], "bom_properties": {}
         }]);
         let prototype =
             json!({"kind": "local", "definition": "synthetic:assembly:component#part/unresolved"});
@@ -1294,7 +1289,7 @@ mod tests {
             let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["product_definitions"] = json!([{
                 "id": "synthetic:assembly:component#part/unresolved", "kind": "part",
-                "bodies": bodies, "sketches": [], "bom_properties": {}
+                "bodies": bodies, "bom_properties": {}
             }]);
             wire["model"]["occurrences"] = json!([{
                 "id": "synthetic:assembly:occurrence#1", "ordinal": 1, "name": "Component",

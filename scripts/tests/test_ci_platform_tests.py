@@ -101,8 +101,8 @@ class PlatformTests(unittest.TestCase):
                 for job in ('test-macos', 'solidcraft-roundtrip'):
                     block = workflow.split('  ' + job + ':\n', 1)[1]
                     condition = next(line[8:] for line in block.splitlines() if line.startswith('    if: '))
-                    # The merge queue replays code changes in SolidCraft; macOS never runs there.
-                    queued = event == 'merge_group' and job == 'solidcraft-roundtrip'
+                    # The merge queue replays code changes in SolidCraft and tests them on macOS.
+                    queued = event == 'merge_group'
                     self.assertEqual(evaluate(condition),
                                      event == 'push' or queued or (event == 'pull_request' and selected))
                 test = workflow.split('  test:\n', 1)[1].split('  test-arm:', 1)[0]
