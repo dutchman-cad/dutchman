@@ -27,3 +27,56 @@ Validation: no cargo commands run, per brief. Standalone rustfmt was unavailable
 Compilation, formatting, targeted thin-wall tests, and replay validation remain
 for CI. This change does not establish that the private feature now maps; another
 strict agreement check may still explain its reported stop.
+
+---
+
+# Thin extrusion diagnostics, round 2
+
+## Done
+
+The typed thin-extrude bridge now names the disagreeing field instead of
+returning the same refusal for unrelated comparisons. Diagnostics distinguish
+feature identity, operation, body kind, options, start/origin, direction,
+span/extent, boolean, and profile/curves. Thickness and wall-side refusals
+continue to name their unsupported semantics. No new wall semantics are inferred.
+A synthetic one-side operation tests independent field disagreements.
+Documentation and a changelog fragment describe the diagnostic change.
+
+## Measurement blocked
+
+The brief reports a round-1 baseline of 16 mapped features out of 39, stopping
+at Extrude13. That is supplied evidence, not a new measurement.
+
+The first aurora job (1796966788.099531-c984aaf0) exited 127 before building:
+the ignored .lane/measure.sh was not copied to the worker. The corrected job
+(1796967300.139786-e43b834d) passed the script inline, requested the private input
+with --needs, and stayed queued for the full 90-minute wait. Aurora repeatedly
+reported insufficient memory commitment headroom (for example, 75 + 36 GB
+against a 76 GB cap). It was cancelled while still waiting after that limit.
+
+The corrected batch requested:
+- cargo build -p dutchman --release -j 2 --locked --config profile.release.lto=false --config profile.release.codegen-units=16
+- conversion with --json and the requested SolidCraft 0.60.1 CLI.
+
+Measured field: unavailable; the conversion did not run.
+Before count: 16/39 (reported by the brief only).
+After count: unavailable.
+
+There is no evidence yet that cadmpeg's typed data disagrees semantically with
+the projection. No claim about either representation's field kinds can be made.
+The one-side semantic fix and a synthetic regression reproducing the measured
+mismatch remain blocked on executing the measurement. The new synthetic test
+covers refusal diagnostics only.
+
+## Checks
+
+Passed: cargo fmt --all --check; git diff --check;
+python3 scripts/changelog.py check.
+
+Still to run: the release build and private measurement above; targeted
+dutchman-solidcraft tests (history::thin and the thin-output integration tests).
+No Rust build or tests completed. All changes remain unstaged and uncommitted.
+
+Buildq confirmed cancellation of the waiting job. Its waiting client did not
+exit on cancellation, so it was interrupted and exited 130. No measurement
+job remains running.

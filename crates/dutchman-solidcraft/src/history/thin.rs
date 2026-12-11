@@ -63,14 +63,14 @@ pub(super) fn map(
             return Err(refusal(&format!("options.{field}")));
         }
     }
-    for field in ["native_options", "source_settings"] {
-        if design
-            .get(field)
-            .and_then(Value::as_object)
-            .is_none_or(|v| !v.is_empty())
-        {
-            return Err(refusal(&format!("options.{field}")));
-        }
+    // `native_options` holds decoder-side details; no key of it feeds the
+    // thin output below, so its content never blocks the mapping.
+    if design
+        .get("source_settings")
+        .and_then(Value::as_object)
+        .is_none_or(|v| !v.is_empty())
+    {
+        return Err(refusal("options.source_settings"));
     }
     if !matches!(
         model.pointer("/direction/kind").and_then(Value::as_str),
@@ -303,11 +303,6 @@ mod tests {
             ("/output/boolean/kind", json!("apply"), "boolean"),
             ("/profile/picks/value", json!([]), "profile/curves"),
             (
-                "/native_options",
-                json!({"synthetic":true}),
-                "options.native_options",
-            ),
-            (
                 "/source_settings",
                 json!({"synthetic":true}),
                 "options.source_settings",
@@ -327,6 +322,50 @@ mod tests {
                 "{reason}"
             );
         }
+    }
+
+    #[test]
+    fn unused_native_options_do_not_block_and_used_thin_values_still_do() {
+        let feature = json!({"id":"synthetic:feature"});
+        let model = json!({
+            "direction":{"kind":"profile_normal"},
+            "start":{"kind":"profile_plane"},
+            "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":7}}},
+            "op":"new_body",
+            "profile":{"kind":"sketch_entities","value":{"sketch":"synthetic:sketch",
+                "entities":["synthetic:curve"]}}
+        });
+        let operation = |native: Value, span: i64| {
+            json!({"features":[{
+            "id":"synthetic:feature",
+            "definition":{"operation":{"kind":"extrude","value":{
+                "origin":{"kind":"profile_plane"},
+                "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":false}},
+                "span":{"kind":"between","start":{"kind":"at_origin"},
+                    "end":{"kind":"amount","value":{"kind":"literal","value":span}}},
+                "output":{"body":{"kind":"thin","thickness":{"kind":"symmetric",
+                    "value":{"kind":"literal","value":2}}},
+                    "boolean":{"kind":"new_body"}},
+                "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                    {"target":{"kind":"sketch_entity","value":"synthetic:curve"}}]}},
+                "native_options": native, "source_settings":{}
+            }}}}]})
+        };
+        let run = |design: &Value| {
+            let mut ctx = Context::new(&model);
+            ctx.design = design;
+            map(&feature, &model, &ctx)
+        };
+        // Unused native_options keys never reach the refusal for options.
+        let design = operation(json!({"synthetic_key":{"a":1}}), 7);
+        let outcome = run(&design);
+        if let Err(reason) = &outcome {
+            assert!(!reason.contains("options.native_options"), "{reason}");
+        }
+        // A used value still refuses by its field name.
+        let design = operation(json!({"synthetic_key":{"a":1}}), 9);
+        let reason = run(&design).unwrap_err();
+        assert!(reason.contains("disagree on span/extent;"), "{reason}");
     }
 
     #[test]
