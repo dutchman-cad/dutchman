@@ -289,7 +289,7 @@ fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str
     if output.get("body") != Some(&json!({"kind":"solid"}))
         || boolean
             != &json!({"kind":"apply", "op":{"kind":"join"},
-            "targets":{"at":{"kind":"input"},"picks":{"kind":"unread"}}})
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}})
     {
         return Err("unread join targets with these output settings are not supported yet".into());
     }

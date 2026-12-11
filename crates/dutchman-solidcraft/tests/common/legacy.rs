@@ -29,6 +29,9 @@ mod primitives;
 #[path = "legacy_dress_up.rs"]
 mod dress_up;
 
+#[path = "legacy_outputs.rs"]
+mod outputs;
+
 #[path = "legacy_states.rs"]
 mod states;
 
@@ -46,8 +49,10 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 /// [`dutchman_core::ir_wire::from_value`] for a document whose history is stated as model rows.
 pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     states::qualify(&mut wire);
+    sweeps::resolve_vertices(&mut wire);
     let legacy = wire.clone();
     to_design(&mut wire);
+    outputs::translate(&mut wire, &legacy);
     sketches::translate(&legacy, &mut wire);
     sweeps::spatial_arenas(&mut wire);
     let scope = wire

@@ -166,6 +166,35 @@ fn constraint_row(row: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Resul
         return Err("spatial constraint contact operands are not supported yet".into());
     }
     let definition = match family {
+        "length" => {
+            let [entity] = body
+                .get("of")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .ok_or("spatial length curves are missing")?
+            else {
+                return Err("spatial length of several curves is not supported yet".into());
+            };
+            let entity = entity
+                .as_str()
+                .filter(|id| entities.contains(id))
+                .ok_or("a spatial constraint entity is missing")?;
+            let dimension = body.get("value").ok_or("a spatial dimension is missing")?;
+            if kind(dimension) != Some("parameter") {
+                return Err("spatial length without a parameter is not supported yet".into());
+            }
+            json!({"kind":"line_length","entity":entity,"parameter":payload(dimension)})
+        }
+        "distance" => {
+            if body.get("along").is_some() || body.get("doubled").is_some() {
+                return Err("directed spatial distances are not supported yet".into());
+            }
+            let dimension = body.get("value").ok_or("a spatial dimension is missing")?;
+            if kind(dimension) != Some("parameter") {
+                return Err("spatial distance without a parameter is not supported yet".into());
+            }
+            json!({"kind":"point_distance","first":operand("a")?,"second":operand("b")?,"parameter":payload(dimension)})
+        }
         "coincident" | "parallel" | "perpendicular" | "collinear" | "tangent" => {
             json!({"kind":family,"first":operand("a")?,"second":operand("b")?})
         }
