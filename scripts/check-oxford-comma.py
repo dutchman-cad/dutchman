@@ -38,6 +38,8 @@ def files(root):
     if versions:
         yield max(versions, key=lambda p: tuple(map(int, p.stem.split("."))))
     yield from sorted((root / "crates/dutchman-gui/locales").glob("en*"))
+    yield from sorted((root / "crates/dutchman-plugin/locales").glob("en*"))
+    yield root / "crates/dutchman-plugin/plugin.json"
     yield from sorted((root / "crates").glob("*/src/**/*.rs"))
 
 
