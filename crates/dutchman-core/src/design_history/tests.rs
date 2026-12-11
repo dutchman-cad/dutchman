@@ -744,14 +744,18 @@ fn only_a_group_of_sketches_inside_a_timeline_is_projected() {
         ),
         "is not a timeline",
     );
-    // A group is never the root: only a timeline is.
+    // A lone root group is read as a sketch-only design's own order; beside other root groups
+    // and no timeline there is no timeline to project.
     let mut root = ordered_with(json!([]), vec![]);
-    root["scopes"] = json!([{"roots": ["sketches"]}]);
-    root["containers"] = json!([group(
-        "sketches",
-        json!([{"kind": "feature", "value": "sketch-a"}])
-    )]);
-    declined(root, "is not a timeline");
+    root["scopes"] = json!([{"roots": ["sketches", "more"]}]);
+    root["containers"] = json!([
+        group(
+            "sketches",
+            json!([{"kind": "feature", "value": "sketch-a"}])
+        ),
+        group("more", json!([{"kind": "feature", "value": "sketch-b"}]))
+    ]);
+    declined(root, "only one timeline is projected");
     // A sketch listed in the group and the timeline both.
     declined(
         ordered_with(
@@ -1338,10 +1342,10 @@ fn unread_join_targets_after_a_possible_body_are_refused_by_name() {
 
 #[test]
 fn structural_native_nodes_project_without_a_refusal() {
-    // The shared projection must not depend on the source codec's namespace.
+    // The shared projection must not depend on the source codec's namespace. A native kind is
+    // always `codec:name`, so a bare name cannot be stated at all.
     for kind in [
         "test:tree_node",
-        "tree_node",
         "onshape:tree_node",
         "fusion:tree_node",
         "freecad:tree_node",
@@ -1371,7 +1375,7 @@ fn refused_sheet_rule_keeps_its_reason_on_the_native_row() {
             json!({"kind":"sheet_metal","value":{
                 "kind":{"kind":"wall","value":{
                     "profile":whole_sketch(1),
-                    "rule":{"unsupported_relief":{"kind":"literal","value":2.0}}
+                    "rule":"synthetic:rule#unsupported_relief"
                 }},"native_options":{},"source_settings":{}
             }}),
         )],
@@ -1387,7 +1391,7 @@ fn refused_sheet_rule_keeps_its_reason_on_the_native_row() {
         .as_str()
         .unwrap();
     assert!(
-        reason.contains("rule") && reason.contains("unsupported_relief"),
+        reason.contains("sheet-metal rule") && reason.contains("not resolved"),
         "{reason}"
     );
 }

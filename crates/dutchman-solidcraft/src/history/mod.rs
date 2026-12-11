@@ -4161,7 +4161,7 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Component Insert 1\": native is not mapped yet"
+            "feature \"Component Insert 1\": the source states only its own kind"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses[0], FeatureStatus::NotNeeded);
@@ -4180,7 +4180,7 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"CopyPaste 1\": native is not mapped yet"
+            "feature \"CopyPaste 1\": the source states only its own kind"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses[0], FeatureStatus::NotNeeded);
@@ -4227,7 +4227,10 @@ mod tests {
         )
         .result
         .unwrap_err();
-        assert_eq!(err, "feature \"Earlier\": native is not mapped yet");
+        assert_eq!(
+            err,
+            "feature \"Earlier\": the source states only its own kind"
+        );
     }
 
     #[test]
@@ -4246,13 +4249,15 @@ mod tests {
             &mut Report::default(),
             crate::SolidCraftVersion::default(),
         );
+        // The design layer states a canvas only as a native feature without its kind, so the
+        // history stops at it like any other native feature.
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Later\": native is not mapped yet"
+            "feature \"Reference\": the source states only its own kind"
         );
         assert_eq!(
             mapping.features.get(1).map(|f| f.status),
-            Some(FeatureStatus::NotNeeded)
+            Some(FeatureStatus::Blocked)
         );
 
         // A display name alone must never exempt an unknown geometry operation.
@@ -4284,7 +4289,12 @@ mod tests {
             crate::SolidCraftVersion::default(),
         );
         let reason = mapping.result.unwrap_err();
-        assert!(reason.contains("body-state change has no resolved timeline position"));
+        // The design layer carries a native feature as its own kind alone, so the sentinel id
+        // no longer reaches the mapper: the row stops the history with the projection's reason.
+        assert!(
+            reason.contains("the source states only its own kind"),
+            "{reason}"
+        );
         assert_eq!(
             mapping.features.last().unwrap().status,
             FeatureStatus::Blocked
@@ -4303,7 +4313,7 @@ mod tests {
         )
         .result
         .unwrap_err();
-        assert!(reason.ends_with("native is not mapped yet"));
+        assert!(reason.ends_with("the source states only its own kind"));
     }
 
     #[test]
@@ -4327,7 +4337,7 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Flat Pattern\": native is not mapped yet"
+            "feature \"Flat Pattern\": the source states only its own kind"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses.get(1), Some(&FeatureStatus::Blocked));
@@ -4350,7 +4360,10 @@ mod tests {
         )
         .result
         .unwrap_err();
-        assert_eq!(err, "feature \"Flat Pattern 2\": native is not mapped yet");
+        assert_eq!(
+            err,
+            "feature \"Flat Pattern 2\": the source states only its own kind"
+        );
     }
 
     /// A stored-geometry feature imports exactly the bodies it outputs, solids and sheets.

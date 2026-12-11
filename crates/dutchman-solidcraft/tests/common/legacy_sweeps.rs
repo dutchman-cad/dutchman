@@ -11,6 +11,15 @@ fn pick(value: &Value) -> Option<Value> {
             json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}}),
         );
     }
+    if value.get("kind")?.as_str()? == "historical_edges" {
+        // Whole named edges of the feature's own input state.
+        let edges = value.pointer("/value/edges")?.as_array()?;
+        let picks: Vec<_> = edges
+            .iter()
+            .map(|edge| json!({"target":{"kind":"edge","value":edge}}))
+            .collect();
+        return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
+    }
     if value.get("kind")?.as_str()? == "edges" {
         // No edge identities were recovered, but the source still states an edge rail.
         if value.get("value")?.as_array()?.is_empty() {

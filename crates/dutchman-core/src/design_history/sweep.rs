@@ -32,6 +32,7 @@ pub(super) fn project(
         entities: &entities,
         positions: &positions,
         consumer: feature,
+        topologies: &plan.input_topologies,
     };
     for field in ["native_options", "source_settings"] {
         if operation
@@ -65,9 +66,61 @@ struct Selections<'a> {
     entities: &'a BTreeMap<&'a str, &'a Value>,
     positions: &'a BTreeMap<&'a str, usize>,
     consumer: &'a str,
+    /// The input states of the design's features, for a path picked among input edges.
+    topologies: &'a [Value],
 }
 
+/// The most input edges one path names, and the most input states searched for it.
+const MAX_EDGES: usize = 256;
+const MAX_STATES: usize = 10_000;
+
 impl Selections<'_> {
+    /// A path of whole named edges of the sweep's own input state, as the history row states
+    /// it: the state and the edges, resolved against nothing else.
+    fn input_edges(&self, picks: &[Value]) -> Result<Value, String> {
+        if picks.len() > MAX_EDGES {
+            return Err("its path names more input edges than are projected".to_owned());
+        }
+        let mut edges = Vec::new();
+        for pick in picks {
+            let target = pick.get("target").unwrap_or(&Value::Null);
+            if kind(target) != Some("edge") || !pick.as_object().is_some_and(|p| p.len() == 1) {
+                return Err("its path is not whole named edges of the input state".to_owned());
+            }
+            edges.push(
+                payload(target)
+                    .as_str()
+                    .ok_or("its input edge name is missing")?,
+            );
+        }
+        if self.topologies.len() > MAX_STATES {
+            return Err("its input topology exceeds the resolution limit".to_owned());
+        }
+        let mut states = self
+            .topologies
+            .iter()
+            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(self.consumer));
+        let state = states
+            .next()
+            .ok_or("its resolved historical input topology is missing")?;
+        if states.next().is_some() {
+            return Err("its historical input topology is ambiguous".to_owned());
+        }
+        let members = state
+            .get("edges")
+            .and_then(Value::as_array)
+            .ok_or("its input edges are missing")?;
+        if !edges
+            .iter()
+            .all(|edge| members.iter().any(|member| member.as_str() == Some(edge)))
+        {
+            return Err("its selected edges are not in its historical input topology".to_owned());
+        }
+        Ok(json!({"kind":"historical_edges","value":{
+            "state":state.get("id").ok_or("its input topology has no id")?,
+            "edges":edges,"native":"design input edges"}}))
+    }
+
     fn read(&self, selection: &Value, what: &str) -> Result<Value, String> {
         if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
             || selection.get("native").is_some()
@@ -83,6 +136,12 @@ impl Selections<'_> {
         }
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("its {what} is not resolved"))?;
+        if picks
+            .iter()
+            .any(|pick| pick.get("target").and_then(kind) == Some("edge"))
+        {
+            return self.input_edges(picks);
+        }
         let mut sketch_id = None;
         let mut curves = Vec::new();
         let mut spatial = false;

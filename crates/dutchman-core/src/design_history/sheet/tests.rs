@@ -106,9 +106,13 @@ fn options_rules_and_fixed_flat_patterns_are_not_silently_dropped() {
     let mut value = sheet("flat_pattern", json!({}));
     value["native_options"] = json!({"synthetic:option":true});
     assert!(run(value).unwrap_err().contains("native_options"));
-    assert!(run(sheet("wall", json!({"rule":"r"})))
-        .unwrap_err()
-        .contains("rule"));
+    // A rule is stated by reference; the projection does not resolve one yet.
+    assert!(run(sheet(
+        "wall",
+        json!({"profile":selection(json!({"kind":"sketch","value":sketch_id(1)})), "rule":"r"})
+    ))
+    .unwrap_err()
+    .contains("rule"));
     assert!(run(sheet(
         "flat_pattern",
         json!({"fixed":selection(json!({"kind":"face","value":"f"}))})

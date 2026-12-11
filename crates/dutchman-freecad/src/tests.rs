@@ -373,10 +373,10 @@ fn import_only_and_unmapped_features_keep_step_and_report_each_feature() {
     wire["model"]["features"][1]["definition"] = json!({"kind":"operation", "value": {"kind": "native", "value": {"kind": "Synthetic unsupported feature", "parameters": {}}}});
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (_, report) = written(&model, FreeCadWriter::new());
-    // Only the sketch is kept and the solid after it stopped: no body-building prefix, so the
-    // history is flattened, and the stop is named.
+    // No body-building prefix is kept (the sketch stops with the solid that reads it), so the
+    // history is flattened, and the stop names the solid.
     assert!(
-        matches!(&report.outcome().unwrap().check, Check::Flattened(why) if why.contains("history stopped at feature \"Solid\"")),
+        matches!(&report.outcome().unwrap().check, Check::Flattened(why) if why.contains("history stopped at feature") && why.contains("feature \"Solid\"")),
         "{:?}",
         report.outcome().unwrap().check
     );
