@@ -892,6 +892,11 @@ impl Report {
             code: Some(code.clone()),
             detail: if code == "f3d/material.not-transferred" {
                 "Materials and appearances were not carried over.".to_owned()
+            } else if code == "sldprt/geometry.carrier-approximated" {
+                format!(
+                    "SolidWorks geometry uses approximate curve carriers; exact curved boundaries are not guaranteed. {} Check curved faces against the source before using the converted shape; restoring exact carriers is not supported yet.",
+                    note.message
+                )
             } else {
                 note.message.clone()
             },
@@ -1531,6 +1536,35 @@ mod tests {
 #[cfg(test)]
 mod worker_report_tests {
     use super::Report;
+
+    #[test]
+    fn solidworks_approximation_notes_explain_the_shape_risk_and_keep_evidence() {
+        use cadmpeg_ir::report::loss::{
+            LossKind, LossNamespace, LossNote, LossTaxonomy, NamespacedLossKind,
+        };
+        let kind = LossKind::Namespaced(NamespacedLossKind::new(
+            LossNamespace::new("sldprt").unwrap(),
+            "geometry.carrier-approximated",
+            LossTaxonomy::ProceduralReduced,
+        ));
+        let note = LossNote::new(kind, "Synthetic curve carrier fit evidence.");
+        let mut report = Report::default();
+        report.extend_from_cadmpeg([&note]);
+        let loss = &report.losses()[0];
+        assert_eq!(
+            loss.code.as_deref(),
+            Some("sldprt/geometry.carrier-approximated")
+        );
+        assert!(loss
+            .detail
+            .starts_with("SolidWorks geometry uses approximate curve carriers"));
+        assert!(loss
+            .detail
+            .contains("Synthetic curve carrier fit evidence."));
+        assert!(loss
+            .detail
+            .contains("Check curved faces against the source"));
+    }
 
     #[test]
     fn fusion_material_notes_use_plain_language_and_keep_the_code() {
