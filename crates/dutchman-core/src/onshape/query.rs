@@ -244,3 +244,34 @@ pub(super) fn resolved_leaves(query: &Value) -> Mapping<Vec<Value>> {
     }
     Ok(leaves)
 }
+
+/// Return whether a resolved pick is new; never deduplicate conflicting targets.
+pub(super) fn new_selection<T: PartialEq>(
+    previous: Option<&T>,
+    resolved: &T,
+    conflict: &str,
+) -> Mapping<bool> {
+    match previous {
+        None => Ok(true),
+        Some(previous) if previous == resolved => Ok(false),
+        Some(_) => Err(conflict.into()),
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::new_selection;
+
+    #[test]
+    fn repeated_picks_compare_resolved_targets() {
+        assert_eq!(new_selection(None, &"edge-a", "conflict"), Ok(true));
+        assert_eq!(
+            new_selection(Some(&"edge-a"), &"edge-a", "conflict"),
+            Ok(false)
+        );
+        assert_eq!(
+            new_selection(Some(&"edge-a"), &"edge-b", "conflict"),
+            Err("conflict".into())
+        );
+    }
+}
