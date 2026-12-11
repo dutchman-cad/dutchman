@@ -2536,3 +2536,9 @@ CLI partial outputs now use exit 3; their existing JSON shape is unchanged.
 SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk to curved
 boundaries and recommend checking the source. They retain cadmpeg's fit evidence. The loss
 code, severity, stage, and JSON fields are unchanged; this is not a surface-faceting diagnosis.
+
+STEP restatement diagnostics use existing `losses` entries, with stage `write` and
+subject `geometry`; no report fields are added. A Degraded entry counts closed shells
+whose edges are not used exactly twice and the affected edges. An Info entry counts
+multi-coedge bounds containing edges with no stated end vertices, whose decoded order
+is retained. Counts appear in the human-readable detail, not as structured fields.
