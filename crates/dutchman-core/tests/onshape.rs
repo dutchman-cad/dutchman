@@ -2904,7 +2904,13 @@ fn repeated_general_picks_select_one_rollback_entity() {
 
 #[test]
 fn pinned_imported_variables_seed_features_but_final_local_snapshots_do_not() {
-    for source in ["pinned", "same-document", "local", "unpinned"] {
+    for source in [
+        "pinned",
+        "same-document",
+        "local",
+        "unpinned",
+        "missing-document",
+    ] {
         let bytes = changed(&fixture("plate-fillet"), |path, v| {
             if path.ends_with("features.json") {
                 let p = v["features"][2]["parameters"]
@@ -2921,7 +2927,7 @@ fn pinned_imported_variables_seed_features_but_final_local_snapshots_do_not() {
         let mut prefix = String::new();
         for i in 0..input.len() {
             let mut entry = input.by_index(i).unwrap();
-            let name = entry.name().unwrap().to_owned();
+            let name = entry.name().unwrap().to_string();
             if let Some(p) = name.strip_suffix("/features.json") {
                 prefix = p.to_owned();
             }
@@ -2940,6 +2946,13 @@ fn pinned_imported_variables_seed_features_but_final_local_snapshots_do_not() {
         } else {
             json!({"referenceDocumentId":if source == "same-document" {""} else {"doc"},"referenceElementId":"element","referenceVersionId":if source == "pinned" {"version"} else {""}})
         };
+        let mut reference = reference;
+        if source == "missing-document" {
+            reference
+                .as_object_mut()
+                .unwrap()
+                .remove("referenceDocumentId");
+        }
         let snapshot = json!([{"variableStudioReference":reference,"variables":[{"name":"edgeSize","type":"LENGTH","value":"0.001 meter","expression":"1 mm"}]}]);
         output
             .start_file(
