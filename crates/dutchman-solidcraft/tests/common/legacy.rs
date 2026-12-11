@@ -173,6 +173,7 @@ fn to_design(wire: &mut Value) {
             .take()
             .and_then(|v| v.as_array().cloned())
             .unwrap_or_default();
+        let has_history = !rows.is_empty();
         for (index, sketch) in sketches.iter().enumerate() {
             let Some(id) = sketch["id"].as_str() else {
                 continue;
@@ -189,6 +190,17 @@ fn to_design(wire: &mut Value) {
                     row["product_definition"] = owner["id"].clone();
                     keep_features = false;
                 }
+                continue;
+            }
+            // A retained but unused sketch is not an extra history feature. Assembly
+            // reference sketches explicitly owned by a product still need a carrier.
+            if has_history
+                && !definitions.iter().any(|owner| {
+                    owner["sketches"]
+                        .as_array()
+                        .is_some_and(|ids| ids.contains(&json!(id)))
+                })
+            {
                 continue;
             }
             // Existing synthetic reference features must follow edits to product ownership too.
@@ -877,6 +889,19 @@ fn entity(row: &Value) -> Value {
         Some("reference_line") => json!({"kind": "infinite_line", "value": {
             "through": uv(&geometry["origin"]),
             "direction": [geometry["direction"]["u"], geometry["direction"]["v"]]}}),
+        Some("parabola") => {
+            let angle = geometry["axis_angle"].as_f64().unwrap_or(0.0);
+            json!({"kind":"parabola","value":{"vertex":uv(&geometry["vertex"]),
+                "axis":[angle.cos(),angle.sin()],"focal":geometry["focal_length"],
+                "range":geometry["bounds"]}})
+        }
+        Some("hyperbola") => {
+            let angle = geometry["major_angle"].as_f64().unwrap_or(0.0);
+            json!({"kind":"hyperbola","value":{"center":uv(&geometry["center"]),
+                "major":[angle.cos(),angle.sin()],
+                "radii":[geometry["major_radius"],geometry["minor_radius"]],
+                "range":geometry["bounds"]}})
+        }
         Some("ellipse") => {
             let angle = geometry["major_angle"].as_f64().unwrap_or(0.0);
             let mut value = json!({"center": uv(&geometry["center"]),
@@ -963,7 +988,11 @@ fn unit3(v: &Value) -> Option<Value> {
 }
 
 fn resolved(value: Value) -> Value {
-    json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": value})
+    let mut construction = json!({"inputs": [], "after": [], "resolved_in": {}});
+    if !value.is_null() {
+        construction["resolved"] = value;
+    }
+    construction
 }
 
 /// A positive literal length, or `None` for what a design dimension cannot state.
@@ -1591,5 +1620,24 @@ mod sheet_output_tests {
         let row = output(&json!("new_body"), Some(false)).unwrap();
         assert_eq!(row["body"], json!({"kind":"sheet"}));
         assert_eq!(row["boolean"], json!({"kind":"new_body"}));
+    }
+}
+
+#[cfg(test)]
+mod unused_sketch_tests {
+    use super::*;
+
+    #[test]
+    fn unused_sketch_does_not_precede_a_primitive() {
+        let mut wire = json!({"model":{
+            "features":[{"id":feature_id(1),"ordinal":0,"definition":{"kind":"operation",
+                "value":{"kind":"sphere","value":{"center":{"x":0,"y":0,"z":0},"radius":5,"op":"new_body"}}}}],
+            "sketches":[{"id":"test:design:sketch#unused","placement":{"kind":"unresolved"}}]}});
+        to_design(&mut wire);
+        assert_eq!(wire["design"]["features"].as_array().unwrap().len(), 1);
+        assert_eq!(
+            wire["design"]["features"][0]["definition"]["operation"]["kind"],
+            "primitive"
+        );
     }
 }

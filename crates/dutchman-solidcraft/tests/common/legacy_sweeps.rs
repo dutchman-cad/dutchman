@@ -183,10 +183,15 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 ),
                 _ => return None,
             };
+            let thickness = if c.get("side")?.as_str()? == "centered" {
+                json!({"kind":"symmetric","value":lit(c.get("thickness")?.clone())})
+            } else {
+                json!({"kind":"one_side","value":{"value":lit(c.get("thickness")?.clone()),"side":{"kind":c.get("side")?}}})
+            };
             return Some(
                 json!({"kind":"sheet_metal","value":{"kind":{"kind":"contour_flange","value":{
                 "profile":pick(c.get("profile")?)?,"extent":span,
-                "thickness":{"kind":"one_side","value":{"value":lit(c.get("thickness")?.clone()),"side":{"kind":c.get("side")?}}},
+                "thickness":thickness,"vertex_bends":[],
                 "bend":{"radius":lit(c.get("inside_radius")?.clone()),"radius_side":"inside"}
             }},"native_options":{},"source_settings":{}}}),
             );

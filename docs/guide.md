@@ -1628,3 +1628,7 @@ numbered name. Inputs in the same batch always get separate output names.
 Matching STEP recovery replaces an unchanged partial native design automatically.
 A design you edited or put in its place still requires your replacement choice.
 Dutchman replaces without asking a design Dutchman made from this same file and that is unchanged since; anything else asks. The mark checks the source path and the document.json CRC, so an untouched older conversion from that same path also qualifies. Immediately before replacement, the entire file must still match the content digest and file identity checked before conversion or retry.
+
+Resolved bounded parabolic and hyperbolic sketch curves retain their axes, dimensions,
+and parameter ranges when projected from design history. Missing curve operands stop
+projection with a named reason.

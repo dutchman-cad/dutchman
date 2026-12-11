@@ -218,6 +218,28 @@ fn curve(curve: &Value) -> Result<Value, String> {
             }
             Ok(row)
         }
+        Some("parabola") => {
+            let [x, y] = pair(body.get("axis")).ok_or("the parabola's axis is malformed")?;
+            let [start, end] =
+                pair(body.get("range")).ok_or("the parabola's range is malformed")?;
+            Ok(
+                json!({"kind":"parabola", "vertex":point(field(body,"vertex")?)?,
+                "axis_angle":y.atan2(x), "focal_length":scalar(body,"focal")?,
+                "bounds":[start,end]}),
+            )
+        }
+        Some("hyperbola") => {
+            let [x, y] = pair(body.get("major")).ok_or("the hyperbola's axis is malformed")?;
+            let [major, minor] =
+                pair(body.get("radii")).ok_or("the hyperbola's radii are malformed")?;
+            let [start, end] =
+                pair(body.get("range")).ok_or("the hyperbola's range is malformed")?;
+            Ok(
+                json!({"kind":"hyperbola", "center":point(field(body,"center")?)?,
+                "major_angle":y.atan2(x), "major_radius":major, "minor_radius":minor,
+                "bounds":[start,end]}),
+            )
+        }
         Some("nurbs") => {
             let curve: cadmpeg_ir::geometry::pcurve::PcurveNurbs =
                 serde_json::from_value(body.clone())
@@ -320,5 +342,22 @@ mod curve_tests {
             value
         );
         assert!(curve(&json!({"kind":"nurbs","value":{}})).is_err());
+    }
+    #[test]
+    fn bounded_conics_keep_their_axes_dimensions_and_parameter_ranges() {
+        let parabola = curve(&json!({"kind":"parabola","value":{
+            "vertex":{"u":1.,"v":2.},"axis":[0.,1.],"focal":3.,"range":[-2.,4.]}}))
+        .unwrap();
+        assert_eq!(parabola["axis_angle"], json!(std::f64::consts::FRAC_PI_2));
+        assert_eq!(parabola["focal_length"], 3.);
+        assert_eq!(parabola["bounds"], json!([-2., 4.]));
+        let hyperbola = curve(&json!({"kind":"hyperbola","value":{
+            "center":{"u":1.,"v":2.},"major":[1.,0.],"radii":[4.,2.],"range":[-0.5,0.5]}}))
+        .unwrap();
+        assert_eq!(hyperbola["major_radius"], 4.);
+        assert_eq!(hyperbola["minor_radius"], 2.);
+        assert_eq!(hyperbola["bounds"], json!([-0.5, 0.5]));
+        assert!(curve(&json!({"kind":"parabola","value":{}})).is_err());
+        assert!(curve(&json!({"kind":"hyperbola","value":{}})).is_err());
     }
 }
