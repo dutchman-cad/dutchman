@@ -489,7 +489,7 @@ fn failure_text(error: &str) -> String {
     {
         "Could not reach GitHub. Check your internet connection and try again.".into()
     } else {
-        "Could not check for updates. Try again, or open the releases page.".into()
+        "Could not check for updates. Retry, or download the installer from dutchmancad.xyz.".into()
     }
 }
 

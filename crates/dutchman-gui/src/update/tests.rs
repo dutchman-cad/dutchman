@@ -588,7 +588,7 @@ fn a_final_build_is_never_offered_a_candidate() {
 const UPDATE_WINDOW_ENGLISH: &[(Text, &str)] = &[
     (Text::UpdateWindowTitle, "Dutchman update"),
     (Text::UpdateWindowChecking, "Checking for updates…"),
-    (Text::UpdateWindowCheckFailed, "Could not check for updates"),
+    (Text::UpdateWindowCheckFailed, "Could not check for updates. Retry, or download the installer from dutchmancad.xyz."),
     (Text::UpdateWindowRetry, "Retry"),
     (Text::UpdateWindowDownloadPage, "Download page"),
     (Text::UpdateWindowNotesUnread, "Release notes could not be read. Open the release page to read them."),

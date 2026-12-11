@@ -574,6 +574,15 @@ fn execute(
     }
 }
 
+fn download_progress_line(downloading: bool, seconds: u64) -> String {
+    let step = if downloading {
+        "Downloading the update: waiting for the server…"
+    } else {
+        "Checking the update and getting it ready…"
+    };
+    format!("{step} ({seconds} seconds elapsed).")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
     Idle,
@@ -729,14 +738,9 @@ impl Job {
                             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
                         ) {
                             if let Ok(mut p) = state.lock() {
-                                p.line(format!(
-                                    "{} ({} seconds elapsed).",
-                                    if flag.load(Ordering::SeqCst) {
-                                        "Downloading update; waiting for the server"
-                                    } else {
-                                        "Verifying and preparing update on disk"
-                                    },
-                                    started.elapsed().as_secs()
+                                p.line(download_progress_line(
+                                    flag.load(Ordering::SeqCst),
+                                    started.elapsed().as_secs(),
                                 ));
                             }
                             repaint.request_repaint();

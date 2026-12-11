@@ -46,21 +46,21 @@ pub(super) fn spawn(
     package: super::windows::Verified,
 ) -> Result<(), String> {
     let Install::Msi(installed) = install else {
-        return Err("This copy is not installed with the Windows installer.".into());
+        return Err("This copy is not installed with the Windows installer. Retry, or download the installer from dutchmancad.xyz.".into());
     };
     let logs = dutchman::diagnostics::default_folder()?;
     let folder = package.folder;
     let msi = package.path;
     let helper = folder.path().join("msi-update.ps1");
-    std::fs::write(&helper, SCRIPT).map_err(|e| e.to_string())?;
+    std::fs::write(&helper, SCRIPT).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     let result = logs.join(RESULT);
     let log = logs.join("msi-update.log");
-    std::fs::write(&log, "Windows update is starting.\n").map_err(|e| e.to_string())?;
+    std::fs::write(&log, "Windows update is starting.\n").map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     std::fs::write(
         &result,
         serde_json::json!({"tag": tag, "code": -1}).to_string(),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     let mut spec = Spec::new(
         "powershell.exe",
         &[

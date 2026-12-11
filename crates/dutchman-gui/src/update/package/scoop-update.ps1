@@ -34,7 +34,7 @@ try {
     if (Wait-Job -Job $job -Timeout 900) {
         $result = Receive-Job -Job $job -ErrorAction Stop
         if ($job.State -ne 'Completed' -or $null -eq $result) {
-            throw 'The Scoop update worker stopped before reporting its result.'
+            throw 'The Scoop update worker stopped before reporting its result. Copy the command to retry in PowerShell.'
         }
         $code = [int]$result
     } else {
