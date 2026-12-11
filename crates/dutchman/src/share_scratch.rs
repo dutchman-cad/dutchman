@@ -3,17 +3,26 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
+pub(super) fn install_handler() -> Result<(), String> {
+    static HANDLER: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
+    HANDLER
+        .get_or_init(|| {
+            ctrlc::set_handler(|| {
+                dutchman_core::safe_output::cancel_pending();
+                exit(130);
+            })
+            .map_err(|error| format!("Cannot listen for cancellation: {error}. Retry the command."))
+        })
+        .clone()
+}
+
 static ACTIVE: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 pub(super) struct Scratch(tempfile::TempDir);
 
 impl Scratch {
     pub(super) fn new() -> Result<Self, String> {
-        // ctrlc runs this closure on its own ordinary thread, never in a raw signal handler.
-        ctrlc::set_handler(|| exit(130)).map_err(|_| {
-            "Cannot listen for cancellation. Download the file yourself and convert it locally."
-                .to_owned()
-        })?;
+        install_handler()?;
         let mut active = ACTIVE.lock().unwrap_or_else(|error| error.into_inner());
         let folder = tempfile::Builder::new()
             .prefix("dutchman-share-cli-")
@@ -56,3 +65,55 @@ impl Drop for Scratch {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, unix))]
+mod cancellation_contract {
+    #[test]
+    fn interrupted_writer_child() {
+        let Some(folder) = std::env::var_os("DUTCHMAN_SIGNAL_TEST_DIR") else {
+            return;
+        };
+        super::install_handler().unwrap();
+        let folder = std::path::PathBuf::from(folder);
+        let _ = dutchman_core::safe_output::write_with(&folder.join("output.sc"), false, |file| {
+            use std::io::Write;
+            file.write_all(b"partial container")?;
+            std::fs::write(folder.join("ready"), b"ready")?;
+            loop {
+                std::thread::park();
+            }
+        });
+    }
+
+    #[test]
+    fn unix_signals_remove_pending_output() {
+        for signal in ["-TERM", "-INT"] {
+            let folder = tempfile::tempdir().unwrap();
+            let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "share_scratch::cancellation_contract::interrupted_writer_child",
+                ])
+                .env("DUTCHMAN_SIGNAL_TEST_DIR", folder.path())
+                .spawn()
+                .unwrap();
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !folder.path().join("ready").exists() {
+                if std::time::Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("writer did not become ready");
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            assert!(std::process::Command::new("kill")
+                .args([signal, &child.id().to_string()])
+                .status()
+                .unwrap()
+                .success());
+            assert_eq!(child.wait().unwrap().code(), Some(130));
+            assert!(!folder.path().join("output.sc").exists());
+            assert_eq!(std::fs::read_dir(folder.path()).unwrap().count(), 1);
+        }
+    }
+}

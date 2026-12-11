@@ -45,6 +45,13 @@ pub const REPRO: &str = "dutchman.repro/1";
 /// The schema of `dutchman investigate`'s result.
 pub const INVESTIGATE: &str = "dutchman.investigate/1";
 
+/// Machine-readable build and capability discovery.
+pub fn version() -> Value {
+    json!({"version": crate::BUILD_VERSION, "commit": crate::identity::commit(),
+        "report_schemas": [CONVERT, INSPECT, CONTENTS, PREFLIGHT, DIAGNOSE, NARROW, SAME_FAILURE, MADE_REPORT, PART_TRIAL, REPORT_SEND, REPRO, INVESTIGATE, crate::formats::SCHEMA, crate::batch::SCHEMA, crate::onshape::SCHEMA, "dutchman.progress/1"],
+        "formats": crate::formats::json()["formats"]})
+}
+
 /// Shareable reproduction facts; callers supply only allowlisted failure facts and fixed
 /// anonymous narrowing categories, never a model, private key or raw conversion report.
 pub(crate) fn repro_anonymous(
@@ -3164,5 +3171,45 @@ mod hierarchy_progress_tests {
         let old = parse_progress(&value).unwrap();
         assert!(old.job.is_none());
         assert!(old.assembly.is_none());
+    }
+}
+
+#[cfg(test)]
+mod integration_contract_tests {
+    #[test]
+    fn convert_v1_base_shape() {
+        let report = super::success(
+            super::CONVERT,
+            serde_json::json!({"path": "synthetic.step"}),
+            &dutchman_core::Report::default(),
+        );
+        let actual: std::collections::BTreeMap<_, _> = report
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.as_str(),
+                    match value {
+                        serde_json::Value::Null => "null",
+                        serde_json::Value::Bool(_) => "boolean",
+                        serde_json::Value::String(_) => "string",
+                        serde_json::Value::Array(_) => "array",
+                        serde_json::Value::Object(_) => "object",
+                        serde_json::Value::Number(_) => "number",
+                    },
+                )
+            })
+            .collect();
+        let expected = std::collections::BTreeMap::from([
+            ("version", "string"),
+            ("commit", "string"),
+            ("solidcraft_target", "null"),
+            ("os", "string"),
+            ("arch", "string"),
+            ("schema", "string"),
+            ("ok", "boolean"),
+            ("input", "object"),
+            ("losses", "array"),
+        ]);
+        assert_eq!(actual, expected);
     }
 }

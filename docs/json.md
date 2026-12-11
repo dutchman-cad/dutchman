@@ -325,7 +325,8 @@ report schemas and field names are unchanged.
 | Code | Meaning |
 |---|---|
 | 0 | The design was converted with no unplaced parts (`convert`) or read (`inspect`, `contents`). Other losses do not change this. `diagnose --narrow`, `--same-failure` and `--make-report` say what their codes mean in their own schemas below. |
-| 1 | It could not be: unsupported or unreadable input, no geometry, an output that could not be written, or parts with unreadable positions. Output can still be present for unplaced parts. With `--json`, the report has `"ok": false`. |
+| 1 | It could not be: unsupported or unreadable input, no geometry, an output that could not be written, or parts with unreadable positions. Partial outputs use code 3. With `--json`, the report has `"ok": false`. |
+| 3 | Partial conversion with unplaced parts; an output was produced and `verification.status` is `partial`. |
 | 2 | A usage error (unknown option, missing argument), or a memory-budget refusal. Usage errors print clap text on stderr. Memory refusals with `--json` return a failure report with `estimate` and `choices`. |
 
 ## MCP conversion pre-read
@@ -2509,3 +2510,18 @@ label), and `body` (the reply's kind from its Content-Type header: `JSON`, `HTML
 request identifiers or response body text.
 
 Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched. Versioned external Part Studios successfully stored in the bundle are excluded from this count; the report schema and fields are unchanged.
+
+## Conversion schema stability
+
+`dutchman.convert/1` is a stable integration contract. Removing or renaming a
+field, changing its JSON type or meaning, or changing enum values that readers
+rely on is breaking and requires `dutchman.convert/2`. Optional fields remain
+conditional on the conversion; failure reports have their documented error shape.
+Adding fields is compatible: readers must ignore unknown fields. Adding values
+to an enum is compatible only when that enum is explicitly documented as open
+and readers are instructed to handle unknown values. Existing enum values keep
+their meanings. No blanket promise that all enums are open is implied.
+
+`version --json` returns build identity (`version`, `commit`), `report_schemas`
+as an array of strings, and `formats` as an array of format descriptor objects.
+CLI partial outputs now use exit 3; their existing JSON shape is unchanged.
