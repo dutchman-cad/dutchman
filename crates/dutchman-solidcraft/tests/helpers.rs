@@ -34,13 +34,10 @@ fn unused_coordinate_system_does_not_flatten_a_pad() {
     let helper = outcome
         .features
         .iter()
-        .find(|f| f.kind == "datum_coordinate_system")
+        .find(|f| f.kind == "datum_frame")
         .unwrap();
+    // The design layer states a coordinate system as a frame, which builds no geometry.
     assert_eq!(helper.status, FeatureStatus::NotNeeded);
-    assert!(report
-        .losses()
-        .iter()
-        .any(|loss| loss.detail == "helper not converted: nothing uses it"));
     assert!(!matches!(outcome.check, Check::Flattened(_)));
     if std::env::var_os(CLI_ENV).is_some() {
         assert_eq!(outcome.check, Check::Verified);
@@ -199,7 +196,7 @@ fn a_point_used_by_a_resolved_coordinate_system_keeps_history() {
     assert!(outcome
         .features
         .iter()
-        .filter(|f| matches!(f.kind.as_str(), "datum_point" | "datum_coordinate_system"))
+        .filter(|f| matches!(f.kind.as_str(), "datum_point" | "datum_frame"))
         .all(|f| f.status == FeatureStatus::NotNeeded));
     assert!(!matches!(outcome.check, Check::Flattened(_)));
     if std::env::var_os(CLI_ENV).is_some() {

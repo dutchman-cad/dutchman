@@ -1671,7 +1671,8 @@ mod sibling_edit_tests {
         );
         wire["design"]["features"] =
             json!([original, super::super::native(2, "Sibling", "before")]);
-        wire["design"]["scopes"] = json!([{"definition":SCOPE,"roots":[TIMELINE]}]);
+        wire["design"]["scopes"] = json!([{"definition":SCOPE,"roots":[TIMELINE],
+            "active_arrangements":[],"occurrences":{},"current":[],"unproduced":[]}]);
         wire["design"]["containers"] = json!([{"kind":"ordered","value":{
             "id":TIMELINE,"kind":"timeline","folders":[],"rollback":{"kind":"end"},"members":[
                 {"kind":"feature","value":feature_id(1)},

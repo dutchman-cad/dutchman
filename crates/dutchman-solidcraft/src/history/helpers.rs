@@ -121,7 +121,7 @@ pub(super) fn map(feature: &Value, ctx: &Context, report: &mut Report) -> Result
     if users.iter().all(|user| match super::operation_kind(user) {
         Some("sketch") => resolved_sketch(user, ctx),
         Some("pattern") => !contains(operation(user), &ids) && !unresolved(operation(user)),
-        Some("datum_plane" | "datum_coordinate_system") => {
+        Some("datum_plane" | "datum_coordinate_system" | "datum_frame") => {
             operation(user).get("frame").is_some_and(Value::is_object)
         }
         Some("datum_point") => operation(user)
