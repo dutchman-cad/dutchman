@@ -1,5 +1,7 @@
 //! A typed design-layer thin output paired with its model-history projection.
 //! No native-format options cross the writer seam.
+use std::collections::BTreeSet;
+
 use serde_json::{json, Value};
 
 use super::{profile::planar, Context};
@@ -121,17 +123,41 @@ pub(super) fn map(
         bad.push("boolean");
     }
     let profile = planar(model.get("profile").ok_or_else(|| refusal("profile"))?);
-    // A model-history projection can name the whole sketch rather than repeat
-    // the typed operation's curve picks. Resolve that representation without
-    // inventing wall semantics: thickness and side remain on the typed body.
-    let whole = profile.get("kind").and_then(Value::as_str) == Some("sketch");
-    let sketch = if whole {
+    // Both sides reduce to a profile kind and the sketch curves it denotes.
+    // A whole sketch and the list of all its curves (an open chain, say) denote
+    // the same curves, so they agree. Thickness and side stay on the typed body.
+    let projected_kind = match profile.get("kind").and_then(Value::as_str) {
+        Some("sketch") => "whole sketch",
+        Some("sketch_entities") => "curve picks",
+        Some("sketch_profiles" | "sketch_regions" | "sketch_selection") => "region",
+        _ => "unrecognized",
+    };
+    let typed = typed_profile(design.get("profile"));
+    let typed_kind = typed.kind();
+    if projected_kind == "region" && typed_kind == "region" {
+        // Region picks are resolved by neither side here.
+        bad.push("profile/curves");
+        return Err(refusal(&bad.join(", ")));
+    }
+    if matches!(projected_kind, "region" | "unrecognized")
+        || matches!(typed_kind, "region" | "unrecognized")
+    {
+        bad.push("profile kind");
+        let mut fields: Vec<String> = bad.iter().map(|f| (*f).to_owned()).collect();
+        if let Some(last) = fields.last_mut() {
+            last.push_str(&format!(
+                " (typed: {typed_kind}, projection: {projected_kind})"
+            ));
+        }
+        return Err(refusal(&fields.join(", ")));
+    }
+    let sketch = if projected_kind == "whole sketch" {
         profile.get("value").and_then(Value::as_str)
     } else {
         profile.pointer("/value/sketch").and_then(Value::as_str)
     }
     .ok_or_else(|| refusal("profile/curves"))?;
-    let entities: Vec<Value> = if whole {
+    let every_curve = || -> Result<Vec<Value>, String> {
         ctx.arena("sketch_entities")
             .iter()
             .filter(|entity| {
@@ -148,25 +174,29 @@ pub(super) fn map(
                     .cloned()
                     .ok_or_else(|| refusal("profile/curve identity"))
             })
-            .collect::<Result<_, _>>()?
-    } else if profile.get("kind").and_then(Value::as_str) == Some("sketch_entities") {
+            .collect()
+    };
+    let entities: Vec<Value> = if projected_kind == "whole sketch" {
+        every_curve()?
+    } else {
         profile
             .pointer("/value/entities")
             .and_then(Value::as_array)
             .ok_or_else(|| refusal("profile/curves"))?
             .clone()
-    } else {
-        return Err(refusal("profile kind"));
     };
-    let picks: Vec<_> = entities
-        .iter()
-        .map(|e| json!({"target":{"kind":"sketch_entity","value":e}}))
-        .collect();
-    let named_curves = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
-    let named_sketch = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":sketch}}]}});
-    if design.get("profile") != Some(&named_curves)
-        && !(whole && design.get("profile") == Some(&named_sketch))
-    {
+    let as_set = |curves: &[Value]| -> BTreeSet<String> {
+        curves
+            .iter()
+            .map(|c| c.as_str().unwrap_or_default().to_owned())
+            .collect()
+    };
+    let typed_curves = match &typed {
+        TypedProfile::Curves(curves) => Some(as_set(curves)),
+        TypedProfile::Sketch(name) if name == sketch => Some(as_set(&every_curve()?)),
+        _ => None,
+    };
+    if typed_curves.as_ref() != Some(&as_set(&entities)) || entities.is_empty() {
         bad.push("profile/curves");
     }
     if !bad.is_empty() {
@@ -233,6 +263,59 @@ pub(super) fn map(
         _ => return Err("this thin-wall thickness is not supported yet".to_owned()),
     }
     Ok(Some((sketch.to_owned(), thin)))
+}
+
+/// What the typed operation's profile picks, by kind.
+enum TypedProfile {
+    /// Picks of sketch curves.
+    Curves(Vec<Value>),
+    /// A pick of a whole sketch.
+    Sketch(String),
+    /// Picks of closed regions.
+    Region,
+    Other,
+}
+
+impl TypedProfile {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Curves(_) => "curve picks",
+            Self::Sketch(_) => "whole sketch",
+            Self::Region => "region",
+            Self::Other => "unrecognized",
+        }
+    }
+}
+
+fn typed_profile(profile: Option<&Value>) -> TypedProfile {
+    let Some(profile) = profile else {
+        return TypedProfile::Other;
+    };
+    let picks = (profile.pointer("/at/kind").and_then(Value::as_str) == Some("input")
+        && profile.pointer("/picks/kind").and_then(Value::as_str) == Some("named"))
+    .then(|| profile.pointer("/picks/value").and_then(Value::as_array))
+    .flatten();
+    let Some(picks) = picks else {
+        return TypedProfile::Other;
+    };
+    let target = |pick: &Value, kind: &str| -> Option<Value> {
+        (pick.pointer("/target/kind").and_then(Value::as_str) == Some(kind))
+            .then(|| pick.pointer("/target/value").cloned())
+            .flatten()
+    };
+    if picks
+        .iter()
+        .any(|p| p.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_region"))
+    {
+        return TypedProfile::Region;
+    }
+    if let [only] = picks.as_slice() {
+        if let Some(name) = target(only, "sketch").and_then(|v| v.as_str().map(str::to_owned)) {
+            return TypedProfile::Sketch(name);
+        }
+    }
+    let curves: Option<Vec<Value>> = picks.iter().map(|p| target(p, "sketch_entity")).collect();
+    curves.map_or(TypedProfile::Other, TypedProfile::Curves)
 }
 
 /// A span end reduced to what it does to the solid, whichever side described it.
@@ -547,6 +630,111 @@ mod tests {
         let reason = map(&feature, &model, &ctx).unwrap_err();
         assert!(
             reason.contains("disagree on start/origin, span/extent, boolean, profile/curves;"),
+            "{reason}"
+        );
+    }
+
+    fn profile_case(projection: Value, typed_picks: Value) -> String {
+        let feature = json!({"id":"synthetic:feature"});
+        let line = |id: &str| {
+            json!({"id":id,"sketch":"synthetic:sketch","construction":false,
+                "geometry":{"kind":"line"}})
+        };
+        let model = json!({
+            "direction":{"kind":"profile_normal"},
+            "start":{"kind":"profile_plane"},
+            "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":7}}},
+            "op":"new_body",
+            "profile":projection,
+            "sketch_entities":[line("synthetic:a"), line("synthetic:b"),
+                json!({"id":"synthetic:c","sketch":"synthetic:sketch","construction":true,
+                    "geometry":{"kind":"line"}})]
+        });
+        let design = json!({"features":[{
+        "id":"synthetic:feature",
+        "definition":{"operation":{"kind":"extrude","value":{
+            "origin":{"kind":"profile_plane"},
+            "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":false}},
+            "span":{"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"amount","value":{"kind":"literal","value":7}}},
+            "output":{"body":{"kind":"thin","thickness":{"kind":"one_side","value":{
+                "side":{"kind":"inside"},"value":{"kind":"literal","value":2}}}},
+                "boolean":{"kind":"new_body"}},
+            "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":typed_picks}},
+            "source_settings":{}
+        }}}}]});
+        let mut ctx = Context::new(&model);
+        ctx.design = &design;
+        map(&feature, &model, &ctx).unwrap_err()
+    }
+
+    fn curve_picks(ids: &[&str]) -> Value {
+        Value::Array(
+            ids.iter()
+                .map(|id| json!({"target":{"kind":"sketch_entity","value":id}}))
+                .collect(),
+        )
+    }
+
+    fn whole_sketch_pick(name: &str) -> Value {
+        json!([{"target":{"kind":"sketch","value":name}}])
+    }
+
+    fn entity_projection(ids: &[&str]) -> Value {
+        json!({"kind":"sketch_entities","value":{"sketch":"synthetic:sketch","entities":ids}})
+    }
+
+    #[test]
+    fn equivalent_profile_kinds_agree() {
+        let whole = json!({"kind":"sketch","value":"synthetic:sketch"});
+        let all = ["synthetic:a", "synthetic:b"];
+        // An agreeing profile gets past the comparison; the unmapped sketch stops it.
+        for (projection, picks) in [
+            // whole sketch against its curves
+            (whole.clone(), curve_picks(&all)),
+            (whole.clone(), curve_picks(&["synthetic:b", "synthetic:a"])),
+            // an open chain listing every curve against the whole sketch
+            (
+                entity_projection(&all),
+                whole_sketch_pick("synthetic:sketch"),
+            ),
+            // the same representation on both sides
+            (entity_projection(&all), curve_picks(&all)),
+            (whole, whole_sketch_pick("synthetic:sketch")),
+        ] {
+            let reason = profile_case(projection, picks);
+            assert!(reason.contains("sketch is not mapped yet"), "{reason}");
+        }
+    }
+
+    #[test]
+    fn different_profiles_refuse_and_name_both_kinds() {
+        let whole = json!({"kind":"sketch","value":"synthetic:sketch"});
+        // Same kinds, different curves.
+        let reason = profile_case(
+            entity_projection(&["synthetic:a"]),
+            curve_picks(&["synthetic:b"]),
+        );
+        assert!(reason.contains("disagree on profile/curves;"), "{reason}");
+        // A partial chain against the whole sketch.
+        let reason = profile_case(
+            entity_projection(&["synthetic:a"]),
+            whole_sketch_pick("synthetic:sketch"),
+        );
+        assert!(reason.contains("disagree on profile/curves;"), "{reason}");
+        // A region on one side only.
+        let region = json!({"kind":"sketch_regions","value":{"sketch":"synthetic:sketch"}});
+        let reason = profile_case(region, curve_picks(&["synthetic:a"]));
+        assert!(
+            reason.contains("disagree on profile kind (typed: curve picks, projection: region);"),
+            "{reason}"
+        );
+        let reason = profile_case(
+            whole,
+            json!([{"target":{"kind":"sketch_region","value":"synthetic:region"}}]),
+        );
+        assert!(
+            reason.contains("disagree on profile kind (typed: region, projection: whole sketch);"),
             "{reason}"
         );
     }
