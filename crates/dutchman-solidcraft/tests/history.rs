@@ -11572,7 +11572,7 @@ fn a_design_cadmpeg_decodes_no_feature_of_is_a_stop_not_a_design_without_history
 /// A synthetic, unowned design parameter; the second expression explicitly binds W1.
 fn design_user_parameter(id: u32, name: &str, expression: &str, value: f64, angle: bool) -> Value {
     let refs = if id == 2 {
-        json!([{"target": {"kind": "parameter", "value": "synthetic:parameter#1"}}])
+        json!([{"target": {"kind": "parameter", "value": "synthetic:design:parameter#1"}}])
     } else {
         json!([])
     };
@@ -11586,7 +11586,7 @@ fn design_user_parameter(id: u32, name: &str, expression: &str, value: f64, angl
             "unplaced":[]}}})
     };
     json!({
-        "id": format!("synthetic:parameter#{id}"), "scope": "synthetic:parameters",
+        "id": format!("synthetic:design:parameter#{id}"), "scope": "synthetic:design:product-definition#parameters",
         "position": id, "name": name,
         "kind": {"kind": "quantity", "value": {
             "length": u32::from(!angle), "mass": 0, "angle": u32::from(angle), "time": 0}},
@@ -11614,7 +11614,7 @@ fn parameters_alone() -> Model {
     // State this fixture in the design layer itself. A parameter-only document has
     // no feature timeline to carry ownership through the legacy history adapter.
     wire["design"] = json!({
-        "scopes": [{"definition": "synthetic:parameters", "roots": [],
+        "scopes": [{"definition": "synthetic:design:product-definition#parameters", "roots": [],
             "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}],
         "parameters": [
             design_user_parameter(1, "W1", "20 mm", 20.0, false),
