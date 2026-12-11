@@ -1553,11 +1553,11 @@ mod sibling_edit_tests {
 
     #[test]
     fn sketch_identity_prefixes_do_not_share_an_owner() {
-        let rows = vec![json!({"id":feature_id(1),"definition":{
+        let row = json!({"id":feature_id(1),"definition":{
             "kind":"operation","value":{"kind":"sketch","value":{
-                "sketch":{"kind":"planar","sketch":"test:model:sketch#10"}}}}})];
-        assert!(!references(&rows[0]["definition"], "test:model:sketch#1"));
-        assert!(references(&rows[0]["definition"], "test:model:sketch#10"));
+                "sketch":{"kind":"planar","sketch":"test:model:sketch#10"}}}}});
+        assert!(!references(&row["definition"], "test:model:sketch#1"));
+        assert!(references(&row["definition"], "test:model:sketch#10"));
     }
 }
 
