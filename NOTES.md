@@ -117,3 +117,60 @@ Still required: the full source-to-emitted edge/face and parameter comparison
 for each blend, followed by either a writer fix with a synthetic test or a
 structurally justified synthetic refusal reproduced on 0.61.0. These are
 blocked on the missing decoded records and chamfer command, not completed.
+
+## Round 4
+
+Two independent synthetic diagnostic repros are now retained under
+`repro/blend-limits/fillet-shared-face/` and
+`repro/blend-limits/chamfer-shared-face/`. Each contains a standalone
+`replay.json`, a saved `pre-blend.sc`, and a structural description. These
+reproduce the refusal class, **not a proved match to the private topology**.
+All dimensions and geometry were chosen independently. Both use opposing
+convex straight edges bounding one short planar face. SolidCraft 0.61.0
+refuses both with the overlapping-band diagnostic and exit 1; separately
+reducing each blend size makes the replay exit 0. The refused command stops
+the CLI before saving, so the saved designs intentionally contain only the
+pre-blend body. The replays contain the actual refused operation.
+
+### Private cuts and inspection
+
+`cut.py` is absent from this worktree and PATH; its location was requested.
+No search outside the worktree was performed. Direct released Dutchman
+0.5.2 conversions with `--no-verify --write-replay`, explicit target 0.61.0,
+and `SOLIDCRAFT_CLI` pointing to 0.61.0 were attempted instead. Passing
+`--solidcraft` together with `--no-verify` is rejected by this release.
+Private artifacts remain under `.lane/private/` (mode 700).
+
+The fillet cut at active feature 6 converts successfully but retains no
+`solid.fillet`. The chamfer cut uses part 3, active feature 27 (source ordinal
+28); it also converts successfully but retains no `solid.chamfer`. Replaying
+the chamfer cut exits 0 and therefore does not confirm the requested refusal.
+Earlier attempted part/feature combinations failed with explicit range or
+assembly-container errors and were not counted as cuts.
+
+Inspection of the earlier retained fillet replay, stopped immediately before
+its blend and opened against its saved design, fails at `model.faces` with
+“no body”. Face types, convexity and the limiting short face of the private
+pre-blend body therefore remain unmeasured. The synthetic planar topology
+must not be substituted for that missing evidence.
+
+### Source selection comparison and remaining acceptance
+
+The supplied structural findings establish agreement for all four emitted
+fillet pick points with decoded source witnesses. They explicitly do not
+establish the same geometric edge, adjacency, convexity, side, or pre-blend
+body agreement. This narrows selection concerns without proving attribution.
+For the chamfer, the emitted command is still absent from these cuts and no
+source historical B-rep is available here. A source-to-emitted edge comparison
+is **blocked**, not completed; no matching adjacency or convexity is claimed.
+
+Acceptance remains incomplete: the exact requested helper cuts, private
+refusal confirmation with retained commands, inspection of both pre-blend
+bodies, proof that the synthetic topology matches each private case, and the
+chamfer source-edge comparison still require the helper and decoded historical
+records. No production code, cargo command, build or full test suite was run.
+
+Additional replay check on 0.61.0: the new unverified fillet cut exits 0
+without a fillet command; the earlier verified fillet cut exits 1 with its
+retained refused operation. `git diff --check` passed. The two synthetic
+refusal checks and their two smaller-size controls all behaved as expected.
