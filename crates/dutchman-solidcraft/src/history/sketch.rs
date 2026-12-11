@@ -109,7 +109,19 @@ pub(crate) fn map(
         .find(|row| row.get("id").and_then(Value::as_str) == Some(sketch_id))
         .ok_or("the sketch it binds is missing")?;
     let (plane, frame) = plane(sketch)?;
+    let source_origin = frame.origin;
     let (plane, frame) = at_projected_origin(plane, frame, ctx);
+    if source_origin
+        .iter()
+        .zip(frame.origin)
+        .any(|(a, b)| (a - b).abs() > COINCIDENT)
+    {
+        report.push(
+            Severity::Degraded,
+            format!("sketch \"{}\"", name(feature).unwrap_or(sketch_id)),
+            "the datum-plane anchor was replaced by the projected model origin; check the sketch placement before editing",
+        );
+    }
     let entities: Vec<&Value> = ctx
         .arena("sketch_entities")
         .iter()
@@ -146,20 +158,36 @@ pub(crate) fn map(
             .get("id")
             .and_then(Value::as_str)
             .is_some_and(|id| crossing.contains(id));
+        let entity_name = entity
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("unnamed");
+        let failure = |why| format!("sketch entity \"{entity_name}\": {why}");
         if is_crossing {
             let mut construction = entity.clone();
             if let Some(fields) = construction.as_object_mut() {
                 fields.insert("construction".to_owned(), Value::Bool(true));
             }
-            builder.entity(&construction, report)?;
+            builder.entity(&construction, report).map_err(failure)?;
         } else {
-            builder.entity(entity, report)?;
+            builder.entity(entity, report).map_err(failure)?;
         }
     }
     let id = ctx.id();
     let name = name(feature)
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Sketch{id}"));
+    if builder.point_displacement > 0.0 {
+        report.push(
+            Severity::Degraded,
+            format!("sketch \"{name}\""),
+            format!(
+                "sharing sketch endpoints moved a defining point by up to {} mm; \
+                 check the sketch's closed regions before editing",
+                builder.point_displacement,
+            ),
+        );
+    }
     if stray_count > 0 {
         report.push(
             Severity::Info,
@@ -916,6 +944,13 @@ impl Builder {
             .map(|refs| refs.iter().filter_map(Value::as_str).collect())
             .unwrap_or_default();
         let source = entity.get("id").and_then(Value::as_str);
+        if let Some(id) = source {
+            if self.shapes.contains_key(id) {
+                return Err(format!(
+                    "sketch entity \"{id}\" occurs more than once; resolve its duplicate identity before converting"
+                ));
+            }
+        }
         let geometry = entity.get("geometry").unwrap_or(&Value::Null);
         let kind = geometry
             .get("kind")
@@ -947,6 +982,13 @@ impl Builder {
                 );
             }
             "reference_line" => {
+                if !construction {
+                    report.push(
+                        Severity::Degraded,
+                        format!("sketch entity \"{}\"", source.unwrap_or("unnamed")),
+                        "an infinite reference line is written as construction; check the sketch's profile boundaries",
+                    );
+                }
                 let origin = p2(geometry.get("origin")).ok_or_else(bad)?;
                 let direction = p2(geometry.get("direction")).ok_or_else(bad)?;
                 let length = direction[0].hypot(direction[1]);
@@ -970,6 +1012,9 @@ impl Builder {
             "circle" => {
                 let center = p2(geometry.get("center")).ok_or_else(bad)?;
                 let radius = number(geometry.get("radius")).ok_or_else(bad)?;
+                if radius <= 0.0 {
+                    return Err("a sketch circle has no positive radius; repair the circle before converting".to_owned());
+                }
                 let c = self.point(center, None);
                 self.curve(
                     source,
@@ -984,6 +1029,10 @@ impl Builder {
                 let radius = number(geometry.get("radius")).ok_or_else(bad)?;
                 let start = number(geometry.get("start_angle")).ok_or_else(bad)?;
                 let end = number(geometry.get("end_angle")).ok_or_else(bad)?;
+                let sweep = (end - start).abs();
+                if radius <= 0.0 || sweep <= PARALLEL || sweep >= std::f64::consts::TAU {
+                    return Err("a sketch arc has a nonpositive radius, zero sweep, or at least one full turn; this arc is not supported yet, use a circle for a full turn".to_owned());
+                }
                 let at = |angle: f64| {
                     [
                         center[0] + radius * angle.cos(),
@@ -2019,6 +2068,55 @@ mod tests {
 
     fn point(key: &str, at: P2) -> Value {
         json!({"id": key, "construction": false, "geometry": {"kind": "point", "position": {"u": at[0], "v": at[1]}}})
+    }
+
+    #[test]
+    fn duplicate_curve_identity_is_refused_before_emitting_another_curve() {
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        let mut first = line([0.0, 0.0], [4.0, 0.0]);
+        first["id"] = json!("projected-edge");
+        builder.entity(&first, &mut report).unwrap();
+        let mut second = line([4.0, 0.0], [4.0, 3.0]);
+        second["id"] = json!("projected-edge");
+        let why = builder.entity(&second, &mut report).unwrap_err();
+        assert!(why.contains("projected-edge"));
+        assert_eq!(builder.curves.len(), 1);
+    }
+
+    #[test]
+    fn arcs_that_endpoint_output_cannot_preserve_are_refused() {
+        for (radius, sweep) in [
+            (0.0, 1.0),
+            (-2.0, 1.0),
+            (2.0, 0.0),
+            (2.0, std::f64::consts::TAU),
+            (2.0, -7.0),
+        ] {
+            let mut builder = Builder::default();
+            let arc = entity(json!({"kind": "arc", "center": {"u": 0.0, "v": 0.0},
+                "radius": radius, "start_angle": 0.0, "end_angle": sweep}));
+            assert!(builder.entity(&arc, &mut Report::default()).is_err());
+            assert!(builder.curves.is_empty());
+        }
+        for sweep in [1.0, -1.0] {
+            let mut builder = Builder::default();
+            let arc = entity(json!({"kind": "arc", "center": {"u": 0.0, "v": 0.0},
+                "radius": 2.0, "start_angle": 0.0, "end_angle": sweep}));
+            builder.entity(&arc, &mut Report::default()).unwrap();
+            assert_eq!(builder.curves.len(), 1);
+        }
+    }
+
+    #[test]
+    fn nonpositive_circles_are_refused() {
+        for radius in [0.0, -1.0] {
+            let mut builder = Builder::default();
+            let circle =
+                entity(json!({"kind": "circle", "center": {"u": 0.0, "v": 0.0}, "radius": radius}));
+            assert!(builder.entity(&circle, &mut Report::default()).is_err());
+            assert!(builder.curves.is_empty());
+        }
     }
 
     #[test]
