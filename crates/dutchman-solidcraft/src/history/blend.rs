@@ -132,11 +132,14 @@ pub(crate) struct Pending {
     pub(super) trimmed: bool,
     /// These edges form a sweep path on one actual body.
     pub(super) path: bool,
+    /// Expand source-enabled fillets along proven rebuilt tangent continuations.
+    pub(super) propagate: bool,
 }
 
 impl Pending {
     pub(crate) fn needs_circle_carriers(&self) -> bool {
-        self.edges.iter().any(|edge| near(edge.ends.0, edge.ends.1))
+        self.propagate
+            || self.edges.iter().any(|edge| near(edge.ends.0, edge.ends.1))
             || self.edges.iter().any(|edge| !edge.straight)
     }
 
@@ -811,6 +814,11 @@ fn group(
         extra: None,
         trimmed,
         path: false,
+        propagate: kind == "fillet"
+            && feature
+                .pointer("/source_properties/tangent_propagation")
+                .and_then(Value::as_str)
+                == Some("resolved"),
     };
     if weighted && !curvature {
         report.push(
@@ -1358,6 +1366,9 @@ pub(crate) fn prove(
             }
         }
     }
+    if pending.propagate {
+        expand_tangent_chain(&mut chosen, &mut picks, bodies)?;
+    }
     let mut selections: Vec<Selection> = Vec::new();
     for ((body, _), point) in chosen.iter().zip(picks) {
         let name = bodies.get(*body).map(|(name, _)| name).ok_or(INPUT)?;
@@ -1371,6 +1382,65 @@ pub(crate) fn prove(
         }
     }
     Ok(selections)
+}
+
+/// Follow only measured line/circle tangents, within the selected body. Unknown
+/// endpoint directions stop the proof rather than guessing from display chords.
+fn expand_tangent_chain(
+    chosen: &mut Vec<(usize, usize)>,
+    picks: &mut Vec<V3>,
+    bodies: &ReplayedBodies,
+) -> Result<(), String> {
+    let reason = "fillet tangent propagation in the rebuilt body is not supported yet: a touching edge has no proven endpoint tangent";
+    let mut cursor = 0;
+    while let Some(&(body, index)) = chosen.get(cursor) {
+        cursor += 1;
+        let edges = &bodies.get(body).ok_or(INPUT)?.1;
+        let edge = edges.get(index).ok_or(INPUT)?;
+        if near(edge.start, edge.end) {
+            continue;
+        }
+        for vertex in [edge.start, edge.end] {
+            if !straight(edge) && edge.circle.is_none() {
+                return Err(reason.to_owned());
+            }
+            let along = end_direction(edge, vertex).ok_or(reason)?;
+            for (other_index, other) in edges.iter().enumerate() {
+                if chosen.contains(&(body, other_index))
+                    || !(near(vertex, other.start) || near(vertex, other.end))
+                {
+                    continue;
+                }
+                if !straight(other) && other.circle.is_none() {
+                    return Err(reason.to_owned());
+                }
+                let direction = end_direction(other, vertex).ok_or(reason)?;
+                if !parallel(along, direction) {
+                    continue;
+                }
+                if chosen.len() >= LIMIT {
+                    return Err("its rebuilt tangent chain exceeds the blend limit".to_owned());
+                }
+                let hits = bodies
+                    .iter()
+                    .flat_map(|(_, edges)| edges)
+                    .filter(|candidate| {
+                        if straight(candidate) {
+                            on_segment(other.mid, (candidate.start, candidate.end))
+                        } else {
+                            near(other.mid, candidate.mid)
+                        }
+                    })
+                    .count();
+                if hits != 1 {
+                    return Err(INPUT_MANY.to_owned());
+                }
+                chosen.push((body, other_index));
+                picks.push(other.mid);
+            }
+        }
+    }
+    Ok(())
 }
 
 /// A measured carrier can prove an arc even when its display samples use another parameter.
@@ -2578,7 +2648,31 @@ mod tests {
             extra: None,
             trimmed: false,
             path: false,
+            propagate: false,
         }
+    }
+
+    #[test]
+    fn rebuilt_tangent_propagation_follows_only_connected_edges_on_one_body() {
+        let first = line([0.0, 0.0, 0.0], [0.0, 0.0, 10.0]);
+        let next = line([0.0, 0.0, 10.0], [0.0, 0.0, 20.0]);
+        let last = line([0.0, 0.0, 30.0], [0.0, 0.0, 20.0]);
+        let corner = line([0.0, 0.0, 10.0], [5.0, 0.0, 10.0]);
+        let gap = line([0.0, 0.0, 31.0], [0.0, 0.0, 40.0]);
+        let bodies = vec![
+            (
+                "Body".to_owned(),
+                vec![first.clone(), next, last, corner, gap],
+            ),
+            ("Other".to_owned(), vec![first.clone()]),
+        ];
+        let mut chosen = vec![(0, 0)];
+        let mut picks = vec![first.mid];
+        super::expand_tangent_chain(&mut chosen, &mut picks, &bodies).unwrap();
+        assert_eq!(chosen, vec![(0, 0), (0, 1), (0, 2)]);
+        assert_eq!(picks.len(), 3);
+        super::expand_tangent_chain(&mut chosen, &mut picks, &bodies).unwrap();
+        assert_eq!(picks.len(), 3);
     }
 
     fn straight_input(x: f64) -> super::Input {
