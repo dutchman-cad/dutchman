@@ -401,3 +401,18 @@ installations that ship with Pilot alone. Install its binary as `dutchman`;
 for the conversion commands.
 
 Use Settings → Check for update to update the electronics module into your per-user modules folder.
+
+### If a Windows desktop update stops progressing
+
+The update window reports “Downloading the update: waiting for the server…” or
+“Checking the update and getting it ready…” with elapsed time every three seconds.
+Failure cards state what happened; their buttons provide the next step.
+For example, the release-check headline is “Could not check for updates.” with
+**Retry** and **Download page** buttons. Network failures explain
+“Could not reach GitHub. Check your internet connection and try again.”
+Standalone errors and logs keep their retry or manual-download instructions. Downloads stop after 30 seconds without bytes or 30 minutes total.
+Use **Try again** or **Download manually** after a failure; closing Dutchman cancels a download.
+Portable file locks cause an immediate replacement failure with recovery instructions.
+The MSI helper allows 15 minutes for Windows Installer, including permission prompts;
+dismiss any remaining prompt before retrying. Its log is
+`%LOCALAPPDATA%\Dutchman\diagnostics\msi-update.log`.
