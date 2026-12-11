@@ -8,6 +8,365 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 
 [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
 
+## 0.5.2 (2026-12-10)
+
+### Known issues
+
+- Dutchman writes for SolidCraft 0.52 by default while newer releases' evaluation performance is
+  assessed. Choose another supported target with `--solidcraft-version`, for example
+  `--solidcraft-version 0.60.1`.
+- Some Fusion designs converted with 0.5.1 lose a few features of history in 0.5.2: when a rebuilt
+  body doesn't match the source, those features are left out with the reason in the report and the
+  component keeps its original shape. A fix is in progress.
+- Circuit boards: KiCad 9 and 10 files; open older boards in KiCad 9 and save.
+- Some Fusion assemblies whose parts are linked inside the archive report "N parts couldn't be
+  placed".
+- If the in-app update stalls, download Dutchman from the site instead:
+  <https://dutchmancad.xyz/download>.
+- On Windows 11 with Smart App Control on, Windows blocks the unsigned installer and programs with
+  no **Run anyway** button; turning Smart App Control off in Windows Security lets them run, and
+  on some Windows versions it cannot be turned back on without a reset
+  ([how](https://github.com/dutchman-cad/dutchman/blob/main/docs/install.md#smart-app-control)).
+
+### Formats
+
+- FreeCAD TechDraw views outside a projection group keep their rotation on the page in
+  SolidCraft drawings instead of being written level.
+- Choose how board artwork layers are drawn in conversions, and keep the choices when syncing.
+- List board source layers and map named layers or purposes from the command line and MCP.
+- Onshape bundles whose parts don't match their documents are refused with a message instead of converting wrong geometry.
+- STEP files with non-UTF-8 text keep their geometry.
+- We bundle the final electronics module 0.2.0 in place of 0.2.0-rc.3. Since rc.3 it reads
+  mixed plated and unplated drills, Gerber X3 component layers, and Altium plane clearances of
+  slot and square pads in their hole's shape. It cuts silkscreen at drills, draws Altium overlay
+  text and corners more precisely, and offers `--bodies none` for placed parts without bodies.
+- We bundle electronics module 0.3.0 in place of 0.2.0. It opens plain Gerber sets by their
+  file names, takes drill plating from KiCad's `-PTH`/`-NPTH` names (otherwise unplated, with a
+  warning), lists and counts Gerber layers, maps layers by purpose (`purpose:CourtyardTop=...`),
+  and reads Altium flex and rigid-flex boards as flat boards at one stack's thickness.
+- We offer circuit board part bodies without 3D models when the installed electronics module supports it, through the app, CLI and MCP.
+- `dutchman formats` describes Onshape bundles as a root Part Studio plus captured Derived studios downloaded with CAD Lifeboat, and lists recognized Gerber fabrication ZIPs among the board inputs.
+- Onshape assemblies whose parts and subassemblies are used many times no longer fail to fetch with "Onshape returned an unexpected response". Each element of the document counts once toward the 1,000-element limit, and an assembly over that limit gets a message that names it.
+- Onshape fetch errors identify the failed call and HTTP status or response problem, with guidance for retrying and without exposing document identifiers.
+- When something other than Onshape answers a request (a VPN, or an antivirus or company proxy that scans HTTPS), the message says so and suggests turning it off or trying another network.
+- Convert sketch-only Onshape Part Studios to designs with sketches, without requiring a STEP member.
+- Onshape fetches no longer fail when Onshape refuses the FeatureScript snapshot; the bundle keeps rollback captures and the separate variables, sketches and configuration replies for offline conversion.
+- An Onshape extrude of a whole sketch keeps its history when Onshape stores the sketch's region ids with the selection; it was flattened as an unsupported region subset.
+- Write parts that hold only sketches, or only the wire bodies of their sketches, as designs of
+  those sketches instead of failing, and show the same plan when inspecting them.
+- Solid Edge assemblies load linked parts and subassemblies from disk, including relocated
+  Windows references. Missing links keep empty occurrences with Solid Edge search advice.
+- Cards show in SolidCraft’s Parts library right after conversion when picture rendering succeeds.
+
+### History
+
+- Leave out a Fusion Split Face whose tool is not mapped yet, with a named reason, and keep mapping the features after it instead of stopping the editable history there.
+- Keep mapping after a Fusion new-body extrude that ends on a curved face of its own input body: the extrude is kept as its stored result, with a named reason, and later features continue.
+- Inventor sketch angle dimensions between two lines are kept as SolidCraft angle
+  dimensions driven by their parameter, instead of being reported as constraints not carried.
+  A right angle, or an angle with no parameter value, is still reported.
+- Inventor sketch distance dimensions measured to an axis line, whose parameter is twice the
+  distance, are kept as SolidCraft distances driven by a parameter that holds half of it,
+  instead of being reported as constraints not carried.
+- Keep editable history for 45-degree distance-and-angle chamfers that run along a round's arc and the straight edges beside it, when the replay shows their faces meeting square.
+- Fusion fillets and chamfers whose tangent chain is off round only their listed edges, instead
+  of running on along tangent edges the design leaves sharp.
+- A Fusion curvature-continuous (G2) fillet stops the history there and says so in the report,
+  instead of coming through as a circular fillet.
+- Overlapping blend groups with different tangent propagation settings retain the original
+  geometry with a named reason instead of silently losing tangent continuations.
+- Keep editable history for 45-degree distance-and-angle chamfers on straight edges beside a round's arc, when SolidCraft 0.46.1 or newer shows their faces, and those of the edges the chamfer runs on to, meeting square. Older targets keep the original geometry and name the release they need.
+- Alibre Design parts keep their origin point, axes and principal planes, and extrusions whose
+  depth is driven by a parameter, as editable history instead of stopping at the first
+  feature. The parameter's name stays on the feature as a source property.
+- Alibre Design parts no longer report that editable history is not supported when history
+  rows were written. The note now appears only when the feature history could not be read.
+- Keep the original extrude refusal when a historical curved face exceeds topology lookup limits or does not uniquely belong to its input state.
+- Keep stored base features rebuilt when SolidCraft cannot measure a source body at any later checkpoint, and report the unchecked body and reason.
+- A face whose edges a later feature split or renamed is now found when the history is
+  replayed, so extrudes that start from it no longer stop with "face not found".
+- Recover assembly extrudes from retained sketch loops only when a unique selection passes the complete source-shape comparison; keep the previous result when the selection cannot be confirmed.
+- Keep Fusion through-all holes editable when their entry face is the cap of an earlier extrusion whose profile region takes its only sketch loop.
+- Continue Fusion history past unused joint origins and joint origins whose consumers already carry resolved placements.
+- Start a Fusion sketch on an offset construction plane at the model origin projected onto the plane, so a cut sketched there removes material where Fusion does.
+- Rebuild Fusion profile regions next to a hole that touches them from inside, such as a circle tangent to a side of its square, when the target is SolidCraft 0.54 or newer.
+- Equations that refer to a variable by a quoted name with spaces, as SolidWorks writes them, keep their references.
+- Rebuild resolved SolidWorks sketch block instances in their host sketches, including scaled and rotated line profiles.
+- Explain missing block data and placements or curves that are not supported yet.
+- Explain missing sketch-block geometry, block references, and instance placements when editable history stops.
+- Explain that a pattern with no decoded seeds needs cadmpeg to resolve its operands; keep the original shape.
+- Rebuild the face a cosmetic thread resized to its class diameter on SolidCraft 0.54.1 and newer, whether a sketch, a revolve or an imported body made the cylinder, when replay verifies the result. Input-anchored cosmetic thread picks can use a cylinder witness when exactly one face matches.
+- A cosmetic thread whose captured input cylinder differs from its class diameter is rebuilt at that diameter even when its face pick also names the final face, so a later feature can select the resized face.
+- Report unproven cosmetic thread sizing when the face differs from its nominal size and neither a class diameter nor an input cylinder proves the resize.
+- Rebuild two-sided extrudes with two object or through-all ends, and blind extrudes running through all against the sketch normal, keeping each side’s draft.
+- A feature that picks the same sketch region twice keeps its history, and one that
+  picks more regions than SolidCraft takes in one feature stops there with a reason, instead
+  of writing a design SolidCraft can't open.
+
+### Assemblies
+
+- An assembly whose components could not be read is now refused with the reason, instead of being converted to an empty design that reported success.
+- Assembly fetches now include the geometry of parts from other Onshape documents that are used at a fixed version, including configured standard content such as fasteners.
+- Assemblies that reference another Onshape document without a fixed version no longer fail to fetch. The fetch report says how many parts from other documents are listed without their geometry.
+
+### Desktop app
+
+- A drawing Dutchman can't read yet no longer asks you to send the file: its help steps say sending it privately, and a PDF or DXF export, are optional.
+- List circuit board programs on their own line in the drop zone, using the installed
+  module’s readers.
+- Show export guidance below Convert for Fusion files and Onshape links or bundles, in English and German.
+- Link to the format guides before conversion.
+- Count the designs that appear during conversion in the replace question, and say Continue
+  to resume, in English and German.
+- The Layers window and `dutchman layers` say how many 3D bodies a layer holds, with an
+  electronics module that counts them.
+- See what each layer holds in the Layers window, including drill holes.
+- See the same counts in the Holds column of `dutchman layers`.
+- The Layers window and `dutchman layers` say how many vias a copper layer holds, with an
+  electronics module that counts them.
+- In a Gerber set's Layers table, a drill file that does not say whether its holes are plated can be set to Plated holes or Unplated holes, when the electronics module lists such files.
+- Show missing linked components first in the result card and command line, with the Fusion export fix and a
+  "Missing:" line naming up to 10 of them.
+- Include up to 200 known missing component names in JSON reports.
+- Ask whether to replace a design that appears during conversion; preserve edits or files swapped in after an automatic replacement check.
+- Reuse an unchanged partial native design for matching STEP recovery, and give duplicate batch output names separate numbered designs even when replacement is enabled.
+- While the SolidCraft plugin imports a file, it reports which stage it is on: decoding the
+  design, then "Mapping feature k of n" and "Checking feature k of n" with the real count, so a
+  slow part no longer looks stuck. It shows where SolidCraft displays plugin progress.
+- Sync and `dutchman sync` now notice edits to the files a tscircuit board imports when the converted design is saved in a folder below the board, such as `out/`. Before, those files were looked for in the wrong folder: a one-shot sync converted the board again every time, and a watch missed edits to them.
+
+### Command line and install
+
+- The download tables in the README and the release notes label the app downloads as the Dutchman Convert app, not the SolidCraft plugin, and list the plugin ZIP beside them.
+- On Linux, Dutchman now finds a Flatpak install of SolidCraft (`io.tangencylabs.solidcraft`, or the older `ai.storyteller.solidcraft`) and checks histories with it, with no `SOLIDCRAFT_CLI` needed.
+- The SolidCraft search list names `Flatpak` as a place.
+- Show board layers in a readable table with a mapping example. Use `dutchman layers --json` for the complete module report in scripts.
+- `dutchman onshape fetch --min-interval SECONDS` (MCP `onshape_fetch`: `min_interval`) spaces Onshape API calls at least that far apart, and one fetch from the next, so a batch can stay under Onshape's rate limit. The default is 0, no added wait, and a 429 still waits for `Retry-After`.
+- `--write-replay` keeps the feature SolidCraft refused: its command (with the edges and sizes
+  SolidCraft was given) is the last step of the replay script, with a `note` that gives the
+  refusal. Running the script with `--allow-errors` shows the refusal again.
+- Recognize SolidCraft 0.56 as the newest supported target.
+- Keep 0.52 as the default while newer releases’ evaluation performance is assessed.
+- Recognize SolidCraft 0.57 as the newest supported target.
+- Keep 0.52 as the default while newer releases’ evaluation performance is assessed.
+- Recognize SolidCraft 0.58 as the newest supported target.
+- Recognize SolidCraft 0.59 and 0.60 as supported targets, with 0.60 the newest.
+- SolidWorks macro output rebuilds sketches on the XZ and YZ origin planes too, on the part template's Top and Right planes.
+- SolidWorks macro output rebuilds full-turn and symmetric revolves about a line in their sketch plane.
+
+### Reports
+
+- With SolidCraft 0.55 or newer, a design with a body SolidCraft can't measure is still
+  checked against the source, as with 0.54, instead of being written as not verified.
+- A design or assembly part whose feature history Dutchman can't rebuild at all is reported as
+  `flattened` with the reason, never as having no history to check, for SolidCraft and FreeCAD
+  output alike.
+- An assembly that isn't fully checked names each part that wasn't, and why; the design's own
+  sketches no longer stop an otherwise verified assembly from being reported as verified.
+
+### Docs
+
+- Clarify Electronics updates, Gerber ZIP inputs, Mac command-line installation,
+  CAD Lifeboat as the no-key route for Onshape links, FreeCAD add-on installation,
+  and private large-file uploads.
+- The **Connect Onshape** window's labels, buttons and notes now come from translation catalogs
+  too; [docs/translations.md](docs/translations.md) lists what they cover.
+- The **From SolidCraft** dialog's status, dates line and buttons now come from translation
+  catalogs too; [docs/translations.md](docs/translations.md) lists what they cover.
+- The **Export from Fusion** window's agent file problems, its "not running" note and the names
+  of untitled hubs, projects and designs now come from translation catalogs too;
+  [docs/translations.md](docs/translations.md) lists what they cover.
+- The **Export from Fusion** window's stop-waiting lines, closed-window notices and design list
+  errors now come from translation catalogs too; [docs/translations.md](docs/translations.md)
+  lists what they cover.
+- The reasons an Electronics module update can't be offered or installed now come from
+  translation catalogs too; [docs/translations.md](docs/translations.md) lists what they cover.
+- The Onshape window's CAD Lifeboat export lines and buttons now come from translation catalogs
+  too; [docs/translations.md](docs/translations.md) lists what they cover.
+- The **These files already exist** window's heading, note and buttons now come from
+  translation catalogs too; [docs/translations.md](docs/translations.md) lists what they cover.
+- The run log line and its **Show this run's log** and **Copy log to…** buttons now come from
+  translation catalogs too; [docs/translations.md](docs/translations.md) lists what they cover.
+- The reasons the update check and a CAD Lifeboat update give when they can't finish now come
+  from translation catalogs too; [docs/translations.md](docs/translations.md) lists what they
+  cover.
+- The **Dutchman update** window's install button and the reasons a Homebrew, Scoop, installer or
+  restart step can't start or finish now come from translation catalogs too;
+  [docs/translations.md](docs/translations.md) lists what they cover.
+- The reasons an update check gives for Dutchman, Electronics or CAD Lifeboat, and the note on a
+  SolidCraft update offer, now come from translation catalogs too;
+  [docs/translations.md](docs/translations.md) lists what they cover.
+- The **Dutchman update** window's headings, notes and buttons now come from translation
+  catalogs too; [docs/translations.md](docs/translations.md) lists what they cover.
+
+## 0.5.1 (2026-12-05)
+
+### Known issues
+
+- Dutchman writes for SolidCraft 0.52 by default while newer releases' evaluation performance is
+  assessed. Choose another supported target with `--solidcraft-version`, for example
+  `--solidcraft-version 0.55.0`.
+- Circuit boards: KiCad 9 and 10 files; open older boards in KiCad 9 and save.
+- Some Fusion assemblies whose parts are linked inside the archive report "N parts couldn't be
+  placed".
+- Some partial histories convert as a flattened shape instead, because their rebuilt body did not
+  match the source. The result is the correct shape without editable history.
+- If the in-app update stalls, download Dutchman from the site instead:
+  <https://dutchmancad.xyz/download>.
+- On Windows 11 with Smart App Control on, Windows blocks the unsigned installer and programs with
+  no **Run anyway** button; turning Smart App Control off in Windows Security lets them run, and
+  on some Windows versions it cannot be turned back on without a reset
+  ([how](https://github.com/dutchman-cad/dutchman/blob/main/docs/install.md#smart-app-control)).
+
+### Formats
+
+- Use less memory when leaving out a model's hidden bodies, such as the tool bodies a Fusion design consumed.
+- FreeCAD TechDraw text annotations are now written as notes on their SolidCraft drawing sheet, centered where they were on the page and sized from their text size.
+- Rich text annotations, balloons, symbols, images and leaders are still left out and reported.
+- Read embedded SolidWorks part and SAT models from electronics packages when the module
+  advertises support, preserving placements and reporting unreadable parts.
+- Name the history loss when converting Alibre geometry and explain how to export STEP when the ACIS body cannot be read.
+- We bundle electronics module 0.2.0-rc.3, which reads a ZIP of Gerber fab outputs, so ZIPs
+  of Gerber sets open as boards. It also fits filled KiCad silkscreen arcs, clips silkscreen at
+  the board edge, uses KiCad's default 0 mm mask clearance, and wraps Altium frame text the
+  way Altium does.
+- We open Gerber fabrication ZIPs through an installed electronics module when it recognizes the set, while keeping other ZIPs on the project archive route.
+- OpenSCAD scripts (`.scad`) convert: variables become design parameters and the solids become
+  editable features with true circles, and anything SolidCraft has no feature for is named in
+  the report. See [OpenSCAD](docs/openscad.md).
+- A dimension, a translate, a polygon point or a loop count in an OpenSCAD script that depends
+  on a variable is written as an expression over the design's parameters, so editing the
+  parameter in SolidCraft rebuilds the feature. What SolidCraft cannot take as an expression keeps
+  its value and is named in the report.
+- Preserve optional circular overlay runs as circular edges and cylindrical extrusion faces in board packages. Unusable arc hints fall back to the original segments with a note.
+- Keep the original segments with a note when arc direction disagrees with its vertices, or hole arc lists are supplied for an area without holes.
+- When SolidCraft is too slow to say its version, Dutchman retries, then uses its cached version or targets the oldest release in the support window, and explains the fallback.
+- Offer Solid Edge parts (`.par`), sheet-metal parts (`.psm`), and assemblies (`.asm`) in
+  the SolidCraft plugin’s File > Open and accept them through its conversion pipeline.
+
+### History
+
+- Keep extrudes that end at a work plane or work point after earlier features editable: they become a blind distance from the extrude's start to that plane (SolidCraft 0.46 or newer).
+- Extend the experimental SolidWorks rebuild macro writer with blind cut extrusions.
+- Add synthetic loft settings and volume controls to help investigate Inventor loft differences without sharing source designs.
+- Fusion Split Face by flat faces of the part keeps editable history on SolidCraft 0.52 or
+  newer, split along the plane those faces lie on.
+- A new-body Fusion extrude that ends on a curved face SolidCraft cannot take for your target now imports its stored result, so the features after it still map; joins and cuts still stop there.
+- Check conical, spherical and toroidal extrude end picks against exact synthetic trims and preserve older-target refusals.
+- Refuse ambiguous curved end faces shared by multiple earlier bodies instead of choosing the first body.
+- Keep the original geometry and explain why when a whole-sketch profile has no resolved non-construction source curves, including sketches projected from design history.
+- Keep both stated ends of design-layer revolutions, rebuilding equal sides and full turns
+  while reporting precise reasons for unsupported partial or material-search limits.
+- Project design-layer round and chamfer selections through their historical input topology, with explicit reasons when vertex setbacks or missing source facts prevent editable history.
+- Inventor sketch circle center alignments are kept when the circle is built on the point it
+  names, so sketched hole centers are no longer reported as constraints not carried.
+- Fusion: a fillet whose edge was only the likeliest of several possible edges now stops the history there and says so in the report, instead of possibly rounding the wrong edge.
+- Check rebuilt body positions even when replay measurements omit bounding boxes or centers, so known placement differences retain the stored geometry.
+- Rebuild fillets and equal-distance chamfers whose straight input edges are split into several edges on rebuilt faces.
+- Build design-layer round and chamfer history without potentially panicking JSON indexing.
+- Reduce repeated SolidCraft launches when checking source checkpoints, and use measured
+  inspections for verification on SolidCraft 0.53 and newer. Incomplete measurements
+  retain full evaluation checks within the remaining timeout.
+- Keep directed oblique holes on whole cylindrical input faces editable, preserving their
+  entry position and drilling direction.
+- Keep a named loss when an extrusion parallel to its terminal cylinder has no unique end.
+- Keep final geometry when design-only history reads a sketch before it exists or repeats a timeline, with a reason in the conversion report.
+- Prove complete straight edge partitions and measured circular arcs when historical midpoint samples differ. Ambiguous or incomplete matches keep a named history loss.
+- Tolerate small split-end coordinate differences and distinguish complementary arcs without fitting circles through historical samples. Keep split sweep paths on the original proof route.
+- Keep through-all cuts editable after a single unnamed extrude body on SolidCraft 0.52 and newer.
+- Map face-profile extrudes starting on their own historical face without an offset, retaining replay checks and named losses for other object extents.
+- Match planar face boundaries whose straight sides are split into different numbers of collinear edges.
+- Keep Solid Edge design-profile regression checks aligned with separate sketch origins and unresolved plane frames.
+- Rebuild extrudes ending on spherical bands bounded by resolved latitude circles.
+- Rebuild Fusion fixed-plane Drafts as SolidCraft drafts instead of keeping the drafted shape as imported geometry.
+- Keep supported Fusion 3D reference curves when their planar attachment has no resolved
+  plane, and continue features whose inputs are independently resolved.
+- Report the unresolved sketch plane even when its reference curves are preserved.
+- Keep through-all cuts editable after a uniquely named generated result body on SolidCraft 0.45 or newer.
+- Explain when a native loft section has no resolved boundary or point, and the original
+  shape is retained.
+- Explain modeled thread history stops in terms of the exact groove profile and tolerance
+  allowances, without claiming that hand and class are always absent from CADIR.
+- Report named losses for six unresolved extrusion, hole, fillet and thread constructions, explaining why editable replay stops while preserving the imported geometry.
+- Keep source geometry with a specific reason when a hole has no resolved extent or positive bore diameter, instead of guessing a through-all hole.
+- Rebuild face partitions made by one resolved, extended datum plane using surface intersection on SolidCraft 0.52 or newer, when the input faces and their body are resolved. Older targets retain the imported final shape with a named reason.
+- Keep the names of a Fusion Split Body's pieces when the split body has been moved, so a later feature that picks one piece still rebuilds.
+- Stop the history at a Fusion thin extrude whose wall thickness is not decoded yet, instead of rebuilding it as a solid extrude.
+- Preserve through-all cuts on generated bodies for SolidCraft 0.50 and newer alongside the unnamed-body support for 0.52 and newer.
+- Rebuild through-next extrudes on SolidCraft 0.52 or newer when complete stored input
+  faces prove a single planar end over the whole profile and replay matches the source result;
+  otherwise keep the original geometry with a named reason.
+- Explain when a hole's end condition was not resolved by the source decoder, and advise keeping the imported shape.
+
+### Assemblies
+
+- Keep decoded Fusion mesh bodies alongside placed assembly solids, preserving their document coordinates.
+
+### Desktop app
+
+- Prepare German text for the SolidCraft plugin's import options and help; displaying it automatically still requires SolidCraft to supply its dialog language.
+- Choosing SolidCraft's command-line tool again works right away when its first start was too slow, and the message now says it took too long instead of that it did not answer.
+- Show an Add-Ins and open-dialog hint when Fusion has not taken an export or design-list job after 15 seconds.
+- The drop zone lists every kind of design Dutchman converts, including Solid Edge, OpenSCAD and circuit boards, generated from the same format list as the Formats window.
+- Export from Fusion no longer flashes PowerShell on Windows.
+- Converting a folder and other background work no longer opens a console window per design on Windows.
+- Send to App finds the records of your newest conversions even after many thousands of conversions: remembered output locations are read newest first, and those of deleted outputs are forgotten.
+- Explain which Onshape tab address to copy when a document link has no element.
+- Route Onshape links from **From a link** to Onshape and explain when API keys are needed.
+- Accept Onshape browser addresses with query strings and fragments.
+- Offer the no-API-key route (CAD Lifeboat) first in the Onshape panel, as its main button, and say that it uses no Onshape API calls; the API-key route is second.
+- Say how many Onshape API calls a download uses ("This download uses about N of your Onshape API calls") before it starts, not only when it asks above 50.
+- Choose Replace or Keep both for each existing output before a desktop batch starts.
+- Move numbered results over the original after confirmation, or rename them after conversion.
+- Keep Sync checking files whose modification times are ahead of the local clock after their usual settle period.
+- Show unreadable link record failures in Sync instead of sending them only to the helper's console.
+
+### Command line and install
+
+- Report the actual Cargo error in nightly fallback reports, even when build logs use color.
+- Say when nightly publication failed instead of claiming a pinned build was produced.
+- The SolidCraft plugin on SolidCraft 0.52 now opens Fusion designs up to about 2 MB of expanded data, such as the Voron Trident rear upper brace, instead of sending them to the app; larger designs still open in the app.
+- Capture Part Studio topology, created entities, variables and sketch planes in one FeatureScript request, and reuse stored sketch planes during offline conversion.
+- Skip Part Studio tab discovery and fetch rollback geometry only for selections that need it, reducing API calls.
+- Restore fetch progress estimates for missing rollback and STEP requests, including resumed export jobs.
+- Explain the current Electronics module contract and remaining add-on infrastructure in the modules guide.
+- Reject Electronics info replies that explicitly name another module or an unsupported schema, with instructions to install a compatible module.
+- After a conversion that did not fully map, Onshape users are asked for a download of one of their own designs that converts badly instead of recipe test files, and a STEP export is now described as optional.
+- Check shipping plugin size in the merge queue, on main and nightly; pull requests run it when plugin inputs change or the `plugin-size` label is set.
+- Keep paused scheduled workflows from canceling push or manual runs during a release window.
+- Warn when `RELEASE_WINDOW` contains an unrecognized value; only `1` pauses schedules.
+- Recognize SolidCraft 0.54 as the newest supported target.
+- Keep 0.52 as the default while newer releases’ evaluation performance is assessed.
+- Recognize SolidCraft 0.55 as the newest supported target.
+- Keep 0.52 as the default while newer releases’ evaluation performance is assessed.
+- `DUTCHMAN_USER_DIR` keeps all of Dutchman's settings, caches, logs and modules under one folder, so scripts and tests never touch the machine's own.
+
+### Reports
+
+- Identify each TechDraw dimension and annotation omitted from SolidCraft drawings, with specific reasons for missing associations and unsupported manufacturing content.
+- Report each decoded joint drive that cannot be kept, including when its joint cannot resolve, instead of silently losing the motion.
+- History feature rows include source feature ids and selected source face ids when a face pick cannot be found.
+- Identify the retained Inventor record class when a native feature stops history mapping, so reports can distinguish decoding gaps without guessing from feature names.
+- Include the build identity and SolidCraft target in saved conversion logs and reports to help investigate problems.
+- Tell people when they need the Dutchman app: an opened Onshape download, an import with linked or missing parts, a file the plugin does not open (a link, a zip, a circuit board), a file or result over the plugin's size, and a refused folder each end with one plain line and the download link. A "Plugin or desktop app?" table in the README and the Workshop page lists what each does.
+- Report SolidCraft import warnings about missing geometry or solids imported as surfaces,
+  even when the written design opens without a failed timeline feature.
+- When no SolidWorks assembly parts can be read, name the part files to find instead of
+  internal occurrence IDs. Repeated placements share one name in the short summary.
+
+### Docs
+
+- Clarify the evidence and limits of the Fusion-to-CamCraft field mapping, with a synthetic regression library covering units and conversion losses.
+- The **Export from Fusion** window's exporter status and switch-on steps now come from
+  translation catalogs too; [docs/translations.md](docs/translations.md) lists what they cover.
+- The **Dutchman Sync** window's folder list, add-folder page and buttons now come from
+  translation catalogs too; [docs/translations.md](docs/translations.md) lists what they cover.
+- The guide's first conversion section links the browser demo of converted designs.
+- Describe the plugin plainly in SolidCraft's Workshop: it opens Fusion, Inventor, SolidWorks and FreeCAD files and designs exported from Onshape, and the Dutchman Convert app does the converting, fetching and syncing.
+- Clarify how decoded revolve axes are used and why an unresolved axis keeps the original shape.
+- Increase the default capacity for our self-hosted Linux runners to six CI jobs.
+- Explain why a SolidWorks pattern can report "it patterns nothing" when its seed references have not been decoded yet.
+
 ## 0.5.0 (2026-12-03)
 
 ### Known issues

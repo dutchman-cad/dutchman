@@ -11,7 +11,7 @@ spec.loader.exec_module(signal)
 
 class MainSignalTests(unittest.TestCase):
     def report(self, failed=False, issue=None, sha="abc", main="abc", run="100",
-               arm_retry=False, arm_result="failure", completed=(), completed_pages=None):
+               arm_retry=False, arm_result="failure", completed=(), completed_pages=None, docker=None):
         calls = []
         def api(path, payload=None, paginate=False):
             calls.append((path, payload))
@@ -32,6 +32,8 @@ class MainSignalTests(unittest.TestCase):
         results["test-arm-again"] = {"result": "skipped"}
         if failed:
             results["test-macos"]["result"] = "failure"
+        if docker:
+            results["docker"] = {"result": docker}
         if arm_retry:
             results["test-arm"]["result"] = arm_result
             results["test-arm-again"]["result"] = "success"
@@ -60,6 +62,11 @@ class MainSignalTests(unittest.TestCase):
 
     def test_green_without_issue_does_nothing(self):
         self.assertEqual(self.report(), [])
+
+    def test_skipped_image_build_is_green(self):
+        # A main push that does not touch the image's inputs skips the image build.
+        self.assertEqual(self.report(docker="skipped"), [])
+        self.assertEqual(len(self.report(docker="failure")), 1)
 
     def test_successful_arm_retry_is_green(self):
         for arm_result in ("failure", "cancelled"):

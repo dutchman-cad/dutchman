@@ -1,0 +1,182 @@
+' Dutchman SolidWorks rebuild macro. Run it from Tools > Macro > Run.
+' It opens a new part and rebuilds 6 features from the converted design's history.
+Option Explicit
+
+Dim swApp As Object
+Dim Part As Object
+Dim Made(0 To 5) As Object
+
+Private Sub Fail(ByVal What As String)
+    MsgBox "Dutchman's rebuild stopped: " & What & ". The features before it are kept.", vbExclamation
+    End
+End Sub
+
+Private Sub StartPart()
+    Set swApp = Application.SldWorks
+    Set Part = swApp.NewPart
+    If Part Is Nothing Then Fail "SolidWorks did not open a new part; set a default part template in the system options"
+    Part.SketchManager.AddToDB = True
+    Part.SketchManager.DisplayWhenAdded = False
+End Sub
+
+Private Sub FinishPart()
+    Part.SketchManager.AddToDB = False
+    Part.SketchManager.DisplayWhenAdded = True
+    Part.ClearSelection2 True
+    Part.ViewZoomtofit2
+End Sub
+
+' The part template's first reference plane, which is its Front plane (normal +Z).
+Private Function FrontPlane() As Object
+    Dim Feat As Object
+    Set Feat = Part.FirstFeature
+    Do While Not Feat Is Nothing
+        If Feat.GetTypeName2 = "RefPlane" Then
+            Set FrontPlane = Feat
+            Exit Function
+        End If
+        Set Feat = Feat.GetNextFeature
+    Loop
+    Fail "the new part has no reference plane to sketch on"
+End Function
+
+Private Sub OpenSketch()
+    Part.ClearSelection2 True
+    If Not FrontPlane().Select2(False, 0) Then Fail "the Front plane could not be selected"
+    Part.SketchManager.InsertSketch True
+End Sub
+
+Private Function CloseSketch(ByVal Title As String) As Object
+    Part.SketchManager.InsertSketch True
+    Dim Feat As Object
+    Set Feat = Part.FeatureByPositionReverse(0)
+    If Feat Is Nothing Then Fail "sketch " & Title & " was not created"
+    Feat.Name = Title
+    Set CloseSketch = Feat
+End Function
+
+Private Sub Placed(ByVal Seg As Object, ByVal Construction As Boolean)
+    If Seg Is Nothing Then Fail "a sketch curve could not be drawn"
+    If Construction Then Seg.ConstructionGeometry = True
+End Sub
+
+Private Sub AddLine(ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateLine(X1, Y1, 0, X2, Y2, 0), Construction
+End Sub
+
+Private Sub AddCircle(ByVal XC As Double, ByVal YC As Double, ByVal R As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateCircleByRadius(XC, YC, 0, R), Construction
+End Sub
+
+' A counterclockwise arc from the first point to the second around the center.
+Private Sub AddArc(ByVal XC As Double, ByVal YC As Double, ByVal X1 As Double, ByVal Y1 As Double, ByVal X2 As Double, ByVal Y2 As Double, ByVal Construction As Boolean)
+    Placed Part.SketchManager.CreateArc(XC, YC, 0, X1, Y1, 0, X2, Y2, 0, 1), Construction
+End Sub
+
+' A blind extrusion of every closed region of the sketch.
+Private Function Extrude(ByVal Sketch As Object, ByVal Title As String, ByVal Depth As Double, ByVal Reverse As Boolean, ByVal Merge As Boolean) As Object
+    Part.ClearSelection2 True
+    If Not Sketch.Select2(False, 0) Then Fail "the sketch for " & Title & " could not be selected"
+    Dim Feat As Object
+    Set Feat = Part.FeatureManager.FeatureExtrusion2(True, False, Reverse, 0, 0, Depth, 0, False, False, False, False, 0, 0, False, False, False, False, Merge, True, True, 0, 0, False)
+    If Feat Is Nothing Then Fail "extrusion " & Title & " could not be created"
+    Feat.Name = Title
+    Set Extrude = Feat
+End Function
+
+' Cut's default direction is into the sketch plane; invert it to follow the profile normal.
+Private Function Cut(ByVal Sketch As Object, ByVal Title As String, ByVal Depth As Double, ByVal Reverse As Boolean) As Object
+    Part.ClearSelection2 True
+    If Not Sketch.Select2(False, 0) Then Fail "the sketch for " & Title & " could not be selected"
+    Dim Feat As Object
+    Set Feat = Part.FeatureManager.FeatureCut3(True, False, Not Reverse, 0, 0, Depth, 0, False, False, False, False, 0, 0, False, False, False, False, False, True, True, False, False, False, 0, 0, False)
+    If Feat Is Nothing Then Fail "cut " & Title & " could not be created"
+    Feat.Name = Title
+    Set Cut = Feat
+End Function
+
+' The part template's reference planes in order: 1 Front (XY), 2 Top (XZ), 3 Right (YZ).
+Private Function OriginPlane(ByVal Index As Long) As Object
+    Dim Feat As Object
+    Dim Found As Long
+    Set Feat = Part.FirstFeature
+    Do While Not Feat Is Nothing
+        If Feat.GetTypeName2 = "RefPlane" Then
+            Found = Found + 1
+            If Found = Index Then
+                Set OriginPlane = Feat
+                Exit Function
+            End If
+        End If
+        Set Feat = Feat.GetNextFeature
+    Loop
+    Fail "the new part has fewer than three reference planes to sketch on"
+End Function
+
+Private Sub OpenSketchOn(ByVal Index As Long)
+    Part.ClearSelection2 True
+    If Not OriginPlane(Index).Select2(False, 0) Then Fail "a reference plane could not be selected"
+    Part.SketchManager.InsertSketch True
+End Sub
+
+Sub main()
+    StartPart
+    Feature1
+    Feature2
+    Feature3
+    Feature4
+    Feature5
+    Feature6
+    FinishPart
+End Sub
+
+Private Sub Feature1()
+    Dim Title As String
+    OpenSketch
+    AddLine 0, 0, 0.02, 0, False
+    AddLine 0.02, 0, 0.02, 0.01, False
+    AddLine 0.02, 0.01, 0, 0.01, False
+    AddLine 0, 0.01, 0, 0, False
+    Title = "Block sketch"
+    Set Made(0) = CloseSketch(Title)
+End Sub
+
+Private Sub Feature2()
+    Dim Title As String
+    Title = "Block"
+    Set Made(1) = Extrude(Made(0), Title, 0.006, False, False)
+End Sub
+
+Private Sub Feature3()
+    Dim Title As String
+    OpenSketchOn 2
+    AddLine 0.002, -0.005, 0.006, -0.005, False
+    AddLine 0.006, -0.005, 0.006, -0.002, False
+    AddLine 0.006, -0.002, 0.002, -0.002, False
+    AddLine 0.002, -0.002, 0.002, -0.005, False
+    Title = "Boss sketch"
+    Set Made(2) = CloseSketch(Title)
+End Sub
+
+Private Sub Feature4()
+    Dim Title As String
+    Title = "Boss"
+    Set Made(3) = Extrude(Made(2), Title, 0.015, False, True)
+End Sub
+
+Private Sub Feature5()
+    Dim Title As String
+    OpenSketchOn 3
+    AddLine -0.001, 0.008, -0.001, 0.012, False
+    AddLine -0.001, 0.012, -0.003, 0.012, False
+    AddLine -0.003, 0.012, -0.003, 0.008, False
+    AddLine -0.003, 0.008, -0.001, 0.008, False
+    Title = "Notch sketch"
+    Set Made(4) = CloseSketch(Title)
+End Sub
+
+Private Sub Feature6()
+    Dim Title As String
+    Title = "Notch"
+    Set Made(5) = Cut(Made(4), Title, 0.005, False)
+End Sub

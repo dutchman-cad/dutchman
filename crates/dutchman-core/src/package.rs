@@ -2678,7 +2678,7 @@ mod tests {
                 let path = dir.join("arcs.step");
                 std::fs::write(&path, &solid).unwrap();
                 let measured = dir.join("eval.json");
-                let output = std::process::Command::new(cli)
+                let output = crate::background_command(cli)
                     .current_dir(&dir)
                     .env("TMPDIR", &dir)
                     .arg("eval")

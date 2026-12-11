@@ -41,7 +41,7 @@ SolidCraft.
 The ZIP follows `dutchman.onshape-bundle/1`: `manifest.json`,
 `partstudios/<eid>/features.json`, `bodydetails/index.json` and the required
 `bodydetails/<i>.json` responses, plus `export.step` when the Part Studio has bodies.
-Sketch-only bundles omit STEP. Older fetchers also wrote `sketches.json`, the raw
+Sketch-only bundles omit STEP and convert to a design with sketches. Older fetchers also wrote `sketches.json`, the raw
 Part Studio sketch-information response. New fetches use the shared FeatureScript
 snapshot described below. Features and bodydetails remain raw REST responses.
 The reader accepts stored and deflated members, without
@@ -173,7 +173,7 @@ A compressed sketch-region query carries topology disambiguation naming its sour
 sketch curves through `derivedFrom`, `sketchEntityId`, and the sketch's `wireOp` and
 `imprint` operations. The reader resolves each selected region to directed source
 boundaries, including separate regions and holes. It does not infer region order
-from `deterministicIds` or expand a subset to the whole sketch. The same ellipse can supply several boundary pieces: nested `INTERSECT`/`ORDER`
+from `deterministicIds` or expand a subset to the whole sketch. A plain region query whose text is exactly `qSketchRegion(id + "<its own sketch>", <inner loops>)` names the whole sketch even when Onshape stores the resolved region ids beside it, so it maps as the whole sketch; any other query with ids is still refused as a subset. The same ellipse can supply several boundary pieces: nested `INTERSECT`/`ORDER`
 records identify their endpoints on solved chords in the source angular chart.
 The chords retain their own start/end parameters; neither input order nor nearest
 intersections supply an interval. An outside-face query using those intersections may list only witnesses,
@@ -302,9 +302,11 @@ Variable expressions have a 65,536-byte input limit, 10,000 operands and
 
 ## Fetching a document
 
-`dutchman onshape fetch <document-url> [--out FILE] [--version VERSION_ID]`
+`dutchman onshape fetch <document-url> [--out FILE] [--version VERSION_ID] [--bearer-token-file FILE]
+[--max-calls N] [--min-interval SECONDS] [--yes] [--json] [--assembly-step]`
 uses the Onshape API keys you saved (see below) to fetch an offline `.onshape-bundle`. The MCP
-`onshape_fetch` tool takes `document_url`, optional `out`, `version`, and `max_calls`.
+`onshape_fetch` tool takes `document_url`, optional `out`, `version`, `max_calls`,
+`min_interval`, `bearer_token_file` and `assembly_step`.
 This fetcher saves raw API responses; it does not decode or convert CAD geometry.
 
 Use a URL of the form `https://cad.onshape.com/documents/<document>/w/<workspace>/e/<element>`
@@ -313,12 +315,22 @@ or `/v/<version>` instead of `/w/<workspace>`. IDs have 24 hexadecimal character
 or version. Query parameters and fragments are not supported yet; one default
 configuration is fetched. The default output is `<document name> - <tab name>.onshape-bundle`
 in the current folder, from the names the fetch already reads (no extra API call), or
-`<element-id>.onshape-bundle` when no name is known. A bundle of the same document and tab
+`<element-id>.onshape-bundle` when no name is known (`<host>-<element-id>.onshape-bundle` on an
+Enterprise host). A bundle of the same document and tab
 already there is replaced; when another file has the name, the new bundle gets ` (2)`, ` (3)`
 and so on. An explicit `--out` is used exactly as given, and an existing
 output is replaced only after a successful fetch.
 
 ### Before you fetch
+
+In the app's Onshape panel, set **Minimum seconds between API calls (queued links too)**
+from 0 to 600 (default 0). The setting is saved and applies across queued links using
+the same pacing as the CLI. Before fetching multiple queued links, the app asks you
+to confirm their approximate total call count once for the batch and shows the pacing
+time; network, processing, retries and polling can add time. Listing documents to
+estimate them uses up to three calls per link. After a batch finishes or you stop
+it, the next batch of more than one link asks again; a single link asks only above the usual call threshold. MCP's `onshape_fetch` accepts `min_interval` in seconds
+with the same range and default.
 
 - **You need Onshape API keys.** Fetching reads the document through the Onshape API with your
   own keys. Converting a `.onshape-bundle` you already have needs no keys. Make them in Onshape
@@ -343,6 +355,14 @@ output is replaced only after a successful fetch.
 - **Cap a fetch with `--max-calls N`** (`max_calls` in the MCP tool). The fetch stops before
   call N+1, and `--max-calls 0` reads only the cache. A stopped fetch picks up later with only
   the calls it is missing ([Continue a stopped fetch](#continue-a-stopped-fetch)).
+- **Slow a fetch down with `--min-interval SECONDS`** (`min_interval` in the MCP tool) to stay
+  under Onshape's short-term rate limit ("too many requests"). Dutchman leaves at least that
+  long between one API call and the next, and between one fetch and the next when it fetches
+  several in a row, such as an estimate followed by its fetch or a series in one MCP session.
+  The value is a number from 0 to 600 and the default is 0, which adds no wait. It does not
+  change how a 429 is handled: Dutchman still waits for `Retry-After`, retries up to three
+  times, and stops when Onshape asks for more than ten minutes. A paced fetch takes longer, by
+  about the interval times its call count.
 
 ### Connect your Onshape account
 
@@ -466,18 +486,14 @@ using a hash, and redirects never forward credentials.
 The ZIP contains `manifest.json` and raw response bytes without rewriting the JSON:
 
 - A Part Studio has `partstudios/<element>/features.json`, including sketches,
-  parameters, expressions, and queries; `bodydetails/<index>.json` at each feature
-  index needing non-sketch topology queries; and `bodydetails/index.json`, an array
-  of those indices. The states before and after each extrude, revolve or Derived insert that makes
-  new parts are kept too; the state after the last feature is
-  stored as the index equal to the feature count. Suppressed features and
-  sketch-region-only queries do not request bodydetails. `sketches.json` retains
-  every returned sketch's stored placement from `GET /api/v17/partstudios/d/<document>/<m|v>/<pin>/e/<element>/sketches`.
-  Manifest `files.sketches` names this member, and `file_sources` records its pin.
-  This request shares the signing, cache, size/privacy guards and call budget of
-  features and bodydetails; allow one more uncached call per Part Studio.
-  Optional `configuration.json` and `variables.json` are
-  included when their endpoints return data. A Part Studio containing only sketches
+  parameters, expressions, and queries; `partstudios/<element>/featurescript.json`, the
+  shared FeatureScript snapshot described below; `bodydetails/<index>.json` at each feature
+  index whose selections the snapshot cannot resolve; and `bodydetails/index.json`, an array
+  of those indices (empty when none are needed). Suppressed features and
+  sketch-region-only queries do not request bodydetails. When the snapshot is
+  unavailable, the fetch also writes `sketches.json`, plus `configuration.json` and
+  `variables.json` when Onshape returns them; otherwise it writes none of them.
+  A Part Studio containing only sketches
   and assigned variables skips the export request and has no `export.step`. For
   other Part Studios, final `export.step` is fetched through
   an asynchronous AP242 STEP export, grouped into one file, in meters with the
@@ -487,13 +503,28 @@ The ZIP contains `manifest.json` and raw response bytes without rewriting the JS
   instances, occurrences, transforms, mates, and connectors as returned by Onshape.
   Referenced elements in the same document are fetched too, including Part Studios.
   References to other documents appear in manifest `external` entries with
-  `documentId`, `elementId`, and `microversionId`; those documents are not fetched.
+  `documentId` and `elementId`, plus `microversionId` and `versionId` when known;
+  configuration is copied byte for byte from assembly instances and parts records.
+  Versioned external Part Studios that assembly instances use (including standard
+  content) are fetched, up to 100 entries, and an automatic call budget grows by 9
+  calls for each. A fetched entry carries `fetched: "external/<n>"`, where `<n>`
+  counts all entries in manifest order. The manifest adds `external_format: 1` when
+  any entry is fetched, keeping the schema ID unchanged. Each prefix contains
+  `features.json`, `bodydetails.json`, and `export.step`, fetched at
+  `/v/{versionId}` with the entry configuration; no rollback details are included.
+  Missing access, non-Part Studios, missing versions, failed STEP exports, and
+  entries beyond the cap or
+  the call budget remain listed without `fetched`. Derived references are captured
+  under `references/` as before.
+  References without a microversion are recorded
+  without `microversionId`. Fetch report `notes` give the number of references to
+  other documents, such as standard content, whose geometry the bundle lacks.
 
 No separate Parasolid, mass-property, FeatureScript, translation-status, or
 account metadata files are included. Dutchman follows assembly references within the document
 and refuses assembly references to a different microversion of that document. Derived
 references are captured separately at their immutable versions, including other documents. It fetches at
-most 1,000 elements and 10,000 files. Responses are limited to 64 MiB; the complete
+most 1,000 distinct elements and 10,000 files; an element that many instances or subassemblies use counts once. Responses are limited to 64 MiB; the complete
 bundle's uncompressed payload has a 512 MiB cap.
 
 ### Consistency
@@ -504,7 +535,7 @@ Versions are immutable, so no final head check is needed.
 
 For a workspace Part Studio URL, Dutchman reads features first and pins subsequent
 requests to the reply’s `sourceMicroversion`. Endpoints
-that support microversions use `/m/<microversion>`; STEP export and variables use
+that support microversions use `/m/<microversion>`; STEP export uses
 `/w/<workspace>`, as required by Onshape's API. After fetching everything, Dutchman
 reads the workspace microversion again. If it changed, it deletes that microversion's
 workspace-only responses and refetches once from the newly observed microversion.
@@ -583,7 +614,7 @@ stops at the call limit, the Results card is titled Stopped (not Failed), says h
 calls were made, about how many more are needed and how many the document needs in all, and offers only Continue fetching (which confirms the larger estimate); the
 footer reads "0 converted, 1 stopped". Continue fetching asks the same way with that number
 (or says it may use up to 2,000 more calls when it is unknown) and carries on over the
-cached replies (which cost nothing). While it fetches, the Results card counts the calls sent and, once the root Part Studio's feature list is read, the estimated total: one per body-detail state, configuration, variables, sketches, the STEP export (request, one poll, download) and, for a workspace, the final microversion check. Slow export polls and retries can take it past the estimate. `--json`
+cached replies (which cost nothing). While it fetches, the Results card counts the calls sent and, once the root Part Studio's feature list is read, the estimated total: one per body-detail state, the FeatureScript snapshot, the STEP export (request, one poll, download) and, for a workspace, the final microversion check. Slow export polls and retries can take it past the estimate. `--json`
 returns the same `dutchman.onshape-fetch/1` report as MCP.
 
 Responses are cached privately under `${XDG_CACHE_HOME:-~/.cache}/dutchman/onshape`,
@@ -681,7 +712,9 @@ raw typed REST result (snapshot schema 1): final entity IDs and geometry,
 `createdBy` IDs for each feature, variable values and sketch planes. The checked-in
 source is `crates/dutchman/src/onshape/snapshot.fs`. Only selections whose IDs
 are absent from the final state, or query forms that cannot be proven there,
-request rollback bodydetails. Older bundles retain their existing member layout.
+request rollback bodydetails. If the snapshot is unavailable, the fetch records a note
+and the bundle carries the variables, sketches and configuration replies and the
+rollback captures instead, within the call budget. Older bundles retain their existing member layout.
 The Part Studio content takes five calls with one STEP poll; initial document
 title adds one call; the feature reply also resolves the microversion. Workspace consistency
 checks, consumed selections and extra STEP polls add calls. Offline support for
@@ -694,3 +727,7 @@ it does not spend a tab-list request solely to obtain the tab name.
 
 Offline conversion uses sketch planes from the stored FeatureScript snapshot when present,
 with legacy `sketches.json` attachment information as a fallback for older bundles.
+
+In the desktop app, open the Part Studio tab in Onshape and copy the browser address, including `/w/<workspace>/e/<element>` or `/v/<version>/e/<element>`; query strings and fragments are accepted. Paste it anywhere or use **From a link**: Dutchman opens the Onshape panel with the link filled in, where you choose to export it without an API key or with your own API keys. A document-only link shows which address to copy.
+
+Unexpected response errors (`onshape/response`) read "Onshape returned an unexpected response (<call> call, <detail>); <hint>." The call is a name such as features or elements. The detail is the HTTP status (`HTTP 404`), `body not JSON`, or a description of the problem, followed by `HTML reply`, `text reply`, `reply of another type` or `reply without a content type` when the reply was not JSON. No document identifiers appear. For HTTP 400 or 404, the hint says to check that the linked tab exists in that workspace or version, update Dutchman, and retry; for server errors (5xx), retry later. When the reply is HTML, text, of another type or has no content type, something between the computer and Onshape answered (a VPN, or an antivirus or company proxy that scans HTTPS); the hint says to turn it off or try another network.

@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+use std::collections::BTreeSet;
+
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
@@ -112,6 +114,16 @@ pub(crate) fn design_only(
     sketches: Vec<(Value, Vec<Value>)>,
     rollback: Option<u32>,
 ) -> CadIr {
+    design_with_parameters(features, sketches, rollback, Vec::new())
+}
+
+/// [`design_only`] with the design's `parameters` arena.
+pub(crate) fn design_with_parameters(
+    features: Vec<Value>,
+    sketches: Vec<(Value, Vec<Value>)>,
+    rollback: Option<u32>,
+    parameters: Vec<Value>,
+) -> CadIr {
     let ir = cadmpeg_ir::examples::unit_cube().unwrap();
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     let members: Vec<Value> = features
@@ -128,6 +140,7 @@ pub(crate) fn design_only(
     design["containers"] = json!([{"kind": "ordered", "value": {"id": TIMELINE, "kind": "timeline",
         "members": members, "folders": [], "rollback": rollback}}]);
     design["features"] = Value::Array(features);
+    design["parameters"] = Value::Array(parameters);
     design["sketches"] = Value::Array(sketches.iter().map(|(s, _)| s.clone()).collect());
     design["sketch_entities"] = Value::Array(
         sketches
@@ -639,6 +652,178 @@ fn an_input_profile_cannot_read_a_later_owned_sketch() {
     assert_eq!(operation(projected.last().unwrap())["kind"], "extrude");
 }
 
+/// A design whose root timeline holds `root_members`, with `extra` containers beside it. The
+/// features named `sketch-…` only own a sketch; the others build something.
+fn ordered_with(root_members: Value, extra: Vec<Value>) -> Value {
+    let mut containers = vec![json!({"kind": "ordered", "value": {"id": "root",
+        "kind": "timeline", "members": root_members}})];
+    containers.extend(extra);
+    let features: Vec<Value> = ["sketch-a", "sketch-b", "extrude", "base"]
+        .iter()
+        .map(|id| {
+            let operation = if id.starts_with("sketch-") {
+                json!({"kind": "sketch", "value": format!("{id}/geometry")})
+            } else {
+                json!({"kind": "extrude", "value": {}})
+            };
+            json!({"id": id, "definition": {"operation": operation}})
+        })
+        .collect();
+    json!({"scopes": [{"roots": ["root"]}], "containers": containers, "features": features})
+}
+
+fn group(id: &str, members: Value) -> Value {
+    json!({"kind": "unordered", "value": {"id": id, "kind": "group", "members": members}})
+}
+
+#[test]
+fn a_group_of_sketches_at_the_start_of_the_timeline_takes_its_place_in_the_history() {
+    // The Fusion decoder holds the owners of sketches no timeline item places in a group, first
+    // in the timeline.
+    let design = ordered_with(
+        json!([{"kind": "container", "value": "sketches"},
+            {"kind": "feature", "value": "extrude"}]),
+        vec![group(
+            "sketches",
+            json!([{"kind": "feature", "value": "sketch-a"},
+                {"kind": "feature", "value": "sketch-b"}]),
+        )],
+    );
+    let order = super::timeline::order(&design).unwrap();
+    assert_eq!(order.members, ["sketch-a", "sketch-b", "extrude"]);
+    assert!(order.rolled_back.is_empty());
+}
+
+#[test]
+fn a_rollback_before_a_group_rolls_back_its_members() {
+    let mut design = ordered_with(
+        json!([{"kind": "feature", "value": "base"},
+            {"kind": "container", "value": "sketches"}]),
+        vec![group(
+            "sketches",
+            json!([{"kind": "feature", "value": "sketch-a"}]),
+        )],
+    );
+    design["containers"][0]["value"]["rollback"] =
+        json!({"kind": "before", "value": {"kind": "container", "value": "sketches"}});
+    let order = super::timeline::order(&design).unwrap();
+    assert_eq!(order.members, ["base", "sketch-a"]);
+    assert_eq!(order.rolled_back, BTreeSet::from(["sketch-a".to_owned()]));
+}
+
+#[test]
+fn only_a_group_of_sketches_inside_a_timeline_is_projected() {
+    let declined = |design: Value, reason: &str| {
+        let error = super::timeline::order(&design).err().unwrap();
+        assert!(error.contains(reason), "{error}");
+    };
+    // A feature that builds something could depend on an order the group does not state.
+    declined(
+        ordered_with(
+            json!([{"kind": "container", "value": "sketches"}]),
+            vec![group(
+                "sketches",
+                json!([{"kind": "feature", "value": "sketch-a"},
+                    {"kind": "feature", "value": "extrude"}]),
+            )],
+        ),
+        "only a group of sketches is projected",
+    );
+    declined(
+        ordered_with(
+            json!([{"kind": "container", "value": "sketches"}]),
+            vec![
+                group("sketches", json!([{"kind": "container", "value": "inner"}])),
+                json!({"kind": "ordered", "value": {"id": "inner", "kind": "timeline",
+                    "members": []}}),
+            ],
+        ),
+        "only features in a group are projected",
+    );
+    declined(
+        ordered_with(
+            json!([{"kind": "container", "value": "set"}]),
+            vec![json!({"kind": "unordered", "value": {"id": "set",
+                "kind": "geometrical_set", "members": []}})],
+        ),
+        "is not a timeline",
+    );
+    // A group is never the root: only a timeline is.
+    let mut root = ordered_with(json!([]), vec![]);
+    root["scopes"] = json!([{"roots": ["sketches"]}]);
+    root["containers"] = json!([group(
+        "sketches",
+        json!([{"kind": "feature", "value": "sketch-a"}])
+    )]);
+    declined(root, "is not a timeline");
+    // A sketch listed in the group and the timeline both.
+    declined(
+        ordered_with(
+            json!([{"kind": "container", "value": "sketches"},
+                {"kind": "feature", "value": "sketch-a"}]),
+            vec![group(
+                "sketches",
+                json!([{"kind": "feature", "value": "sketch-a"}]),
+            )],
+        ),
+        "appears twice",
+    );
+}
+
+#[test]
+fn a_grouped_sketch_projects_as_it_does_in_the_timeline() {
+    // A sketch with its own owner feature, then a block from another sketch: once with the
+    // owner in the timeline, once held in a group at the start of it, as the Fusion decoder
+    // states a sketch that no timeline item places.
+    let features = || {
+        vec![
+            feature(3, "Loose", json!({"kind": "sketch", "value": sketch_id(3)})),
+            feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+        ]
+    };
+    let sketches = || vec![square_sketch(3, 3), square_sketch(1, 1)];
+    let rows_of = |ir: &CadIr| -> Vec<(String, String)> {
+        rows(ir)
+            .iter()
+            .map(|row| {
+                (
+                    row["id"].as_str().unwrap().to_owned(),
+                    operation(row)["kind"].as_str().unwrap_or("").to_owned(),
+                )
+            })
+            .collect()
+    };
+    let mut plain = design_only(features(), sketches(), None);
+    let mut report = Report::default();
+    let plain_written = project(&mut plain, &mut report).unwrap();
+    assert_eq!(plain_written.unprojected, 0, "{:?}", codes(&report));
+
+    let mut wire = crate::ir_wire::to_value(&design_only(features(), sketches(), None)).unwrap();
+    let design = &mut wire["design"];
+    design["containers"][0]["value"]["members"] = json!([
+        {"kind": "container", "value": "f3d:design:container#sketches"},
+        {"kind": "feature", "value": feature_id(1)}]);
+    let containers = design["containers"].as_array_mut().unwrap();
+    containers.push(group(
+        "f3d:design:container#sketches",
+        json!([{"kind": "feature", "value": feature_id(3)}]),
+    ));
+    // The model states its records in id order.
+    containers.sort_by_key(|container| container["value"]["id"].as_str().unwrap().to_owned());
+    let mut grouped = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let mut report = Report::default();
+    let written = project(&mut grouped, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{:?}", codes(&report));
+    assert_eq!(
+        (written.features, written.sketches),
+        (plain_written.features, plain_written.sketches)
+    );
+    assert_eq!(rows_of(&grouped), rows_of(&plain));
+    assert!(rows_of(&grouped)
+        .iter()
+        .any(|(id, _)| id.contains(&feature_id(3))));
+}
+
 #[test]
 fn a_repeated_empty_timeline_is_declined() {
     let design = json!({
@@ -654,4 +839,215 @@ fn a_repeated_empty_timeline_is_declined() {
         .err()
         .unwrap()
         .contains("repeated or cyclic"));
+}
+
+fn construction(resolved: Value) -> Value {
+    json!({"inputs": [], "after": [], "resolved_in": {}, "resolved": resolved})
+}
+
+fn xyz(v: [f64; 3]) -> Value {
+    json!({"x": v[0], "y": v[1], "z": v[2]})
+}
+
+fn datum(n: u32, name: &str, element: &str, construction: Value) -> Value {
+    let value = if element == "points" {
+        json!([construction])
+    } else {
+        construction
+    };
+    feature(
+        n,
+        name,
+        json!({"kind": "datum", "value": {"element": {"kind": element, "value": value},
+            "native_options": {}, "source_settings": {}}}),
+    )
+}
+
+/// A length parameter of the part, `value` mm, or one that states no resolved value.
+fn length_parameter(n: u32, name: &str, value: Option<f64>) -> Value {
+    let mut row = json!({"id": format!("test:design:parameter#{n}"), "scope": SCOPE, "name": name,
+        "kind": {"kind": "quantity", "value": {"length": 1, "mass": 0, "angle": 0, "time": 0}},
+        "unit": [{"symbol": "mm", "power": 1}], "definition": {"kind": "driven"},
+        "native_options": {}, "source_settings": {}});
+    if let Some(value) = value {
+        row["value"] = json!({"kind": "number", "value": value});
+    }
+    row
+}
+
+fn bound(n: u32) -> Value {
+    json!({"kind": "parameter", "value": format!("test:design:parameter#{n}")})
+}
+
+fn blind_to(dimension: Value) -> Value {
+    json!({"kind": "between", "start": {"kind": "at_origin"},
+        "end": {"kind": "amount", "value": dimension}})
+}
+
+#[test]
+fn datums_project_to_rows_and_do_not_decline() {
+    let plane = construction(
+        json!({"origin": xyz([0.0; 3]), "normal": xyz([0.0, 0.0, 1.0]),
+        "x_axis": xyz([1.0, 0.0, 0.0])}),
+    );
+    let axis = construction(json!({"origin": xyz([0.0; 3]), "direction": xyz([1.0, 0.0, 0.0])}));
+    let origin = construction(xyz([1.0, 2.0, 3.0]));
+    let mut ir = design_only(
+        vec![
+            datum(1, "Origin", "points", origin),
+            datum(2, "X Axis", "axis", axis),
+            datum(3, "XY Plane", "plane", plane),
+            feature(4, "Block", extrude(1, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 4)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{:?}", report);
+    assert!(!codes(&report).contains(&CODE_FEATURE.to_owned()));
+    let rows = rows(&ir);
+    let kinds: Vec<&str> = rows
+        .iter()
+        .map(|row| operation(row)["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "datum_point",
+            "datum_axis",
+            "datum_plane",
+            "sketch",
+            "extrude"
+        ]
+    );
+    assert_eq!(rows[0]["name"], "Origin");
+    assert_eq!(rows[0]["source_properties"]["projected_from"], "design");
+    assert_eq!(operation(&rows[0])["value"]["position"]["z"], 3.0);
+    assert_eq!(operation(&rows[1])["value"]["axis"]["direction"]["x"], 1.0);
+    let frame = &operation(&rows[2])["value"]["frame"];
+    assert_eq!(frame["normal"]["z"], 1.0);
+    assert_eq!(frame["u_axis"]["x"], 1.0);
+}
+
+#[test]
+fn a_datum_with_no_resolved_placement_declines_with_its_reason() {
+    let mut ir = design_only(
+        vec![datum(
+            1,
+            "XY Plane",
+            "plane",
+            json!({"inputs": [], "after": [], "resolved_in": {}}),
+        )],
+        vec![],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 1);
+    let loss = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some(CODE_FEATURE))
+        .unwrap();
+    assert!(loss.detail.contains("not resolved"), "{}", loss.detail);
+}
+
+#[test]
+fn a_parameter_bound_depth_projects_its_value_and_names_the_parameter() {
+    let mut ir = design_with_parameters(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind_to(bound(1))), new_body()),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+        vec![length_parameter(1, "Depth", Some(7.5))],
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0);
+    let rows = rows(&ir);
+    let extrude = &rows[1];
+    assert_eq!(operation(extrude)["kind"], "extrude");
+    assert_eq!(
+        operation(extrude)["value"]["extent"]["side"]["termination"]["length"],
+        7.5
+    );
+    assert_eq!(extrude["source_properties"]["bound_parameter"], "Depth");
+    assert_eq!(extrude["source_properties"]["projected_from"], "design");
+    assert!(rows[0]["source_properties"]
+        .get("bound_parameter")
+        .is_none());
+}
+
+#[test]
+fn a_parameter_without_a_resolved_value_declines_naming_it() {
+    let mut ir = design_with_parameters(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind_to(bound(1))), new_body()),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+        vec![length_parameter(1, "Depth", None)],
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 1);
+    assert_eq!(operation_kind(&ir), "native");
+    let loss = report
+        .losses()
+        .iter()
+        .find(|loss| loss.code.as_deref() == Some(CODE_FEATURE))
+        .unwrap();
+    assert!(loss.detail.contains("Depth"), "{}", loss.detail);
+    assert!(loss.detail.contains("no resolved value"), "{}", loss.detail);
+}
+
+#[test]
+fn a_dimension_naming_no_parameter_declines() {
+    let mut ir = design_only(
+        vec![feature(
+            1,
+            "Block",
+            extrude(1, Some(blind_to(bound(9))), new_body()),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    assert_eq!(operation_kind(&ir), "native");
+}
+
+#[test]
+fn unordered_snapshots_keep_sketches_without_inventing_a_timeline() {
+    let mut ir = design_only(
+        Vec::new(),
+        (1..=6).map(|n| square_sketch(n, n)).collect(),
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["containers"][0] = json!({"kind": "unordered", "value": {
+        "id": TIMELINE, "kind": "group", "members": []
+    }});
+    ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let bodies = ir.geometry.bodies.clone();
+    assert!(super::without_design_history(&ir));
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.sketches, 6);
+    assert!(ir.model.features.is_empty());
+    assert_eq!(ir.model.sketch_entities.len(), 24);
+    assert_eq!(
+        serde_json::to_value(&ir.geometry.bodies).unwrap(),
+        serde_json::to_value(bodies).unwrap()
+    );
+    assert_eq!(ir.model.sketches.len(), 6);
+    // An ordered timeline must continue through the existing history path.
+    let ordered = design_only(Vec::new(), vec![square_sketch(1, 1)], None);
+    assert!(!super::without_design_history(&ordered));
 }

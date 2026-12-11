@@ -7,7 +7,7 @@ use serde_json::Value;
 ///
 /// Results use SolidCraft's existing eval and engine-command JSON schemas, unchanged.
 /// `Err` means no answer (for example a timeout); an evaluated refusal is returned as
-/// `{"evaluation_failed": "reason"}`, and timeline errors remain in the result JSON.
+/// `{"evaluation_failed": "reason"}`, and timeline and body errors remain in the result JSON.
 /// Implementations must respect `timeout`, bound output sizes, and isolate concurrent calls.
 /// `label` identifies the request for diagnostics; it is not a path supplied by the user.
 /// Hosts that serialize engine access may use a lock. On wasm calls run serially.

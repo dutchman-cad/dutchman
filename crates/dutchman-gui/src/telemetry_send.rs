@@ -41,6 +41,7 @@ impl Transport for Http {
             .timeout(TIMEOUT)
             .redirects(0)
             .build();
+        dutchman_core::activity::request(ENDPOINT, "send usage statistics");
         agent
             .post(ENDPOINT)
             .set("Content-Type", "application/json")

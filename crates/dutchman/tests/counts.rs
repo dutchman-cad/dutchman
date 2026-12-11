@@ -1,4 +1,6 @@
 //! Public front ends use the same allow-listed profile; no native files leave this process.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, Stdio};

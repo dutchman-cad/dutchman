@@ -38,6 +38,19 @@ pub(crate) fn replay(
         {
             return None;
         }
+        if measured
+            .get("bodies")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .any(|body| {
+                body.get("error")
+                    .and_then(Value::as_str)
+                    .is_some_and(|why| !why.is_empty())
+            })
+        {
+            return None;
+        }
         let eval = parse(measured).ok()?;
         if timeline_outcome(&eval).is_some() {
             return None;
@@ -49,6 +62,8 @@ pub(crate) fn replay(
                 Some(Placed {
                     center: Some(body.center?),
                     size: Some(body.size?),
+                    volume: None,
+                    faces: None,
                 })
             })
             .collect::<Option<Vec<_>>>()?;

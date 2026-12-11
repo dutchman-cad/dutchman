@@ -1,5 +1,7 @@
 //! Synthetic CADIR histories. The example B-rep is deliberately unrelated to the final
 //! treatment: edge picks must come from the feature's own input state and its replay.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::io::{Cursor, Read, Write};

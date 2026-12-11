@@ -38,6 +38,7 @@ pub mod repro;
 pub mod saved_report;
 pub(crate) mod schedule;
 pub mod share_links;
+pub mod shutdown;
 pub mod stop;
 pub mod sync;
 pub mod sync_state;
@@ -287,7 +288,13 @@ pub struct ConvertOptions {
     /// (inner copper layers too, when the electronics module supports `--copper all`).
     #[arg(long, value_name = "LAYERS", default_value_t = dutchman_core::CopperLayers::Outer)]
     pub copper: dutchman_core::CopperLayers,
-    /// Circuit board part bodies: board models (default) or Dutchman standard packages.
+    /// Map a board source layer to a drawing role (repeatable SOURCE=ROLE).
+    #[arg(long = "layer", value_name = "SOURCE=ROLE")]
+    pub layers: Vec<dutchman_core::module::LayerMapping>,
+    /// Per-file desktop layer choices.
+    #[arg(skip)]
+    pub file_layers: std::collections::HashMap<PathBuf, Vec<dutchman_core::module::LayerMapping>>,
+    /// Circuit board part bodies: file (default), standard packages, or none (needs module support).
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::BoardBodies::File)]
     pub board_bodies: dutchman_core::BoardBodies,
     /// Whether the desktop user explicitly selected a bodies mode.
@@ -341,6 +348,8 @@ impl Default for ConvertOptions {
             search: Vec::new(),
             copper: dutchman_core::CopperLayers::Outer,
             board_bodies: Default::default(),
+            layers: Default::default(),
+            file_layers: Default::default(),
             board_bodies_explicit: false,
             board_mask: Default::default(),
             board_variant: None,
@@ -436,6 +445,7 @@ impl ConvertOptions {
             also: self.search.clone(),
             copper: self.copper,
             board_bodies: self.board_bodies,
+            layers: self.layers.clone(),
             board_mask: self.board_mask,
             board_variant: self.board_variant.clone(),
             models_dir: self.models_dir.clone(),
@@ -768,9 +778,9 @@ fn move_to_trash(path: &Path) -> bool {
 /// Paths are passed as arguments or environment data, never interpolated into scripts.
 #[cfg(not(target_os = "macos"))]
 fn move_to_trash(path: &Path) -> bool {
-    use std::process::{Command, Stdio};
+    use std::process::Stdio;
     let mut command = if cfg!(windows) {
-        let mut command = Command::new("powershell");
+        let mut command = dutchman_core::background_command("powershell");
         command.args([
             "-NoProfile",
             "-NonInteractive",
@@ -779,7 +789,7 @@ fn move_to_trash(path: &Path) -> bool {
         ]);
         command
     } else {
-        let mut command = Command::new("gio");
+        let mut command = dutchman_core::background_command("gio");
         command.args(["trash", "--"]).arg(path);
         command
     };
@@ -787,8 +797,8 @@ fn move_to_trash(path: &Path) -> bool {
         .env("DUTCHMAN_TRASH_PATH", path)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
+        .stderr(Stdio::null());
+    dutchman_core::activity::status(&mut command, "move a replaced file to the trash")
         .is_ok_and(|status| status.success())
 }
 
@@ -845,6 +855,7 @@ pub(crate) fn convert_options_with_observer(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
     observer: Option<std::sync::Arc<dyn dutchman_core::MemberObserver>>,
 ) -> Value {
+    dutchman_core::activity::record(&dutchman_core::activity::Event::Read { path: input });
     if tool_library::is_library(input) {
         return tool_library::convert(input, output, replace);
     }
@@ -898,12 +909,16 @@ fn convert_prepared(
             dutchman_core::convert_with_progress(input, output, &writer, replace, search, progress)
         }
     };
+    let refused = converted
+        .as_ref()
+        .ok()
+        .and_then(|report| report.refused_command().cloned());
     let mut report = match converted {
         Ok(report) => convert_success(input, output, &report),
         Err(err) => json::error(json::CONVERT, json::input(input), &err),
     };
     if options.write_replay && report.get("ok").and_then(Value::as_bool) == Some(true) {
-        write_replay_script(output, replace, &mut report);
+        write_replay_script(output, replace, refused, &mut report);
     }
     if let (Some(solidcraft), Some(fields)) = (writer.solidcraft, report.as_object_mut()) {
         fields.insert("solidcraft".to_owned(), solidcraft);
@@ -919,12 +934,14 @@ fn convert_prepared(
 /// Writes the command script that rebuilds the history of the SolidCraft design `output` to
 /// `<output>.replay.json` (the file name with `.replay.json` in place of its suffix), and
 /// names it in `report` as `replay_script`; a script that cannot be written is reported as
-/// `replay_script_error`.
-fn write_replay_script(output: &Path, replace: bool, report: &mut Value) {
+/// `replay_script_error`. A feature SolidCraft refused on the verified replay is not in the
+/// design, so `refused` (its command, with a note naming the refusal) is the script's last step.
+fn write_replay_script(output: &Path, replace: bool, refused: Option<Value>, report: &mut Value) {
     let result = (|| {
         let design =
             std::fs::read(output).map_err(|err| format!("cannot read the design: {err}"))?;
-        let script = dutchman_solidcraft::replay_script(&design)?;
+        let mut script = dutchman_solidcraft::replay_script(&design)?;
+        script.extend(refused);
         let text = serde_json::to_string_pretty(&script).map_err(|err| err.to_string())?;
         let path = output.with_extension("replay.json");
         dutchman_core::safe_output::write_new(&path, text.as_bytes(), replace)

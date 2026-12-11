@@ -1,12 +1,28 @@
 # SolidWorks: what converts today, and what stands in the way
 
+## Compare placement with STEP
+
+By default, Dutchman rotates SolidWorks parts and assemblies +90° about X to
+stand their Y-up coordinates on SolidCraft's Z-up axis. A supplier STEP imported
+directly into SolidCraft may keep the original coordinates. For a comparison in
+the source frame, convert with `--keep-axes` (MCP: `no_stand_up: true`). This
+preserves the existing geometry and does not change the default conversion.
+
+The default placement maps `(x, y, z)` to `(x, -z, y)`, with no translation or
+scaling. It rotates the centroid and principal directions too; a centroid away
+from the origin can therefore appear to have shifted. Compare bounding boxes
+in the same frame and match repeated bodies by placement as well as volume;
+sorting equal-volume bodies can pair different occurrences. Matching volume,
+area, and bounds alone does not prove that two shapes are identical.
+
+
 Dutchman reads SolidWorks parts and assemblies through cadmpeg's SolidWorks codec (cadmpeg-registry's
 `sldprt` feature, at the same pin as f3d and Inventor). Improvements to SolidWorks
 decoding land in cadmpeg and reach Dutchman when the pin is bumped. This page says what
 Dutchman makes of what that codec gives, and which upstream gaps keep SolidWorks history from
 replaying. It drives what is asked of cadmpeg next.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`8460f16016`, fork stack dutchman-pin-2026-12-02k2).
+State at the cadmpeg commit pinned in `Cargo.toml` (`1a29ae1d0a`, fork stack dutchman-pin-2026-12-09).
 Assembly decoding completes the document root after projecting the component tree,
 so assemblies retain one root definition and project conversion can group their referenced parts.
 
@@ -19,6 +35,12 @@ up to the first feature that doesn't map yet; the [blockers below](#what-still-s
 name that feature for each kind.
 
 ## Parts (`.sldprt`)
+
+Solid regions with multiple shells are refused with a named solid/void relationship
+reason. The STEP fallback cannot reliably preserve these regions: separate shell imports
+can turn cavities into bodies or leave an open body with no measured volume. Export STEP
+from the source application and convert that file instead.
+
 
 | What the codec gives | What Dutchman does |
 |---|---|
@@ -81,6 +103,7 @@ SolidWorks set:
 | Extrudes | Most map. One whose start is offset from its sketch plane replays out of place, and one whose sketch forms no closed profile has nothing to extrude: both keep the original shape and say why. A profile that arrives unresolved reports "unresolved profiles are not mapped yet"; one with no earlier sketch reports "its feature profile has no earlier active resolved planar sketch mapping; this is not supported yet". | [#788](https://github.com/dutchman-cad/dutchman/issues/788) |
 | Revolves | "its revolve profile is not resolved" (or its axis). | [#787](https://github.com/dutchman-cad/dutchman/issues/787) |
 | Holes | "its face is not resolved". | [#868](https://github.com/dutchman-cad/dutchman/issues/868) |
+| Sketch blocks | Definitions build no geometry. Resolved instances insert lines and points into their explicitly dependent host sketch with affine translation, rotation and scale; circles support similarity placements. Reader-assembled profiles are preserved. Missing definitions or placements, out-of-plane or collapsed placements, and unsupported transformed curves report a named reason. | cadmpeg / Dutchman |
 | Patterns and mirrors | "it patterns nothing", or "cadmpeg does not decode what it repeats or how yet". | [#789](https://github.com/dutchman-cad/dutchman/issues/789) |
 | Fillets and chamfers | "its generated edge identity has no resolved source geometry, which is not supported yet"; variable fillets also need a proven chain direction (below). | [#869](https://github.com/dutchman-cad/dutchman/issues/869) |
 | Shells | "an unresolved face reference". | [#870](https://github.com/dutchman-cad/dutchman/issues/870) |
@@ -92,7 +115,8 @@ SolidWorks set:
 
 A pattern can arrive with decoded directions and instance counts but no seed operands
 (the features or bodies to repeat). In that case, "it patterns nothing" means the CADIR
-seed list is empty; it does not establish that the source design repeats nothing. The decoder
+seed list is empty; the message explicitly says that cadmpeg supplied no seed features or
+bodies. It does not establish that the source design repeats nothing. The decoder
 needs to resolve those operands before Dutchman can rebuild the pattern. Dutchman keeps the
 original shape and does not substitute the preceding feature as a seed.
 
@@ -212,3 +236,39 @@ curve, or duplicate segment does not authorize adding a closing edge. If SolidCr
 no closed profile, or replay differs from the source's position, Dutchman retains the
 original geometry and reports that refusal. The sketch binding does not override these
 checks.
+
+On SolidCraft 0.52 and newer, a through-all cut can also follow a single earlier
+new-body extrude without a decoded body name, provided only sketches intervene.
+Multiple unnamed producers, intervening body operations, and stored result bodies
+that do not resolve to one body retain the named
+`history/through-all-body-unresolved` loss. A face-profile extrude starting from
+the same historical input face with zero offset uses its proven profile plane;
+the existing boundary and outward-normal replay checks still apply. Other
+face-profile object starts and ends retain `history/face-extrude-object`. Older
+targets retain both previous refusals and the original geometry.
+
+Through-next extrudes can use a planar face from the feature's stored input
+geometry on SolidCraft 0.52 or newer. The current search accepts 2 to 64 input
+faces with resolvable planar boundaries and a convex straight-edged end face.
+A conservative enclosure of the sketch's stored lines, arcs, circles, and ellipses
+must reach that face without meeting another input face earlier, including in the
+profile's interior. Ambiguous or overlapping bounds keep the original geometry.
+
+Replay must match every stored input face to a distinct face before the feature
+and account for all faces there. A separate replay must also match the stored
+source result before the feature is kept editable. Missing or incomplete input
+geometry, unsupported curve bounds, and unverified results keep the original
+geometry. Final geometry alone cannot identify the next face in an earlier
+feature's input.
+
+When SolidCraft is available, the geometry import check reports body counts that
+differ from the decoded source and volumes that cannot be measured as finite.
+This check compares against decoded geometry; it cannot establish that decoding
+preserved the native file's shape.
+
+When cadmpeg reports `sldprt/geometry.carrier-approximated`, Dutchman names the
+approximate curve carriers, preserves the reader's fit evidence, and asks you to check
+curved faces against the source. Exact curved boundaries are not guaranteed. This warning
+is not proof that a surface was tessellated: planar faces can already be present in the
+stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
+analytic surfaces from those planes.

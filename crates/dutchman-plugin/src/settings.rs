@@ -86,3 +86,43 @@ pub fn field_defaults(stored: Option<&str>, extension: &str) -> String {
     }
     json!({ "fields": fields }).to_string()
 }
+
+/// Apply the plugin catalog for an explicit host locale. Missing or unsupported locales
+/// retain the English manifest text. This never consults the environment or saved options.
+/// SolidCraft must supply `locale` in the dialog context before translations can be selected.
+pub fn field_updates(stored: Option<&str>, context: &str) -> String {
+    let context: Value = serde_json::from_str(context).unwrap_or(Value::Null);
+    let locale = context.get("locale").and_then(Value::as_str);
+    let german = locale
+        .and_then(|tag| tag.split(['-', '_']).next())
+        .is_some_and(|language| language.eq_ignore_ascii_case("de"));
+    // Choose saved options by format before applying the requested dialog language.
+    let extension = context
+        .get("file")
+        .and_then(|file| file.get("extension"))
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let mut updates: Value =
+        serde_json::from_str(&field_defaults(stored, extension)).unwrap_or(Value::Null);
+    if german {
+        if let Ok(catalog) = serde_json::from_str::<Value>(include_str!("../locales/de.json")) {
+            if let (Some(fields), Some(translations)) = (
+                updates.get_mut("fields").and_then(Value::as_object_mut),
+                catalog.get("fields").and_then(Value::as_object),
+            ) {
+                for (name, translation) in translations {
+                    if let Some(patch) = fields
+                        .entry(name.clone())
+                        .or_insert_with(|| json!({}))
+                        .as_object_mut()
+                    {
+                        if let Some(text) = translation.as_object() {
+                            patch.extend(text.clone());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    updates.to_string()
+}

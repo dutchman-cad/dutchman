@@ -22,9 +22,24 @@ version=$1 label=$2 arm=$3 intel=$4 out=$5
 root=$(cd "$(dirname "$0")/.." && pwd)
 work=$(mktemp -d)
 mount="" device=""
+detach_volume() {
+  local attempt
+  sync
+  for attempt in 1 2 3 4 5; do
+    if hdiutil detach "$1"; then
+      return 0
+    fi
+    echo "Disk image still busy; trying again (try $attempt of 5)." >&2
+    if [[ $attempt -lt 5 ]]; then
+      sleep 3
+    fi
+  done
+  hdiutil detach -force "$1"
+}
+
 cleanup() {
   if [[ -n $device ]]; then
-    hdiutil detach "$device" || hdiutil detach -force "$device" || true
+    detach_volume "$device" || true
   fi
   rm -rf "$work"
 }
@@ -256,14 +271,14 @@ prepare_window() {
 }
 
 if prepare_window; then
-  hdiutil detach "$device"
+  detach_volume "$device"
   device=""
   hdiutil convert "$work/window.dmg" -format UDZO -ov -o "$out"
 else
   echo "Disk image window could not be styled; packaging the plain installation window." >&2
   # Discard all partial Finder metadata rather than copying it into the fallback.
   if [[ -n $device ]]; then
-    hdiutil detach "$device" || hdiutil detach -force "$device"
+    detach_volume "$device"
     device=""
   fi
   hdiutil create -volname "Dutchman Convert $label" -srcfolder "$stage" -fs HFS+ -format UDZO -ov "$out"

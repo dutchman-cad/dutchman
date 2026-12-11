@@ -457,11 +457,17 @@ fn unavailable(report: &mut Report, why: &str) {
     let why = format!("Not verified: {why}");
     report.push_at(Stage::SolidCraft, Severity::Info, crate::HISTORY, &why);
     if let Some(outcome) = report.outcome_mut() {
-        let why = match &outcome.check {
-            Check::Partial(previous) | Check::Flattened(previous) => format!("{previous}; {why}"),
-            _ => why,
+        outcome.check = match &outcome.check {
+            // Nothing of the history was written, or there was none: the final check not
+            // running changes neither, so the stop or its absence stays what it was.
+            Check::Flattened(previous) => Check::Flattened(format!("{previous}; {why}")),
+            Check::NotApplicable(previous) if !previous.is_empty() => {
+                Check::NotApplicable(format!("{previous}; {why}"))
+            }
+            Check::NotApplicable(_) => Check::NotApplicable(why),
+            Check::Partial(previous) => Check::Unverified(format!("{previous}; {why}")),
+            _ => Check::Unverified(why),
         };
-        outcome.check = Check::Unverified(why);
     }
 }
 

@@ -22,11 +22,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: doc-links-${{ github.ref }}
+  group: doc-links-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   cancel-in-progress: true
 
 jobs:
   links:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
@@ -48,13 +49,15 @@ jobs:
   # closed when a weekly run passes.
   report:
     needs: links
-    if: always() && github.event_name == 'schedule'
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.event_name == 'schedule')
     runs-on: ubuntu-latest
     permissions:
       contents: read
       issues: write
     env:
       GH_TOKEN: ${{ github.token }}
+      # No checkout in this job, so gh needs the repository named.
+      GH_REPO: ${{ github.repository }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       RESULT: ${{ needs.links.result }}
     steps:

@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use clap::Args;
@@ -136,10 +135,7 @@ pub fn run(command: &Command) -> Result<bool, String> {
         solidcraft: command.solidcraft.clone(),
     };
     if command.watch {
-        let stop = Arc::new(AtomicBool::new(false));
-        let signal = Arc::clone(&stop);
-        ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
-            .map_err(|e| format!("cannot listen for shutdown: {e}"))?;
+        let stop = crate::shutdown::graceful_shutdown()?;
         let mut printer = Printer {
             command,
             folder: &folder,
@@ -493,7 +489,10 @@ pub fn update(
 fn missing(design: &Design) -> Outcome {
     Outcome::new(
         Event::SourceMissing,
-        format!("Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.", design.source.display()),
+        format!(
+            "Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.",
+            design.source.display()
+        ),
     )
 }
 
@@ -536,6 +535,7 @@ fn reconvert(
         .with_extension(design.output.extension().unwrap_or_default());
     let mut job = batch::Job {
         requested: None,
+        checked_output: None,
         project_files: None,
         fallback: None,
         input: design.source.clone(),
@@ -620,7 +620,7 @@ fn convert_part(
             message,
         )
     };
-    let mut command = std::process::Command::new(program);
+    let mut command = dutchman_core::background_command(program);
     command.env("DUTCHMAN_INTERNAL_TELEMETRY_PARENT", "1");
     command.args(["convert", "--json"]);
     command.args(options.to_args());
@@ -637,29 +637,32 @@ fn convert_part(
     command
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
-    let result = command.spawn().and_then(|mut child| {
-        let stderr = child.stderr.take();
-        std::thread::scope(|scope| {
-            scope.spawn(move || {
-                use std::io::{BufRead, Read};
-                if let Some(mut stderr) = stderr {
-                    // Bound progress records, then drain any remaining diagnostics.
-                    for line in std::io::BufReader::new((&mut stderr).take(4 * 1024 * 1024))
-                        .lines()
-                        .map_while(Result::ok)
-                    {
-                        if let Ok(value) = serde_json::from_str::<Value>(&line) {
-                            if let Some(event) = crate::json::parse_progress(&value) {
-                                progress(event);
+    dutchman_core::activity::pass_on(&mut command);
+    let result = dutchman_core::activity::spawn(&mut command, "convert a synced design").and_then(
+        |mut child| {
+            let stderr = child.stderr.take();
+            std::thread::scope(|scope| {
+                scope.spawn(move || {
+                    use std::io::{BufRead, Read};
+                    if let Some(mut stderr) = stderr {
+                        // Bound progress records, then drain any remaining diagnostics.
+                        for line in std::io::BufReader::new((&mut stderr).take(4 * 1024 * 1024))
+                            .lines()
+                            .map_while(Result::ok)
+                        {
+                            if let Ok(value) = serde_json::from_str::<Value>(&line) {
+                                if let Some(event) = crate::json::parse_progress(&value) {
+                                    progress(event);
+                                }
                             }
                         }
+                        let _ = std::io::copy(&mut stderr, &mut std::io::sink());
                     }
-                    let _ = std::io::copy(&mut stderr, &mut std::io::sink());
-                }
-            });
-            child.wait_with_output()
-        })
-    });
+                });
+                child.wait_with_output()
+            })
+        },
+    );
     match result {
         Ok(output) => serde_json::from_slice(&output.stdout).unwrap_or_else(|_| {
             failure(&format!(

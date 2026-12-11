@@ -12,6 +12,26 @@
 
 use std::path::{Path, PathBuf};
 
+// Registration and publication share a lock so cancellation cannot race a rename.
+static PENDING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Remove pending temporary outputs before the CLI exits on a handled signal.
+/// Called on an ordinary handler thread, never in a raw signal handler.
+pub fn cancel_pending() {
+    let pending = PENDING.lock().unwrap_or_else(|error| error.into_inner());
+    for path in pending.iter() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+struct Pending(PathBuf);
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let mut pending = PENDING.lock().unwrap_or_else(|error| error.into_inner());
+        pending.retain(|path| path != &self.0);
+    }
+}
+
 /// The side files kept beside a design, by the suffix that replaces its extension.
 pub const SIDE_SUFFIXES: [&str; 3] = ["report.json", "failed.json", "replay.json"];
 
@@ -210,6 +230,62 @@ fn retire(path: &Path) -> std::io::Result<()> {
     RETIRE.get().copied().unwrap_or(keep_as_replaced)(path)
 }
 
+/// The exact file approved for automatic replacement.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CheckedOutput {
+    digest: Vec<u8>,
+    identity: String,
+}
+
+impl CheckedOutput {
+    pub fn capture(path: &Path) -> Option<Self> {
+        use sha2::{Digest, Sha256};
+        use std::io::Read;
+        let mut file = std::fs::File::open(path).ok()?;
+        let metadata = file.metadata().ok()?;
+        #[cfg(unix)]
+        let identity = {
+            use std::os::unix::fs::MetadataExt;
+            format!("{}:{}", metadata.dev(), metadata.ino())
+        };
+        #[cfg(not(unix))]
+        let identity = format!("{:?}", metadata.created().ok()?);
+        let mut digest = Sha256::new();
+        let mut buffer = [0_u8; 65536];
+        loop {
+            let count = file.read(&mut buffer).ok()?;
+            if count == 0 {
+                break;
+            }
+            digest.update(buffer.get(..count)?);
+        }
+        Some(Self {
+            digest: digest.finalize().to_vec(),
+            identity,
+        })
+    }
+}
+
+thread_local! {
+    static CHECKED: std::cell::RefCell<Option<(std::path::PathBuf, CheckedOutput)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Keeps a checked replacement condition active through encoding and publication.
+pub fn with_checked<T>(path: &Path, checked: Option<&CheckedOutput>, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(std::path::PathBuf, CheckedOutput)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CHECKED.with(|slot| {
+                slot.replace(self.0.take());
+            });
+        }
+    }
+    let _restore = Restore(
+        CHECKED.with(|slot| slot.replace(checked.map(|value| (path.to_path_buf(), value.clone())))),
+    );
+    run()
+}
+
 /// Fills a new temporary file beside `path` with `fill`, syncs it, and moves it to `path`:
 /// over what is there when `replace` is set (atomically), else only if nothing is there
 /// ([`std::io::ErrorKind::AlreadyExists`] otherwise). The temporary file is removed on any
@@ -230,6 +306,24 @@ fn write_with_mode(
     private: Option<u32>,
     fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    // Only looked at while the activity log records, so the usual write is unchanged.
+    let replacing = replace && crate::activity::recording() && path.try_exists().unwrap_or(false);
+    write_unrecorded(path, replace, retire_old, private, fill)?;
+    crate::activity::record(&if replacing {
+        crate::activity::Event::Replace { path }
+    } else {
+        crate::activity::Event::Write { path }
+    });
+    Ok(())
+}
+
+fn write_unrecorded(
+    path: &Path,
+    replace: bool,
+    retire_old: bool,
+    private: Option<u32>,
+    fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -238,6 +332,11 @@ fn write_with_mode(
         .prefix(".dutchman-")
         .suffix(".tmp")
         .tempfile_in(parent)?;
+    let registered = Pending(temporary.path().to_path_buf());
+    PENDING
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(registered.0.clone());
     fill(temporary.as_file_mut())?;
     // A temporary file is private to its owner; the design is not. A replaced file keeps its mode.
     #[cfg(not(unix))]
@@ -257,11 +356,25 @@ fn write_with_mode(
             .set_permissions(std::fs::Permissions::from_mode(mode))?;
     }
     temporary.as_file().sync_all()?;
+    let _publication = PENDING.lock().unwrap_or_else(|error| error.into_inner());
     if replace && !retire_old {
         return temporary.persist(path).map(drop).map_err(|e| e.error);
     }
     // A name that only matches an existing file apart from case is that file on macOS and
     // Windows, where it exists; on a case-sensitive filesystem there is nothing to move.
+    let changed = CHECKED.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .is_some_and(|(approved_path, approved)| {
+                approved_path == path && CheckedOutput::capture(path).as_ref() != Some(approved)
+            })
+    });
+    if changed {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "The output changed while converting. Choose whether to replace it or keep both.",
+        ));
+    }
     if replace && path.try_exists().unwrap_or(true) {
         retire(path)?;
     }
@@ -538,5 +651,82 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), b"old");
         assert_eq!(write_new(&path, b"new", true).unwrap(), path);
         assert_eq!(std::fs::read(&path).unwrap(), b"new");
+    }
+
+    #[test]
+    fn writes_are_in_the_activity_log_only_while_it_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("activity.log");
+        let path = dir.path().join("a.txt");
+        crate::activity::with_log(None, || write(&path, b"one", false).unwrap());
+        assert!(!log.exists());
+        std::fs::remove_file(&path).unwrap();
+        crate::activity::with_log(Some(log.clone()), || {
+            write(&path, b"one", false).unwrap();
+            write_own(&path, b"two").unwrap();
+            assert!(write(&path, b"three", false).is_err());
+        });
+        let lines = std::fs::read_to_string(&log).unwrap();
+        let lines: Vec<&str> = lines.lines().collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!(lines[0].ends_with(&format!(" file write: {}", path.display())));
+        assert!(lines[1].ends_with(&format!(" file replace: {}", path.display())));
+    }
+}
+
+#[cfg(test)]
+mod checked_tests {
+    use super::*;
+    #[test]
+    fn checked_replacement_preserves_edits_and_foreign_swaps() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("design.sc");
+        for swap in [false, true] {
+            std::fs::write(&path, b"original").unwrap();
+            let checked = CheckedOutput::capture(&path).unwrap();
+            let result = with_checked(&path, Some(&checked), || {
+                write_with(&path, true, |file| {
+                    use std::io::Write;
+                    file.write_all(b"conversion")?;
+                    if swap {
+                        let foreign = dir.path().join("foreign.sc");
+                        std::fs::write(&foreign, b"foreign")?;
+                        std::fs::rename(foreign, &path)?;
+                    } else {
+                        std::fs::write(&path, b"edited")?;
+                    }
+                    Ok(())
+                })
+            });
+            assert_eq!(
+                result.unwrap_err().kind(),
+                std::io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(
+                std::fs::read(&path).unwrap(),
+                if swap {
+                    b"foreign".as_slice()
+                } else {
+                    b"edited".as_slice()
+                }
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod absent_output_contract {
+    #[test]
+    fn failed_writer_does_not_publish_a_new_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.sc");
+        assert!(super::write_with(&output, false, |file| {
+            use std::io::Write;
+            file.write_all(b"partial")?;
+            Err(std::io::Error::other("simulated interrupted write"))
+        })
+        .is_err());
+        assert!(!output.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

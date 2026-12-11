@@ -48,6 +48,54 @@ pub(crate) fn restatable(model: &Model) -> Result<(), Error> {
 
 /// cadmpeg's plan for restating the model as STEP, refused when it carries no geometry.
 fn plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, Error> {
+    if crate::sketches_only(model) {
+        let subject = if model
+            .source_file
+            .as_deref()
+            .is_some_and(|name| name.ends_with(".onshape-bundle"))
+        {
+            "the Part Studio"
+        } else {
+            "the design"
+        };
+        return Err(Error::NoGeometry(format!(
+            "{subject} has only sketches, no bodies"
+        )));
+    }
+    geometry_plan(model)
+}
+
+/// Check geometry alone, without consulting sketch-only history classification.
+pub(crate) fn geometry_restatable(model: &Model) -> Result<(), Error> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        geometry_plan(model).map(|_| ())
+    }))
+    .unwrap_or_else(|_| {
+        Err(Error::Restate(
+            "cadmpeg's STEP writer failed unexpectedly on this model".to_owned(),
+        ))
+    })
+}
+
+fn geometry_plan(model: &Model) -> Result<cadmpeg_ir::codec::write::ExportPlan, Error> {
+    // Native SolidWorks regions can include cavity shells. The STEP fallback currently
+    // imports those shells separately, losing the region's solid/void relationship.
+    // Flattening history cannot repair that topology; refuse before writing a wrong shape.
+    if model.source_file.as_deref().is_some_and(|path| {
+        std::path::Path::new(path)
+            .extension()
+            .and_then(std::ffi::OsStr::to_str)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sldprt"))
+    }) && model.ir.geometry.regions.iter().any(|region| {
+        region.stated_shells().count() > 1
+            && model.ir.geometry.bodies.iter().any(|body| {
+                body.id == region.body && body.kind == cadmpeg_ir::topology::BodyKind::Solid
+            })
+    }) {
+        return Err(Error::Restate(
+            "SolidWorks solid regions with multiple shells are not supported yet: STEP fallback cannot preserve their solid/void relationship; export STEP from the source application and convert that instead".to_owned(),
+        ));
+    }
     // With no bodies at all, cadmpeg plans an empty file rather than saying so. Without a face,
     // cadmpeg writes what is left (wire edges, points), none of it a solid or a surface.
     if model.ir.geometry.bodies.is_empty() || model.ir.geometry.faces.is_empty() {
@@ -202,6 +250,29 @@ pub(crate) fn import_name(step: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn solidworks_multiple_shell_regions_are_refused_before_export() {
+        let mut model = crate::testing::cube();
+        model.source_file = Some("synthetic.SLDPRT".into());
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let shell = wire["geometry"]["regions"][0]["shells"][0].clone();
+        let mut extra = wire["geometry"]["shells"][0].clone();
+        extra["id"] = serde_json::json!("f3d:brep:shell#999999");
+        extra["members"] = serde_json::json!([]);
+        wire["geometry"]["shells"]
+            .as_array_mut()
+            .unwrap()
+            .push(extra);
+        wire["geometry"]["regions"][0]["shells"] =
+            serde_json::json!([shell, "f3d:brep:shell#999999"]);
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let err = restate(&model, &mut Report::default()).unwrap_err();
+        assert!(err.to_string().contains("solid/void relationship"));
+        assert!(restatable(&model).is_err());
+        model.ir.geometry.bodies[0].kind = cadmpeg_ir::topology::BodyKind::Sheet;
+        assert!(geometry_restatable(&model).is_ok());
+    }
 
     #[test]
     fn default_import_names_read_the_written_product_and_escaped_quotes() {

@@ -45,6 +45,13 @@ pub const REPRO: &str = "dutchman.repro/1";
 /// The schema of `dutchman investigate`'s result.
 pub const INVESTIGATE: &str = "dutchman.investigate/1";
 
+/// Machine-readable build and capability discovery.
+pub fn version() -> Value {
+    json!({"version": crate::BUILD_VERSION, "commit": crate::identity::commit(),
+        "report_schemas": [CONVERT, INSPECT, CONTENTS, PREFLIGHT, DIAGNOSE, NARROW, SAME_FAILURE, MADE_REPORT, PART_TRIAL, REPORT_SEND, REPRO, INVESTIGATE, crate::formats::SCHEMA, crate::batch::SCHEMA, crate::onshape::SCHEMA, "dutchman.progress/1"],
+        "formats": crate::formats::json().get("formats").cloned().unwrap_or(Value::Null)})
+}
+
 /// Shareable reproduction facts; callers supply only allowlisted failure facts and fixed
 /// anonymous narrowing categories, never a model, private key or raw conversion report.
 pub(crate) fn repro_anonymous(
@@ -133,8 +140,21 @@ pub fn fixtures_pitch<'a>(reports: impl IntoIterator<Item = &'a Value>) -> Optio
     if programs.is_empty() {
         return None;
     }
-    let programs = programs.into_iter().collect::<Vec<_>>().join(", ");
-    Some(format!("Want to help Dutchman read {programs} better? If you have {programs}, you can make a few small test files from short recipes: {FIXTURES_URL} or type /volunteer in our Discord ({DISCORD_URL}). Got a file that converts wrong? Please drop it, with a STEP export of the exact same design, in a DM to Dutchy in our Discord."))
+    // Onshape test files are no longer made from recipes: an Onshape user helps most with a
+    // download of one of their own designs that converts badly.
+    let onshape = programs.remove("Onshape");
+    let mut pitch = String::new();
+    if !programs.is_empty() {
+        let programs = programs.into_iter().collect::<Vec<_>>().join(", ");
+        pitch.push_str(&format!("Want to help Dutchman read {programs} better? If you have {programs}, you can make a few small test files from short recipes: {FIXTURES_URL} or type /volunteer in our Discord ({DISCORD_URL}). "));
+    } else if onshape {
+        pitch.push_str(&format!("Want to help Dutchman read Onshape better? Download one of your own Onshape designs that converts badly with the Dutchman app and send that file to Dutchy by DM in our Discord ({DISCORD_URL}). "));
+    }
+    if onshape && !pitch.starts_with("Want to help Dutchman read Onshape") {
+        pitch.push_str("Using Onshape? Download one of your own Onshape designs that converts badly with the Dutchman app and send that file to Dutchy by DM. ");
+    }
+    pitch.push_str("Got a file that converts wrong? Please drop it in a DM to Dutchy in our Discord; a STEP export of the exact same design helps too, if you have one.");
+    Some(pitch)
 }
 
 /// What "unverified" means for an editable history, said next to the word in the app: not a
@@ -671,6 +691,9 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             .is_none_or(|counts| counts.unplaced_count() == 0)),
     );
     out.insert("input".to_owned(), input);
+    if let Some(note) = report.result_note() {
+        out.insert("note".to_owned(), json!(note));
+    }
     if let Some(details) = &report.board_model_details {
         out.extend(details.clone());
     }
@@ -760,7 +783,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     if let Some((count, message)) = report.missing_links() {
         out.insert(
             "missing_linked_components".to_owned(),
-            json!({"count": count, "message": message}),
+            json!({"count": count, "message": message, "names": report.missing_link_names()}),
         );
     }
     if let Some(message) = report
@@ -1758,7 +1781,7 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
     match result {
         Ok(report) => {
             json!({"schema": crate::onshape::SCHEMA, "ok": true, "output": report.output.display().to_string(),
-            "title": report.title, "assembly_step_note": report.assembly_step_note, "assembly_step": report.assembly_step.as_ref().map(|path| path.display().to_string()),
+            "notes": report.notes, "title": report.title, "assembly_step_note": report.assembly_step_note, "assembly_step": report.assembly_step.as_ref().map(|path| path.display().to_string()),
             "microversion": report.microversion, "calls": report.calls, "cache_hits": report.cache_hits})
         }
         Err(error) => {
@@ -1766,6 +1789,18 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
             "calls": error.calls, "error": {"code": error.kind.code(), "message": error.message}});
             if let (Some(estimate), Some(object)) = (error.estimate, report.as_object_mut()) {
                 object.insert("estimated_calls".into(), estimate.into());
+            }
+            if let (Some((call, problem)), Some(object)) = (
+                error.response,
+                report.get_mut("error").and_then(Value::as_object_mut),
+            ) {
+                object.insert("call".into(), call.label().into());
+                object.insert("status".into(), json!(problem.status()));
+                object.insert("problem".into(), problem.label().into());
+                object.insert(
+                    "body".into(),
+                    json!(problem.body().map(|body| body.label())),
+                );
             }
             report
         }
@@ -1824,13 +1859,20 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.55.0"), "newer", Some("SolidCraft 0.55 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.55.")),
+            (Some("0.62.0"), "newer", Some("SolidCraft 0.62 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.62.")),
+            (Some("0.59.0"), "current", None),
+            (Some("0.60.0"), "current", None),
+            (Some("0.61.0"), "current", None),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.18.1"), "current", None),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.53.2"), "current", None),
             (Some("0.53.9"), "current", None),
             (Some("0.54.1"), "current", None),
+            (Some("0.55.0"), "current", None),
+            (Some("0.56.0"), "current", None),
+            (Some("0.57.0"), "current", None),
+            (Some("0.58.0"), "current", None),
             (Some("0.24.0"), "older_loses_history", Some("Designs are written for SolidCraft 0.24, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.25.1"), "older_loses_history", Some("Designs are written for SolidCraft 0.25, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.26.0"), "older_loses_history", Some("Designs are written for SolidCraft 0.26, the version you have. A newer SolidCraft keeps more of their history.")),
@@ -1841,7 +1883,7 @@ mod tests {
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.54");
+            assert_eq!(report["solidcraft"]["known_newest"], "0.61");
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
@@ -1876,7 +1918,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.54", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.61", "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -1902,7 +1944,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.54", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.61", "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
@@ -2086,7 +2128,7 @@ mod tests {
                 && !pitch.contains("read STEP")
                 && !pitch.contains("have STEP")
         );
-        assert!(pitch.ends_with("Got a file that converts wrong? Please drop it, with a STEP export of the exact same design, in a DM to Dutchy in our Discord."));
+        assert!(pitch.ends_with("Got a file that converts wrong? Please drop it in a DM to Dutchy in our Discord; a STEP export of the exact same design helps too, if you have one."));
         let refused = json!({"ok": false, "input": {"program": "STEP"}});
         assert!(fixtures_pitch([&refused])
             .unwrap()
@@ -2099,6 +2141,22 @@ mod tests {
         assert!(fixtures_pitch([&incomplete])
             .unwrap()
             .contains("read Inventor better?"));
+    }
+
+    #[test]
+    fn onshape_is_asked_for_its_own_designs_not_recipes() {
+        let onshape = json!({"ok": true, "input": {"program": "Onshape"},
+            "verification": {"status": "flattened"}, "history": {"mapped": 1, "total": 2}});
+        let pitch = fixtures_pitch([&onshape]).unwrap();
+        assert!(pitch.starts_with(
+            "Want to help Dutchman read Onshape better? Download one of your own Onshape designs"
+        ));
+        assert!(!pitch.contains("recipes") && !pitch.contains("/volunteer"));
+        let fusion = json!({"ok": false, "input": {"program": "Fusion"}});
+        let both = fixtures_pitch([&onshape, &fusion]).unwrap();
+        assert!(both.starts_with("Want to help Dutchman read Fusion better?"));
+        assert!(!both.contains("read Fusion, Onshape") && !both.contains("have Fusion, Onshape"));
+        assert_eq!(both.matches("Using Onshape?").count(), 1);
     }
 
     #[test]
@@ -2166,7 +2224,7 @@ mod tests {
         assert!(report.get("completeness").is_none());
         assert_eq!(
             report["missing_linked_components"],
-            json!({"count": 2, "message": sentence})
+            json!({"count": 2, "message": sentence, "names": ["Pin", "Bracket"]})
         );
         assert_eq!(missing_links_message(&report).as_deref(), Some(sentence));
         assert_eq!(completeness_lines(&report), [sentence]);
@@ -3114,5 +3172,45 @@ mod hierarchy_progress_tests {
         let old = parse_progress(&value).unwrap();
         assert!(old.job.is_none());
         assert!(old.assembly.is_none());
+    }
+}
+
+#[cfg(test)]
+mod integration_contract_tests {
+    #[test]
+    fn convert_v1_base_shape() {
+        let report = super::success(
+            super::CONVERT,
+            serde_json::json!({"path": "synthetic.step"}),
+            &dutchman_core::Report::default(),
+        );
+        let actual: std::collections::BTreeMap<_, _> = report
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.as_str(),
+                    match value {
+                        serde_json::Value::Null => "null",
+                        serde_json::Value::Bool(_) => "boolean",
+                        serde_json::Value::String(_) => "string",
+                        serde_json::Value::Array(_) => "array",
+                        serde_json::Value::Object(_) => "object",
+                        serde_json::Value::Number(_) => "number",
+                    },
+                )
+            })
+            .collect();
+        let expected = std::collections::BTreeMap::from([
+            ("version", "string"),
+            ("commit", "string"),
+            ("solidcraft_target", "null"),
+            ("os", "string"),
+            ("arch", "string"),
+            ("schema", "string"),
+            ("ok", "boolean"),
+            ("input", "object"),
+            ("losses", "array"),
+        ]);
+        assert_eq!(actual, expected);
     }
 }

@@ -6,6 +6,11 @@ use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy};
 use cadmpeg_ir::geometry::SolvedCurveGeometry;
 use serde_json::{json, Value};
 
+#[allow(dead_code)]
+mod stored_bodies;
+#[allow(dead_code)]
+pub(crate) mod stored_state;
+
 const LIMIT: usize = 10_000;
 
 /// Resolved edges of a hidden, earlier dependency result become feature input edges.
@@ -354,7 +359,7 @@ fn operation(feature: &Value) -> &Value {
     operation_enum(feature).get("value").unwrap_or(&Value::Null)
 }
 
-fn reachable<'a>(
+pub(crate) fn reachable<'a>(
     body: &'a Value,
     rows: &BTreeMap<&'a str, &'a Value>,
     children: &BTreeMap<&'a str, Vec<&'a Value>>,
@@ -410,7 +415,7 @@ fn reachable<'a>(
     Some(reached)
 }
 
-fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Value> {
+pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Value> {
     // Evaluation is third-party code on file-controlled geometry, with the decoder's guard
     // and resource policy. Unsupported carriers leave a missing sample, never a guessed one.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
@@ -501,7 +506,7 @@ mod tests {
     use crate::{Format, Report};
     use std::path::Path;
 
-    fn cube() -> cadmpeg_ir::CadIr {
+    pub(super) fn cube() -> cadmpeg_ir::CadIr {
         let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/synthetic_cube.ipt");
         crate::read(Format::InventorPart, &path, &mut Report::default())
             .unwrap()
@@ -512,7 +517,7 @@ mod tests {
         sample(ir, edge, ir.geometry.bodies.first()?.id.as_str())
     }
 
-    fn selection(ir: &cadmpeg_ir::CadIr) -> Value {
+    pub(super) fn selection(ir: &cadmpeg_ir::CadIr) -> Value {
         let mut wire = crate::ir_wire::to_value(ir).unwrap();
         let body = wire["geometry"]["bodies"][0]["id"].clone();
         let edge = wire["geometry"]["edges"][0]["id"].clone();

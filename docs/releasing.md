@@ -7,6 +7,30 @@ Candidate and stable tags also run the full CI matrix and release builds; the st
 rebuild does not replace the promoted candidate files. PRs run fast Linux checks, and the
 merge queue runs the full matrix once per group. Pushes to `main` keep their existing checks.
 
+## Pause scheduled runs during a release
+
+Before tagging, set the repository variable `RELEASE_WINDOW` to `1`:
+
+```sh
+gh variable set RELEASE_WINDOW --body 1 -R dutchman-cad/dutchman
+```
+
+While it is `1`, scheduled workflow runs skip all jobs, including result and issue
+reporting jobs. Manual (`workflow_dispatch`), push (including tags), pull request
+and merge group runs keep their usual behavior. This does not stop runs already
+in progress. Only `1` pauses schedules. An unset variable or any other value allows schedules as usual;
+CI warns on scheduled runs when a nonempty value other than `1` is set. An
+organization-level variable named `RELEASE_WINDOW` applies to every repository
+with access to that variable.
+
+After the final release ships, restore schedules:
+
+```sh
+gh variable delete RELEASE_WINDOW -R dutchman-cad/dutchman
+```
+
+These steps are manual for now; the release tool will manage the variable later.
+
 ## Links that must resolve before a release
 
 - The CAD Lifeboat download link, `LIFEBOAT_DOWNLOAD_URL` in
@@ -171,14 +195,16 @@ builds, since it publishes nothing.
 |---|---|
 | Candidate tag `vX.Y.Z-rc.N` | Full build and packaging of that commit; files kept 30 days. Fails first if `X.Y.Z` differs from `Cargo.toml`'s version. A newer candidate cancels a running one. Restores the nightly's release Rust cache and saves none. |
 | Tag `v0.0.0-rc.dryrun*` | The same, without the version check (for measuring) |
-| Release tag `vX.Y.Z` | Full CI and release builds; independently, `release.yml` promotes the candidate's files into a draft release |
+| Release tag `vX.Y.Z` | Full CI and release builds; the release waits only for a successful `ci-result` job from a push, merge queue or tag CI run on the exact release commit (`scripts/require-green-ci.py`), never for reported-only jobs such as the Docker image build; independently, `release.yml` promotes the candidate's files into a draft release |
 | Tag `v0.0.0-dryrun*` | The same, but no release is created and the elapsed time is logged |
-| Pull request (including packaging changes and labels) | Fast Linux checks in `ci.yml`; docs-only changes use focused docs tests |
-| Merge queue group | Full CI matrix, all placements and full release builds, required by `ci-result` |
+| Pull request (including packaging changes and labels) | Fast Linux checks in `ci.yml`; docs-only changes use focused docs tests. The macOS test runs only when the pull request touches macOS-specific code or packaging (a path naming macOS, Darwin, a `.plist`, `.dmg` or `.icns`, or a `target_os = "macos"` line) |
+| Merge queue group | Full CI matrix except the macOS test (it runs on every push to main, nightly and on pull requests that touch macOS paths, because a hosted macOS runner is rarely free), all placements and full release builds, required by `ci-result` |
 | Push to `main` | `ci.yml` only; it saves the debug Rust caches that pull requests restore |
 | Run by hand (`gh workflow run ci.yml --ref <branch>`) | Full queue matrix, including placements and release builds |
 | Run by hand (`gh workflow run release-build.yml --ref <branch>`) | Release builds only |
 | Nightly | Its own daily build of `main`; on a night it builds the pinned cadmpeg it saves the release Rust cache per target that the release builds restore |
+
+The release gate accepts a push to main, merge queue (`merge_group`), or tag run with the same `head_sha`; a passing run means the release need not wait for CI to run again on the tag. A pull request's own run, and results from other commit SHAs, never count.
 
 On Linux each build job also runs `scripts/package-appimage.sh`, which makes
 `dutchman-X.Y.Z-<arch>.AppImage` (`<arch>` is `x86_64` or `aarch64`) and its `.zsync`, each with a
@@ -202,6 +228,20 @@ checks that checksum, attaches the zip and adds the version-less `dutchman-plugi
 candidate builds (`release-build.yml`) don't build the plugin yet. A change to
 `crates/dutchman-plugin/plugin.json` or `.cargo/config.toml` starts the full build on a pull
 request. See [the plugin notes](plugin.md).
+
+The draft release uploads `dutchman-plugin.zip` first, so it is the release's first `.zip`: community plugin catalogs offer a release's first `.zip` as the plugin download. `release.yml` checks that the plugin ZIPs hold `plugin.json` at their root and the app ZIP does not, and that the first `.zip` on the draft is `dutchman-plugin.zip`; `site-version.yml` checks the same on the published release.
+
+CI's `plugin-size` job builds and packages the shipping plugin for code changes in the
+merge queue and on main, and for pull requests that change the plugin, its packaging or
+the cadmpeg pin, or carry the `plugin-size` label (it counts from the next push; adding a
+label does not start a run). Other code pull requests skip it.
+The nightly workflow repeats the check before publishing, providing a daily backstop,
+using the same `scripts/build-shipping-plugin.sh` commands as the release job. It warns
+at 58 MiB (60,817,408 bytes) and fails above the package budget (67,000,000 bytes by
+default, controlled by `PLUGIN_WASM_MAX_BYTES`). The job summary reports component bytes
+and headroom to the warning threshold, package budget and SolidCraft's 67,108,864-byte
+component cap, including when packaging rejects an oversized component. The separate
+`plugin-host` test build uses a larger budget and does not check shipping size.
 
 For just the Linux x86_64 tarball and its checksum, dispatch with `targets: linux-x86_64`: `gh workflow run release-build.yml --ref <branch> -f targets=linux-x86_64`.
 
@@ -291,19 +331,24 @@ still mounts, retains all three items and passes `hdiutil verify`.
 Every binary that is published (release archives, the AppImage, the Windows installer, the
 plugin zip, the container image) is built on GitHub's hosted runners, which start clean for
 each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy,
-docs, the Linux tests and the SolidCraft round-trip; `placements.yml`: the two small placement
-checks), never anything that ships. A job uses them only when the run is a merge queue group, a
+docs, the SolidCraft round-trip, the `wasm` and `msrv` checks and the plugin
+size and host jobs; `placements.yml`: the two small placement checks), never anything that ships.
+The Linux `test` job runs on GitHub's hosted runners for every event: on the shared `flyer` box it
+took about twice as long and kept reaching its time limit.
+The `wasm`, `msrv` and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.88
+toolchain beside stable, both wasm targets, `wasm-tools` and a permanent swap file, so the jobs
+never install anything or need root there. A job uses them only when the run is a merge queue group, a
 push to `main`, or a pull request from this repository (not a fork) whose author is not a bot
 (Dependabot stays on GitHub, because it runs new dependencies' build scripts); everything else,
 and every run while the repository variable `FLYER` is `off`, uses GitHub's runners. ARM, Windows,
-Docker, root-needing jobs, `msrv` and `wasm` (which install an older toolchain or extra targets)
-stay on GitHub.
+Docker and root-needing jobs stay on GitHub.
 
 Our self-hosted runners supplement GitHub's; they never make a run wait. At the start of each run,
 `scripts/pick-runners.sh` reads the repository's queued and running jobs: a macOS job (tests, the
 first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
 it or waiting for it, and a `flyer` job uses `flyer` only while fewer jobs than `FLYER_SLOTS`
-(repository variable, default 6) hold or wait for it. Otherwise, and whenever the check fails, the
+(repository variable, default 6) hold or wait for it. A pull request's jobs use `flyer` only while
+at least four of those slots are free, so the merge queue and `main` always find one. `flyer` also needs runners that are online and idle now: the repository variable `FLYER_ONLINE`, kept current by the fleet, must be at least 1 (at least 4 for a pull request), and unset counts as none, so an offline flyer never queues a job. Otherwise, and whenever the check fails, the
 job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
 always use GitHub's runners. Moving a release
 build to a self-hosted runner needs a GitHub build and a self-hosted build of the same commit
@@ -311,8 +356,21 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins `raykholo/cadmpeg` at `8460f16016eca15e524fab9f6298dafe6d264fbb`, tag
-`dutchman-pin-2026-12-02k2`: the `dutchman-pin-2026-11-30j` stack plus Fusion fixes (#2741, #2743,
+Dutchman pins `raykholo/cadmpeg` at `1a29ae1d0a3b4c79510d5796d79d9a46689b20d8`, tag
+`dutchman-pin-2026-12-09`: `dutchman-pin-2026-12-08d` plus Fusion two-sided through-all Extrude
+decoding (#2933), attributed legacy placements with leading path elements (#3124) and SolidWorks
+revolve profiles and axes from their stored references (#2927, #2829, #2904), with the Fusion
+Thread input-face commits reverted: in a public assembly they marked a Thread pick resolved against
+a state the document no longer stores, which stopped its history at that Thread. The
+`dutchman-pin-2026-12-08d` tag was `dutchman-pin-2026-12-02k2` plus two-sided through-all extent and Thread
+input-face fixes, the Onshape bundle check from cadmpeg PR https://github.com/cadmpeg/cadmpeg/pull/2922,
+FreeCAD Group and Body member states, Solid Edge assembly occurrences and relations, Inventor revolve
+directions, SolidWorks sketch block placement (https://github.com/cadmpeg/cadmpeg/pull/2666), the Fusion
+Sweep section orientation (https://github.com/cadmpeg/cadmpeg/pull/2735) and Onshape face edits
+(https://github.com/cadmpeg/cadmpeg/pull/2858). It leaves out the Fusion archive timeline-state backport
+and the FreeCAD legacy-pick commits that changed the shared validator: on a public corpus they lost
+rebuilt features (archives) and made large designs time out (validator). The
+`dutchman-pin-2026-12-02k2` tag was the `dutchman-pin-2026-11-30j` stack plus Fusion fixes (#2741, #2743,
 #2753, #2734, #2739, #2598, #2063 and member-file fixes), Onshape codec fixes (#2608, #2777, #2778,
 #2779) and Inventor older-part features (#2756). cadmpeg main has since removed the history-body,
 spreadsheet and drawing-kind APIs Dutchman reads, so this pin stays on the 0.4.x API line until
@@ -321,7 +379,17 @@ exception to the stable-release policy below.
 
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's
 own repository (`https://github.com/cadmpeg/cadmpeg`) and pinned as the same `rev` for every
-cadmpeg crate in the workspace `Cargo.toml`. Move the pin after a batch of
+cadmpeg crate in the workspace `Cargo.toml`. Every pin PR gets the corpus comparison: CI builds the base and head release converters,
+runs the public, checksum-pinned placement assemblies in `scripts/pin-corpus.json` across
+eight shards with a 420-second limit per file and revision, and requires no rebuilt-history
+losses or new timeouts. The merge queue repeats the comparison. This initial corpus covers
+three public assemblies; it does not cover the full reference library. To accept a deliberate
+change, add an `## Expected changes` heading to the PR body and a bullet
+``- `filename.f3d`: reason`` (with backticks around the exact corpus filename).
+Each exception needs a reason; gains need no exception. Artifacts retain per-file results
+and the comparison summary records counts before and after.
+
+Move the pin after a batch of
 cadmpeg merges: set the new commit, run `cargo update -p cadmpeg-core -p cadmpeg-ir -p
 cadmpeg-registry`, then the full tests, the SolidCraft round trip and the anonymous-report
 leak check on a real library before merging it. The pin pull request must pass the "Placements" check

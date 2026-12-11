@@ -1,6 +1,7 @@
 //! The `dutchman-mcp` binary spoken to over stdio, as an MCP client would: the handshake, the
 //! tool list, and each tool called on a synthetic fixture.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 

@@ -1212,7 +1212,7 @@ mod storage_tests {
         let mut children = Vec::new();
         for _ in 0..4 {
             children.push(
-                std::process::Command::new(std::env::current_exe().unwrap())
+                dutchman_launcher::background_command(std::env::current_exe().unwrap())
                     .args(["--exact", "storage_tests::process_child"])
                     .env("DUTCHMAN_TELEMETRY_TEST_DIR", dir.path())
                     .spawn()
@@ -1293,8 +1293,8 @@ fn private_file(_path: &Path) -> io::Result<()> {
 }
 #[cfg(windows)]
 fn private_file(path: &Path) -> io::Result<()> {
-    use std::process::{Command, Stdio};
-    let user = Command::new("whoami")
+    use std::process::Stdio;
+    let user = dutchman_launcher::background_command("whoami")
         .args(["/user", "/fo", "csv", "/nh"])
         .output()?;
     if !user.status.success() {
@@ -1305,7 +1305,7 @@ fn private_file(path: &Path) -> io::Result<()> {
     let sid = owner_sid(&user.stdout).ok_or_else(|| {
         io::Error::other("Could not determine the owner for private usage statistics.")
     })?;
-    let status = Command::new("icacls")
+    let status = dutchman_launcher::background_command("icacls")
         .arg(path)
         .args(["/inheritance:r", "/grant:r", &format!("*{sid}:(F)")])
         .stdout(Stdio::null())

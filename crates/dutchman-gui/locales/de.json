@@ -1,4 +1,28 @@
 {
+  "onshape.min_interval": {
+    "source": "Minimum seconds between API calls (queued links too)",
+    "text": "Mindestabstand zwischen API-Aufrufen in Sekunden (auch für Links in der Warteschlange)"
+  },
+  "replace_window.late_explain_many": {
+    "source": "These designs appeared while converting. Replace them, or keep both?",
+    "text": "Während der Konvertierung sind diese Konstruktionen hinzugekommen. Ersetzen oder beide behalten?"
+  },
+  "replace_window.continue": {
+    "source": "Continue",
+    "text": "Weiter"
+  },
+  "replace_window.late_explain": {
+    "source": "A design appeared while converting. Replace it, or keep both?",
+    "text": "Während der Konvertierung ist eine Konstruktion hinzugekommen. Ersetzen oder beide behalten?"
+  },
+  "drop_zone.boards": {
+    "source": "Circuit boards: {programs}",
+    "text": "Leiterplatten: {programs}"
+  },
+  "formats.list_and": {
+    "source": "{programs} and {last}",
+    "text": "{programs} und {last}"
+  },
   "board_models.folder": {
     "source": "3D models folder",
     "text": "Ordner für 3D-Modelle"
@@ -110,5 +134,53 @@
   "onshape.assembly_step_help": {
     "source": "For assembly links only. Submission and download use two calls; up to 20 status polls bring the total to 22. Bundle conversion continues if the STEP cannot be fetched.",
     "text": "Nur für Baugruppenlinks. Start und Download benötigen zwei Aufrufe; bis zu 20 Statusabfragen erhöhen die Summe auf 22. Die Bundle-Konvertierung wird auch ohne STEP fortgesetzt."
+  },
+  "expect.fusion": {
+    "source": "* Linked components need a .f3z export.",
+    "text": "* Verknüpfte Komponenten benötigen einen .f3z-Export."
+  },
+  "expect.onshape": {
+    "source": "* Converts one Part Studio at a time; Onshape assemblies aren't converted yet.",
+    "text": "* Konvertiert jeweils ein Part Studio; Onshape-Baugruppen werden noch nicht konvertiert."
+  },
+  "expect.fusion_more": {
+    "source": "Learn more about exporting from Fusion",
+    "text": "Mehr zum Exportieren aus Fusion"
+  },
+  "expect.onshape_more": {
+    "source": "Learn more about exporting from Onshape",
+    "text": "Mehr zum Exportieren aus Onshape"
+  },
+  "onshape.batch_title": {
+    "source": "Onshape API calls",
+    "text": "Onshape-API-Aufrufe"
+  },
+  "onshape.batch_continue": {
+    "source": "Continue",
+    "text": "Weiter"
+  },
+  "onshape.batch_cancel": {
+    "source": "Cancel",
+    "text": "Abbrechen"
+  },
+  "onshape.batch_question": {
+    "source": "Fetching the {links} queued links uses about {calls} of your yearly Onshape API calls (2,500 on Free plans) and takes about {time}, plus network and processing time. Continue?",
+    "text": "Das Abrufen der {links} Links in der Warteschlange benötigt etwa {calls} Ihrer jährlichen Onshape-API-Aufrufe (2.500 im kostenlosen Tarif) und dauert etwa {time}, zuzüglich Netzwerk- und Verarbeitungszeit. Fortfahren?"
+  },
+  "onshape.pace_seconds": {
+    "source": "{count} seconds",
+    "text": "{count} Sekunden"
+  },
+  "onshape.pace_minutes": {
+    "source": "{count} minutes",
+    "text": "{count} Minuten"
+  },
+  "onshape.pace_second": {
+    "source": "1 second",
+    "text": "1 Sekunde"
+  },
+  "onshape.pace_minute": {
+    "source": "1 minute",
+    "text": "1 Minute"
   }
 }

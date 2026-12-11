@@ -82,16 +82,16 @@ pub(crate) fn replace(downloaded: &Path, target: &Path) -> Result<(), String> {
                 folder.display()
             )
         })?;
-    let mut source = std::fs::File::open(downloaded).map_err(|e| e.to_string())?;
-    std::io::copy(&mut source, stage.as_file_mut()).map_err(|e| e.to_string())?;
-    stage.as_file().sync_all().map_err(|e| e.to_string())?;
+    let mut source = std::fs::File::open(downloaded).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
+    std::io::copy(&mut source, stage.as_file_mut()).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
+    stage.as_file().sync_all().map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         stage
             .as_file()
             .set_permissions(std::fs::Permissions::from_mode(0o755))
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     }
     stage.persist(target).map_err(|e| {
         format!(
@@ -112,15 +112,14 @@ pub(super) fn restart(install: &Install) -> Result<(), String> {
         std::process::id().to_string().into(),
     ]);
     spec.detached = true;
-    spec.command()
+    let mut command = spec.command();
+    command
         .env_remove("ARGV0")
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .map(|_| ())
-        .map_err(|e| {
-            format!("Could not restart Dutchman: {e}. Close it and open the updated AppImage.")
-        })
+        .stderr(Stdio::null());
+    dutchman_core::activity::launch(&mut command, super::RESTART).map_err(|e| {
+        format!("Could not restart Dutchman: {e}. Close it and open the updated AppImage.")
+    })
 }
 
 #[cfg(test)]

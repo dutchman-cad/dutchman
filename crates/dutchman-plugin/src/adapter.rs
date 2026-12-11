@@ -178,22 +178,7 @@ mod guest {
                 ));
             }
             let stored = user_storage::get(crate::settings::KEY).ok().flatten();
-            // The selected file's extension picks that format's saved choices; a context without
-            // one offers the latest choice.
-            let extension = serde_json::from_str::<serde_json::Value>(&context)
-                .ok()
-                .and_then(|context| {
-                    context
-                        .get("file")?
-                        .get("extension")?
-                        .as_str()
-                        .map(str::to_owned)
-                })
-                .unwrap_or_default();
-            Ok(crate::settings::field_defaults(
-                stored.as_deref(),
-                &extension,
-            ))
+            Ok(crate::settings::field_updates(stored.as_deref(), &context))
         }
     }
     impl exports::craft::plugin::importer::Guest for Importer {
@@ -359,7 +344,17 @@ mod guest {
             let evaluator = std::sync::Arc::new(crate::evaluator::HostEvaluator(HostSessions(
                 progress.clone(),
             )));
-            let converted = crate::convert(&file.name, options, &reader, &resolve, Some(evaluator));
+            // Decoding, then each history feature mapped and checked, with real counts.
+            let core_events = |event: dutchman_core::ProgressEvent| report(progress.event(&event));
+            let core_progress = dutchman_core::Progress::new(&core_events);
+            let converted = crate::convert_with_progress(
+                &file.name,
+                options,
+                &reader,
+                &resolve,
+                Some(evaluator),
+                Some(&core_progress),
+            );
             // Assembly salvage may have succeeded. A fatal capability failure still
             // aborts the whole import, before any design bytes reach the host.
             if let Some(host) = host_error.take() {

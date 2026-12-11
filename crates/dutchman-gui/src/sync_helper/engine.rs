@@ -131,15 +131,20 @@ impl Engine for RealEngine {
                     return;
                 }
             }
-            let mut child = match std::process::Command::new(&self.settings.program)
+            let mut command = dutchman_core::background_command(&self.settings.program);
+            command
                 .arg("convert")
                 .arg(&job.input)
                 .arg(&job.output)
                 .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn()
-            {
+                .stderr(std::process::Stdio::null());
+            dutchman_core::activity::pass_on(&mut command);
+            let mut child = match dutchman_core::activity::Process::from_spawn(
+                command.spawn(),
+                &self.settings.program,
+                "convert a design for Sync",
+            ) {
                 Ok(child) => child,
                 Err(e) => {
                     events(Event::Broken(format!("cannot start the converter: {e}")));

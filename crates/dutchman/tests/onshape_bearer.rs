@@ -1,4 +1,6 @@
 //! Synthetic credentials and subprocess checks; no external requests.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 use dutchman::onshape::{BearerToken, ErrorKind, FetchAuth, Store};
 #[cfg(unix)]

@@ -7,8 +7,79 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-/// Fixed category for a file that converted but whose result the user reports as wrong.
+/// Fallback category when a converted result has no recorded stop.
 pub const CONVERTED_PROBLEM_SIGNATURE: &str = "converted-with-problem";
+
+/// Group a converted result by its first recorded stop, using only diagnostic fields.
+/// Never inspect subjects, names, reasons, paths, ordinals or identifiers.
+pub fn converted_problem_signature(report: &Value) -> String {
+    fn text<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
+        value.get(key).and_then(Value::as_str)
+    }
+    let loss = report
+        .get("losses")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| text(row, "level") == Some("Dropped") && text(row, "code").is_some())
+        });
+    let feature = report
+        .pointer("/history/features")
+        .and_then(Value::as_array)
+        .and_then(|rows| {
+            rows.iter()
+                .find(|row| text(row, "status") == Some("blocked"))
+        });
+    let error = report.get("error").filter(|value| value.is_object());
+    let stop = loss.or(feature).or(error);
+    let Some(stop) = stop else {
+        return CONVERTED_PROBLEM_SIGNATURE.into();
+    };
+    let stage = error
+        .and_then(|e| text(e, "stage"))
+        .or_else(|| text(stop, "stage"))
+        .unwrap_or(if feature.is_some() { "map" } else { "unknown" });
+    let stage = match stage {
+        "input" | "decode" | "project" | "map" | "write" | "solidcraft" => stage,
+        _ => "unknown",
+    };
+    let upstream = match text(stop, "upstream").or_else(|| text(stop, "source")) {
+        Some("cadmpeg") => "cadmpeg",
+        Some("solidcraft") => "solidcraft",
+        _ => "dutchman",
+    };
+    let code = loss
+        .and_then(|row| text(row, "code"))
+        .or_else(|| feature.and_then(|row| text(row, "kind")))
+        .or_else(|| error.and_then(|row| text(row, "code")));
+    let Some(code) = code.and_then(signature_token) else {
+        return CONVERTED_PROBLEM_SIGNATURE.into();
+    };
+    format!("{CONVERTED_PROBLEM_SIGNATURE}: {stage}/{upstream}/{code}")
+}
+
+// Diagnostic codes/kinds are machine vocabulary, not free text. Reject rather than
+// truncate unsafe tokens: truncation can turn a path or a named feature into a category.
+fn signature_token(token: &str) -> Option<&str> {
+    let vocabulary = token.strip_prefix("f3d/").unwrap_or(token);
+    (!vocabulary.is_empty()
+        && token.len() <= 80
+        && vocabulary
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b"._-/".contains(&b))
+        && vocabulary
+            .split('/')
+            .all(|part| !part.is_empty() && !part.contains(".."))
+        && ![".sldprt", ".sldasm", ".step", ".sc"]
+            .iter()
+            .any(|ext| token.ends_with(ext)))
+    .then_some(token)
+}
+
+/// Whether the consent card describes a converted result.
+pub fn is_converted_problem_signature(signature: &str) -> bool {
+    signature == CONVERTED_PROBLEM_SIGNATURE || signature.starts_with("converted-with-problem: ")
+}
 
 pub const SCHEMA: &str = crate::json::REPORT_SEND;
 /// The service limits the complete multipart body, including metadata and framing.
@@ -374,6 +445,7 @@ pub fn submit(
             .redirects(0)
             .build();
         for attempt in 0..2 {
+            dutchman_core::activity::request(endpoint, "send a report you chose to send");
             match agent
                 .post(endpoint)
                 .set(

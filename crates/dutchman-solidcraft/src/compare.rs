@@ -229,7 +229,7 @@ fn render_designs(
         let design = folder.join(format!("{name}.sc"));
         let png = folder.join(format!("{name}.png"));
         std::fs::write(&design, bytes).map_err(|_| ())?;
-        let mut child = crate::verify::spawn(cli, |command| {
+        let mut child = crate::verify::spawn(cli, "render a comparison picture", |command| {
             command
                 .arg("snapshot")
                 .arg(&design)

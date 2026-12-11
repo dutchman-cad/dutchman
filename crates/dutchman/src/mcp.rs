@@ -227,7 +227,8 @@ fn option_properties() -> Map<String, Value> {
         "part_positions": {"type": "string", "enum": ["smart", "last-shown", "first-placed"], "default": "smart", "description": "Part positions: Smart, As last shown in the original program, or As first placed."},
         "board_mask": {"type": "string", "enum": ["conformal", "flat"], "default": "conformal"},
         "board_variant": {"type": "string", "description": "Named board variant"},
-        "board_bodies": {"type": "string", "enum": ["standard", "file"], "default": "file", "description": "Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages."},
+        "layers": {"type":"array", "items":{"type":"object","properties":{"source":{"type":"string"},"role":{"type":"string"}},"required":["source","role"],"additionalProperties":false}, "description":"Board source layers and drawing roles"},
+        "board_bodies": {"type": "string", "enum": ["standard", "file", "none"], "default": "file", "description": "Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages; none places parts without 3D bodies when advertised by the module."},
         "copper": {"type": "string", "enum": ["outer", "all"], "default": "outer", "description": "Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so)."},
         "stored_placements": {"type": "boolean", "default": false, "description": "Place parts where they were first placed, ignoring later moves"},
         "no_memory_check": {"type": "boolean", "default": false, "description": "Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping."},
@@ -289,63 +290,76 @@ fn search_property() -> Value {
 }
 
 fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
-    let parsed = (|| -> Result<crate::onshape::FetchOptions, String> {
-        only(
-            args,
-            &[
-                "document_url",
-                "out",
-                "version",
-                "max_calls",
-                "bearer_token_file",
-                "assembly_step",
-            ],
-        )
-        .map_err(|_| {
-            "Use only document_url, out, version, max_calls, assembly_step, and bearer_token_file"
-                .to_owned()
-        })?;
-        let document_url = args
-            .get("document_url")
-            .and_then(Value::as_str)
-            .ok_or("document_url is required and must be a string")?;
-        let text = |name: &str| -> Result<Option<String>, String> {
-            match args.get(name) {
-                None => Ok(None),
-                Some(Value::String(value)) => Ok(Some(value.clone())),
-                _ => Err(format!("{name} must be a string")),
-            }
-        };
-        let max_calls = match args.get("max_calls") {
-            None => None,
-            Some(value) => Some(
-                value
-                    .as_u64()
-                    .and_then(|v| u32::try_from(v).ok())
-                    .ok_or("max_calls must be a whole number from 0 to 4294967295")?,
-            ),
-        };
-        Ok(crate::onshape::FetchOptions {
-            assembly_step: match args.get("assembly_step") {
-                None => false,
-                Some(Value::Bool(v)) => *v,
-                _ => return Err("assembly_step must be a boolean".into()),
-            },
-            document_url: document_url.into(),
-            out: text("out")?.map(std::path::PathBuf::from),
-            version: text("version")?,
-            bearer_token_file: text("bearer_token_file")?.map(std::path::PathBuf::from),
-            max_calls,
-            yes: false,
-            json: true,
-        })
-    })();
+    let parsed = onshape_fetch_options(args);
     Ok(match parsed {
         Ok(options) => crate::onshape::run(&options),
         Err(_) => crate::json::onshape_fetch(&Err(crate::onshape::Error::new(
             crate::onshape::ErrorKind::Url,
-            "Use document_url (string), optional out, version, and bearer_token_file (strings), max_calls (whole number from 0 to 4294967295), and assembly_step (boolean). No other arguments are accepted.",
+            "Use document_url (string), optional out, version, and bearer_token_file (strings), max_calls (whole number from 0 to 4294967295), min_interval (seconds, 0 to 600), and assembly_step (boolean). No other arguments are accepted.",
         ))),
+    })
+}
+
+fn onshape_fetch_options(
+    args: &Map<String, Value>,
+) -> Result<crate::onshape::FetchOptions, String> {
+    only(
+        args,
+        &[
+            "document_url",
+            "out",
+            "version",
+            "max_calls",
+            "min_interval",
+            "bearer_token_file",
+            "assembly_step",
+        ],
+    )
+    .map_err(|_| {
+        "Use only document_url, out, version, max_calls, min_interval, assembly_step, and bearer_token_file"
+            .to_owned()
+    })?;
+    let document_url = args
+        .get("document_url")
+        .and_then(Value::as_str)
+        .ok_or("document_url is required and must be a string")?;
+    let text = |name: &str| -> Result<Option<String>, String> {
+        match args.get(name) {
+            None => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            _ => Err(format!("{name} must be a string")),
+        }
+    };
+    let max_calls = match args.get("max_calls") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or("max_calls must be a whole number from 0 to 4294967295")?,
+        ),
+    };
+    let min_interval = match args.get("min_interval") {
+        None => 0.0,
+        Some(value) => value
+            .as_f64()
+            .filter(|v| v.is_finite() && (0.0..=crate::onshape::MAX_MIN_INTERVAL).contains(v))
+            .ok_or("The minimum interval must be a number of seconds from 0 to 600.")?,
+    };
+    Ok(crate::onshape::FetchOptions {
+        min_interval,
+        assembly_step: match args.get("assembly_step") {
+            None => false,
+            Some(Value::Bool(v)) => *v,
+            _ => return Err("assembly_step must be a boolean".into()),
+        },
+        document_url: document_url.into(),
+        out: text("out")?.map(std::path::PathBuf::from),
+        version: text("version")?,
+        bearer_token_file: text("bearer_token_file")?.map(std::path::PathBuf::from),
+        max_calls,
+        yes: false,
+        json: true,
     })
 }
 
@@ -445,11 +459,13 @@ fn tools() -> Value {
                 "version": {"type": "string", "description": "Immutable Onshape version ID overriding the URL."},
                 "bearer_token_file": {"type": "string", "description": "Private local token file path. Alternatively set DUTCHMAN_ONSHAPE_BEARER_TOKEN in the server environment. Never pass a token value."},
                 "assembly_step": {"type": "boolean", "default": false, "description": "Also capture an assembly STEP; 2 to 22 more API calls, depending on how long Onshape takes. Failure leaves bundle conversion available."},
-                "max_calls": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself."}
+                "min_interval": {"type": "number", "minimum": 0, "maximum": 600, "description": "Optional least number of seconds between Onshape API calls in this fetch, and before the next fetch in this session starts (0 to 600, default 0: no added wait). A 429 still waits for Retry-After."},
+            "max_calls": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself."}
             }, "required": ["document_url"], "additionalProperties": false},
             "outputSchema": {"type": "object", "properties": {
                 "schema": {"const": "dutchman.onshape-fetch/1"}, "ok": {"type": "boolean"},
                 "assembly_step": {"type": ["string", "null"], "description": "Written assembly STEP sidecar, when available."},
+                "notes": {"type": "array", "items": {"type": "string"}, "description": "Non-fatal gaps in captured references."},
                 "assembly_step_note": {"type": ["string", "null"], "description": "Non-fatal optional assembly STEP export or save note."},
                 "calls": {"type": "integer", "minimum": 0}, "cache_hits": {"type": "integer", "minimum": 0},
                 "output": {"type": "string"}, "microversion": {"type": "string"},
@@ -660,7 +676,7 @@ fn count(arguments: &Arguments, key: &str) -> Result<Option<NonZeroUsize>, Strin
     }
 }
 
-const OPTIONS: [&str; 26] = [
+const OPTIONS: [&str; 27] = [
     "diagnostics",
     "diagnostics_default",
     "threads",
@@ -671,6 +687,7 @@ const OPTIONS: [&str; 26] = [
     "stored_placements",
     "part_positions",
     "copper",
+    "layers",
     "board_bodies",
     "board_mask",
     "board_variant",
@@ -694,7 +711,7 @@ fn board_bodies(arguments: &Arguments) -> Result<dutchman_core::BoardBodies, Str
     match arguments.get("board_bodies") {
         None | Some(Value::Null) => Ok(Default::default()),
         Some(Value::String(value)) => value.parse(),
-        Some(_) => Err("board_bodies must be standard or file".to_owned()),
+        Some(_) => Err("board_bodies must be standard, file or none".to_owned()),
     }
 }
 
@@ -731,6 +748,13 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
         also,
         copper: copper_layers(arguments)?,
         board_bodies: board_bodies(arguments)?,
+        layers: arguments
+            .get("layers")
+            .map(|v| {
+                serde_json::from_value(v.clone()).map_err(|e| format!("Could not read layers: {e}"))
+            })
+            .transpose()?
+            .unwrap_or_default(),
         board_mask: match arguments.get("board_mask") {
             None => Default::default(),
             Some(Value::String(value)) => value.parse()?,
@@ -846,6 +870,8 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         search: search.also,
         copper: search.copper,
         board_bodies: search.board_bodies,
+        layers: search.layers.clone(),
+        file_layers: Default::default(),
         board_bodies_explicit: false,
         board_mask: search.board_mask,
         board_variant: search.board_variant.clone(),
@@ -898,6 +924,7 @@ fn convert(arguments: &Arguments) -> Result<Value, String> {
         let program =
             std::env::current_exe().map_err(|err| format!("cannot find this program: {err}"))?;
         let job = crate::batch::Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input,
@@ -1122,7 +1149,7 @@ mod tests {
                 mode.name()
             );
         }
-        for mode in ["standard", "file"] {
+        for mode in ["standard", "file", "none"] {
             let parsed = options(json!({"board_bodies": mode}).as_object().unwrap()).unwrap();
             assert_eq!(parsed.board_bodies.name(), mode);
             assert_eq!(parsed.part_search().board_bodies.name(), mode);
@@ -1718,5 +1745,23 @@ mod board_mask_variant_tests {
         assert!(args
             .windows(2)
             .any(|p| p[0] == "--board-variant" && p[1] == "Assembly A"));
+    }
+}
+
+#[cfg(test)]
+mod pace_options_tests {
+    #[test]
+    fn mcp_pace_reaches_fetch_options_without_network() {
+        let args = serde_json::json!({"document_url": "synthetic", "min_interval": 1.25});
+        let options = super::onshape_fetch_options(args.as_object().unwrap()).unwrap();
+        assert_eq!(options.min_interval, 1.25);
+        for value in [
+            serde_json::json!(-1),
+            serde_json::json!(601),
+            serde_json::json!("slow"),
+        ] {
+            let args = serde_json::json!({"document_url": "synthetic", "min_interval": value});
+            assert!(super::onshape_fetch_options(args.as_object().unwrap()).is_err());
+        }
     }
 }

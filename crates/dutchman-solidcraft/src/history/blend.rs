@@ -30,6 +30,12 @@
 //!   `radius × angle`; with the ends and the midpoint matched, that circle is the input's.
 //!   A straight rebuilt edge then lies along the input tangent; a curved one is not checked
 //!   for a tangent SolidCraft does not report.
+//! - A 45-degree chamfer has equal setbacks only where its faces meet square ([`square`]). A
+//!   straight edge's neighbors must be straight and square, or, on SolidCraft 0.46.1 or newer,
+//!   SolidCraft's replay must name two square planes as its faces. A curved edge's faces must
+//!   be a plane square to its circle's axis and a coaxial cylinder of its radius. An edge proven
+//!   from its faces also needs every edge SolidCraft's tangent chain carries the chamfer on to
+//!   proven the same way ([`chain_square`]).
 //!
 //! A chamfer with unequal setbacks also needs the face its distance runs along. The source
 //! does not say which; [`cuts`] takes the order that puts the chamfer where the source's final
@@ -78,8 +84,23 @@ const PLANES: usize = 100_000;
 const LINES: usize = 1_000_000;
 const SIDES: &str = "the two faces of its input edge cannot be told apart on SolidCraft's replay before it, so which face takes the distance cannot be proven yet";
 const RING_SIDES: &str = "the faces of its circular input edge are not proven to be a plane square to its axis and a coaxial cylinder on SolidCraft's replay before it, so where the chamfer runs cannot be proven yet";
+const SQUARE: &str =
+    "distance-and-angle chamfers on non-perpendicular input faces are not supported yet";
+const BESIDE_CURVE: &str = "45-degree distance-and-angle chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
 const UNSHOWN: &str = "the source's final body has no chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
+/// Set by [`map`] on an edge group whose source set blends only the edges it lists.
+const LISTED: &str = "dutchman_listed_only";
+const CURVATURE: &str = "curvature-continuous fillets are not supported yet: SolidCraft's curvature-continuous fillet has a different fullness, which would change the fillet's shape";
+/// The first SolidCraft release whose `type: curvature` fillet can take the source's fullness.
+/// Up to 0.60.1 its fullness is fixed (equal in area to the circular fillet), while Fusion's
+/// differs, so the volumes differ by a few parts in ten thousand: too little for replay checks to
+/// catch reliably. None is known yet.
+const CURVATURE_BUILT_FROM: Option<crate::SolidCraftVersion> = None;
+const G2_GEOMETRY: &str = "curvature-continuous fillets require straight edges between planar faces with planar end faces; curved edges or non-planar faces are not supported yet";
+const SETS_UNREAD: &str = "its source set records cannot be read, so whether it runs on along tangent edges cannot be proven yet";
+const OVERLAPPING_CHAINS: &str = "overlapping blend groups with different tangent-chain settings are not supported yet: their combined edge selection cannot be proven equivalent";
+const SETS_UNMATCHED: &str = "its source sets do not line up with its edge groups, so which of them run on along tangent edges cannot be told yet";
 
 type Segment = (V3, V3);
 
@@ -95,6 +116,11 @@ pub(crate) struct Pending {
     pub(super) edges: Vec<Input>,
     /// A 45-degree chamfer, written as an equal-distance one.
     pub(super) angle_chamfer: bool,
+    pub(super) curvature: bool,
+    /// Its edges may be proven square from SolidCraft's replayed faces
+    /// ([`crate::VersionGate::SquareFaceChamfer`]), with every edge its tangent chain carries
+    /// it on to; otherwise a straight edge needs square straight neighbors.
+    pub(super) square_faces: bool,
     /// A chamfer with unequal setbacks, whose faces wait for [`cuts`] and SolidCraft's cut.
     pub(super) unequal: Option<Unequal>,
     /// For an extrude of a face of the model as it was earlier, instead of a blend: the face
@@ -115,10 +141,22 @@ impl Pending {
     }
 
     /// Whether proving it needs SolidCraft's faces of the bodies before it: a chamfer that
-    /// depends on which faces meet at a full circle.
+    /// depends on which faces meet at a full circle, or a 45-degree chamfer on a curved edge.
     pub(super) fn needs_faces(&self) -> bool {
-        (self.angle_chamfer || self.unequal.is_some())
-            && self.edges.iter().any(|input| input.circle.is_some())
+        self.curvature
+            || (self.angle_chamfer
+                && self.square_faces
+                && self.edges.iter().any(|input| !input.straight))
+            || ((self.angle_chamfer || self.unequal.is_some())
+                && self.edges.iter().any(|input| input.circle.is_some()))
+    }
+
+    /// Whether SolidCraft's faces may prove it where its edges alone cannot: a 45-degree chamfer
+    /// of a straight edge beside a curve, which has no straight neighbors to show it square, on
+    /// a target that proves it from faces. A replay that cannot give them is retried without,
+    /// so a chamfer its edges prove keeps its history ([`super::replay_for`]).
+    pub(super) fn may_use_faces(&self) -> bool {
+        self.angle_chamfer && self.square_faces
     }
 }
 
@@ -260,11 +298,33 @@ pub(super) fn map(
         .and_then(Value::as_array)
         .filter(|groups| !groups.is_empty() && groups.len() <= LIMIT)
         .ok_or("its edge groups are missing")?;
+    let curvatures = source_curvatures(feature, kind, groups.len())?;
+    if curvatures.iter().any(|v| *v)
+        && CURVATURE_BUILT_FROM.is_none_or(|first| ctx.target_version < first)
+    {
+        return Err(CURVATURE.to_owned());
+    }
+    let groups: Vec<Value> = groups
+        .iter()
+        .zip(source_chains(feature, kind, groups.len())?)
+        .zip(curvatures)
+        .map(|((group, chain), curvature)| {
+            let mut group = group.clone();
+            if let Some(fields) = group.as_object_mut() {
+                fields.insert("dutchman_curvature".to_owned(), json!(curvature));
+            }
+            if let (Some(false), Some(fields)) = (chain, group.as_object_mut()) {
+                fields.insert(LISTED.to_owned(), json!(true));
+            }
+            group
+        })
+        .collect();
+    refuse_mixed_overlaps(&groups)?;
     // SolidCraft blends take one size each: one feature per group, in source order. A later
     // group's edges may be shortened by an earlier one where they meet.
     let mut mapped = Vec::new();
     let mut taken: Vec<(Value, BTreeSet<(String, String)>)> = Vec::new();
-    for group in &folded(feature, groups, ctx) {
+    for group in &folded(feature, &groups, ctx) {
         let Some(group) = without_taken(group, &mut taken) else {
             continue;
         };
@@ -283,6 +343,106 @@ pub(super) fn map(
         ctx.blends.push(pending);
     }
     main.ok_or_else(|| "its edge groups are missing".to_owned())
+}
+
+/// Check before mapping any group: deduplication must not discard a tangent continuation,
+/// and retaining both groups would blend an edge the first group has already replaced.
+/// Equal propagation settings keep the existing folding and deduplication behavior.
+fn refuse_mixed_overlaps(groups: &[Value]) -> Result<(), String> {
+    fn selection(group: &Value) -> Option<(&str, &Vec<Value>)> {
+        let selection = group.get("edges")?;
+        if selection.get("kind").and_then(Value::as_str) != Some("historical") {
+            return None;
+        }
+        Some((
+            selection.pointer("/value/state")?.as_str()?,
+            selection.pointer("/value/edges")?.as_array()?,
+        ))
+    }
+    for (index, group) in groups.iter().enumerate() {
+        let Some((state, edges)) = selection(group) else {
+            continue;
+        };
+        for earlier in groups.iter().take(index) {
+            if (group.get(LISTED) == Some(&Value::Bool(true)))
+                == (earlier.get(LISTED) == Some(&Value::Bool(true)))
+            {
+                continue;
+            }
+            if let Some((other_state, other_edges)) = selection(earlier) {
+                if state == other_state && edges.iter().any(|edge| other_edges.contains(edge)) {
+                    return Err(OVERLAPPING_CHAINS.to_owned());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn source_curvatures(feature: &Value, kind: &str, groups: usize) -> Result<Vec<bool>, String> {
+    if kind != "fillet" {
+        return Ok(vec![false; groups]);
+    }
+    let Some(text) = feature
+        .pointer("/source_properties/fillet:sets")
+        .and_then(Value::as_str)
+    else {
+        return Ok(vec![false; groups]);
+    };
+    let records: Value = serde_json::from_str(text).map_err(|_| SETS_UNREAD)?;
+    let sets = records
+        .get("sets")
+        .and_then(Value::as_array)
+        .filter(|s| !s.is_empty() && s.len() <= LIMIT)
+        .ok_or(SETS_UNREAD)?;
+    let flags: Vec<bool> = sets
+        .iter()
+        .map(|s| s.get("curvature_continuity").and_then(Value::as_bool) == Some(true))
+        .collect();
+    if flags.len() == groups {
+        return Ok(flags);
+    }
+    match flags.first() {
+        Some(first) if flags.iter().all(|v| v == first) => Ok(vec![*first; groups]),
+        _ => Err(SETS_UNMATCHED.to_owned()),
+    }
+}
+
+/// Whether each of a blend's `groups` edge groups runs on along tangent edges, where the source's
+/// own set records say so and CADIR does not: Fusion keeps a fillet's or chamfer's sets, one per
+/// edge group in group order, in `fillet:sets` or `chamfer:sets`. `None` where the source does not
+/// say; SolidCraft then runs the blend on along tangent edges, as the source's blend does. A
+/// curvature-continuous fillet set is handled separately by the version and geometry proofs.
+fn source_chains(feature: &Value, kind: &str, groups: usize) -> Result<Vec<Option<bool>>, String> {
+    let key = if kind == "fillet" {
+        "fillet:sets"
+    } else {
+        "chamfer:sets"
+    };
+    let Some(records) = feature
+        .get("source_properties")
+        .and_then(|properties| properties.get(key))
+    else {
+        return Ok(vec![None; groups]);
+    };
+    let sets = records
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|list| list.get("sets").and_then(Value::as_array).cloned())
+        .filter(|sets| !sets.is_empty() && sets.len() <= LIMIT)
+        .ok_or(SETS_UNREAD)?;
+    let chains: Vec<Option<bool>> = sets
+        .iter()
+        .map(|set| set.get("tangent_chain").and_then(Value::as_bool))
+        .collect();
+    if chains.len() == groups {
+        return Ok(chains);
+    }
+    // Sets the decoder could not pair one to one with groups still bind when they all agree.
+    match chains.first() {
+        Some(first) if chains.iter().all(|chain| chain == first) => Ok(vec![*first; groups]),
+        _ => Err(SETS_UNMATCHED.to_owned()),
+    }
 }
 
 /// `groups` with each group folded into the group before it when both have the same size, select
@@ -319,11 +479,14 @@ fn smooth_continuation(
     later: &Value,
     ctx: &Context,
 ) -> Option<Vec<Value>> {
+    // One blend takes one tangent-chain setting, so only groups that agree on it are folded.
     let size = |group: &Value| {
         json!([
             group.get("radius"),
             group.get("spec"),
-            group.get("tangency_weight")
+            group.get("tangency_weight"),
+            group.get("dutchman_curvature"),
+            group.get(LISTED)
         ])
     };
     let selection = |group: &Value| {
@@ -351,8 +514,8 @@ fn smooth_continuation(
         return None;
     }
     *second.pointer_mut("/value/edges")? = Value::Array(own);
-    let (a, _) = historical(feature, &first, ctx, false).ok()?;
-    let (b, _) = historical(feature, &second, ctx, false).ok()?;
+    let (a, _) = historical(feature, &first, ctx).ok()?;
+    let (b, _) = historical(feature, &second, ctx).ok()?;
     let ends = |input: &Input| -> Option<[(V3, V3); 2]> {
         Some([
             (input.ends.0, end_tangent(input, input.ends.0)?),
@@ -400,7 +563,8 @@ fn without_taken(
     let size = json!([
         group.get("radius"),
         group.get("spec"),
-        group.get("tangency_weight")
+        group.get("tangency_weight"),
+        group.get("dutchman_curvature")
     ]);
     let selection = group.get("edges");
     let state = selection
@@ -460,6 +624,13 @@ fn group(
     report: &mut Report,
     trimmed: bool,
 ) -> Result<(Value, Pending), String> {
+    let curvature = group.get("dutchman_curvature").and_then(Value::as_bool) == Some(true);
+    if curvature && group.pointer("/radius/kind").and_then(Value::as_str) != Some("constant") {
+        return Err(
+            "curvature-continuous fillets with a non-constant radius are not supported yet"
+                .to_owned(),
+        );
+    }
     let mut out = Map::new();
     out.insert("type".to_owned(), json!(kind));
     out.insert("suppressed".to_owned(), json!(false));
@@ -471,14 +642,18 @@ fn group(
         Some(_) if kind == "fillet" => {
             return Err("fillets with a tangency weight are not supported yet".to_owned())
         }
-        Some(_) => false,
+        // SolidCraft's chamfer takes no weight; leaving it out could change the chamfer.
+        Some(_) => return Err("chamfers with a tangency weight are not supported yet".to_owned()),
     };
     if kind == "fillet" {
         let law = group.get("radius").ok_or("its radius is not given")?;
         match law.get("kind").and_then(Value::as_str) {
             Some("constant") => {
                 out.insert("radius".to_owned(), json!(length(law.get("radius"))?));
-                out.insert("style".to_owned(), json!({"type": "constant"}));
+                out.insert(
+                    "style".to_owned(),
+                    json!({"type": if curvature { "curvature" } else { "constant" }}),
+                );
             }
             Some("chordal") => {
                 // SolidCraft's chord style takes the same width the source gives: the distance
@@ -542,12 +717,14 @@ fn group(
             setbacks = Some((number(distance).ok_or(DIMENSION)?, second));
         }
     }
-    // A source that resolves tangent propagation itself lists every edge it blends. SolidCraft
-    // would otherwise blend each listed edge's tangent chain with it.
-    if feature
-        .pointer("/source_properties/tangent_propagation")
-        .and_then(Value::as_str)
-        .is_some()
+    // A source that resolves tangent propagation itself lists every edge it blends, as does a
+    // source set that does not run on along tangent edges ([`source_chains`]). SolidCraft would
+    // otherwise blend each listed edge's tangent chain with it.
+    if group.get(LISTED).and_then(Value::as_bool) == Some(true)
+        || feature
+            .pointer("/source_properties/tangent_propagation")
+            .and_then(Value::as_str)
+            .is_some()
     {
         if !crate::VersionGate::BlendListedEdges.supported(ctx.target_version) {
             return Err(format!(
@@ -561,7 +738,7 @@ fn group(
     let angle_chamfer = setbacks.is_none()
         && group.pointer("/spec/kind").and_then(Value::as_str) == Some("distance_angle");
     let (inputs, points) = match selection.get("kind").and_then(Value::as_str) {
-        Some("historical") => historical(feature, selection, ctx, angle_chamfer)?,
+        Some("historical") => historical(feature, selection, ctx)?,
         Some("generated") => generated(selection, ctx)?,
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("edge", found))
@@ -574,6 +751,21 @@ fn group(
         }
         _ => return Err("blends require edges from their own feature input topology; edges of the final body are not supported yet".to_owned()),
     };
+    if curvature && inputs.iter().any(|input| !input.straight) {
+        return Err(G2_GEOMETRY.to_owned());
+    }
+    let square_faces = crate::VersionGate::SquareFaceChamfer.supported(ctx.target_version);
+    if angle_chamfer
+        && !square_faces
+        && inputs
+            .iter()
+            .any(|input| !input.straight && input.circle.is_none())
+    {
+        return Err(format!(
+            "45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer (target {})",
+            ctx.target_version.minor()
+        ));
+    }
     let unequal = match setbacks {
         Some(_) if inputs.iter().any(|input| !input.straight && input.circle.is_none()) => return Err(
             "unequal chamfers on curved input edges other than full circles are not supported yet"
@@ -612,13 +804,15 @@ fn group(
         subject: String::new(),
         edges: inputs,
         angle_chamfer,
+        curvature,
+        square_faces,
         unequal,
         face: None,
         extra: None,
         trimmed,
         path: false,
     };
-    if weighted {
+    if weighted && !curvature {
         report.push(
             Severity::Info,
             describe(feature),
@@ -633,7 +827,6 @@ pub(super) fn historical(
     feature: &Value,
     selection: &Value,
     ctx: &Context,
-    angle_chamfer: bool,
 ) -> Result<(Vec<Input>, Vec<V3>), String> {
     let state_id = selection
         .pointer("/value/state")
@@ -760,10 +953,7 @@ pub(super) fn historical(
                 circle: None,
             }
         };
-        // A full circle's faces are proven square on SolidCraft's replay ([`prove`]).
-        if angle_chamfer && !input.straight && input.circle.is_none() {
-            return Err("distance-and-angle chamfers on non-perpendicular input faces are not supported yet".to_owned());
-        }
+        // A curved edge's faces are proven square on SolidCraft's replay ([`prove`]).
         inputs.push(input);
         points.push(point);
     }
@@ -990,6 +1180,14 @@ pub(crate) fn prove(
 ) -> Result<Vec<Selection>, String> {
     let mut chosen: Vec<(usize, usize)> = Vec::new();
     let mut picks = Vec::new();
+    // The faces a 45-degree chamfer's edges may be proven square from.
+    let square_faces = |b: usize| -> &[ReplayedFace] {
+        if pending.square_faces {
+            faces.get(b).map_or(&[], Vec::as_slice)
+        } else {
+            &[]
+        }
+    };
     for input in &pending.edges {
         if chosen.len() >= LIMIT {
             return Err("its rebuilt edge path exceeds the blend limit".to_owned());
@@ -1019,7 +1217,7 @@ pub(crate) fn prove(
                         return Err(if pending.unequal.is_some() {
                             RING_SIDES.to_owned()
                         } else {
-                            "distance-and-angle chamfers on non-perpendicular input faces are not supported yet".to_owned()
+                            SQUARE.to_owned()
                         });
                     }
                 }
@@ -1039,8 +1237,8 @@ pub(crate) fn prove(
                                 .to_owned(),
                         );
                     }
-                    if pending.angle_chamfer && !right_angle(edge, edges) {
-                        return Err("distance-and-angle chamfers on non-perpendicular input faces are not supported yet".to_owned());
+                    if pending.angle_chamfer && !square(input, edge, edges, square_faces(b)) {
+                        return Err(unsquare(pending, input, edge, edges));
                     }
                     let hits = bodies
                         .iter()
@@ -1124,9 +1322,9 @@ pub(crate) fn prove(
         if input.straight && !parallel(sub(edge.end, edge.start), input.tangent) {
             return Err(INPUT_TANGENT.to_owned());
         }
-        // A 45-degree chamfer has equal setbacks only at a right-angle corner.
-        if pending.angle_chamfer && !right_angle(edge, edges) {
-            return Err("distance-and-angle chamfers on non-perpendicular input faces are not supported yet".to_owned());
+        // A 45-degree chamfer has equal setbacks only where its faces meet square.
+        if pending.angle_chamfer && !square(input, edge, edges, square_faces(*b)) {
+            return Err(unsquare(pending, input, edge, edges));
         }
         if chosen.contains(&(*b, *e)) {
             return Err("its input edge selection repeats a rebuilt edge".to_owned());
@@ -1150,6 +1348,15 @@ pub(crate) fn prove(
             "its input edge path crosses several rebuilt bodies, which is not supported yet"
                 .to_owned(),
         );
+    }
+    if pending.curvature {
+        for (b, e) in &chosen {
+            let edges = &bodies.get(*b).ok_or(INPUT)?.1;
+            let edge = edges.get(*e).ok_or(INPUT)?;
+            if !curvature_geometry(edge, edges, faces.get(*b).map_or(&[], Vec::as_slice)) {
+                return Err(G2_GEOMETRY.to_owned());
+            }
+        }
     }
     let mut selections: Vec<Selection> = Vec::new();
     for ((body, _), point) in chosen.iter().zip(picks) {
@@ -1346,16 +1553,7 @@ fn circle_sides(
     edge: &ReplayedEdge,
     faces: &[ReplayedFace],
 ) -> Option<[V3; 2]> {
-    let mut names = edge.name.split('|');
-    let (Some(a), Some(b), None) = (names.next(), names.next(), names.next()) else {
-        return None;
-    };
-    let face = |name: &str| -> Option<&ReplayedFace> {
-        let mut found = faces.iter().filter(|face| face.name == name);
-        let face = found.next()?;
-        found.next().is_none().then_some(face)
-    };
-    let (a, b) = (face(a)?, face(b)?);
+    let [a, b] = edge_faces(edge, faces)?;
     let (plane, cylinder) = if a.normal.is_some() { (a, b) } else { (b, a) };
     let normal = plane.normal.and_then(unit)?;
     let barrel = cylinder.cylinder?;
@@ -1382,6 +1580,194 @@ fn circle_sides(
         scale(outward, across.signum()),
         scale(circle.axis, along.signum()),
     ])
+}
+
+/// The two faces of its body that SolidCraft names in a rebuilt `edge`'s name, `A|B`; `None`
+/// unless each name is that of exactly one face. A face a blend made names the edge it rounds,
+/// as in `F2:blend(F1:-x|F1:-y)`, so the split ignores a bar inside brackets.
+fn curvature_geometry(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFace]) -> bool {
+    let planar = |edge: &ReplayedEdge| {
+        edge_faces(edge, faces).is_some_and(|pair| pair.iter().all(|f| f.normal.is_some()))
+    };
+    straight(edge)
+        && planar(edge)
+        && [edge.start, edge.end].iter().all(|end| {
+            let neighbors: Vec<_> = edges
+                .iter()
+                .filter(|other| {
+                    other.name != edge.name && (near(other.start, *end) || near(other.end, *end))
+                })
+                .collect();
+            !neighbors.is_empty() && neighbors.iter().all(|other| planar(other))
+        })
+}
+
+fn edge_faces<'a>(edge: &ReplayedEdge, faces: &'a [ReplayedFace]) -> Option<[&'a ReplayedFace; 2]> {
+    let mut depth = 0usize;
+    let mut split = None;
+    for (at, c) in edge.name.char_indices() {
+        match c {
+            '(' => depth = depth.checked_add(1)?,
+            ')' => depth = depth.checked_sub(1)?,
+            '|' if depth == 0 && split.replace(at).is_some() => return None,
+            _ => {}
+        }
+    }
+    let at = split.filter(|_| depth == 0)?;
+    let face = |name: &str| -> Option<&'a ReplayedFace> {
+        let mut found = faces.iter().filter(|face| face.name == name);
+        let face = found.next()?;
+        found.next().is_none().then_some(face)
+    };
+    Some([
+        face(edge.name.get(..at)?)?,
+        face(edge.name.get(at.checked_add(1)?..)?)?,
+    ])
+}
+
+/// Whether the faces of the rebuilt `edge` the `input` edge matched meet square, so a 45-degree
+/// chamfer there has equal setbacks. A straight edge's neighbors at both ends are straight and
+/// square to each other, or its two faces are planes square to each other. An open arc's faces
+/// are a plane square to the axis of the circle through its ends and midpoint, and a coaxial
+/// cylinder of its radius ([`circle_sides`]). An edge proven from its faces also needs its
+/// tangent chain square ([`chain_square`]). `faces` are those of the edge's body.
+fn square(
+    input: &Input,
+    edge: &ReplayedEdge,
+    edges: &[ReplayedEdge],
+    faces: &[ReplayedFace],
+) -> bool {
+    if input.straight {
+        return right_angle(edge, edges)
+            || (square_planes(edge, faces) && chain_square(edge, edges, faces));
+    }
+    let circle = match &input.circle {
+        Some((circle, _)) => CutCircle::from(circle),
+        None => {
+            let Some((centre, axis)) = circle_through(input.point, input.ends) else {
+                return false;
+            };
+            CutCircle {
+                centre,
+                axis,
+                radius: distance(input.point, centre),
+            }
+        }
+    };
+    circle_sides(circle, input.point, edge, faces).is_some() && chain_square(edge, edges, faces)
+}
+
+/// Why a 45-degree chamfer of the rebuilt `edge` is refused when [`square`] fails: a straight
+/// edge beside a curved one on a target older than
+/// [`crate::VersionGate::SquareFaceChamfer`] names the release that proves it from its faces.
+fn unsquare(
+    pending: &Pending,
+    input: &Input,
+    edge: &ReplayedEdge,
+    edges: &[ReplayedEdge],
+) -> String {
+    let beside_curve = edges.iter().any(|other| {
+        !straight(other)
+            && [edge.start, edge.end]
+                .into_iter()
+                .any(|vertex| near(vertex, other.start) || near(vertex, other.end))
+    });
+    if input.straight && !pending.square_faces && beside_curve {
+        BESIDE_CURVE.to_owned()
+    } else {
+        SQUARE.to_owned()
+    }
+}
+
+/// Whether SolidCraft names two planes square to each other as a rebuilt `edge`'s faces.
+fn square_planes(edge: &ReplayedEdge, faces: &[ReplayedFace]) -> bool {
+    edge_faces(edge, faces).is_some_and(|[a, b]| match (a.normal, b.normal) {
+        (Some(a), Some(b)) => unit(a)
+            .zip(unit(b))
+            .is_some_and(|(a, b)| dot(a, b).abs() <= ANGLE),
+        _ => false,
+    })
+}
+
+/// The circle a curved rebuilt `edge` lies on: SolidCraft's measured carrier when the replay
+/// gives one, else the circle through its ends and midpoint. `None` for a curve too flat to
+/// give a circle.
+fn edge_circle(edge: &ReplayedEdge) -> Option<CutCircle> {
+    if let Some(circle) = &edge.circle {
+        return Some(CutCircle {
+            centre: circle.center,
+            axis: unit(circle.axis)?,
+            radius: circle.radius,
+        });
+    }
+    let (centre, axis) = circle_through(edge.mid, (edge.start, edge.end))?;
+    Some(CutCircle {
+        centre,
+        axis,
+        radius: distance(edge.mid, centre),
+    })
+}
+
+/// The unit tangent of a rebuilt `edge` at its end `vertex`: along a straight one, or square to
+/// the radius of its circle ([`edge_circle`]) for a curved one. `None` for a closed or
+/// degenerate edge, or a curve too flat to give a circle.
+fn end_direction(edge: &ReplayedEdge, vertex: V3) -> Option<V3> {
+    if straight(edge) {
+        return unit(sub(edge.end, edge.start));
+    }
+    let circle = edge_circle(edge)?;
+    unit(cross(circle.axis, sub(vertex, circle.centre)))
+}
+
+/// Most a neighbor's direction may lean towards an edge's, as the cosine of the angle between
+/// them, for [`chain_square`] to take it as plainly not run on to (about 10 degrees).
+const TRANSVERSE: f64 = 0.985;
+
+/// Whether every edge SolidCraft's tangent chain carries a chamfer of the rebuilt `edge` on to,
+/// among its body's `edges`, meets its faces square: a line between two square planes, a curve
+/// between a plane square to its circle's axis and a coaxial cylinder of its radius. Only a
+/// neighbor that plainly turns away ([`TRANSVERSE`]) is left out; one near the edge's direction
+/// must be proven, and one whose direction cannot be told stops the proof, as does a chain
+/// longer than the blend limit. `faces` are those of the body.
+fn chain_square(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFace]) -> bool {
+    let is = |a: &ReplayedEdge, b: &ReplayedEdge| {
+        same((a.start, a.end), (b.start, b.end)) && near(a.mid, b.mid)
+    };
+    let mut seen: Vec<&ReplayedEdge> = vec![edge];
+    let mut queue: Vec<&ReplayedEdge> = vec![edge];
+    while let Some(current) = queue.pop() {
+        for vertex in [current.start, current.end] {
+            let Some(along) = end_direction(current, vertex) else {
+                return false;
+            };
+            for other in edges {
+                if !(near(vertex, other.start) || near(vertex, other.end))
+                    || seen.iter().any(|known| is(known, other))
+                {
+                    continue;
+                }
+                let Some(direction) = end_direction(other, vertex) else {
+                    return false;
+                };
+                if dot(direction, along).abs() <= TRANSVERSE {
+                    continue;
+                }
+                let proven = if straight(other) {
+                    square_planes(other, faces)
+                } else {
+                    edge_circle(other).is_some_and(|circle| {
+                        circle_sides(circle, other.mid, other, faces).is_some()
+                    })
+                };
+                if !proven || seen.len() >= LIMIT {
+                    return false;
+                }
+                seen.push(other);
+                queue.push(other);
+            }
+        }
+    }
+    true
 }
 
 /// The directions, square to a straight `edge`, in which its two faces run away from it: those
@@ -2185,6 +2571,8 @@ mod tests {
             subject: "Treatment".to_owned(),
             edges,
             angle_chamfer: false,
+            curvature: false,
+            square_faces: false,
             unequal: None,
             face: None,
             extra: None,
@@ -2474,8 +2862,7 @@ mod tests {
             ("b".to_owned(), "Rim".to_owned()),
         ];
         let selection = json!({"value": {"state": "state", "edges": ["ellipse"]}});
-        let reason =
-            super::historical(&json!({"id": "blend"}), &selection, &ctx, false).unwrap_err();
+        let reason = super::historical(&json!({"id": "blend"}), &selection, &ctx).unwrap_err();
         assert!(reason.contains("closed input curves other than proven circles"));
         let mut circular_source = model.clone();
         circular_source["feature_input_topologies"][0]["edge_geometry"][0]["carrier"]["curve"] = json!({"kind": "circle",
@@ -2484,7 +2871,7 @@ mod tests {
         circular_ctx.target_version = ctx.target_version;
         circular_ctx.named_bodies = ctx.named_bodies.clone();
         let (inputs, _) =
-            super::historical(&json!({"id": "blend"}), &selection, &circular_ctx, false).unwrap();
+            super::historical(&json!({"id": "blend"}), &selection, &circular_ctx).unwrap();
         // The state's one body is the unique earlier named owner.
         assert_eq!(
             inputs[0].circle.as_ref().unwrap().1.as_deref(),
@@ -3143,6 +3530,374 @@ mod tests {
             assert!(ctx.blends.is_empty());
             assert!(ctx.extra.is_empty());
         }
+    }
+
+    /// Input edges of blend `f`: `a` along x and `b` along y from its end, and `p` and `q`, two
+    /// halves of one straight line that run on smoothly into each other.
+    fn blend_edges() -> Value {
+        let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
+        let line = |edge: &str, start: [f64; 3], end: [f64; 3]| {
+            let mid = [0, 1, 2].map(|i| (start[i] + end[i]) / 2.0);
+            json!({"edge": edge, "start": p(start), "end": p(end), "interior": p(mid),
+                "tangent": p([0, 1, 2].map(|i| end[i] - start[i])), "faces": []})
+        };
+        json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
+            "edges": ["a", "b", "p", "q"],
+            "edge_geometry": [line("a", [0.0; 3], [10.0, 0.0, 0.0]),
+                line("b", [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]),
+                line("p", [0.0, 20.0, 0.0], [5.0, 20.0, 0.0]),
+                line("q", [5.0, 20.0, 0.0], [10.0, 20.0, 0.0])],
+            "bodies": [], "faces": [], "vertices": []}]})
+    }
+
+    fn picks(edges: &[&str]) -> Value {
+        json!({"kind": "historical", "value": {"state": "st", "edges": edges, "native": "n"}})
+    }
+
+    fn rounded(edges: &[&str], radius: f64) -> Value {
+        json!({"edges": picks(edges), "radius": {"kind": "constant", "radius": radius}})
+    }
+
+    /// Fusion's retained set records: one set per entry of `sets`, each its tangent-chain and
+    /// curvature-continuity flags where the source states them.
+    fn set_records(key: &str, sets: &[(Option<bool>, Option<bool>)]) -> Value {
+        let sets: Vec<Value> = sets
+            .iter()
+            .enumerate()
+            .map(|(index, (chain, g2))| {
+                let mut set = json!({"record_index": index, "group_record_index": index});
+                if let Some(chain) = chain {
+                    set["tangent_chain"] = json!(chain);
+                }
+                if let Some(g2) = g2 {
+                    set["curvature_continuity"] = json!(g2);
+                }
+                set
+            })
+            .collect();
+        json!({key: json!({"form": "current", "rolling_ball_corner": true, "sets": sets}).to_string()})
+    }
+
+    /// Blend `f` of `kind` with `groups` and `properties`, mapped against [`blend_edges`]: its
+    /// main feature and the extra features before it, or the refusal, with nothing left pending.
+    fn blend(
+        kind: &str,
+        groups: Value,
+        properties: Value,
+        target: Option<crate::SolidCraftVersion>,
+    ) -> Result<(Value, Vec<Value>), String> {
+        let model = blend_edges();
+        let mut ctx = Context::testing(&model);
+        if let Some(target) = target {
+            ctx.target_version = target;
+        }
+        let feature = json!({"id": "f", "name": "Treatment", "definition": {"kind": "operation",
+            "value": {"kind": kind, "value": {"groups": groups}}}, "dependencies": [],
+            "source_properties": properties, "source_content": [], "outputs": [], "ordinal": 0});
+        let mapped = super::map(
+            &feature,
+            super::super::operation(&feature),
+            &mut ctx,
+            &mut dutchman_core::Report::default(),
+        );
+        if mapped.is_err() {
+            assert!(ctx.blends.is_empty() && ctx.extra.is_empty());
+        }
+        mapped.map(|main| (main, ctx.extra.clone()))
+    }
+
+    /// The loss code a refusal carries in the import report.
+    fn code(reason: &str) -> Option<String> {
+        let mut notes = dutchman_core::Report::default();
+        super::super::refusal::report(&json!({"name": "Treatment"}), reason, &mut notes);
+        notes.losses().first().and_then(|loss| loss.code.clone())
+    }
+
+    #[test]
+    fn a_variable_radius_fillet_stops_the_history_instead_of_taking_one_radius() {
+        let variable = json!([{"edges": picks(&["a"]), "radius": {"kind": "variable",
+            "points": [{"parameter": 0.0, "radius": 1.0}, {"parameter": 1.0, "radius": 3.0}]}}]);
+        let error = blend("fillet", variable, json!({}), None).unwrap_err();
+        assert!(
+            error.starts_with("variable fillets need a proven chain direction"),
+            "{error}"
+        );
+        assert_eq!(
+            code(&error).as_deref(),
+            Some("history/fillet-construction-unresolved")
+        );
+    }
+
+    #[test]
+    fn an_edge_pick_the_source_does_not_resolve_stops_the_history_instead_of_a_fallback() {
+        for (selection, reason) in [
+            (
+                json!({"kind": "unresolved"}),
+                "an unresolved edge reference",
+            ),
+            (
+                json!({"kind": "native", "value": "n"}),
+                "a native edge reference is not supported yet",
+            ),
+            (
+                json!({"kind": "historical_partial", "value": {"state": "st", "edges": ["a"]}}),
+                "some of its edges are not resolved in its input topology",
+            ),
+            (
+                json!({"kind": "resolved", "value": {"edges": ["a"]}}),
+                "its resolved edges are not proven members",
+            ),
+            (
+                json!({"kind": "final_body", "value": {"edges": ["a"]}}),
+                "blends require edges from their own feature input topology",
+            ),
+        ] {
+            for (kind, group) in [
+                (
+                    "fillet",
+                    json!({"edges": selection, "radius": {"kind": "constant", "radius": 2.0}}),
+                ),
+                (
+                    "chamfer",
+                    json!({"edges": selection, "spec": {"kind": "distance", "distance": 1.0}}),
+                ),
+            ] {
+                let error = blend(kind, json!([group]), json!({}), None).unwrap_err();
+                assert!(error.starts_with(reason), "{kind}: {error}");
+            }
+        }
+        // An edge id outside its input topology is no pick either.
+        let error = blend("fillet", json!([rounded(&["z"], 2.0)]), json!({}), None).unwrap_err();
+        assert!(error.contains("not a unique member"), "{error}");
+    }
+
+    #[test]
+    fn a_curvature_continuous_fusion_fillet_is_refused_rather_than_rounded_circular() {
+        let mut weighted = rounded(&["a"], 2.0);
+        weighted["tangency_weight"] = json!(1.0);
+        let g2 = set_records("fillet:sets", &[(Some(true), Some(true))]);
+        let error = blend(
+            "fillet",
+            json!([weighted.clone()]),
+            g2,
+            Some(crate::SolidCraftVersion::V0_44_1),
+        )
+        .unwrap_err();
+        assert_eq!(error, super::CURVATURE);
+        assert_eq!(
+            code(&error).as_deref(),
+            Some("history/fillet-construction-unresolved")
+        );
+        // One curvature-continuous set refuses the whole fillet.
+        let mixed = set_records(
+            "fillet:sets",
+            &[(Some(true), Some(false)), (Some(true), Some(true))],
+        );
+        assert!(blend(
+            "fillet",
+            json!([rounded(&["a"], 2.0), rounded(&["b"], 1.0)]),
+            mixed,
+            Some(crate::SolidCraftVersion::V0_44_1)
+        )
+        .is_err());
+        // A tangent-continuous one is the circular fillet it was.
+        let g1 = set_records("fillet:sets", &[(Some(true), Some(false))]);
+        let (main, _) = blend("fillet", json!([weighted]), g1, None).unwrap();
+        assert_eq!(main["radius"], "2 mm");
+        assert_eq!(main["style"], json!({"type": "constant"}));
+        assert!(main.get("tangent_chain").is_none(), "{main}");
+    }
+
+    #[test]
+    fn curvature_fillets_keep_their_named_refusal_until_solidcraft_builds_them() {
+        // No SolidCraft release takes the source's fullness yet, so no target maps it.
+        assert!(super::CURVATURE_BUILT_FROM.is_none());
+        for version in ["0.54.1", "0.58.0", "0.59.0", "0.60.1"] {
+            let error = blend(
+                "fillet",
+                json!([rounded(&["a"], 2.0)]),
+                set_records("fillet:sets", &[(Some(false), Some(true))]),
+                Some(version.parse().unwrap()),
+            )
+            .unwrap_err();
+            assert_eq!(error, super::CURVATURE);
+        }
+    }
+
+    #[test]
+    fn curvature_geometry_requires_planar_sides_and_ends() {
+        use crate::verify::{ReplayedEdge, ReplayedFace};
+        let edge = |name: &str, start, end| ReplayedEdge {
+            name: name.to_owned(),
+            start,
+            end,
+            mid: super::scale(super::add(start, end), 0.5),
+            length: super::distance(start, end),
+            index: None,
+            circle: None,
+        };
+        let picked = edge("a|b", [0.0; 3], [10.0, 0.0, 0.0]);
+        let edges = vec![
+            picked.clone(),
+            edge("a|start", [0.0; 3], [0.0, 1.0, 0.0]),
+            edge("a|end", [10.0, 0.0, 0.0], [10.0, 1.0, 0.0]),
+        ];
+        let mut faces: Vec<_> = ["a", "b", "start", "end"]
+            .iter()
+            .map(|name| ReplayedFace {
+                name: (*name).to_owned(),
+                area: 10.0,
+                normal: Some([0.0, 0.0, 1.0]),
+                point: [0.0; 3],
+                cylinder: None,
+            })
+            .collect();
+        assert!(super::curvature_geometry(&picked, &edges, &faces));
+        for index in 0..faces.len() {
+            faces[index].normal = None;
+            assert!(!super::curvature_geometry(&picked, &edges, &faces));
+            faces[index].normal = Some([0.0, 0.0, 1.0]);
+        }
+        let mut curved = picked.clone();
+        curved.length += 1.0;
+        assert!(!super::curvature_geometry(&curved, &edges, &faces));
+        assert!(!super::curvature_geometry(&picked, &edges, &[]));
+    }
+
+    #[test]
+    fn a_fusion_set_that_does_not_run_on_along_tangent_edges_blends_only_its_listed_edges() {
+        let groups = json!([rounded(&["a"], 3.0), rounded(&["b"], 2.0)]);
+        let sets = set_records("fillet:sets", &[(Some(false), None), (Some(true), None)]);
+        let (main, extra) = blend("fillet", groups.clone(), sets.clone(), None).unwrap();
+        let [first] = extra.as_slice() else {
+            panic!("one earlier group: {extra:?}");
+        };
+        assert_eq!(
+            (&first["radius"], &first["tangent_chain"]),
+            (&json!("3 mm"), &json!(false))
+        );
+        assert_eq!(main["radius"], "2 mm");
+        assert!(main.get("tangent_chain").is_none(), "{main}");
+        assert!(main.get(super::LISTED).is_none() && first.get(super::LISTED).is_none());
+        // A set that does not say, as a short constant one, keeps SolidCraft's tangent chain.
+        let (main, extra) = blend(
+            "fillet",
+            groups.clone(),
+            set_records("fillet:sets", &[(None, None), (None, None)]),
+            None,
+        )
+        .unwrap();
+        assert!(main.get("tangent_chain").is_none() && extra[0].get("tangent_chain").is_none());
+        // Chamfer sets say the same for chamfers.
+        let chamfer =
+            json!([{"edges": picks(&["a"]), "spec": {"kind": "distance", "distance": 1.0}}]);
+        let (main, _) = blend(
+            "chamfer",
+            chamfer,
+            set_records("chamfer:sets", &[(Some(false), None)]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (&main["distance"], &main["tangent_chain"]),
+            (&json!("1 mm"), &json!(false))
+        );
+        // Sets that agree bind every group even when the decoder could not pair them.
+        let (main, extra) = blend(
+            "fillet",
+            groups.clone(),
+            set_records("fillet:sets", &[(Some(false), None)]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(main["tangent_chain"], false);
+        assert_eq!(extra[0]["tangent_chain"], false);
+        // Sets that disagree and do not pair with the groups cannot be bound.
+        let unpaired = set_records(
+            "fillet:sets",
+            &[(Some(false), None), (Some(true), None), (Some(true), None)],
+        );
+        let error = blend("fillet", groups.clone(), unpaired, None).unwrap_err();
+        assert_eq!(error, super::SETS_UNMATCHED);
+        // Nor can records that do not read as sets.
+        for broken in [json!("not json"), json!(7), json!("{\"sets\": []}")] {
+            let error = blend(
+                "fillet",
+                groups.clone(),
+                json!({"fillet:sets": broken}),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(error, super::SETS_UNREAD);
+        }
+        // Blending only the listed edges needs a target that can.
+        let error = blend(
+            "fillet",
+            groups,
+            sets,
+            Some(crate::SolidCraftVersion::V0_30_0),
+        )
+        .unwrap_err();
+        assert!(error.contains("0.40 or newer"), "{error}");
+    }
+
+    #[test]
+    fn only_groups_that_agree_on_running_on_along_tangent_edges_fold_into_one_blend() {
+        let groups = json!([rounded(&["p"], 1.0), rounded(&["q"], 1.0)]);
+        let (main, extra) = blend("fillet", groups.clone(), json!({}), None).unwrap();
+        assert_eq!(main["edges"].as_array().map(Vec::len), Some(2));
+        assert!(extra.is_empty());
+        let agree = set_records("fillet:sets", &[(Some(false), None), (Some(false), None)]);
+        let (main, extra) = blend("fillet", groups.clone(), agree, None).unwrap();
+        assert_eq!(main["edges"].as_array().map(Vec::len), Some(2));
+        assert_eq!(main["tangent_chain"], false);
+        assert!(extra.is_empty());
+        let differ = set_records("fillet:sets", &[(Some(false), None), (Some(true), None)]);
+        let (main, extra) = blend("fillet", groups, differ, None).unwrap();
+        assert_eq!(main["edges"], json!([[7.5, 20.0, 0.0]]));
+        assert!(main.get("tangent_chain").is_none(), "{main}");
+        let [first] = extra.as_slice() else {
+            panic!("one earlier group: {extra:?}");
+        };
+        assert_eq!(first["edges"], json!([[2.5, 20.0, 0.0]]));
+        assert_eq!(first["tangent_chain"], false);
+    }
+
+    #[test]
+    fn overlapping_fillet_groups_with_mixed_chains_are_refused_in_both_orders() {
+        // p has a real tangent continuation q in blend_edges; a has no smooth continuation.
+        // Include a partial overlap so dropping just the shared pick is also covered.
+        for edges in [vec!["a"], vec!["p"], vec!["p", "q"]] {
+            for chains in [[false, true], [true, false]] {
+                let sets = set_records(
+                    "fillet:sets",
+                    &[(Some(chains[0]), None), (Some(chains[1]), None)],
+                );
+                let error = blend(
+                    "fillet",
+                    json!([rounded(&edges, 2.0), rounded(&[edges[0]], 2.0)]),
+                    sets,
+                    None,
+                )
+                .unwrap_err();
+                assert_eq!(error, super::OVERLAPPING_CHAINS);
+                assert_eq!(
+                    code(&error).as_deref(),
+                    Some("history/blend-overlap-unresolved")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_chamfer_with_a_tangency_weight_is_refused_rather_than_dropping_the_weight() {
+        let group = json!({"edges": picks(&["a"]), "spec": {"kind": "distance", "distance": 1.0},
+            "tangency_weight": 1.0});
+        let error = blend("chamfer", json!([group]), json!({}), None).unwrap_err();
+        assert_eq!(
+            error,
+            "chamfers with a tangency weight are not supported yet"
+        );
     }
 
     /// An extrusion of sketch `s` (XY plane, raised 2 mm) 10 mm along `direction`, a corner
@@ -3990,5 +4745,282 @@ mod tests {
             "A",
             &vec![("Other".to_owned(), after[0].1.clone())]
         ));
+    }
+
+    /// The quarter arc a 2 mm fillet leaves on the top of a 10 mm cube at its edge through the
+    /// origin, as Fusion stores it and as SolidCraft rebuilds and names it.
+    fn arc_input() -> super::Input {
+        let h = std::f64::consts::FRAC_1_SQRT_2 * 2.0;
+        super::Input {
+            point: [2.0 - h, 2.0 - h, 10.0],
+            ends: ([2.0, 0.0, 10.0], [0.0, 2.0, 10.0]),
+            tangent: [
+                -std::f64::consts::FRAC_1_SQRT_2,
+                std::f64::consts::FRAC_1_SQRT_2,
+                0.0,
+            ],
+            length: std::f64::consts::PI,
+            straight: false,
+            circle: None,
+        }
+    }
+
+    fn arc_edge() -> crate::verify::ReplayedEdge {
+        crate::verify::ReplayedEdge {
+            name: "F1:+z|F2:blend(F1:-x|F1:-y)".to_owned(),
+            ..rebuilt(&arc_input())
+        }
+    }
+
+    /// SolidCraft's faces beside that arc and the straight top edge after it: the top, the
+    /// front and the rounded corner.
+    fn arc_faces() -> Vec<crate::verify::ReplayedFace> {
+        let face = |name: &str, normal, cylinder, point| crate::verify::ReplayedFace {
+            name: name.to_owned(),
+            area: 1.0,
+            normal,
+            cylinder,
+            point,
+        };
+        vec![
+            face("F1:+z", Some([0.0, 0.0, 1.0]), None, [5.0, 5.0, 10.0]),
+            face("F1:-y", Some([0.0, -1.0, 0.0]), None, [6.0, 0.0, 5.0]),
+            face(
+                "F2:blend(F1:-x|F1:-y)",
+                None,
+                Some(crate::verify::ReplayedCylinder {
+                    origin: [2.0, 2.0, 0.0],
+                    axis: [0.0, 0.0, 1.0],
+                    radius: 2.0,
+                }),
+                [0.6, 0.6, 5.0],
+            ),
+        ]
+    }
+
+    #[test]
+    fn a_rebuilt_edge_names_its_two_faces_around_a_blend_face_name() {
+        let faces = arc_faces();
+        let [a, b] = super::edge_faces(&arc_edge(), &faces).unwrap();
+        assert_eq!(a.name, "F1:+z");
+        assert_eq!(b.name, "F2:blend(F1:-x|F1:-y)");
+        for name in [
+            "F1:+z",
+            "F1:+z|F1:-y|F1:-x",
+            "F1:+z|F2:blend(F1:-x|F1:-y",
+            "F1:+z|F2:blend)F1:-x|F1:-y(",
+            "F1:+z|F9:missing",
+        ] {
+            let edge = crate::verify::ReplayedEdge {
+                name: name.to_owned(),
+                ..arc_edge()
+            };
+            assert!(super::edge_faces(&edge, &faces).is_none(), "{name}");
+        }
+        // A name two faces share does not say which one the edge lies on.
+        let mut twice = arc_faces();
+        twice.push(twice[0].clone());
+        assert!(super::edge_faces(&arc_edge(), &twice).is_none());
+    }
+
+    #[test]
+    fn a_45_degree_chamfer_on_an_open_arc_needs_a_plane_and_a_coaxial_cylinder() {
+        let input = arc_input();
+        let edge = arc_edge();
+        let edges = vec![edge.clone()];
+        assert!(super::square(&input, &edge, &edges, &arc_faces()));
+        assert!(!super::square(&input, &edge, &edges, &[]));
+        let mut wider = arc_faces();
+        if let Some(cylinder) = wider[2].cylinder.as_mut() {
+            cylinder.radius = 3.0;
+        }
+        assert!(!super::square(&input, &edge, &edges, &wider));
+        let mut shifted = arc_faces();
+        if let Some(cylinder) = shifted[2].cylinder.as_mut() {
+            cylinder.origin = [3.0, 2.0, 0.0];
+        }
+        assert!(!super::square(&input, &edge, &edges, &shifted));
+        let mut tilted = arc_faces();
+        tilted[0].normal = Some([0.0, 0.6, 0.8]);
+        assert!(!super::square(&input, &edge, &edges, &tilted));
+        // The proof of the whole selection: refused without SolidCraft's faces, kept with them.
+        let mut pending = proof(vec![input]);
+        pending.angle_chamfer = true;
+        let bodies = vec![("unit cube".to_owned(), edges)];
+        // A target before the support window never proves it from faces.
+        assert!(!pending.needs_faces());
+        let error = super::prove(&pending, &bodies, &[arc_faces()]).unwrap_err();
+        assert!(error.contains("non-perpendicular"), "{error}");
+        pending.square_faces = true;
+        assert!(pending.needs_faces());
+        let error = super::prove(&pending, &bodies, &[]).unwrap_err();
+        assert!(error.contains("non-perpendicular"), "{error}");
+        let selected = super::prove(&pending, &bodies, &[arc_faces()]).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].body, "unit cube");
+    }
+
+    #[test]
+    fn a_straight_edge_beside_an_arc_is_square_when_its_two_planes_are() {
+        let input = super::Input {
+            point: [6.0, 0.0, 10.0],
+            ends: ([2.0, 0.0, 10.0], [10.0, 0.0, 10.0]),
+            tangent: [1.0, 0.0, 0.0],
+            length: 8.0,
+            straight: true,
+            circle: None,
+        };
+        let edge = crate::verify::ReplayedEdge {
+            name: "F1:+z|F1:-y".to_owned(),
+            ..rebuilt(&input)
+        };
+        // Its neighbor at one end is the arc, so the edges alone cannot show it square.
+        let edges = vec![edge.clone(), arc_edge()];
+        assert!(!super::right_angle(&edge, &edges));
+        assert!(super::square(&input, &edge, &edges, &arc_faces()));
+        assert!(!super::square(&input, &edge, &edges, &[]));
+        let mut oblique = arc_faces();
+        oblique[1].normal = Some([0.0, -0.8, 0.6]);
+        assert!(!super::square(&input, &edge, &edges, &oblique));
+        // A plane beside a cylinder is not two planes.
+        let curved = crate::verify::ReplayedEdge {
+            name: "F1:+z|F2:blend(F1:-x|F1:-y)".to_owned(),
+            ..edge
+        };
+        assert!(!super::square(&input, &curved, &edges, &arc_faces()));
+    }
+
+    /// The straight top edge along the front of that cube, from the arc to the far corner.
+    fn front_input() -> super::Input {
+        super::Input {
+            point: [6.0, 0.0, 10.0],
+            ends: ([2.0, 0.0, 10.0], [10.0, 0.0, 10.0]),
+            tangent: [1.0, 0.0, 0.0],
+            length: 8.0,
+            straight: true,
+            circle: None,
+        }
+    }
+
+    fn front_edge() -> crate::verify::ReplayedEdge {
+        crate::verify::ReplayedEdge {
+            name: "F1:+z|F1:-y".to_owned(),
+            ..rebuilt(&front_input())
+        }
+    }
+
+    #[test]
+    fn a_45_degree_chamfer_of_only_straight_edges_beside_an_arc_is_proven_from_faces() {
+        let mut pending = proof(vec![front_input()]);
+        pending.angle_chamfer = true;
+        // Straight edges alone ask for SolidCraft's faces only on a target that proves them.
+        assert!(!pending.needs_faces() && !pending.may_use_faces());
+        let bodies = vec![("unit cube".to_owned(), vec![front_edge(), arc_edge()])];
+        // An older target keeps the original geometry and names the release that maps it.
+        let error = super::prove(&pending, &bodies, &[arc_faces()]).unwrap_err();
+        assert!(error.contains("need SolidCraft 0.46.1 or newer"), "{error}");
+        pending.square_faces = true;
+        assert!(!pending.needs_faces() && pending.may_use_faces());
+        let error = super::prove(&pending, &bodies, &[]).unwrap_err();
+        assert!(error.contains("non-perpendicular"), "{error}");
+        let selected = super::prove(&pending, &bodies, &[arc_faces()]).unwrap();
+        assert_eq!(selected.len(), 1);
+        assert_eq!(selected[0].body, "unit cube");
+        // A straight edge with no curve beside it keeps the plain reason on an older target.
+        let mut older = proof(vec![front_input()]);
+        older.angle_chamfer = true;
+        let bare = vec![("unit cube".to_owned(), vec![front_edge()])];
+        let error = super::prove(&older, &bare, &[]).unwrap_err();
+        assert!(error.contains("non-perpendicular"), "{error}");
+    }
+
+    #[test]
+    fn a_45_degree_chamfer_needs_every_edge_its_tangent_chain_carries_it_to_square() {
+        let edge = front_edge();
+        let faces = arc_faces();
+        let edges = vec![edge.clone(), arc_edge()];
+        assert!(super::chain_square(&edge, &edges, &faces));
+        // The arc it runs on to is not proven without its cylinder, or on a wider one.
+        let flat: Vec<_> = faces.iter().take(2).cloned().collect();
+        assert!(super::square_planes(&edge, &flat));
+        assert!(!super::chain_square(&edge, &edges, &flat));
+        let mut wider = arc_faces();
+        if let Some(cylinder) = wider[2].cylinder.as_mut() {
+            cylinder.radius = 3.0;
+        }
+        assert!(!super::chain_square(&edge, &edges, &wider));
+        // An edge that leaves a vertex at an angle stops the chain, so it needs no proof: a
+        // vertical side edge and a curve going down the far end, both without known faces.
+        let side = crate::verify::ReplayedEdge {
+            start: [10.0, 0.0, 10.0],
+            end: [10.0, 0.0, 0.0],
+            mid: [10.0, 0.0, 5.0],
+            length: 10.0,
+            name: "F1:-y|F1:+x".to_owned(),
+            index: None,
+            circle: None,
+        };
+        let h = std::f64::consts::FRAC_1_SQRT_2 * 2.0;
+        let down = crate::verify::ReplayedEdge {
+            start: [10.0, 0.0, 10.0],
+            end: [10.0, -2.0, 8.0],
+            mid: [10.0, -h, 8.0 + h],
+            length: std::f64::consts::PI,
+            name: "F9:a|F9:b".to_owned(),
+            index: None,
+            circle: None,
+        };
+        let around = vec![edge.clone(), arc_edge(), side, down];
+        assert!(super::chain_square(&edge, &around, &faces));
+        // A straight edge carried on past the arc must be two square planes too.
+        let left = crate::verify::ReplayedEdge {
+            start: [0.0, 2.0, 10.0],
+            end: [0.0, 10.0, 10.0],
+            mid: [0.0, 6.0, 10.0],
+            length: 8.0,
+            name: "F1:+z|F1:-x".to_owned(),
+            index: None,
+            circle: None,
+        };
+        let chained = vec![edge.clone(), arc_edge(), left];
+        assert!(!super::chain_square(&edge, &chained, &faces));
+        let mut sided = arc_faces();
+        sided.push(crate::verify::ReplayedFace {
+            name: "F1:-x".to_owned(),
+            area: 1.0,
+            normal: Some([-1.0, 0.0, 0.0]),
+            cylinder: None,
+            point: [0.0, 6.0, 5.0],
+        });
+        assert!(super::chain_square(&edge, &chained, &sided));
+        // A neighbor only a few degrees off the edge's direction may still be carried on to, so
+        // without its faces it stops the proof rather than being left out.
+        let (c, s) = (5f64.to_radians().cos(), 5f64.to_radians().sin());
+        let leaning = crate::verify::ReplayedEdge {
+            start: [10.0, 0.0, 10.0],
+            end: [10.0 + 8.0 * c, -8.0 * s, 10.0],
+            mid: [10.0 + 4.0 * c, -4.0 * s, 10.0],
+            length: 8.0,
+            name: "F9:c|F9:d".to_owned(),
+            index: None,
+            circle: None,
+        };
+        let near_tangent = vec![edge.clone(), arc_edge(), leaning];
+        assert!(!super::chain_square(&edge, &near_tangent, &faces));
+        // A curve's direction comes from SolidCraft's measured carrier when the replay has one,
+        // not from a display midpoint that sits off it.
+        let mut measured = arc_edge();
+        let true_mid = measured.mid;
+        measured.mid = [true_mid[0] + 0.3, true_mid[1] + 0.3, true_mid[2]];
+        let carrier = super::edge_circle(&arc_edge()).unwrap();
+        measured.circle = Some(crate::verify::ReplayedCircle {
+            center: carrier.centre,
+            axis: carrier.axis,
+            radius: carrier.radius,
+            length: measured.length,
+            whole: false,
+        });
+        let from_carrier = super::edge_circle(&measured).unwrap();
+        assert_eq!(from_carrier, carrier);
     }
 }

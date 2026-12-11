@@ -363,16 +363,21 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
     report.push_at(Stage::Decode, Severity::Degraded, "feature history", detail);
 }
 
-/// Name the history Dutchman does not write when converting an Alibre body.
-fn alibre_history_note(format: Format, report: &mut Report) {
-    if format == Format::AlibrePart {
-        report.push_coded(
-            Severity::Degraded,
-            "feature history",
-            "alibre/history.not-supported",
-            "the part's ACIS body is written as geometry; writing the Alibre feature model as editable history, sketches and parameters is not supported yet. Edit the geometry in SolidCraft or keep the original Alibre file for history edits",
-        );
+/// Says in the report that an Alibre part's body arrives as geometry only, when cadmpeg's reader
+/// produced no feature rows for it. A part with history rows reports what stopped per feature.
+fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Report) {
+    if format != Format::AlibrePart
+        || !ir.model.features.is_empty()
+        || !ir.design.features.is_empty()
+    {
+        return;
     }
+    report.push_coded(
+        Severity::Degraded,
+        "feature history",
+        "alibre/history.not-supported",
+        "the part's ACIS body is written as geometry; the file's feature history could not be read, so no history, sketches or parameters are written. Edit the geometry in SolidCraft or keep the original Alibre file for history edits",
+    );
 }
 
 /// What to say when cadmpeg read a file but found no body in it. Creo parts keep much of their
@@ -449,7 +454,7 @@ fn with_fallback(
     };
     match validate_decoded(ir, DecodeDepth::Geometry, policy, input_bytes, report) {
         Ok(()) => {
-            report.push_at(Stage::Project, Severity::Degraded, "history", format!(
+            report.push_coded_at(Stage::Project, Severity::Degraded, "history", crate::report::HISTORY_LEFT_OUT, format!(
                 "the feature history, sketches and parameters are left out and the geometry is written alone: {why}"
             ));
             Ok(())
@@ -592,12 +597,24 @@ fn decode_unguarded(
     {
         return Err(error);
     }
-    // Assemblies may carry only placements; their geometry lives in linked designs.
+    if let Some(error) = undecoded_assembly_error(
+        format,
+        &ir,
+        &decode_report.losses,
+        decode_report.geometry_transferred(),
+    )
+    .filter(|_| !drawings)
+    {
+        return Err(error);
+    }
+    // Assemblies may carry only placements; their geometry lives in linked designs. A Solid Edge
+    // assembly counts as one only when it lists occurrences (`has_assembly_content`).
     if !drawings
         && !meshes_only
         && !decode_report.geometry_transferred()
-        && !format.is_assembly()
+        && (!format.is_assembly() || format == Format::SolidEdgeAssembly)
         && !has_assembly_content(&ir, &decode_report.losses)
+        && !has_sketch_content(&ir)
     {
         if format == Format::Step && step_holds_no_shapes(bytes) {
             return Err(Error::EmptyExport(EMPTY_STEP_MESSAGE.to_owned()));
@@ -615,7 +632,7 @@ fn decode_unguarded(
     report.extend_from_cadmpeg(&decode_report.losses);
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);
-    alibre_history_note(format, report);
+    alibre_history_note(format, &ir, report);
     if format == Format::FreeCadDocument {
         crate::source_errors::record(&ir, report);
     }
@@ -873,8 +890,79 @@ fn undecoded_mesh_only_error(
         })
 }
 
+/// cadmpeg's loss for a record it could not decode.
+const RECORD_UNDECODED: (&str, &str) = ("decode", "record.undecoded");
+
+/// Name an assembly that ends with no placed component, no body and no feature although
+/// cadmpeg reported a record it could not decode: its components were lost, and writing the
+/// empty design would report success for nothing.
+fn undecoded_assembly_error(
+    format: Format,
+    ir: &cadmpeg_ir::CadIr,
+    losses: &[cadmpeg_ir::report::loss::LossNote],
+    geometry_transferred: bool,
+) -> Option<Error> {
+    if !format.is_assembly()
+        || geometry_transferred
+        || !ir.geometry.bodies.is_empty()
+        || !ir.model.occurrences.is_empty()
+        || !ir.model.features.is_empty()
+        || !ir.design.features.is_empty()
+        || has_assembly_content(ir, losses)
+    {
+        return None;
+    }
+    let (namespace, code) = RECORD_UNDECODED;
+    let note = losses
+        .iter()
+        .find(|note| note.code.namespace() == namespace && note.code.local_code() == code)?;
+    let reason = note.message.trim().trim_end_matches('.');
+    Some(Error::Decode(format!(
+        "this assembly's components could not be read: {reason}. Dutchman does not write an empty assembly. Not supported yet; please report the file"
+    )))
+}
+
 /// cadmpeg's loss for a Fusion design whose components live in other files.
 const COMPONENTS_EXTERNAL: (&str, &str) = ("f3d", "assembly.components-external");
+
+/// A history of sketches and datums is design content although it builds no body. A
+/// history with a body-building feature and no geometry stays refused: its bodies were lost.
+fn has_sketch_content(ir: &cadmpeg_ir::CadIr) -> bool {
+    use cadmpeg_ir::design::feature::FeatureOperation as DesignOperation;
+    use cadmpeg_ir::features::FeatureOperation;
+    let model_sketches_only = ir.model.features.iter().all(|feature| {
+        feature.suppressed == Some(true)
+            || matches!(
+                feature.evaluation.definition().operation(),
+                FeatureOperation::Sketch { .. }
+                    | FeatureOperation::TreeNode { .. }
+                    | FeatureOperation::DatumPrincipalPlane { .. }
+                    | FeatureOperation::DatumPlane { .. }
+                    | FeatureOperation::DatumOffsetPlane { .. }
+            )
+    });
+    let design_sketches_only = ir.design.features.iter().all(|feature| {
+        matches!(
+            feature.definition.operation,
+            DesignOperation::Sketch(_)
+                | DesignOperation::SpatialSketch(_)
+                | DesignOperation::Spreadsheet(_)
+                | DesignOperation::Datum(_)
+        )
+    });
+    let has_entities = ir.model.sketches.iter().any(|sketch| {
+        ir.model
+            .sketch_entities
+            .iter()
+            .any(|entity| entity.sketch.as_str() == sketch.id.as_str())
+    }) || ir.design.sketches.iter().any(|sketch| {
+        ir.design
+            .sketch_entities
+            .iter()
+            .any(|entity| entity.sketch.as_str() == sketch.id.as_str())
+    });
+    model_sketches_only && design_sketches_only && has_entities
+}
 
 /// A decoder can identify linked components even when their designs are unavailable.
 fn has_assembly_content(
@@ -962,7 +1050,10 @@ pub fn repro_members(
 
 /// Whether to read a Fusion archive's designs in parallel. Off by default and not yet a
 /// documented setting: parallel reading holds every design's result until they are put
-/// together, and its memory use on large archives is still being measured.
+/// together. Those results are capped (see [`archive_retained_budget`]). On synthetic
+/// archives of 16 to 255 placed designs (`tests/archive_parallel.rs`), decoding the designs
+/// is under a fifth of the read, so two workers save 3 to 14% of the wall time for 2 to 10%
+/// more peak memory: not yet worth turning on.
 fn parallel_archive_enabled() -> bool {
     std::env::var("DUTCHMAN_PARALLEL_ARCHIVE").as_deref() == Ok("1")
 }
@@ -997,30 +1088,97 @@ fn archive_workers(
             )
         })
         .count();
-    let peak = largest
-        .saturating_mul(ARCHIVE_MEMBER_PEAK_FACTOR)
-        .max(ARCHIVE_MEMBER_PEAK_FLOOR);
-    crate::parallel::workers_with_memory(0, designs, peak, available)
+    crate::parallel::workers_with_memory(0, designs, archive_member_peak(largest), available)
 }
+
+/// Memory set aside for one design worker whose largest design has this working estimate.
+fn archive_member_peak(largest_estimate: u64) -> u64 {
+    largest_estimate
+        .saturating_mul(ARCHIVE_MEMBER_PEAK_FACTOR)
+        .max(ARCHIVE_MEMBER_PEAK_FLOOR)
+}
+
+/// A design result's retained estimate times this covers its in-memory form until
+/// composition, which builds the combined model while the results are still held.
+/// Measured on synthetic archives of 16 to 255 placed designs (`tests/archive_parallel.rs`),
+/// each added byte of estimate took 3.2 to 3.5 resident bytes once held and 5.5 to 6.8 at
+/// composition's peak; eight leaves a margin over the peak.
+const ARCHIVE_RETAINED_FACTOR: u64 = 8;
+
+/// Memory the held design results may take: what free memory leaves after the usual
+/// margin and each worker's peak. `None` when free memory is unknown, so the serial read,
+/// which holds no results, takes the archive.
+fn archive_retained_budget(available: Option<u64>, workers: usize, peak: u64) -> Option<u64> {
+    let workers = u64::try_from(workers).unwrap_or(u64::MAX);
+    available.map(|bytes| {
+        crate::parallel::shared_memory(bytes).saturating_sub(workers.saturating_mul(peak))
+    })
+}
+
+/// Whether the serial read would decode every design: each one is reachable from the root
+/// (listed first) through readable references. A parallel read decodes every design before
+/// composing, so a design the root never uses would only cost time and memory there.
+fn archive_designs_all_used(members: &[cadmpeg_codec_f3d::F3zMember]) -> bool {
+    use cadmpeg_codec_f3d::F3zMemberKind;
+    let mut used = std::collections::BTreeSet::new();
+    let mut pending: Vec<&str> = members
+        .first()
+        .map(cadmpeg_codec_f3d::F3zMember::id)
+        .into_iter()
+        .collect();
+    while let Some(id) = pending.pop() {
+        if !used.insert(id) {
+            continue;
+        }
+        let Some(member) = members.iter().find(|member| member.id() == id) else {
+            continue;
+        };
+        if member.reference_error().is_some() {
+            return false;
+        }
+        pending.extend(member.references().iter().map(String::as_str));
+    }
+    members.iter().all(|member| {
+        !matches!(
+            member.kind(),
+            F3zMemberKind::Design | F3zMemberKind::PlacementOnly
+        ) || used.contains(member.id())
+    })
+}
+
+/// Explicit worker count and held-result budget for a parallel archive read, in place of
+/// the automatic ones.
+#[derive(Debug, Clone, Copy)]
+struct ArchiveLimits {
+    workers: usize,
+    retained: u64,
+}
+
+/// A design a worker left for the serial read: it failed, or the held results would pass
+/// the budget.
+struct LeftForSerial;
 
 /// Reads a Fusion archive's designs on several workers, then puts them together on this
 /// thread in the archive's own order, giving the same result as cadmpeg's serial read.
 /// `None` asks for the serial read: the bytes are not an archive session, one worker is
-/// all that fits, or a design's worker panicked or could not start (the serial read then
-/// decides whether that design matters to the result). `workers` overrides the automatic
-/// count.
+/// all that fits, free memory is unknown, the root does not use every design, the held
+/// results would pass their budget, or a design's worker failed, panicked or could not
+/// start (the serial read then decides whether that design matters to the result).
+/// `limits` overrides the automatic worker count and budget.
 fn decode_archive_parallel(
     bytes: &[u8],
     options: &DecodeOptions,
-    workers: Option<usize>,
+    limits: Option<ArchiveLimits>,
     members: Option<&std::rc::Rc<Members>>,
 ) -> Option<Result<cadmpeg_ir::codec::DecodeResult, DecodeFailure>> {
     use cadmpeg_codec_f3d::observe_f3z_members;
+    use std::sync::atomic::{AtomicBool, Ordering};
     let available = crate::available_memory();
     // Without room for two workers at the smallest peak, skip opening the archive here:
     // the serial read would only open it again.
-    if workers.is_none()
-        && crate::parallel::workers_with_memory(0, 2, ARCHIVE_MEMBER_PEAK_FLOOR, available) < 2
+    if limits.is_none()
+        && (available.is_none()
+            || crate::parallel::workers_with_memory(0, 2, ARCHIVE_MEMBER_PEAK_FLOOR, available) < 2)
     {
         return None;
     }
@@ -1042,20 +1200,39 @@ fn decode_archive_parallel(
         Err(CodecError::WrongFormat(_)) => return None,
         Err(error) => return Some(Err(error.into())),
     };
-    let workers = match workers {
-        Some(workers) => workers.max(1),
+    let ArchiveLimits { workers, retained } = match limits {
+        Some(limits) => ArchiveLimits {
+            workers: limits.workers.max(1),
+            ..limits
+        },
         None => {
-            let workers = archive_workers(
-                session.members(),
-                session.largest_member_working_bytes_estimate(),
-                available,
-            );
+            if !archive_designs_all_used(session.members()) {
+                return None;
+            }
+            let largest = session.largest_member_working_bytes_estimate();
+            let workers = archive_workers(session.members(), largest, available);
             if workers < 2 {
                 return None;
             }
-            workers
+            ArchiveLimits {
+                workers,
+                retained: archive_retained_budget(
+                    available,
+                    workers,
+                    archive_member_peak(largest?),
+                )?,
+            }
         }
     };
+    // Each result holds at least its design's own bytes: when even those pass the budget,
+    // leave the archive to the serial read before decoding anything.
+    let member_bytes = session
+        .members()
+        .iter()
+        .fold(0_u64, |sum, member| sum.saturating_add(member.byte_size()));
+    if member_bytes > retained {
+        return None;
+    }
     let ids: Vec<&str> = session
         .members()
         .iter()
@@ -1066,26 +1243,35 @@ fn decode_archive_parallel(
     }
     let sink = members.map(|observer| observer.sink.clone());
     let source_bytes = bytes.len() as u64;
+    // The held results' running total. Once it passes the budget, every worker stops
+    // taking designs and the serial read, which holds none, takes the archive.
+    let held = std::sync::Mutex::new(0_u64);
+    let over_budget = AtomicBool::new(false);
     let decoded = crate::parallel::prepare_ordered_on_stack(
         &ids,
         workers,
         Some(ARCHIVE_WORKER_STACK),
         |id| {
-            let decode = || session.decode_member(id);
-            match &sink {
-                // The member observer is per thread, so each worker reports through its own.
-                Some(sink) => observe_f3z_members(
-                    std::rc::Rc::new(Members {
-                        phase: Default::default(),
-                        step: Default::default(),
-                        bytes: source_bytes,
-                        sink: sink.clone(),
-                        started: Default::default(),
-                        compose: false,
-                    }),
-                    decode,
-                ),
-                None => decode(),
+            if over_budget.load(Ordering::Relaxed) {
+                return Err(LeftForSerial);
+            }
+            let decoded = decode_archive_member(&session, id, sink.as_ref(), source_bytes)
+                .map_err(|_| LeftForSerial)?;
+            let cost = decoded
+                .retained_bytes_estimate()
+                .ok()
+                .map(|bytes| bytes.saturating_mul(ARCHIVE_RETAINED_FACTOR));
+            let total = cost.and_then(|cost| {
+                let mut total = held.lock().ok()?;
+                *total = total.saturating_add(cost);
+                Some(*total)
+            });
+            match total {
+                Some(total) if total <= retained => Ok(decoded),
+                _ => {
+                    over_budget.store(true, Ordering::Relaxed);
+                    Err(LeftForSerial)
+                }
             }
         },
     );
@@ -1103,6 +1289,32 @@ fn decode_archive_parallel(
         }
         None => compose(),
     })
+}
+
+/// Decodes one archive design on a worker, reporting through that worker's own member
+/// observer when progress is wanted.
+fn decode_archive_member(
+    session: &cadmpeg_codec_f3d::F3zSession<'_>,
+    id: &str,
+    sink: Option<&std::sync::Arc<dyn crate::MemberObserver>>,
+    source_bytes: u64,
+) -> Result<cadmpeg_codec_f3d::F3zDecodedMember, CodecError> {
+    let decode = || session.decode_member(id);
+    match sink {
+        // The member observer is per thread, so each worker reports through its own.
+        Some(sink) => cadmpeg_codec_f3d::observe_f3z_members(
+            std::rc::Rc::new(Members {
+                phase: Default::default(),
+                step: Default::default(),
+                bytes: source_bytes,
+                sink: sink.clone(),
+                started: Default::default(),
+                compose: false,
+            }),
+            decode,
+        ),
+        None => decode(),
+    }
 }
 
 /// Scoped phase records survive error returns and caught decoder panics.
@@ -1801,8 +2013,9 @@ pub(crate) fn preflight_codec(prefix: &[u8]) -> Option<&'static str> {
 mod tests {
     #[test]
     fn alibre_geometry_names_history_loss() {
+        let ir = cadmpeg_ir::CadIr::empty();
         let mut report = crate::Report::default();
-        super::alibre_history_note(crate::Format::AlibrePart, &mut report);
+        super::alibre_history_note(crate::Format::AlibrePart, &ir, &mut report);
         let loss = report
             .losses()
             .iter()
@@ -1810,12 +2023,25 @@ mod tests {
             .unwrap();
         assert_eq!(loss.severity, crate::Severity::Degraded);
         assert!(loss.detail.contains("ACIS body"));
-        assert!(loss
-            .detail
-            .contains("editable history, sketches and parameters"));
+        assert!(loss.detail.contains("feature history could not be read"));
         let refusal = super::no_geometry_message(crate::Format::AlibrePart);
         assert!(refusal.contains("ACIS body"));
         assert!(refusal.contains("Export a STEP file from Alibre Design"));
+    }
+
+    #[test]
+    fn alibre_history_rows_drop_the_history_note() {
+        let mut ir = cadmpeg_ir::CadIr::empty();
+        ir.model.features.push(
+            serde_json::from_value(serde_json::json!({"id": "test:design:feature#0", "ordinal": 0, "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": "test:design:sketch#1"}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}))
+            .unwrap(),
+        );
+        let mut report = crate::Report::default();
+        super::alibre_history_note(crate::Format::AlibrePart, &ir, &mut report);
+        assert!(report
+            .losses()
+            .iter()
+            .all(|loss| loss.code.as_deref() != Some("alibre/history.not-supported")));
     }
 
     use super::*;
@@ -2039,6 +2265,87 @@ mod tests {
     }
 
     #[test]
+    fn empty_assembly_with_undecoded_record_is_refused() {
+        use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+        let undecoded = vec![LossNote::new(
+            NamespacedLossKind::new_owned(
+                "decode".to_owned(),
+                "record.undecoded".to_owned(),
+                LossTaxonomy::GeometryNotTransferred,
+            )
+            .unwrap(),
+            "not implemented yet: occurrence title value 3145781 is above the decoder's bound 65536; dropped=[]",
+        )];
+        let mut model = cube();
+        model.ir.geometry.bodies.clear();
+        model.ir.model.features.clear();
+        model.ir.design.features.clear();
+        model.ir.model.occurrences.clear();
+        let error =
+            undecoded_assembly_error(Format::InventorAssembly, &model.ir, &undecoded, false)
+                .unwrap();
+        assert_eq!(error.stage(), Stage::Decode);
+        assert_eq!(error.upstream(), Some("cadmpeg"));
+        assert!(error.to_string().contains(
+            "this assembly's components could not be read: not implemented yet: occurrence title value 3145781 is above the decoder's bound 65536; dropped=[]. Dutchman does not write an empty assembly. Not supported yet; please report the file"
+        ));
+        // Without the loss, or for a part, behavior is unchanged.
+        assert!(
+            undecoded_assembly_error(Format::InventorAssembly, &model.ir, &[], false).is_none()
+        );
+        assert!(
+            undecoded_assembly_error(Format::InventorPart, &model.ir, &undecoded, false).is_none()
+        );
+        // Geometry transferred, or a body present, keeps the conversion.
+        assert!(
+            undecoded_assembly_error(Format::InventorAssembly, &model.ir, &undecoded, true)
+                .is_none()
+        );
+        let with_body = cube();
+        assert!(!with_body.ir.geometry.bodies.is_empty());
+        assert!(undecoded_assembly_error(
+            Format::InventorAssembly,
+            &with_body.ir,
+            &undecoded,
+            false
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn assembly_with_placements_and_undecoded_record_is_kept() {
+        use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
+        let undecoded = vec![LossNote::new(
+            NamespacedLossKind::new_owned(
+                "decode".to_owned(),
+                "record.undecoded".to_owned(),
+                LossTaxonomy::GeometryNotTransferred,
+            )
+            .unwrap(),
+            "not implemented yet: one record",
+        )];
+        let mut model = cube();
+        model.ir.geometry.bodies.clear();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        wire["model"]["product_definitions"] = serde_json::json!([
+            {"id":"f3d:model:component#empty", "kind":"part", "bodies":[], "bom_properties":{}, "sketches":[]}
+        ]);
+        wire["model"]["occurrences"] = serde_json::json!([{
+            "id":"f3d:model:occurrence#empty",
+            "prototype":{"kind":"local", "definition":"f3d:model:component#empty"},
+            "parent":{"kind":"root"}, "ordinal":0,
+            "transform":[[1.0,0.0,0.0,0.0],[0.0,1.0,0.0,0.0],[0.0,0.0,1.0,0.0]],
+            "scale":[1.0,1.0,1.0]
+        }]);
+        wire["model"]["features"] = serde_json::json!([]);
+        wire["design"]["features"] = serde_json::json!([]);
+        let ir = crate::test_products::read(&wire);
+        assert!(
+            undecoded_assembly_error(Format::InventorAssembly, &ir, &undecoded, false).is_none()
+        );
+    }
+
+    #[test]
     fn mesh_only_diagnostic_deduplicates_resolved_tessellation_identities() {
         let mut model = cube();
         model.ir.geometry.bodies.clear();
@@ -2108,6 +2415,46 @@ mod tests {
             }}))];
         let error = mesh_only_error(Format::FusionArchive, &model.ir, false).unwrap();
         assert!(error.to_string().contains("has mesh bodies (3)"));
+    }
+
+    #[test]
+    fn sketch_content_requires_geometry_and_no_body_feature() {
+        let mut ir = cube().ir;
+        ir.model.features.clear();
+        ir.design.features.clear();
+        ir.model.sketches.clear();
+        ir.model.sketch_entities.clear();
+        ir.design.sketches.clear();
+        ir.design.sketch_entities.clear();
+        assert!(!has_sketch_content(&ir));
+        ir.design.sketches.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "test:design:sketch#1", "owner": "test:design:feature#1",
+                "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {}, "resolved": {
+                    "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
+                    "y_axis": {"x": 0.0, "y": 1.0, "z": 0.0}, "z_axis": {"x": 0.0, "y": 0.0, "z": 1.0}}}, "solve": {"status": "current"},
+                "native_options": {}, "source_settings": {}
+            }))
+            .unwrap(),
+        );
+        assert!(!has_sketch_content(&ir));
+        ir.design.sketch_entities.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "test:design:sketch-entity#1", "sketch": "test:design:sketch#1",
+                "definition": {"kind": "free", "value": {"kind": "line", "value": {
+                    "start": {"u": 0.0, "v": 0.0}, "end": {"u": 10.0, "v": 0.0}}}},
+                "roles": [], "native_options": {}, "source_settings": {}
+            }))
+            .unwrap(),
+        );
+        assert!(has_sketch_content(&ir));
+        ir.model.features = vec![mesh_import(serde_json::json!({"kind": "native", "value": {
+            "native": "test:model:source#mesh", "members": ["17"]
+        }}))];
+        assert!(!has_sketch_content(&ir));
+        ir.model.features.clear();
+        ir.design.sketches.clear();
+        assert!(!has_sketch_content(&ir));
     }
 
     #[test]
@@ -2797,6 +3144,8 @@ mod tests {
                 false,
                 archive("Unreadable.f3d", &spares, zip::CompressionMethod::Deflated),
             ),
+            // A root that places two designs, beside one it never uses.
+            (true, referencing_archive(true)),
         ];
         let options = DecodeOptions {
             depth: DecodeDepth::Design,
@@ -2808,14 +3157,89 @@ mod tests {
             assert_eq!(serial.is_ok(), *reads, "{serial:?}");
             for workers in [1, 2, 4] {
                 for _ in 0..2 {
-                    let parallel = decode_archive_parallel(bytes, &options, Some(workers), None)
+                    let parallel = decode_archive_parallel(bytes, &options, limits(workers), None)
                         .expect("an archive session");
                     assert_same_read(&serial, &parallel);
                 }
             }
         }
+        // The placed designs really are merged, so the comparison covers composition.
+        let serial = cadmpeg_codec_f3d::F3dCodec
+            .decode(&mut Cursor::new(referencing_archive(true)), &options)
+            .unwrap();
+        assert!(
+            serial
+                .report()
+                .notes
+                .iter()
+                .any(|note| note == "merged 2 external occurrence(s) from the f3z archive"),
+            "{:?}",
+            serial.report().notes
+        );
         // A single design is not an archive session; the serial read takes it.
-        assert!(decode_archive_parallel(&cube, &options, Some(2), None).is_none());
+        assert!(decode_archive_parallel(&cube, &options, limits(2), None).is_none());
+    }
+
+    /// An explicit worker count with no budget for held results.
+    fn limits(workers: usize) -> Option<ArchiveLimits> {
+        Some(ArchiveLimits {
+            workers,
+            retained: u64::MAX,
+        })
+    }
+
+    /// A copy of the unit cube design whose redirections stream places `targets`, written
+    /// as cadmpeg's public F3Z test recipe writes one.
+    fn with_references(design: &[u8], own: &str, targets: &[&str]) -> Vec<u8> {
+        use std::io::{Read, Write};
+        let mut source = zip::ZipArchive::new(Cursor::new(design)).unwrap();
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Stored);
+        for index in 0..source.len() {
+            let mut entry = source.by_index(index).unwrap();
+            let name = entry.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            zip.start_file(name, options).unwrap();
+            zip.write_all(&bytes).unwrap();
+        }
+        let mut designs = vec![format!(
+            r#"{{"file-version":1,"targetFileName":"{own}","displayName":"root","lineageUrn":"urn:x:lineage:Root","versionUrn":"urn:x:file:Root?version=1"}}"#
+        )];
+        let mut references = Vec::new();
+        for (n, target) in targets.iter().enumerate() {
+            designs.push(format!(
+                r#"{{"file-version":1,"targetFileName":"{target}","displayName":"c{n}","lineageUrn":"urn:x:lineage:K{n}","versionUrn":"urn:x:file:K{n}?version=1"}}"#
+            ));
+            references.push(format!(
+                r#"{{"from":"{own}","relativePath":"{target}","type":"XREF","properties":[{{"neutronRole":{{"value":"aaaabbbb-cccc-dddd-eeee-ffff0000111{n}","dataType":"STRING"}}}},{{"neutronData":{{"value":"aaaabbbb-cccc-dddd-eeee-ffff0000111{n}","dataType":"STRING"}}}}]}}"#
+            ));
+        }
+        let json = format!(
+            r#"{{"name":"RedirectionsStream","schema-version":0,"designs":[{}],"references":[{}]}}"#,
+            designs.join(","),
+            references.join(",")
+        );
+        zip.start_file("RedirectionsStream.dat", options).unwrap();
+        zip.write_all(json.as_bytes()).unwrap();
+        zip.finish().unwrap().into_inner()
+    }
+
+    /// An archive whose root places two leaf designs, with an unused spare design when
+    /// `spare` is set.
+    fn referencing_archive(spare: bool) -> Vec<u8> {
+        let cube = unit_cube();
+        let root = with_references(&cube, "Root.f3d", &["Leaf A.f3d", "Leaf B.f3d"]);
+        let mut members: Vec<(&str, &[u8])> = vec![
+            ("Root.f3d", &root),
+            ("Leaf A.f3d", &cube),
+            ("Leaf B.f3d", &cube),
+        ];
+        if spare {
+            members.push(("Spare.f3d", &cube));
+        }
+        archive("Root.f3d", &members, zip::CompressionMethod::Deflated)
     }
 
     #[test]
@@ -2874,7 +3298,7 @@ mod tests {
             policy: policy(),
             strictness: cadmpeg_ir::report::strictness::Strictness::default(),
         };
-        let read = decode_archive_parallel(&bytes, &options, Some(3), Some(&members));
+        let read = decode_archive_parallel(&bytes, &options, limits(3), Some(&members));
         assert!(matches!(read, Some(Ok(_))), "{read:?}");
         drop(members);
         let events = events.0.lock().unwrap();
@@ -2937,5 +3361,143 @@ mod tests {
         assert_eq!(archive_workers(members, None, Some(64 * GIB)), 1);
         assert_eq!(archive_workers(members, Some(GIB), Some(16 * GIB)), 1);
         assert_eq!(archive_workers(&members[..1], Some(1), Some(64 * GIB)), 1);
+    }
+
+    #[test]
+    fn parallel_archive_reading_keeps_held_results_within_their_budget() {
+        use crate::{MemberEvent, MemberObserver};
+        use std::sync::{Arc, Mutex};
+        #[derive(Default)]
+        struct Started(Mutex<Vec<String>>);
+        impl MemberObserver for Started {
+            fn member_event(
+                &self,
+                path: &str,
+                event: MemberEvent,
+                _: u64,
+                _: Option<&'static str>,
+            ) {
+                if event == MemberEvent::Start {
+                    self.0.lock().unwrap().push(path.into());
+                }
+            }
+        }
+        let bytes = referencing_archive(false);
+        let options = DecodeOptions {
+            depth: DecodeDepth::Design,
+            policy: policy(),
+            strictness: cadmpeg_ir::report::strictness::Strictness::default(),
+        };
+        let arena = DecodeArena::new();
+        let (ctx, root) = DecodeContext::from_root_bytes(&bytes, &arena, &options.policy).unwrap();
+        let session = cadmpeg_codec_f3d::F3dCodec
+            .open_archive(&ctx, root)
+            .unwrap();
+        let member_bytes: u64 = session
+            .members()
+            .iter()
+            .map(cadmpeg_codec_f3d::F3zMember::byte_size)
+            .sum();
+        let held: Vec<u64> = session
+            .members()
+            .iter()
+            .map(|member| {
+                session
+                    .decode_member(member.id())
+                    .unwrap()
+                    .retained_bytes_estimate()
+                    .unwrap()
+                    * ARCHIVE_RETAINED_FACTOR
+            })
+            .collect();
+        let all_held: u64 = held.iter().sum();
+        // Only designs report a start; the archive's other entries are read silently.
+        let designs = session
+            .members()
+            .iter()
+            .filter(|member| *member.kind() == cadmpeg_codec_f3d::F3zMemberKind::Design)
+            .count();
+        assert_eq!(designs, 3);
+        // The root's held result alone passes a budget that fits every design's bytes.
+        assert!(held[0] > member_bytes, "{held:?} {member_bytes}");
+        let read = |workers: usize, retained: u64| {
+            let started = Arc::new(Started::default());
+            let members = std::rc::Rc::new(Members {
+                phase: std::cell::RefCell::new(Some(Phase::new(
+                    Some(started.clone()),
+                    "container_prepare",
+                    bytes.len() as u64,
+                ))),
+                step: Default::default(),
+                bytes: bytes.len() as u64,
+                sink: started.clone(),
+                started: Default::default(),
+                compose: true,
+            });
+            let read = decode_archive_parallel(
+                &bytes,
+                &options,
+                Some(ArchiveLimits { workers, retained }),
+                Some(&members),
+            );
+            let started = started.0.lock().unwrap().clone();
+            (read, started)
+        };
+        // Designs whose own bytes pass the budget are left to the serial read undecoded.
+        let (parallel, started) = read(2, member_bytes - 1);
+        assert!(parallel.is_none());
+        assert!(started.is_empty(), "{started:?}");
+        // Once the held results pass the budget, the workers stop taking designs.
+        let (parallel, started) = read(1, member_bytes);
+        assert!(parallel.is_none());
+        assert_eq!(started.len(), 1, "{started:?}");
+        for workers in [1, 2, 4] {
+            let (parallel, _) = read(workers, all_held - 1);
+            assert!(parallel.is_none());
+        }
+        // A budget that holds every result reads in parallel, the same as the serial read.
+        let serial = cadmpeg_codec_f3d::F3dCodec.decode(&mut Cursor::new(&bytes), &options);
+        for workers in [1, 2, 4] {
+            let (parallel, started) = read(workers, all_held);
+            assert_same_read(&serial, &parallel.expect("a parallel read"));
+            assert_eq!(started.len(), designs, "{started:?}");
+        }
+    }
+
+    #[test]
+    fn parallel_archive_reading_needs_every_design_used() {
+        let used = |bytes: &[u8]| {
+            let arena = DecodeArena::new();
+            let policy = policy();
+            let (ctx, root) = DecodeContext::from_root_bytes(bytes, &arena, &policy).unwrap();
+            let session = cadmpeg_codec_f3d::F3dCodec
+                .open_archive(&ctx, root)
+                .unwrap();
+            archive_designs_all_used(session.members())
+        };
+        assert!(used(&referencing_archive(false)));
+        // The serial read never decodes a design the root does not reach.
+        assert!(!used(&referencing_archive(true)));
+        let cube = unit_cube();
+        let lone = archive(
+            "Root.f3d",
+            &[("Root.f3d", &cube), ("Notes.txt", b"text")],
+            zip::CompressionMethod::Stored,
+        );
+        assert!(used(&lone));
+    }
+
+    #[test]
+    fn archive_retained_budget_keeps_the_margin_and_worker_peaks() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(archive_retained_budget(None, 2, GIB), None);
+        // 64 GiB keeps a 16 GiB margin and two 1 GiB peaks.
+        assert_eq!(
+            archive_retained_budget(Some(64 * GIB), 2, GIB),
+            Some(46 * GIB)
+        );
+        assert_eq!(archive_retained_budget(Some(2 * GIB), 2, GIB), Some(0));
+        assert_eq!(archive_member_peak(1), ARCHIVE_MEMBER_PEAK_FLOOR);
+        assert_eq!(archive_member_peak(u64::MAX), u64::MAX);
     }
 }

@@ -269,3 +269,244 @@ fn closing_is_refused_except_while_only_downloading() {
     assert!(panicked.is_err());
     assert!(!flag.load(Ordering::SeqCst));
 }
+
+#[test]
+fn install_labels_and_reasons_keep_their_english_in_every_locale() {
+    use crate::i18n::{self, Locale};
+    const PLAIN: &[(Text, &str)] = &[
+        (Text::UpdatePackageWithHomebrew, "Update with Homebrew"),
+        (Text::UpdatePackageWithScoop, "Update with Scoop"),
+        (
+            Text::UpdatePackageInstallCloses,
+            "Install (closes Dutchman)",
+        ),
+        (Text::UpdatePackageUpdateNow, "Update now"),
+        (
+            Text::UpdatePackageAppImageHelper,
+            "The AppImage restarts through its own helper.",
+        ),
+        (
+            Text::UpdatePackageDirectDownload,
+            "This copy uses a direct download. Download and open the new version.",
+        ),
+        (
+            Text::UpdatePackageMetadataTooLarge,
+            "Package metadata is too large. Retry, or download the installer from dutchmancad.xyz.",
+        ),
+        (
+            Text::UpdatePackageMetadataUnread,
+            "Package metadata could not be read. Retry, or download the installer from dutchmancad.xyz.",
+        ),
+        (
+            Text::UpdatePackageNoStableVersion,
+            "No stable package version was found. Try Check now later.",
+        ),
+        (
+            Text::UpdatePackageScoopNotFound,
+            "Scoop was not found. Copy the command and run it in PowerShell.",
+        ),
+        (
+            Text::UpdatePackageHomebrewNotFound,
+            "Homebrew was not found. Copy the command and run it in a terminal.",
+        ),
+        (
+            Text::UpdatePackageMsiNeedsClose,
+            "Windows installer updates need Dutchman to close. Choose Install (closes Dutchman).",
+        ),
+        (
+            Text::UpdatePackageScoopNeedsClose,
+            "Scoop needs Dutchman to close before updating. Choose Update and restart.",
+        ),
+        (
+            Text::UpdatePackageZipUpdateNow,
+            "Choose Update now to update this portable copy.",
+        ),
+        (
+            Text::UpdatePackageAppImageUpdateNow,
+            "Choose Update now to update this AppImage.",
+        ),
+        (
+            Text::UpdatePackageUseDownload,
+            "Use Download to update this copy.",
+        ),
+        (
+            Text::UpdatePackageStdoutUncaptured,
+            "Could not capture package-manager stdout. Copy the command to retry in a terminal.",
+        ),
+        (
+            Text::UpdatePackageStderrUncaptured,
+            "Could not capture package-manager stderr. Copy the command to retry in a terminal.",
+        ),
+        (
+            Text::UpdatePackageTimedOut,
+            "The update timed out after 15 minutes. Copy the command to finish in a terminal.",
+        ),
+        (
+            Text::UpdatePackageOutputWorkerStopped,
+            "The package output worker stopped. Copy the command to retry.",
+        ),
+        (
+            Text::UpdatePackageWorkerStopped,
+            "The update worker stopped. Copy the command to retry.",
+        ),
+        (
+            Text::UpdatePackageDownloadWorkerStopped,
+            "The installer download worker stopped. Retry, or download the installer from dutchmancad.xyz.",
+        ),
+        (
+            Text::UpdatePackageInstallerWorkerStopped,
+            "The installer worker stopped. Retry, or download the installer from dutchmancad.xyz.",
+        ),
+        (
+            Text::UpdatePackageDownloadFirst,
+            "Download the installer before installing.",
+        ),
+    ];
+    let reason = "permission denied";
+    let program = "/opt/homebrew/bin/brew";
+    let status = "exit status: 1";
+    let values = [("reason", reason), ("program", program), ("status", status)];
+    let formatted: &[(Text, String)] = &[
+        (
+            Text::UpdatePackageOutputUnread,
+            format!("Could not read package-manager output: {reason}. Copy the command to retry in a terminal."),
+        ),
+        (
+            Text::UpdatePackageOutputUncaptured,
+            format!("Could not capture package-manager output: {reason}. Copy the command to retry in a terminal."),
+        ),
+        (
+            Text::UpdatePackageStartFailed,
+            format!("Could not start {program}: {reason}. Copy the command to retry in a terminal."),
+        ),
+        (
+            Text::UpdatePackageExited,
+            format!("{program} exited with {status}. Copy the command to retry in a terminal."),
+        ),
+        (
+            Text::UpdatePackageWaitFailed,
+            format!("Could not wait for the package manager: {reason}. Copy the command to retry in a terminal."),
+        ),
+        (
+            Text::UpdatePackageWorkerStartFailed,
+            format!("Could not start the update worker: {reason}. Copy the command to retry in a terminal."),
+        ),
+        (
+            Text::UpdatePackageDownloadWorkerStartFailed,
+            format!("Could not start the download worker: {reason}. Retry, or download the installer from dutchmancad.xyz."),
+        ),
+        (
+            Text::UpdatePackageHelperStartFailed,
+            format!("Could not start the update helper: {reason}. Open the release page to retry."),
+        ),
+        (
+            Text::UpdatePackageRestartFailed,
+            format!("Could not restart Dutchman: {reason}. Open it from its installed location."),
+        ),
+        (
+            Text::UpdatePackageRestartWorkerStartFailed,
+            format!("Could not start the restart worker: {reason}. Open Dutchman from its installed location."),
+        ),
+    ];
+    for locale in [Locale::En, Locale::De] {
+        for (text, english) in PLAIN {
+            assert_eq!(i18n::text(locale, *text), *english, "{text:?}");
+        }
+        for (text, english) in formatted {
+            assert_eq!(i18n::format(locale, *text, &values), *english, "{text:?}");
+        }
+    }
+    for (text, english) in formatted {
+        assert_eq!(say(*text, &values), *english, "{text:?}");
+    }
+}
+
+#[test]
+fn install_reasons_from_the_catalog_read_as_before() {
+    assert_eq!(
+        plan(&Install::Direct),
+        Err("Use Download to update this copy.".to_owned())
+    );
+    assert_eq!(
+        plan(&Install::Zip("portable".into())),
+        Err("Choose Update now to update this portable copy.".to_owned())
+    );
+    assert_eq!(
+        plan(&Install::Msi("C:/Local/Programs/Dutchman".into())),
+        Err(
+            "Windows installer updates need Dutchman to close. Choose Install (closes Dutchman)."
+                .to_owned()
+        )
+    );
+    assert_eq!(
+        Install::Direct.restart().map(|spec| spec.program),
+        Err("This copy uses a direct download. Download and open the new version.".to_owned())
+    );
+    let scoop = Install::Scoop("shims".into());
+    assert_eq!(
+        parse_version(&scoop, b"not json"),
+        Err("Package metadata could not be read. Retry, or download the installer from dutchmancad.xyz.".to_owned())
+    );
+    assert_eq!(
+        parse_version(&scoop, br#"{"version":"next"}"#),
+        Err("No stable package version was found. Try Check now later.".to_owned())
+    );
+    let missing = Spec::new("/nonexistent/dutchman-package-manager", &["update"]);
+    let error = run_command(&missing, Instant::now() + TIMEOUT, Arc::new(|_| {}))
+        .expect_err("a missing program can't start");
+    assert!(
+        error.starts_with("Could not start /nonexistent/dutchman-package-manager: "),
+        "{error}"
+    );
+}
+
+#[test]
+fn download_heartbeat_explains_both_steps_and_keeps_elapsed_time() {
+    assert_eq!(
+        download_progress_line(true, 3),
+        "Downloading the update: waiting for the server… (3 seconds elapsed)."
+    );
+    assert_eq!(
+        download_progress_line(false, 6),
+        "Checking the update and getting it ready… (6 seconds elapsed)."
+    );
+}
+
+#[test]
+fn button_card_headlines_preserve_reasons_and_standalone_advice() {
+    let catalog: serde_json::Value =
+        serde_json::from_str(include_str!("../../../locales/en.json")).unwrap();
+    for (key, headline) in catalog.as_object().unwrap() {
+        let Some(full_key) = key.strip_suffix("_headline") else {
+            continue;
+        };
+        if !key.starts_with("update_package.") {
+            continue;
+        }
+        let full = catalog
+            .get(full_key)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .replace("{reason}", "Failed at C:/folder.with.dots/file")
+            .replace("{program}", "brew")
+            .replace("{status}", "exit status: 1");
+        let headline = headline
+            .as_str()
+            .unwrap()
+            .replace("{reason}", "Failed at C:/folder.with.dots/file")
+            .replace("{program}", "brew")
+            .replace("{status}", "exit status: 1");
+        assert_eq!(failure_headline(&full), headline, "{key}");
+        assert!(full.len() > headline.len(), "standalone advice: {key}");
+    }
+    let full = "Could not prepare the update: disk.full. Retry, or download the installer from dutchmancad.xyz.";
+    assert_eq!(
+        failure_headline(full),
+        "Could not prepare the update: disk.full."
+    );
+    assert_eq!(
+        failure_headline("An unfamiliar error. More detail."),
+        "An unfamiliar error. More detail."
+    );
+}

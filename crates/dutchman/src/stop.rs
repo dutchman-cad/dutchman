@@ -80,11 +80,9 @@ fn os_says_critical() -> bool {
             return critical;
         }
     }
-    let pressure = std::process::Command::new("/usr/sbin/sysctl")
-        .args(["-n", "kern.memorystatus_vm_pressure_level"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
+    let mut sysctl = dutchman_core::background_command("/usr/sbin/sysctl");
+    sysctl.args(["-n", "kern.memorystatus_vm_pressure_level"]);
+    let pressure = dutchman_core::activity::output(&mut sysctl, "check how much memory is free")
         .ok()
         .and_then(|out| String::from_utf8(out.stdout).ok());
     let disks = sysinfo::Disks::new_with_refreshed_list();

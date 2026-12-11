@@ -163,8 +163,13 @@ in this order:
    and your per-user programs folder (`%LOCALAPPDATA%`), then the install folder the
    installer recorded in the registry; on macOS `SolidCraft*.app` in `/Applications` and
    `~/Applications`.
+4. On Linux, a Flatpak install of SolidCraft (`io.tangencylabs.solidcraft`, or the older
+   `ai.storyteller.solidcraft`), only when nothing above was found. A Flatpak puts no program
+   on `PATH`, so Dutchman runs `flatpak run --command=solidcraft-cli` for you through a small
+   launcher script it keeps in `~/.cache/dutchman/solidcraft-flatpak`, and shares the folders
+   of the files it hands over with the app. The search list shows this place as `Flatpak`.
 
-Setting `DUTCHMAN_SOLIDCRAFT_SEARCH=none` turns off steps 2 and 3: only `SOLIDCRAFT_CLI` is used.
+Setting `DUTCHMAN_SOLIDCRAFT_SEARCH=none` turns off steps 2 to 4: only `SOLIDCRAFT_CLI` is used.
 Scripts and tests use it to behave the same on every machine, whatever SolidCraft is installed.
 
 A file you chose with **Choose solidcraft-cli…** in the SolidCraft version window is used
@@ -279,7 +284,7 @@ Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
 notice explaining when the installed SolidCraft is newer than Dutchman knows, too old
 (before minor 0.18), or older and the selected target loses editable history. Only the last case suggests newer SolidCraft for more history;
-0.44 patch 1 through 0.54 currently need no such notice. The notice never blocks conversion.
+0.44 patch 1 through 0.61 currently need no such notice. The notice never blocks conversion.
 The pill shows the detected release, or **SolidCraft not found** with a download link in its
 panel. **Advanced > SolidCraft version…** opens the same panel. Narrow windows show only
 the version or **not found**, shorten **Update**, and put theme choices in a menu.
@@ -297,7 +302,9 @@ opens the update window, when the update check already knows a newer Dutchman. T
 
 **Choose solidcraft-cli…** in the panel picks the command-line tool that checks histories and
 remembers it; **Find automatically** goes back to searching. A file that does not answer as
-SolidCraft, or answers as a release older than 0.18.2, is refused with a message saying so. Choosing the SolidCraft app uses the
+SolidCraft, or answers as a release older than 0.18.2, is refused with a message saying so. A
+tool that is too slow to answer, as SolidCraft's can be the first time it runs, is refused with
+"took too long to answer"; choose it again in a moment and it is asked again. Choosing the SolidCraft app uses the
 `solidcraft-cli` beside it. Without one, the panel says so: on Windows, the single-file SolidCraft
 download leaves it out, and the portable ZIP and the MSI installer include it.
 
@@ -353,7 +360,7 @@ say: Dutchman never
 decides for you that a result has no problem. **Report a problem**, at the top right beside
 the **System / Day / Night** theme switch, brings the same panel into view.
 For a drawing whose sheets are not read yet, the panel's first line names the app from the file's
-format, for example "Dutchman doesn't read Inventor drawings yet. Sending it helps us build that:".
+format, for example "Dutchman doesn't read Inventor drawings yet. If you can share the file, these steps send it privately; you don't have to:".
 
 The panel is about one file: the first that needs attention, or the one chosen. With several
 results, **About** chooses another; **Report this file…** on any finished card chooses that
@@ -435,7 +442,10 @@ To share a document with us, send the .onshape-bundle; never send your keys.
 
 Descriptions are not supported in the anonymous report envelope yet. Describe what is
 wrong in the private DM or GitHub form, leaving out private names and paths. Converted
-summaries use the signature `converted-with-problem` and contain no design geometry;
+summaries group by the first recorded stop, using the signature
+`converted-with-problem: <stage>/<upstream>/<code or feature kind>`. These are short
+diagnostic categories, without file or feature names, numbers, paths, or IDs. When no
+usable stop is recorded, the signature stays `converted-with-problem`. Summaries contain no design geometry;
 they never reuse an earlier failure's bundle. The review shows the exact metadata,
 including sharing choices, and nothing is sent until **Send** is clicked.
 
@@ -479,7 +489,7 @@ is offered the final `X.Y.Z`; a nightly (`X.Y.Z-nightly.<commit>`) is too. Only 
 are ever offered, to anyone: the app, the Electronics module and CAD Lifeboat have no channel
 for candidates.
 SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.52) is
-older than the newest supported release (0.54), the default is the recommended version: a
+older than the newest supported release (0.61), the default is the recommended version: a
 SolidCraft on it, at any patch, shows **Up to date (0.52 is the recommended version)** in
 Settings and gets no update offer, and an older SolidCraft is offered 0.52, not 0.53. A
 SolidCraft already on the newest release is supported and shows **Up to date**. When the
@@ -510,7 +520,8 @@ the Linux package open in Finder or your software installer for you to finish.
 ### Export from Fusion and CAD Lifeboat
 
 **Export from Fusion…** works through the Fusion exporter, an add-in inside Fusion that the CAD
-Lifeboat app sets up. While no exporter is running, the window says so and offers:
+Lifeboat app sets up. While waiting, Dutchman checks for CAD Lifeboat at most every 30 seconds
+and reads the Add-Ins folder every three seconds. While no exporter is running, the window says so and offers:
 
 - **Install CAD Lifeboat** when the app is not installed. It downloads the installer for your
   computer from CAD Lifeboat's latest release, checks it against the release's `SHA256SUMS`,
@@ -518,6 +529,9 @@ Lifeboat app sets up. While no exporter is running, the window says so and offer
   Applications. The window shows progress and any failure, with a link to CAD Lifeboat's
   download page.
 - **Open CAD Lifeboat** when it is installed. Its Fusion section sets up the add-in.
+
+If Fusion has not taken the job after a few seconds, the window says how to switch the add-in on in
+Fusion (Shift+S, FusionBulkExport, Run) and reminds you to close any open Fusion dialog.
 
 Dutchman no longer downloads or installs the exporter, and Settings > Updates has no exporter
 row. An exporter you put in Fusion's Add-Ins folder by hand still works for exports. See
@@ -548,8 +562,9 @@ remains available for a manual install.
 The release check and the Windows and AppImage downloads give up on their own: up to 15 seconds
 for the host-name lookup and then up to 15 seconds for each connection attempt, and 30 seconds
 without a single byte arriving. The release check, the API fallback and the checksum file also
-have 20 seconds in total; the package download has no total limit, so a slow download that keeps
-moving is never cut. The Homebrew and Scoop hand-offs run those tools, which are only bounded
+have 20 seconds in total; each package download has a 30-minute deadline across redirects,
+including a connection that keeps sending tiny amounts of data. The window reports the current
+download or verification/preparation stage every three seconds, with elapsed time. The Homebrew and Scoop hand-offs run those tools, which are only bounded
 by the 15-minute limit on their commands.
 Behind a firewall that blocks `github.com` or its download hosts, the update then stops with a
 plain message, leaves the installed copy untouched, and offers **Try
@@ -571,7 +586,8 @@ Dutchman can be closed while a download is still running.
   PowerShell helper waits for the process to exit, runs `msiexec /i <file> /qb /norestart`
   without administrator rights, and restarts Dutchman after the installer finishes.
   Its verbose log is `%LOCALAPPDATA%\Dutchman\diagnostics\msi-update.log`. The helper
-  waits up to two minutes for exit and up to 15 minutes for installation. Failed or
+  waits up to two minutes for exit and up to 15 minutes for installation, including any
+  permission prompt. While installing it writes a waiting message to the log every three seconds. Failed or
   incomplete installations show the log location on the next start. Uninstall keeps settings and logs.
 - **Portable ZIP: Update now.** When neither MSI nor Scoop identifies the copy, all three
   release programs beside the Windows executable identify a portable folder. Dutchman
@@ -821,3 +837,7 @@ preserved; use **Save STEP** to choose another location or confirm replacement.
 The Add files dialog lists formats from Dutchman’s format table and the installed
 electronics module, including KiCad and Altium boards. Its Drawings filter also
 includes FreeCAD documents containing TechDraw pages.
+
+Update failure cards state what happened, with recovery actions on their buttons. The
+release-check headline is “Could not check for updates.”; its **Retry** and **Download page**
+buttons provide the next step. Standalone errors and logs retain recovery instructions.

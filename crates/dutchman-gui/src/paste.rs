@@ -168,6 +168,7 @@ impl Transport for Network {
             .timeout_connect(Duration::from_secs(20))
             .timeout_read(Duration::from_secs(60))
             .build();
+        dutchman_core::activity::request(url, "download a pasted file link");
         let response = match agent.request(method, url).call() {
             Ok(response) | Err(ureq::Error::Status(_, response)) => response,
             Err(_) => return Err(error(self.locale, Text::DownloadUnreachable)),
@@ -367,6 +368,7 @@ pub(crate) struct Inbox {
     /// The language of the download errors.
     pub(crate) locale: Locale,
     pub(crate) assembly_step: bool,
+    pub(crate) min_interval: f64,
     pub(crate) sender: std::sync::mpsc::Sender<Message>,
     pub(crate) receiver: std::sync::mpsc::Receiver<Message>,
     pub(crate) transport: std::sync::Arc<dyn Transport>,
@@ -377,8 +379,10 @@ pub(crate) struct Inbox {
     pub(crate) continuing: bool,
     /// Set for the next `start` once the user allowed the estimated calls; it clears itself.
     pub(crate) approved: bool,
+    /// Remaining Onshape links covered by the accepted batch estimate.
+    approved_links: std::collections::VecDeque<String>,
     /// Estimates the calls a link needs before any are spent.
-    pub(crate) estimate: fn(String, Option<PathBuf>) -> Result<u32, String>,
+    pub(crate) estimate: fn(String, Option<PathBuf>, f64) -> Result<u32, String>,
     pub(crate) approval: Option<Approval>,
     /// The Onshape link whose fetch stopped at the request limit, while it can be continued.
     pub(crate) resumable: Option<String>,
@@ -413,9 +417,11 @@ impl Inbox {
             continue_fetch: crate::onshape::fetch_continuing,
             continuing: false,
             approved: false,
-            estimate: crate::onshape::estimate_calls,
+            approved_links: Default::default(),
+            estimate: crate::onshape::estimate_calls_paced,
             approval: None,
             assembly_step: false,
+            min_interval: 0.0,
             resumable: None,
             stop_remaining: None,
             last_onshape: None,
@@ -454,14 +460,32 @@ impl Inbox {
         ctx: &eframe::egui::Context,
     ) {
         self.active = true;
-        self.stop.store(false, std::sync::atomic::Ordering::SeqCst);
+        if self.stop.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            self.approved_links.clear();
+        }
         let stop = self.stop.clone();
         self.stop_onshape = matches!(source, Source::Onshape(_));
         self.row = Some(row);
         let sender = self.sender.clone();
         let transport = self.transport.clone();
         let continuing = std::mem::take(&mut self.continuing);
-        let approved = std::mem::take(&mut self.approved) || continuing;
+        let explicitly_approved = std::mem::take(&mut self.approved);
+        if explicitly_approved {
+            self.approved_links = self
+                .queue
+                .iter()
+                .filter_map(|source| match source {
+                    Source::Onshape(link) => Some(link.clone()),
+                    _ => None,
+                })
+                .collect();
+        }
+        let batch_approved = matches!(&source, Source::Onshape(link)
+            if self.approved_links.front() == Some(link));
+        if batch_approved {
+            self.approved_links.pop_front();
+        }
+        let approved = explicitly_approved || batch_approved || continuing;
         let estimate = self.estimate;
         let fetch = if continuing {
             self.continue_fetch
@@ -473,6 +497,15 @@ impl Inbox {
             self.last_onshape = Some(link.clone());
         }
         let assembly_step = self.assembly_step;
+        let min_interval = self.min_interval;
+        let queued: Vec<String> = self
+            .queue
+            .iter()
+            .filter_map(|source| match source {
+                Source::Onshape(link) => Some(link.clone()),
+                _ => None,
+            })
+            .collect();
         let locale = self.locale;
         let bearer_token_file = self.bearer_token_file.clone();
         let ctx = ctx.clone();
@@ -483,8 +516,21 @@ impl Inbox {
                 let link = match source {
                     Source::Onshape(link) => {
                         if !approved {
-                            let calls = estimate(link.clone(), bearer_token_file.clone())?;
-                            if calls > dutchman::onshape::ASK_ABOVE_CALLS {
+                            let estimate_one =
+                                |link| estimate(link, bearer_token_file.clone(), min_interval);
+                            let mut calls = estimate_one(link.clone())?;
+                            for queued_link in &queued {
+                                calls = calls.saturating_add(estimate_one(queued_link.clone())?);
+                            }
+                            if assembly_step {
+                                calls = calls.saturating_add(
+                                    22_u32.saturating_mul(
+                                        u32::try_from(queued.len().saturating_add(1))
+                                            .unwrap_or(u32::MAX),
+                                    ),
+                                );
+                            }
+                            if !queued.is_empty() || calls > dutchman::onshape::ASK_ABOVE_CALLS {
                                 let _ = sender.send(Message::NeedsApproval(link, calls));
                                 ctx.request_repaint();
                                 return Ok(None);
@@ -500,14 +546,15 @@ impl Inbox {
                             ctx: ctx.clone(),
                             stop,
                         };
-                        let result = if assembly_step {
-                            crate::onshape::fetch_with_step(
+                        let result = if assembly_step || min_interval > 0.0 {
+                            crate::onshape::fetch_paced(
                                 link,
                                 &output,
                                 bearer_token_file,
                                 continuing.then_some(crate::onshape::CONTINUE_CALLS),
                                 &mut calls,
-                                true,
+                                assembly_step,
+                                min_interval,
                             )
                         } else if bearer_token_file.is_some() {
                             crate::onshape::fetch_with_budget(
@@ -524,12 +571,14 @@ impl Inbox {
                             // The replies fetched so far are cached, so estimating again
                             // costs no call and gives what is left.
                             Err(why) => match crate::onshape::parse_budget_stop(&why) {
-                                Some((made, None)) => Err(match estimate(again, token) {
-                                    Ok(more) if more > 0 => {
-                                        crate::onshape::budget_stop_text(made, Some(more))
-                                    }
-                                    _ => why,
-                                }),
+                                Some((made, None)) => {
+                                    Err(match estimate(again, token, min_interval) {
+                                        Ok(more) if more > 0 => {
+                                            crate::onshape::budget_stop_text(made, Some(more))
+                                        }
+                                        _ => why,
+                                    })
+                                }
                                 _ => Err(why),
                             },
                             Ok(path) => Ok(Some((path, None))),
@@ -575,6 +624,122 @@ mod tests {
     use std::sync::Mutex;
 
     const ONSHAPE: &str = "https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc";
+
+    static ESTIMATED_LINKS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    fn counting_estimate(link: String, _: Option<PathBuf>, pace: f64) -> Result<u32, String> {
+        assert_eq!(pace, 0.0);
+        ESTIMATED_LINKS.lock().unwrap().push(link);
+        Ok(30)
+    }
+
+    fn fake_fetch(
+        _: String,
+        folder: &std::path::Path,
+        progress: &mut dyn dutchman::onshape::FetchProgress,
+    ) -> Result<PathBuf, String> {
+        if progress.stop_requested() {
+            return Err("Stopped".into());
+        }
+        Ok(folder.join("synthetic.onshape-bundle"))
+    }
+
+    fn next_message(inbox: &Inbox) -> Message {
+        inbox
+            .receiver
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .unwrap()
+    }
+
+    #[test]
+    fn three_link_batch_estimates_each_once_and_asks_once_then_resets() {
+        ESTIMATED_LINKS.lock().unwrap().clear();
+        let mut inbox = Inbox::new();
+        inbox.estimate = counting_estimate;
+        inbox.fetch = fake_fetch;
+        let ctx = eframe::egui::Context::default();
+        let links = ["first", "second", "third"];
+        inbox.queue = links
+            .iter()
+            .skip(1)
+            .map(|s| Source::Onshape((*s).into()))
+            .collect();
+        inbox.start(
+            Source::Onshape(links[0].into()),
+            PathBuf::from("."),
+            0,
+            &ctx,
+        );
+        assert!(matches!(
+            next_message(&inbox),
+            Message::NeedsApproval(_, 90)
+        ));
+        inbox.approved = true;
+        inbox.start(
+            Source::Onshape(links[0].into()),
+            PathBuf::from("."),
+            0,
+            &ctx,
+        );
+        assert!(matches!(next_message(&inbox), Message::Finished(Ok(_))));
+        while let Some(source) = inbox.queue.pop_front() {
+            inbox.start(source, PathBuf::from("."), 0, &ctx);
+            assert!(matches!(next_message(&inbox), Message::Finished(Ok(_))));
+        }
+        assert_eq!(*ESTIMATED_LINKS.lock().unwrap(), links);
+        // A new batch needs approval again.
+        inbox.queue.push_back(Source::Onshape("new second".into()));
+        inbox.start(
+            Source::Onshape("new first".into()),
+            PathBuf::from("."),
+            0,
+            &ctx,
+        );
+        assert!(matches!(
+            next_message(&inbox),
+            Message::NeedsApproval(_, 60)
+        ));
+        inbox.approved = true;
+        inbox.start(
+            Source::Onshape("new first".into()),
+            PathBuf::from("."),
+            0,
+            &ctx,
+        );
+        assert!(matches!(next_message(&inbox), Message::Finished(Ok(_))));
+        // A stop discards approval for the remaining link.
+        inbox.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        let source = inbox.queue.pop_front().unwrap();
+        inbox.queue.push_back(Source::Onshape("after stop".into()));
+        inbox.start(source, PathBuf::from("."), 0, &ctx);
+        assert!(matches!(
+            next_message(&inbox),
+            Message::NeedsApproval(_, 60)
+        ));
+    }
+
+    #[test]
+    fn paced_estimate_uses_injected_function_without_network() {
+        let mut inbox = Inbox::new();
+        inbox.min_interval = 1.25;
+        inbox.bearer_token_file = Some(PathBuf::from("synthetic-token"));
+        inbox.estimate = |link, token, pace| {
+            assert_eq!(link, "synthetic");
+            assert_eq!(token, Some(PathBuf::from("synthetic-token")));
+            assert_eq!(pace, 1.25);
+            Ok(120)
+        };
+        inbox.start(
+            Source::Onshape("synthetic".into()),
+            PathBuf::from("."),
+            0,
+            &eframe::egui::Context::default(),
+        );
+        assert!(matches!(
+            next_message(&inbox),
+            Message::NeedsApproval(_, 120)
+        ));
+    }
 
     #[test]
     fn classifies_native_files_paths_onshape_and_supported_https_links_in_order() {
@@ -632,6 +797,21 @@ mod tests {
             "https://example.test/a.exe",
         ] {
             assert_eq!(classify(vec![], link), Input::Other, "{link}");
+        }
+    }
+
+    #[test]
+    fn onshape_browser_link_variants_stay_onshape() {
+        let root = "https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa";
+        for link in [
+            root.to_owned(),
+            format!("{root}/w/bbbbbbbbbbbbbbbbbbbbbbbb"),
+            ONSHAPE.into(),
+            ONSHAPE.replace("/w/", "/v/"),
+            format!("{ONSHAPE}?renderMode=0&uiState=test#tab"),
+            ONSHAPE.replace("cad.onshape", "company.onshape"),
+        ] {
+            assert_eq!(classify(vec![], &link), Input::Onshape(link));
         }
     }
 

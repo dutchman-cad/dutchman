@@ -25,7 +25,7 @@ permissions:
 # Main commits have separate groups so a stuck run cannot hold up newer commits,
 # and every commit still finishes. PRs and merge groups keep their ref-based groups.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}
+  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
   # Every commit on main finishes its run; a newer push cancels an older one elsewhere.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
@@ -38,9 +38,35 @@ env:
 # runs started by hand on main) save, so pull requests and merge queue groups never evict each other's or main's cache.
 
 jobs:
+  # The daily run checks main against outside changes (runner images, SolidCraft releases).
+  # When a push to main started a run for this same commit within the last day, that run
+  # already covers it, so this one cancels itself instead of holding runners twice. Its own job,
+  # with no checkout, so only it holds the right to cancel; the other jobs start beside it and
+  # stop when it cancels the run.
+  schedule-skip:
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (github.event_name == 'schedule')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Skip a scheduled run a push run already covers
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          since=$(date -u -d '24 hours ago' +%Y-%m-%dT%H:%M:%SZ)
+          covered=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=push&head_sha=$GITHUB_SHA&per_page=20" \
+            --jq "[.workflow_runs[] | select(.created_at >= \"$since\") | select(.conclusion != \"cancelled\")] | length")
+          if [ "$covered" -gt 0 ]; then
+            echo "A push run for $GITHUB_SHA started since $since covers this commit; cancelling this scheduled run."
+            # The cancel stops this job; should it fail, the run simply goes on.
+            gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" && sleep 120 || true
+          fi
+
   # Pull requests add selected platform checks; queue groups keep Linux coverage. Other runs
   # always exercise the full matrix after merge.
   changes:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -56,6 +82,7 @@ jobs:
       docker: ${{ steps.diff.outputs.docker }}
       # A pull request that moves the cadmpeg pin or changes assembly code also runs the two
       # small placement sets, so a part that moves shows on the pull request, not first in the queue.
+      pin: ${{ steps.diff.outputs.pin }}
       placements: ${{ steps.diff.outputs.placements }}
       # A change to Cargo.toml or Cargo.lock (Dependabot's included) runs the Rust 1.88 build too,
       # so a dependency that moves past the minimum Rust version is caught before it merges.
@@ -63,13 +90,23 @@ jobs:
       # A pull request that touches the plugin, its packaging or the cadmpeg pin also builds the
       # plugin component and imports the Fusion fixtures through it (the plugin-host job).
       plugin: ${{ steps.diff.outputs.plugin }}
+      # The shipping plugin size check: code changes in the merge queue and on main; a pull request
+      # only when it touches the plugin, its packaging or the cadmpeg pin, or has the plugin-size label.
+      plugin_size: ${{ steps.diff.outputs.code == 'true' && (github.event_name != 'pull_request' || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
       platform: ${{ steps.platform.outputs.platform }}
+      # A pull request that touches macOS-specific code or packaging runs the macOS test; others
+      # leave it to the merge queue and main, since GitHub's hosted macOS capacity is small.
+      macos: ${{ steps.diff.outputs.macos }}
       floor: ${{ steps.platform.outputs.floor }}
-      # Self-hosted 'flyer' runners: the merge queue and pushes to main only. Every pull request
-      # runs on GitHub-hosted runners (free for a public repository, and parallel), so PRs never
-      # hold flyer slots the queue and main need. FLYER=off sends everything to GitHub.
-      flyer: ${{ vars.FLYER != 'off' && (github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true' }}
+      # Self-hosted 'flyer' runners: the merge queue and pushes to main while any slot is free; a
+      # pull request from this repository (not a fork, not a bot) only while at least two are free,
+      # so it never takes the last slot the queue and main need. Everything else runs on
+      # GitHub-hosted runners. FLYER=off sends everything to GitHub.
+      flyer: ${{ vars.FLYER != 'off' && (((github.event_name == 'merge_group' || (github.event_name == 'push' && github.ref == 'refs/heads/main')) && steps.runners.outputs.flyer == 'true') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && steps.runners.outputs.flyer_spare == 'true')) }}
     steps:
+      - name: Warn about an unrecognized release window value
+        if: github.event_name == 'schedule' && vars.RELEASE_WINDOW != '' && vars.RELEASE_WINDOW != '1'
+        run: echo '::warning::RELEASE_WINDOW is ignored. Set it to 1 to pause schedules, or delete it to resume.'
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
@@ -78,18 +115,38 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
         run: bash scripts/pick-runners.sh
       - id: diff
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: |
+          if [ "${{ github.event_name }}" = pull_request ] || [ "${{ github.event_name }}" = merge_group ]; then
+            git cat-file -e "$BASE^{commit}"
+            if git diff --unified=0 "$BASE" HEAD -- Cargo.toml | grep -qE '^[+-]cadmpeg-[^=]+=[[:space:]]*.*rev[[:space:]]*='; then
+              echo "pin=true" >> "$GITHUB_OUTPUT"
+            else
+              echo "pin=false" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "pin=false" >> "$GITHUB_OUTPUT"
+          fi
           if [ "${{ github.event_name }}" != pull_request ] && [ "${{ github.event_name }}" != merge_group ]; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
             echo "code=true" >> "$GITHUB_OUTPUT"
-            echo "docker=true" >> "$GITHUB_OUTPUT"
+            # The image build takes 70-95 minutes and only reports. A push to main builds it when
+            # the image's own inputs change; the daily run, runs started by hand and tags always do.
+            if [ "${{ github.event_name }}" = push ] && [ "${{ github.ref }}" = refs/heads/main ] \
+              && git cat-file -e "$BASE^{commit}" 2>/dev/null \
+              && ! git diff --name-only "$BASE" HEAD | grep -qE '^(Dockerfile$|\.dockerignore$|docker/|crates/dutchman-web/|docs/docker\.md$|\.github/workflows/ci\.yml$)'; then
+              echo "docker=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "docker=true" >> "$GITHUB_OUTPUT"
+            fi
             echo "placements=true" >> "$GITHUB_OUTPUT"
             echo "lockfile=true" >> "$GITHUB_OUTPUT"
             echo "plugin=true" >> "$GITHUB_OUTPUT"
+            echo "macos=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if ! git cat-file -e "$BASE^{commit}" 2>/dev/null; then
@@ -99,6 +156,7 @@ jobs:
             echo "placements=true" >> "$GITHUB_OUTPUT"
             echo "lockfile=true" >> "$GITHUB_OUTPUT"
             echo "plugin=true" >> "$GITHUB_OUTPUT"
+            echo "macos=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           if git diff --name-only "$BASE" HEAD | grep -qE '(^|/)Cargo\.(toml|lock)$'; then
@@ -111,6 +169,12 @@ jobs:
             echo "plugin=true" >> "$GITHUB_OUTPUT"
           else
             echo "plugin=false" >> "$GITHUB_OUTPUT"
+          fi
+          if git diff --name-only "$BASE" HEAD | grep -qiE '(macos|darwin|\.plist$|\.dmg$|\.icns$)' \
+            || git diff "$BASE" HEAD -- '*.rs' | grep -qE '^[-+].*(target_os *= *"macos"|target_vendor *= *"apple")'; then
+            echo "macos=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "macos=false" >> "$GITHUB_OUTPUT"
           fi
           if git diff --name-only "$BASE" HEAD | grep -qE '^crates/dutchman-(core|solidcraft)/src/assembly' \
             || git diff "$BASE" HEAD -- Cargo.toml Cargo.lock | grep -qE '^[-+][^-+].*cadmpeg'; then
@@ -163,6 +227,7 @@ jobs:
       - run: cargo fmt --all --check
 
   release-notes:
+    if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -223,11 +288,14 @@ jobs:
         with:
           components: clippy
       # Self-hosted runners keep their build between runs (target outside the cleaned checkout).
+      # The same target name under every runner's own work root keeps paths identical relative
+      # to that root, so a shared compiler cache can match across runners.
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-clippy" >> "$GITHUB_ENV"
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-clippy" >> "$GITHUB_ENV"
+          # A crashed sccache server compiles locally instead of failing the job.
+          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"; fi
           bash scripts/ci-runner-toolchain.sh clippy
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -242,19 +310,43 @@ jobs:
   wasm:
     needs: changes
     if: needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true'
-    # Stays on GitHub-hosted runners: it needs the wasm32-wasip2 target, which the shared runners do not carry,
-    # and a job must not install targets on a shared box. rust-cache's cleanup of a runner's cargo bin
-    # directory also removed the rustup the shared runners use.
-    runs-on: ubuntu-latest
+    # 'flyer-wasm' runners (provisioned with both wasm targets) when the picker finds a free flyer slot,
+    # GitHub-hosted otherwise. A job never installs targets on a shared box, and rust-cache stays off
+    # there (its cleanup of a runner's cargo bin directory once removed the shared rustup).
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     # A cold wasm32 build of the plugin takes longer than 5 minutes; the tight limit cancelled it
     # on release-candidate runs.
     timeout-minutes: 20
     steps:
+      # flyer is shared with other work: cap cargo's parallelism there. GitHub-hosted runners are untouched.
+      - name: Cap cargo parallelism on the shared flyer runner
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+      # A flyer runner's reused workspace can hold a clone missing objects it claims; start it clean.
+      - name: Clear a corrupt reused workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/.git" ] && ! git -C "$GITHUB_WORKSPACE" fsck --connectivity-only --no-progress >/dev/null 2>&1; then
+            echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          fi
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
         with:
           targets: wasm32-wasip2,wasm32-unknown-unknown
+      # Self-hosted 'flyer-wasm' runners carry the toolchains, wasm targets, wasm-tools and a permanent
+      # swap file (checked, never installed), and keep their build between runs.
+      - name: Keep the build on the self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-wasm" >> "$GITHUB_ENV"
+          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-runner-toolchain.sh target:wasm32-wasip2 target:wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: wasm32-wasip2
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -264,31 +356,116 @@ jobs:
 
   # The plugin's wasm build, run: the component host test imports every Fusion fixture through the
   # real component, so code that only fails on wasm32-unknown-unknown (a thread that cannot start)
-  # stops here as a trap instead of in SolidCraft. Needs the wasm32 target, so GitHub-hosted.
+  # stops here as a trap instead of in SolidCraft. Needs the wasm32 target: 'flyer-wasm' runners carry it.
+  plugin-size:
+    needs: changes
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (needs.changes.outputs.plugin_size == 'true')
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: 2
+    steps:
+      # A flyer runner's reused workspace can hold a clone missing objects it claims; start it clean.
+      - name: Clear a corrupt reused workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/.git" ] && ! git -C "$GITHUB_WORKSPACE" fsck --connectivity-only --no-progress >/dev/null 2>&1; then
+            echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          fi
+      - uses: actions/checkout@v7
+      # flyer-wasm runners have a permanent swap file and the target; GitHub-hosted ones get both here.
+      - name: Add swap for the plugin build
+        if: runner.environment == 'github-hosted'
+        run: |
+          sudo fallocate -l 20G /plugin-swap
+          sudo chmod 600 /plugin-swap
+          sudo mkswap /plugin-swap
+          sudo swapon /plugin-swap
+          free -h
+      - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
+        with:
+          targets: wasm32-unknown-unknown
+      # Self-hosted 'flyer-wasm' runners carry the toolchains, wasm targets, wasm-tools and a permanent
+      # swap file (checked, never installed), and keep their build between runs.
+      - name: Keep the build on the self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-size" >> "$GITHUB_ENV"
+          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
+      - name: Install wasm-tools
+        if: runner.environment == 'github-hosted'
+        run: cargo install --locked wasm-tools --version 1.263.0
+      - name: Check wasm-tools on the self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: wasm-tools --version
+      - name: Build and package the shipping plugin
+        run: |
+          VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')
+          export VERSION
+          # CI's workflow-wide RUSTFLAGS would replace the wasm size settings in .cargo/config.toml
+          # (opt-level z, fat LTO, stripped symbols); build exactly as release.yml does.
+          env -u RUSTFLAGS bash scripts/build-shipping-plugin.sh
+      # Packaging leaves the component in place even when it exceeds its budget.
+      - name: Report shipping component size
+        if: always()
+        run: python3 scripts/check-plugin-size.py plugin-out/dutchman.wasm
+
   plugin-host:
     needs: changes
     if: needs.changes.outputs.code == 'true' && (needs.changes.outputs.full == 'true' || needs.changes.outputs.plugin == 'true')
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     timeout-minutes: 90
     steps:
+      # flyer is shared with other work: cap cargo's parallelism there. GitHub-hosted runners are untouched.
+      - name: Cap cargo parallelism on the shared flyer runner
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+      # A flyer runner's reused workspace can hold a clone missing objects it claims; start it clean.
+      - name: Clear a corrupt reused workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/.git" ] && ! git -C "$GITHUB_WORKSPACE" fsck --connectivity-only --no-progress >/dev/null 2>&1; then
+            echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          fi
       - uses: actions/checkout@v7
       - name: Keep tests out of the runner's own Dutchman folders
         shell: bash
         run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       - uses: dtolnay/rust-toolchain@stable
+        if: runner.environment == 'github-hosted'
         with:
           targets: wasm32-unknown-unknown
+      # Self-hosted 'flyer-wasm' runners carry the toolchains, wasm targets, wasm-tools and a permanent
+      # swap file (checked, never installed), and keep their build between runs.
+      - name: Keep the build on the self-hosted runner
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-plugin-host" >> "$GITHUB_ENV"
+          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          bash scripts/ci-runner-toolchain.sh target:wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: plugin-host
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - name: Add swap for the plugin build
+        if: runner.environment == 'github-hosted'
         run: |
           sudo fallocate -l 12G /plugin-swap
           sudo chmod 600 /plugin-swap
           sudo mkswap /plugin-swap
           sudo swapon /plugin-swap
       - run: cargo install --locked wasm-tools --version 1.263.0
+        if: runner.environment == 'github-hosted'
+      - run: wasm-tools --version
+        if: runner.environment == 'self-hosted'
       - name: Build and package the plugin
         env:
           CARGO_PROFILE_RELEASE_LTO: "false"
@@ -297,7 +474,7 @@ jobs:
         run: |
           cargo build --release --locked --target wasm32-unknown-unknown -p dutchman-plugin
           # The byte budget is for the release build; this one skips LTO.
-          PLUGIN_WASM_MAX_BYTES=200000000 bash scripts/package-plugin.sh target/wasm32-unknown-unknown/release/dutchman_plugin.wasm plugin-out
+          PLUGIN_WASM_MAX_BYTES=200000000 bash scripts/package-plugin.sh "${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/dutchman_plugin.wasm" plugin-out
       - name: Import the Fusion fixtures through the component
         env:
           DUTCHMAN_PLUGIN_COMPONENT: ${{ github.workspace }}/plugin-out/dutchman.wasm
@@ -315,14 +492,12 @@ jobs:
       matrix:
         # ARM64 is test-arm below, which gets a second try when its runner is shut down.
         os: ${{ fromJSON((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.platform != 'true')) && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
-    # Linux runs on the self-hosted 'flyer' runners when needs.changes.outputs.flyer is 'true':
-    # the merge queue, main, and pull requests from this repository by people (never forks or
-    # bots). Warm build: about 6 min against 12 on GitHub. Set the repository variable FLYER to
-    # 'off' to send these runs back to GitHub.
-    runs-on: ${{ (matrix.os == 'ubuntu-latest' && needs.changes.outputs.flyer == 'true') && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
-    # 35 on flyer while a new cadmpeg revision builds cold (about 27 min); back to 25 once the
-    # cadmpeg decode slowdown in debug builds is fixed.
-    timeout-minutes: ${{ matrix.os == 'windows-latest' && 40 || (needs.changes.outputs.flyer == 'true' && 35 || 45) }}
+    # GitHub-hosted for every event: on the shared flyer runner this job ran about twice as long
+    # as on GitHub (p50 18.8 min) and kept reaching its time limit. flyer keeps the other jobs.
+    runs-on: ${{ matrix.os }}
+    # Windows gets 60: GitHub's Windows runner passes 40 minutes on a cold build, and a cancelled
+    # run reads as a failed pull request.
+    timeout-minutes: ${{ matrix.os == 'windows-latest' && 60 || 45 }}
     env:
       # Debug info is most of a cold Windows build's time and is not needed to run the tests.
       CARGO_PROFILE_DEV_DEBUG: "0"
@@ -360,8 +535,9 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME" >> "$GITHUB_ENV"
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target" >> "$GITHUB_ENV"
+          # A crashed sccache server compiles locally instead of failing the job.
+          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"; fi
           # Check, never install: the doc-tests need rustdoc and the default link needs rust-lld.
           bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
@@ -375,7 +551,36 @@ jobs:
       # its test-support feature. Turning it on in the workspace run tests them on every platform
       # in one build; a separate `-p dutchman-gui` run resolves its dependencies' features apart
       # from the workspace and so compiled every crate a second time.
-      - run: cargo test --workspace --locked --features dutchman-gui/test-support
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # A failed test is retried once (.config/nextest.toml). Doc tests are not run by nextest.
+      # Both statuses go to the report, which decides the job's result.
+      - name: Run the tests
+        id: tests
+        shell: bash
+        run: |
+          set +e
+          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+          cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
+          echo "nextest=$?" >> "$GITHUB_OUTPUT"
+          cargo test --doc --workspace --locked --features dutchman-gui/test-support
+          echo "doc=$?" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Report the test results
+        if: always() && steps.tests.outcome != 'skipped'
+        shell: bash
+        env:
+          NEXTEST_STATUS: ${{ steps.tests.outputs.nextest }}
+          DOC_STATUS: ${{ steps.tests.outputs.doc }}
+        run: python3 scripts/ci-test-report.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: flaky-tests-${{ github.job }}-${{ matrix.os }}
+          path: flaky.txt
+          if-no-files-found: ignore
+          retention-days: 14
       # Releases convert the smoke board through the packaged module; do it here too with the
       # locked module in the per-user modules folder, so a release is never the first place a
       # module change or a fixture change shows up.
@@ -428,7 +633,36 @@ jobs:
           shared-key: test-ubuntu-24.04-arm-debug
           cache-on-failure: true
           save-if: ${{ github.ref == 'refs/heads/main' }}
-      - run: cargo test --workspace --locked --features dutchman-gui/test-support
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # A failed test is retried once (.config/nextest.toml). Doc tests are not run by nextest.
+      # Both statuses go to the report, which decides the job's result.
+      - name: Run the tests
+        id: tests
+        shell: bash
+        run: |
+          set +e
+          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+          cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
+          echo "nextest=$?" >> "$GITHUB_OUTPUT"
+          cargo test --doc --workspace --locked --features dutchman-gui/test-support
+          echo "doc=$?" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Report the test results
+        if: always() && steps.tests.outcome != 'skipped'
+        shell: bash
+        env:
+          NEXTEST_STATUS: ${{ steps.tests.outputs.nextest }}
+          DOC_STATUS: ${{ steps.tests.outputs.doc }}
+        run: python3 scripts/ci-test-report.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: flaky-tests-${{ github.job }}
+          path: flaky.txt
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Record link durations
         if: always()
         run: python3 scripts/ci-linker.py --summary "$DUTCHMAN_LINK_TIMES" >> "$GITHUB_STEP_SUMMARY"
@@ -443,7 +677,7 @@ jobs:
   # Retry test-arm after a timeout or runner shutdown; never retry a cancelled workflow or test failure.
   test-arm-again:
     needs: [changes, test-arm]
-    if: always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true' && (needs.test-arm.result == 'failure' || needs.test-arm.result == 'cancelled')
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true' && (needs.test-arm.result == 'failure' || needs.test-arm.result == 'cancelled'))
     name: test (ubuntu-24.04-arm, again)
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 230
@@ -497,7 +731,36 @@ jobs:
         with:
           shared-key: test-ubuntu-24.04-arm-debug
           save-if: false
-      - run: cargo test --workspace --locked --features dutchman-gui/test-support
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: nextest
+      # A failed test is retried once (.config/nextest.toml). Doc tests are not run by nextest.
+      # Both statuses go to the report, which decides the job's result.
+      - name: Run the tests
+        id: tests
+        shell: bash
+        run: |
+          set +e
+          rm -f "${CARGO_TARGET_DIR:-target}/nextest/ci/junit.xml"
+          cargo nextest run --workspace --locked --features dutchman-gui/test-support --profile ci
+          echo "nextest=$?" >> "$GITHUB_OUTPUT"
+          cargo test --doc --workspace --locked --features dutchman-gui/test-support
+          echo "doc=$?" >> "$GITHUB_OUTPUT"
+          exit 0
+      - name: Report the test results
+        if: always() && steps.tests.outcome != 'skipped'
+        shell: bash
+        env:
+          NEXTEST_STATUS: ${{ steps.tests.outputs.nextest }}
+          DOC_STATUS: ${{ steps.tests.outputs.doc }}
+        run: python3 scripts/ci-test-report.py
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: flaky-tests-${{ github.job }}
+          path: flaky.txt
+          if-no-files-found: ignore
+          retention-days: 14
       - name: Record link durations
         if: always()
         run: python3 scripts/ci-linker.py --summary "$DUTCHMAN_LINK_TIMES" >> "$GITHUB_STEP_SUMMARY"
@@ -546,8 +809,9 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME" >> "$GITHUB_ENV"
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target" >> "$GITHUB_ENV"
+          # A crashed sccache server compiles locally instead of failing the job.
+          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"; fi
           bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
         if: runner.environment == 'github-hosted'
@@ -557,11 +821,16 @@ jobs:
       - run: cargo test --locked -p dutchman --test readme
       - run: cargo test --locked -p dutchman --test cli formats_markdown_matches_the_formats_page
 
-  # macOS runs for selected platform-sensitive PRs and Rust changes in full runs.
+  # macOS runs for Rust changes in the merge queue and on main, and for pull requests that touch
+  # macOS-specific code or packaging. GitHub's hosted macOS capacity is small, so ordinary pull
+  # requests don't wait for it; our Mac runner takes the job whenever it is idle.
   test-macos:
     name: test (macos-latest)
     needs: changes
-    if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.rust == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.platform == 'true')
+    # Not in the merge queue: GitHub rarely has a hosted macOS runner free, and a queue batch would
+    # wait for one. It runs on every push to main (a red run updates the main CI issue), nightly,
+    # and on pull requests that touch macOS paths.
+    if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.rust == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.macos == 'true')
     runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.changes.outputs.mac != 'true') && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
     timeout-minutes: 95
     env:
@@ -584,9 +853,9 @@ jobs:
   # and converts a fixture through its web server (docs/web.md).
   docker:
     needs: [changes, placements]
-    if: always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.docker == 'true' && (needs.changes.outputs.full != 'true' || needs.placements.result == 'success')
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && !cancelled() && needs.changes.outputs.full == 'true' && needs.changes.outputs.docker == 'true' && (needs.changes.outputs.full != 'true' || needs.placements.result == 'success'))
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 110
     # Reports, never blocks: a slow or failed image build here doesn't fail CI or hold a release.
     # The published image is checked before it is pushed (release-image.yml).
     continue-on-error: true
@@ -685,15 +954,37 @@ jobs:
   msrv:
     needs: changes
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.code == 'true') || needs.changes.outputs.lockfile == 'true'
-    # Stays on GitHub-hosted runners: it needs the pinned older toolchain (1.88), and installing it
-    # on a shared box changes that box's default toolchain for every later job.
-    runs-on: ubuntu-latest
+    # 'flyer-wasm' runners carry 1.88 beside their default stable; the job selects it with
+    # RUSTUP_TOOLCHAIN and never changes the box's default. GitHub-hosted otherwise.
+    runs-on: ${{ needs.changes.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer-wasm"]') || 'ubuntu-latest' }}
     # The check itself takes about 2 min; saving the cache on a busy hosted runner can take as long.
     timeout-minutes: 10
     steps:
+      # flyer is shared with other work: cap cargo's parallelism there. GitHub-hosted runners are untouched.
+      - name: Cap cargo parallelism on the shared flyer runner
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
+      # A flyer runner's reused workspace can hold a clone missing objects it claims; start it clean.
+      - name: Clear a corrupt reused workspace
+        if: runner.environment == 'self-hosted'
+        shell: bash
+        run: |
+          if [ -d "$GITHUB_WORKSPACE/.git" ] && ! git -C "$GITHUB_WORKSPACE" fsck --connectivity-only --no-progress >/dev/null 2>&1; then
+            echo "::warning::corrupt git workspace on $RUNNER_NAME; clearing it before checkout"
+            find "$GITHUB_WORKSPACE" -mindepth 1 -maxdepth 1 -exec rm -rf {} +
+          fi
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@1.88
+        if: runner.environment == 'github-hosted'
+      - name: Use the runner's 1.88 toolchain
+        if: runner.environment == 'self-hosted'
+        run: |
+          echo "RUSTUP_TOOLCHAIN=1.88" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-msrv" >> "$GITHUB_ENV"
+          RUSTUP_TOOLCHAIN=1.88 bash scripts/ci-runner-toolchain.sh
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: msrv-linux-check
           save-if: ${{ github.ref == 'refs/heads/main' }}
@@ -752,8 +1043,9 @@ jobs:
       - name: Keep the build on the self-hosted runner
         if: runner.environment == 'self-hosted'
         run: |
-          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-$RUNNER_NAME-roundtrip" >> "$GITHUB_ENV"
-          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; fi
+          echo "CARGO_TARGET_DIR=$RUNNER_WORKSPACE/../target-roundtrip" >> "$GITHUB_ENV"
+          # A crashed sccache server compiles locally instead of failing the job.
+          if command -v sccache >/dev/null; then echo "RUSTC_WRAPPER=sccache" >> "$GITHUB_ENV"; echo "SCCACHE_IGNORE_SERVER_IO_ERROR=1" >> "$GITHUB_ENV"; fi
           bash scripts/ci-runner-toolchain.sh
       # The Linux test job's build covers this one: restoring its cache keeps a second copy of the
       # same dependencies out of the repository's cache storage.
@@ -768,7 +1060,10 @@ jobs:
       - run: df -h / .
       # Fetched archives are kept between runs, so a release server outage doesn't fail the
       # check: the script still verifies a cached archive against the release checksum.
-      - uses: actions/cache@v6
+      # Only main saves: a copy saved per pull request (64-170 MB each) filled the repository's
+      # 10 GB cache storage and evicted the Rust build caches, so macOS compiled from nothing.
+      - uses: actions/cache/restore@v6
+        id: solidcraft-cache
         with:
           path: solidcraft-cache
           key: solidcraft-${{ matrix.solidcraft.version }}-${{ hashFiles('crates/dutchman-solidcraft/src/verify.rs') }}
@@ -778,13 +1073,18 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" follows NEWEST_SOLIDCRAFT (0.54); retain the separate 0.18.2 floor job.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.61); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }
           fi
           version=$(scripts/solidcraft-window.sh --fetch "$SOLIDCRAFT_VERSION" "$SOLIDCRAFT_SHA256")
           echo "SOLIDCRAFT_VERSION=$version" >> "$GITHUB_ENV"
+      - uses: actions/cache/save@v6
+        if: github.ref == 'refs/heads/main' && steps.solidcraft-cache.outputs.cache-hit != 'true'
+        with:
+          path: solidcraft-cache
+          key: solidcraft-${{ matrix.solidcraft.version }}-${{ hashFiles('crates/dutchman-solidcraft/src/verify.rs') }}
       # Part fixtures hold a 10 mm cube; the assembly places two of those cubes. SolidWorks
       # designs stand up by convention (+90° about +X), so their boxes span -10..0 in Y.
       - name: Check converted geometry in SolidCraft
@@ -799,7 +1099,7 @@ jobs:
       - name: Replay histories in SolidCraft
         run: |
           export SOLIDCRAFT_CLI="$PWD/solidcraft-${SOLIDCRAFT_VERSION}-linux-x86_64/bin/solidcraft-cli"
-          cargo test --locked -p dutchman-solidcraft --test history --test assembly --test topological_edges --test drawing
+          cargo test --locked -p dutchman-solidcraft --test history --test assembly --test topological_edges --test drawing --test drawing_rotation
       - name: Test written-design comparison in SolidCraft
         if: matrix.solidcraft.version == 'newest'
         env:
@@ -823,18 +1123,28 @@ jobs:
   release-build:
     # Tags build directly in release-build.yml; main has the nightly builds. Queue groups
     # check every platform above, without building release archives and installers again.
-    if: github.event_name == 'workflow_dispatch' && inputs.release-builds
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (github.event_name == 'workflow_dispatch' && inputs.release-builds)
     # A called workflow can't hold more than its caller grants: release-build.yml asks for actions: read.
     permissions:
       contents: read
       actions: read
     uses: ./.github/workflows/release-build.yml
 
-  # The only required branch check. Accept skips only for the event and path filters above;
+  # The only required branch check, and the release gate (scripts/require-green-ci.py). It does not
+  # need the docker job: that image build is reported on its own, release-image.yml checks the
+  # published image, and a cold build must not hold merges or releases. Accept skips only for the event and path filters above;
   # an unexpectedly skipped dependency must never turn a partial run green.
+  pin-corpus:
+    permissions:
+      contents: read
+      pull-requests: read
+    needs: changes
+    if: needs.changes.outputs.pin == 'true' && (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+    uses: ./.github/workflows/pin-corpus.yml
+
   ci-result:
-    needs: [changes, fmt, release-notes, clippy, wasm, test, test-arm, test-arm-again, docs, test-macos, docker, msrv, solidcraft-roundtrip, placements, release-build]
-    if: always()
+    needs: [pin-corpus, changes, fmt, release-notes, clippy, wasm, plugin-size, test, test-arm, test-arm-again, docs, test-macos, msrv, solidcraft-roundtrip, placements, release-build]
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always())
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -842,6 +1152,7 @@ jobs:
         env:
           RESULTS: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
+          PLUGIN_SIZE_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'plugin-size') }}
           RELEASE_BUILDS: ${{ inputs.release-builds }}
         run: |
           echo "$RESULTS" | python3 -c '
@@ -851,14 +1162,16 @@ jobs:
           outputs = needs["changes"]["outputs"]
           full = outputs.get("full") == "true"
           code = outputs.get("code") == "true"
+          plugin_size = code and (event != "pull_request" or outputs.get("plugin") == "true" or os.environ["PLUGIN_SIZE_LABEL"] == "true")
           native = full and code
           required = {
+              "pin-corpus": outputs.get("pin") == "true" and event in ("pull_request", "merge_group"),
               "changes": True, "release-notes": True,
-              "fmt": code, "clippy": code,
+              "fmt": code, "clippy": code, "plugin-size": plugin_size,
               "test": code or (event == "pull_request" and outputs.get("platform") == "true"), "docs": not code,
               "wasm": native, "msrv": native or outputs.get("lockfile") == "true",
               "solidcraft-roundtrip": native or (event == "merge_group" and code) or (event == "pull_request" and outputs.get("floor") == "true"),
-              "test-macos": (full and outputs.get("rust") == "true") or (event == "pull_request" and outputs.get("platform") == "true"),
+              "test-macos": (full and outputs.get("rust") == "true") or (event == "pull_request" and outputs.get("macos") == "true"),
               "placements": full or (event == "merge_group" and code) or (event == "pull_request" and outputs.get("placements") == "true"),
               "release-build": event == "workflow_dispatch" and os.environ["RELEASE_BUILDS"] == "true",
           }
@@ -876,13 +1189,10 @@ jobs:
           if any(outputs.get(key) not in ("true", "false") for key in ("full", "code", "rust", "docker", "platform", "floor")):
               bad["changes"] = "missing or unexpected filter outputs"
           if event not in ("pull_request", "merge_group"):
-              if not full or not code or outputs.get("rust") != "true" or outputs.get("docker") != "true":
+              if not full or not code or outputs.get("rust") != "true" or (event != "push" and outputs.get("docker") != "true"):
                   bad["changes"] = "full matrix filters must all be true"
           if event in ("pull_request", "merge_group") and full:
               bad["changes"] = "pre-merge checks must use selective coverage"
-          # The image build is reported, not required: release-image.yml checks the published image.
-          if needs["docker"]["result"] not in ("success", "skipped"):
-              print("docker (reported only): " + needs["docker"]["result"])
           for job, need in sorted(needs.items()):
               print(job + ": " + need["result"])
           sys.exit(f"unexpected job results: {bad}" if bad else 0)
@@ -890,7 +1200,7 @@ jobs:
 
   main-ci-signal:
     needs: [test, test-arm, test-arm-again, test-macos, wasm, msrv, solidcraft-roundtrip, placements, docker]
-    if: always() && github.event_name == 'push' && github.ref == 'refs/heads/main'
+    if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:

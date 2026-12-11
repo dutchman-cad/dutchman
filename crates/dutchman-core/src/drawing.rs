@@ -12,6 +12,9 @@ use cadmpeg_ir::drawings::{Drawing, DrawingKind};
 
 use crate::{Format, Model, Report, Severity, Stage};
 
+#[allow(dead_code)]
+mod scoped;
+
 /// The schema of the `drawing` section of a report.
 pub const SCHEMA: &str = "dutchman.drawing/1";
 
@@ -64,12 +67,22 @@ pub mod code {
     /// A projection group's view is written as a view of its own, not projected from its
     /// group's front view; it keeps its direction, place and scale.
     pub const VIEW_WRITTEN_AS_BASE: &str = "drawing.view.written_as_base";
+    /// A note could not be written.
+    pub const NOTE_NOT_WRITTEN: &str = "drawing.note.not_written";
+    /// A note's rotation on the page is not carried; it is written level.
+    pub const NOTE_ROTATION_DROPPED: &str = "drawing.note.rotation_dropped";
+    /// A note's font, color, line spacing and style are not carried.
+    pub const NOTE_STYLE_NOT_CARRIED: &str = "drawing.note.style_not_carried";
 }
 
 /// The most sheets, views and drawing objects read from one file.
 const MAX_OBJECTS: usize = 100_000;
 const MAX_SHEETS: usize = 1000;
 const MAX_VIEWS: usize = 10_000;
+/// The most characters written in one note.
+const MAX_NOTE_CHARS: usize = 10_000;
+/// A capital letter's height as a share of the source's text size (its em height).
+const CAP_PER_EM: f64 = 0.7;
 
 /// What the contents of a file say it is.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -181,10 +194,7 @@ fn dwg_version(version: &str) -> Option<&'static str> {
 /// result card shows it under the line that says the sheets are not supported yet, and above
 /// the help steps that ask for a PDF or DXF export, so it says only what was not done.
 pub fn not_decoded_message(format: Format) -> String {
-    format!(
-        "{}: no drawing was written. Please send the file so the reader can be built.",
-        format.name()
-    )
+    format!("{}: no drawing was written.", format.name())
 }
 
 /// One view to draw.
@@ -258,6 +268,19 @@ pub struct Projected {
     pub side: Side,
 }
 
+/// One free text note to write on a sheet.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NotePlan {
+    /// The note's name in the source.
+    pub name: String,
+    /// Where its center goes, in paper millimeters from the sheet's lower-left corner.
+    pub position_mm: [f64; 2],
+    /// The text, one line per source line.
+    pub text: String,
+    /// The height of a capital letter in millimetres, when the source gives a text size.
+    pub cap_mm: Option<f64>,
+}
+
 /// One sheet to draw.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SheetPlan {
@@ -267,6 +290,8 @@ pub struct SheetPlan {
     pub size_mm: Option<[f64; 2]>,
     /// The views kept, in source order.
     pub views: Vec<ViewPlan>,
+    /// The free text notes kept, in source order.
+    pub notes: Vec<NotePlan>,
 }
 
 /// What a file's drawing holds that can be written, and counts of what was read.
@@ -341,7 +366,18 @@ pub fn scale_text(scale: f64) -> Option<String> {
 /// Reads the pages of a FreeCAD TechDraw drawing into a plan of sheets and views, recording
 /// everything it leaves out in `report` under the codes in [`code`].
 pub fn plan(model: &Model, report: &mut Report) -> Plan {
-    let drawings = &model.ir.model.drawings;
+    plan_records(
+        &model.ir.model.drawings,
+        &model.ir.model.semantic_annotations,
+        report,
+    )
+}
+
+fn plan_records(
+    drawings: &[Drawing],
+    semantic_annotations: &[cadmpeg_ir::semantic_annotations::SemanticAnnotation],
+    report: &mut Report,
+) -> Plan {
     let mut plan = Plan::default();
     if drawings.len() > MAX_OBJECTS {
         report.push_coded(
@@ -382,13 +418,13 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
     }
     // Keep ambiguous semantic records unresolved rather than silently picking one.
     let mut annotations = BTreeMap::new();
-    for annotation in model.ir.model.semantic_annotations.iter().take(MAX_OBJECTS) {
+    for annotation in semantic_annotations.iter().take(MAX_OBJECTS) {
         annotations
             .entry(annotation.object.as_str())
             .and_modify(|record| *record = None)
             .or_insert(Some(annotation));
     }
-    if model.ir.model.semantic_annotations.len() > MAX_OBJECTS {
+    if semantic_annotations.len() > MAX_OBJECTS {
         report.push_coded(
             Severity::Dropped,
             "drawing",
@@ -398,6 +434,7 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
     }
     let mut views_total = 0_usize;
     let mut source_noted = false;
+    let mut style_noted = false;
     for page in pages {
         let sheet = page.sheet.as_ref().or_else(|| {
             page.template
@@ -409,6 +446,7 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
             name: name(page).to_owned(),
             size_mm: sheet.map(|s| [s.width_mm.get(), s.height_mm.get()]),
             views: Vec::new(),
+            notes: Vec::new(),
         };
         if sheet_plan.size_mm.is_none() {
             report.push_coded(
@@ -488,14 +526,27 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
                         reason,
                     );
                 }
-                DrawingKind::Annotation
-                | DrawingKind::Balloon
+                DrawingKind::Annotation => {
+                    plan.annotations_read += 1;
+                    if let Some(note) = note_plan(drawing, offset, &annotations, report) {
+                        if !style_noted {
+                            style_noted = true;
+                            report.push_coded(
+                                Severity::Info,
+                                "drawing",
+                                code::NOTE_STYLE_NOT_CARRIED,
+                                "notes are written in SolidCraft's drawing font, centered on their source position; their font, color, line spacing and style are not carried, and a capital letter is 0.7 of the source text size",
+                            );
+                        }
+                        sheet_plan.notes.push(note);
+                    }
+                }
+                DrawingKind::Balloon
                 | DrawingKind::Symbol
                 | DrawingKind::Image
                 | DrawingKind::Leader => {
                     plan.annotations_read += 1;
                     let reason = match drawing.kind {
-                        DrawingKind::Annotation => "notes and their fields are not supported yet; the annotation was left out",
                         DrawingKind::Balloon => "balloons and their item associations are not supported yet; the balloon was left out",
                         DrawingKind::Symbol => "manufacturing symbols are not supported yet; the symbol was left out",
                         DrawingKind::Image => "drawing images are not supported yet; the image was left out",
@@ -598,14 +649,36 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
                         }
                         text
                     });
-                    if drawing.rotation.is_some_and(|r| r.get().abs() > 1e-9) {
-                        report.push_coded(
-                            Severity::Dropped,
-                            name(drawing),
-                            code::VIEW_ROTATION_DROPPED,
-                            "the view's rotation on the page is not carried",
-                        );
-                    }
+                    let member = drawing.kind == DrawingKind::Projection && group.is_some();
+                    let rotation = drawing
+                        .rotation
+                        .map(|r| r.get())
+                        .filter(|r| r.is_finite() && r.abs() > 1e-9);
+                    let up = match rotation {
+                        // A view of its own turns on the page: its image turns counterclockwise
+                        // by the rotation, so the model direction now shown as up is the old up
+                        // turned toward the paper's right.
+                        Some(angle) if !member => {
+                            let right = cross(direction, up);
+                            let (sin, cos) = angle.sin_cos();
+                            unit([
+                                cos * up[0] + sin * right[0],
+                                cos * up[1] + sin * right[1],
+                                cos * up[2] + sin * right[2],
+                            ])
+                            .unwrap_or(up)
+                        }
+                        Some(_) => {
+                            report.push_coded(
+                                Severity::Dropped,
+                                name(drawing),
+                                code::VIEW_ROTATION_DROPPED,
+                                "the view's rotation on the page is not carried",
+                            );
+                            up
+                        }
+                        None => up,
+                    };
                     if !source_noted {
                         source_noted = true;
                         report.push_coded(
@@ -644,6 +717,87 @@ pub fn plan(model: &Model, report: &mut Report) -> Plan {
         plan.sheets.push(sheet_plan);
     }
     plan
+}
+
+/// The note a free text annotation is written as, or `None` with the reason in `report`.
+fn note_plan(
+    drawing: &Drawing,
+    offset: [f64; 2],
+    annotations: &BTreeMap<&str, Option<&cadmpeg_ir::semantic_annotations::SemanticAnnotation>>,
+    report: &mut Report,
+) -> Option<NotePlan> {
+    let mut drop = |code: &str, why: &str| {
+        report.push_coded(Severity::Dropped, name(drawing), code, why.to_owned());
+        None
+    };
+    if drawing
+        .runtime_type
+        .as_deref()
+        .is_some_and(|t| t.contains("RichAnno"))
+    {
+        return drop(
+            code::ANNOTATION_UNSUPPORTED,
+            "rich text annotations are not supported yet; the annotation was left out",
+        );
+    }
+    let record = match annotations.get(drawing.object.as_str()) {
+        None => {
+            return drop(
+                code::NOTE_NOT_WRITTEN,
+                "the note's text was not read from the file; the note was left out",
+            )
+        }
+        Some(None) => {
+            return drop(
+                code::NOTE_NOT_WRITTEN,
+                "the note has more than one text record; choosing one is not supported yet, so the note was left out",
+            )
+        }
+        Some(Some(record)) => record,
+    };
+    let Some([x, y]) = drawing.position.map(|p| p.get()) else {
+        return drop(
+            code::NOTE_NOT_WRITTEN,
+            "the note has no position on the page in the file; it was left out",
+        );
+    };
+    let text = record
+        .text
+        .iter()
+        .map(|line| line.replace('\r', ""))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if text.trim().is_empty() {
+        return drop(
+            code::NOTE_NOT_WRITTEN,
+            "the note has no text; it was left out",
+        );
+    }
+    if text.chars().count() > MAX_NOTE_CHARS {
+        return drop(
+            code::NOTE_NOT_WRITTEN,
+            "notes longer than 10000 characters are not supported yet; the note was left out",
+        );
+    }
+    if drawing.rotation.is_some_and(|r| r.get().abs() > 1e-9) {
+        report.push_coded(
+            Severity::Degraded,
+            name(drawing),
+            code::NOTE_ROTATION_DROPPED,
+            "the note's rotation on the page is not carried; it is written level",
+        );
+    }
+    let cap_mm = record
+        .text_style
+        .height
+        .map(|h| (h.get() * CAP_PER_EM).clamp(0.5, 100.0))
+        .filter(|c| c.is_finite());
+    Some(NotePlan {
+        name: name(drawing).to_owned(),
+        position_mm: [offset[0] + x, offset[1] + y],
+        text,
+        cap_mm,
+    })
 }
 
 fn negated(a: [f64; 3]) -> [f64; 3] {
@@ -999,6 +1153,100 @@ mod tests {
         assert!(message("Symbol").contains("manufacturing symbols"));
     }
 
+    fn text_record(name: &str, lines: &[&str], size: Option<f64>) -> SemanticAnnotation {
+        let mut record = SemanticAnnotation::new(
+            SemanticAnnotationId::mint(format!("synthetic:model:annotation#{name}")).unwrap(),
+            Identity::new(format!("fcstd:model:object#{name}")).unwrap(),
+            SemanticAnnotationKind::Text,
+            Some("TechDraw::DrawViewAnnotation".to_owned()),
+            None,
+        );
+        record.text = lines.iter().map(|l| (*l).to_owned()).collect();
+        record.text_style.height = size.and_then(cadmpeg_ir::scalar::PositiveLength::new);
+        record
+    }
+
+    fn note(name: &str, at: [f64; 2]) -> Drawing {
+        let mut drawing = object(name, DrawingKind::Annotation);
+        drawing.position = FiniteVector::new(at);
+        drawing
+    }
+
+    use cadmpeg_ir::semantic_annotations::{
+        SemanticAnnotation, SemanticAnnotationId, SemanticAnnotationKind,
+    };
+
+    #[test]
+    fn free_text_annotations_become_notes_on_their_sheet() {
+        let mut rotated = note("Rotated", [10.0, 20.0]);
+        rotated.rotation = cadmpeg_ir::scalar::Angle::new(0.5);
+        let mut model = group_model(
+            None,
+            vec![
+                note("Note", [5.0, -10.0]),
+                rotated,
+                note("Untexted", [0.0, 0.0]),
+                note("Blank", [0.0, 0.0]),
+                object("Unplaced", DrawingKind::Annotation),
+                note("Twice", [0.0, 0.0]),
+            ],
+        );
+        let records = &mut model.ir.model.semantic_annotations;
+        records.push(text_record(
+            "Note",
+            &["MATERIAL: STEEL\r", "Break edges"],
+            Some(5.0),
+        ));
+        records.push(text_record("Rotated", &["Turned"], None));
+        records.push(text_record("Blank", &["  ", ""], Some(5.0)));
+        records.push(text_record("Unplaced", &["Somewhere"], Some(5.0)));
+        records.push(text_record("Twice", &["One"], None));
+        records.push(text_record("Twice", &["Two"], None));
+        let mut report = Report::default();
+        let result = plan(&model, &mut report);
+        assert_eq!(result.annotations_read, 6);
+        let notes = &result.sheets[0].notes;
+        assert_eq!(notes.len(), 2);
+        let first = notes.iter().find(|n| n.name == "Note").unwrap();
+        // The group's place on the page carries its members' notes with it.
+        assert_eq!(first.position_mm, [155.0, 90.0]);
+        assert_eq!(first.text, "MATERIAL: STEEL\nBreak edges");
+        assert!((first.cap_mm.unwrap() - 3.5).abs() < 1e-9);
+        let turned = notes.iter().find(|n| n.name == "Rotated").unwrap();
+        assert_eq!(turned.cap_mm, None);
+        assert_eq!(codes(&report, "Rotated"), [code::NOTE_ROTATION_DROPPED]);
+        for item in ["Untexted", "Blank", "Unplaced", "Twice"] {
+            assert_eq!(codes(&report, item), [code::NOTE_NOT_WRITTEN], "{item}");
+        }
+        assert_eq!(codes(&report, "Note"), Vec::<&str>::new());
+        let style = codes(&report, "drawing");
+        assert_eq!(
+            style
+                .iter()
+                .filter(|c| **c == code::NOTE_STYLE_NOT_CARRIED)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn rich_text_annotations_are_left_out() {
+        let mut rich = note("Rich", [0.0, 0.0]);
+        rich.runtime_type = Some("TechDraw::DrawRichAnno".to_owned());
+        let mut model = group_model(None, vec![rich]);
+        model
+            .ir
+            .model
+            .semantic_annotations
+            .push(text_record("Rich", &["<p>bold</p>"], Some(5.0)));
+        let mut report = Report::default();
+        let result = plan(&model, &mut report);
+        assert_eq!(result.annotations_read, 1);
+        assert!(result.sheets[0].notes.is_empty());
+        assert_eq!(codes(&report, "Rich"), [code::ANNOTATION_UNSUPPORTED]);
+        assert!(!codes(&report, "drawing").contains(&code::NOTE_STYLE_NOT_CARRIED));
+    }
+
     #[test]
     fn third_angle_members_are_projected_from_the_anchor() {
         let mut top = member("Top", TOP.0, TOP.1, [0.0, 60.0]);
@@ -1095,6 +1343,45 @@ mod tests {
         assert!(codes(&report, "Right").contains(&code::VIEW_ROTATION_DROPPED));
     }
 
+    /// A page holding one view of its own, `Front`, turned on the page by `turn` radians.
+    fn turned_front(turn: f64) -> (Plan, Report) {
+        let mut model = group_model(None, vec![]);
+        let drawings = &mut model.ir.model.drawings;
+        drawings.retain(|d| d.kind == DrawingKind::Page);
+        if let Some(page) = drawings.first_mut() {
+            hold(page, &["Front"]);
+        }
+        let mut front = member("Front", FRONT.0, FRONT.1, [100.0, 100.0]);
+        front.kind = DrawingKind::View;
+        front.rotation = Some(cadmpeg_ir::scalar::Angle::new(turn).unwrap());
+        drawings.push(front);
+        let mut report = Report::default();
+        let plan = plan(&model, &mut report);
+        (plan, report)
+    }
+
+    fn close(a: [f64; 3], b: [f64; 3]) -> bool {
+        a.iter().zip(b).all(|(a, b)| (a - b).abs() < 1e-9)
+    }
+
+    #[test]
+    fn a_view_of_its_own_carries_its_rotation_in_its_up_direction() {
+        // Turned a quarter turn counterclockwise, the front view's model X (the paper's right)
+        // now points up the page.
+        let (plan, report) = turned_front(std::f64::consts::FRAC_PI_2);
+        let front = view(&plan, "Front");
+        assert!(close(front.direction, [0.0, 1.0, 0.0]));
+        assert!(close(front.up, [1.0, 0.0, 0.0]), "{:?}", front.up);
+        assert!(!codes(&report, "Front").contains(&code::VIEW_ROTATION_DROPPED));
+        // Turned 30 degrees clockwise, up leans toward the paper's left.
+        let (plan, _) = turned_front(-std::f64::consts::FRAC_PI_6);
+        let up = view(&plan, "Front").up;
+        assert!(close(up, [-0.5, 0.0, 3f64.sqrt() / 2.0]), "{up:?}");
+        // No rotation keeps the model's Z up.
+        let (plan, _) = turned_front(0.0);
+        assert!(close(view(&plan, "Front").up, [0.0, 0.0, 1.0]));
+    }
+
     #[test]
     fn members_that_cannot_be_projected_stay_views_of_their_own() {
         let turned = member("Turned", RIGHT.0, [0.0, 0.0, 1.0], [80.0, 0.0]);
@@ -1154,5 +1441,241 @@ mod tests {
         assert_eq!(plan.projection, None);
         assert_eq!(view(&plan, "Front").projected, None);
         assert!(!codes(&report, "Front").contains(&code::VIEW_WRITTEN_AS_BASE));
+    }
+
+    #[cfg(feature = "design-port-tests")]
+    fn scoped_view(model: &Model) -> crate::ir_read::ReadView {
+        let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
+        document["design"] = serde_json::json!({"scopes": [{"definition": "part"}]});
+        crate::ir_read::ReadView::from_test_document(document)
+    }
+
+    #[cfg(feature = "design-port-tests")]
+    fn assert_scoped_parity(model: &Model) {
+        let before = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut baseline_report = Report::default();
+        let baseline = plan(model, &mut baseline_report);
+        let view = scoped_view(model);
+        let result = scoped::read(&view, "part", |_| panic!("unexpected fallback"));
+        assert_eq!(result.source, crate::ir_read::Source::Design);
+        assert!(result.fallback.is_none());
+        let read = result.rows.first().unwrap();
+        assert_eq!(read.plan, baseline);
+        assert_eq!(read.report.losses(), baseline_report.losses());
+        assert_eq!(read.report.outcome(), baseline_report.outcome());
+        assert_eq!(read.report.parts(), baseline_report.parts());
+        assert_eq!(crate::ir_wire::to_value(&model.ir).unwrap(), before);
+    }
+
+    #[test]
+    #[cfg(feature = "design-port-tests")]
+    fn scoped_drawing_keeps_projection_groups_notes_dimensions_and_warnings() {
+        for angle in [
+            None,
+            Some(ProjectionAngle::First),
+            Some(ProjectionAngle::Third),
+        ] {
+            let mut rotated = member("Right", RIGHT.0, RIGHT.1, [80.0, 0.0]);
+            rotated.rotation = Some(cadmpeg_ir::scalar::Angle::QUARTER_TURN);
+            let mut model = group_model(
+                angle,
+                vec![
+                    rotated,
+                    object("Section", DrawingKind::Section),
+                    object("Detail", DrawingKind::Detail),
+                    object("Dimension", DrawingKind::Dimension),
+                    object("Balloon", DrawingKind::Balloon),
+                    note("Text", [10.0, 20.0]),
+                    object("Unplaced", DrawingKind::Annotation),
+                ],
+            );
+            model.ir.model.semantic_annotations.extend([
+                text_record("Text", &["Synthetic note"], Some(5.0)),
+                text_record("Unplaced", &["Unplaced note"], None),
+            ]);
+            assert_scoped_parity(&model);
+        }
+    }
+
+    #[test]
+    #[cfg(feature = "design-port-tests")]
+    fn scoped_drawing_does_not_require_legacy_history_or_design_features() {
+        let model = group_model(None, vec![]);
+        let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
+        let model_rows = document["model"].as_object_mut().unwrap();
+        for arena in ["features", "history_bodies", "parameters", "sketches"] {
+            model_rows.remove(arena);
+        }
+        document["design"] = serde_json::json!({"scopes": [{"definition": "part"}]});
+        let view = crate::ir_read::ReadView::from_test_document(document);
+        let result = scoped::read(&view, "part", |_| panic!("unexpected fallback"));
+        assert_eq!(result.source, crate::ir_read::Source::Design);
+        assert_eq!(result.rows[0].plan.sheets.len(), 1);
+        assert!(result.rows[0].report.outcome().is_none());
+        assert!(result.rows[0].report.parts().is_empty());
+    }
+
+    #[test]
+    #[cfg(feature = "design-port-tests")]
+    fn scoped_drawing_refuses_the_whole_read_and_retains_the_reference_reason() {
+        let mut model = group_model(None, vec![]);
+        hold(&mut model.ir.model.drawings[0], &["Group", "Missing"]);
+        let view = scoped_view(&model);
+        let result = scoped::read(&view, "part", |_| {
+            let mut report = Report::default();
+            vec![scoped::Read {
+                plan: plan(&model, &mut report),
+                report,
+            }]
+        });
+        assert_eq!(result.source, crate::ir_read::Source::Legacy);
+        let Some(crate::ir_read::Fallback::Incomplete(reason)) = result.fallback else {
+            panic!("expected a complete-read refusal");
+        };
+        assert!(reason.contains("Missing"));
+        assert!(reason.contains("could not be resolved"));
+        let mut report = Report::default();
+        assert_eq!(result.rows[0].plan, plan(&model, &mut report));
+        assert_eq!(result.rows[0].report.losses(), report.losses());
+    }
+
+    #[test]
+    #[cfg(feature = "design-port-tests")]
+    fn scoped_drawing_bounds_cycles_duplicates_and_depth() {
+        let original = group_model(None, vec![]);
+        for kind in ["cycle", "duplicate", "depth", "anchor", "cached_depth"] {
+            let mut model = original.clone();
+            match kind {
+                "cycle" => hold(&mut model.ir.model.drawings[1], &["Page"]),
+                "duplicate" => model
+                    .ir
+                    .model
+                    .drawings
+                    .push(model.ir.model.drawings[0].clone()),
+                "anchor" => links(&mut model.ir.model.drawings[1], "Anchor", &["Missing"]),
+                "cached_depth" => {
+                    // Earlier IDs cache the tail first: depth still includes
+                    // that tail when a later root reuses it.
+                    for i in 0..130 {
+                        let mut drawing = object(&format!("Z{i:03}"), DrawingKind::Other);
+                        if i > 0 {
+                            hold(&mut drawing, &[&format!("Z{:03}", i - 1)]);
+                        }
+                        model.ir.model.drawings.push(drawing);
+                    }
+                }
+                _ => {
+                    for i in 0..130 {
+                        let mut drawing = object(&format!("Chain{i}"), DrawingKind::Other);
+                        hold(&mut drawing, &[&format!("Chain{}", i + 1)]);
+                        model.ir.model.drawings.push(drawing);
+                    }
+                    model
+                        .ir
+                        .model
+                        .drawings
+                        .push(object("Chain130", DrawingKind::Other));
+                }
+            }
+            let result = scoped::read(&scoped_view(&model), "part", |_| vec![]);
+            assert_eq!(result.source, crate::ir_read::Source::Legacy, "{kind}");
+            assert!(matches!(
+                result.fallback,
+                Some(crate::ir_read::Fallback::Incomplete(_))
+            ));
+            assert!(result.rows.is_empty());
+        }
+    }
+
+    #[cfg(feature = "design-port-tests")]
+    #[test]
+    fn scoped_drawing_names_ownership_and_configuration_fallbacks() {
+        let model = group_model(None, vec![]);
+        for (scopes, reason) in [
+            (
+                serde_json::json!([{"definition": "part"}, {"definition": "other"}]),
+                "ownership across multiple scopes",
+            ),
+            (
+                serde_json::json!([{"definition": "part", "active_configuration": "alternate"}]),
+                "configuration overrides",
+            ),
+        ] {
+            let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
+            document["design"] = serde_json::json!({"scopes": scopes});
+            let view = crate::ir_read::ReadView::from_test_document(document);
+            let result = scoped::read(&view, "part", |_| vec![]);
+            assert_eq!(result.source, crate::ir_read::Source::Legacy);
+            let Some(crate::ir_read::Fallback::Incomplete(actual)) = result.fallback else {
+                panic!("expected a named ownership fallback");
+            };
+            assert!(actual.contains(reason), "{actual}");
+            assert!(result.rows.is_empty());
+        }
+    }
+
+    #[cfg(feature = "design-port-tests")]
+    #[test]
+    fn scoped_drawing_refuses_malformed_arenas_without_leaking_a_prefix() {
+        let model = group_model(None, vec![]);
+        for arena in ["drawings", "semantic_annotations"] {
+            for value in [
+                serde_json::json!({}),
+                serde_json::json!(null),
+                serde_json::json!(42),
+            ] {
+                let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
+                document["design"] = serde_json::json!({"scopes": [{"definition": "part"}]});
+                document["model"][arena] = value;
+                let view = crate::ir_read::ReadView::from_test_document(document);
+                let result = scoped::read(&view, "part", |_| {
+                    let mut report = Report::default();
+                    vec![scoped::Read {
+                        plan: plan(&model, &mut report),
+                        report,
+                    }]
+                });
+                assert_eq!(result.source, crate::ir_read::Source::Legacy);
+                let Some(crate::ir_read::Fallback::Incomplete(reason)) = result.fallback else {
+                    panic!("expected unreadable arena fallback");
+                };
+                assert!(reason.contains(arena), "{reason}");
+                assert_eq!(result.rows.len(), 1);
+                let mut report = Report::default();
+                assert_eq!(result.rows[0].plan, plan(&model, &mut report));
+                assert_eq!(result.rows[0].report.losses(), report.losses());
+            }
+        }
+    }
+}
+
+/// Internal proof seam for downstream drawing writers; absent in normal builds.
+#[cfg(feature = "design-port-tests")]
+#[doc(hidden)]
+pub mod design_port {
+    pub use crate::ir_read::{Fallback, ReadView, ScopeRead, Source};
+    use cadmpeg_ir::{drawings::Drawing, semantic_annotations::SemanticAnnotation};
+
+    /// The pinned drawing records admitted as one complete scope.
+    pub type Records = (Vec<Drawing>, Vec<SemanticAnnotation>);
+
+    /// Do not project authoring coordinates into paper space.
+    pub fn read(
+        view: &ReadView,
+        definition: &str,
+        legacy: impl FnOnce() -> Vec<Records>,
+    ) -> ScopeRead<Records, String> {
+        view.read_design_first(
+            definition,
+            |_| legacy(),
+            |scope, record| {
+                let records = super::scoped::records(scope, record)?;
+                if records.0.is_empty() {
+                    Ok(Vec::new())
+                } else {
+                    Ok(vec![records])
+                }
+            },
+        )
     }
 }

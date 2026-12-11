@@ -1,0 +1,22 @@
+Layer                     Type               Default drawing      Side    Holds
+Top Paste                 —                  Left out             Top     —
+Top Overlay               —                  Silkscreen top       Top     1 text
+Top Solder                —                  Solder mask top      Top     —
+Top Layer                 —                  Copper (1)           Top     2 pads
+Bottom Layer              —                  Copper (2)           Bottom  —
+Bottom Solder             —                  Solder mask bottom   Bottom  —
+Bottom Overlay            —                  Silkscreen bottom    Bottom  —
+Bottom Paste              —                  Left out             Bottom  —
+Mechanical 1              —                  Left out             —       —
+Top 3D Body               3D body            Via Part bodies      Top     1 body
+Bottom 3D Body            3D body            Left out             Bottom  —
+Top Courtyard             Courtyard          Left out             Top     4 lines
+Bottom Courtyard          Courtyard          Left out             Bottom  1 line
+Top Assembly              Assembly           Left out             Top     4 lines
+Bottom Assembly           Assembly           Left out             Bottom  —
+Top Component Outline     Component outline  Left out             Top     4 lines
+Bottom Component Outline  Component outline  Left out             Bottom  —
+Top Designator            Designator         Left out             Top     2 texts
+Bottom Designator         Designator         Left out             Bottom  —
+Multi-Layer               —                  Copper, every layer  —       —
+Map one with: dutchman convert <board> <out> --layer "Top 3D Body=silkscreen-top"

@@ -26,6 +26,7 @@ mod output_links;
 #[cfg(not(target_family = "wasm"))]
 pub use evaluator::CliEvaluator;
 pub use evaluator::SolidCraftEvaluator;
+mod historical_profiles;
 mod history;
 mod placements;
 mod repeats;
@@ -35,6 +36,7 @@ mod tolerances;
 pub use tolerances::report as verification_tolerances;
 #[cfg(test)]
 mod testing;
+mod thumbnail;
 mod verdicts;
 mod verify;
 pub use verdicts::{FeatureVerdict, PartVerdicts, Verdict};
@@ -49,11 +51,11 @@ use dutchman_core::{
 use serde_json::{json, Value};
 
 pub use verify::{
-    cached_solidcraft_version, chosen_cli, discover, find_cli, search_report, solidcraft_minor,
-    solidcraft_status, solidcraft_version, target_loses_history, usable_cli, version_timed_out,
-    Discovery, NoCli, Place, SolidCraftVersion, Verification, VersionGate, CLI_ENV,
-    DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE,
-    WINDOW_OLDEST,
+    cached_solidcraft_version, chosen_cli, discover, find_cli, flatpak_app_of, search_report,
+    solidcraft_minor, solidcraft_status, solidcraft_version, target_loses_history, usable_cli,
+    version_timed_out, Discovery, NoCli, Place, SolidCraftVersion, Verification, VersionGate,
+    CLI_ENV, DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT,
+    VOLUME_TOLERANCE, WINDOW_OLDEST,
 };
 
 #[cfg(not(target_family = "wasm"))]
@@ -517,6 +519,9 @@ impl SolidCraftWriter {
 
     /// Maps history without writing output or replaying geometry.
     pub fn plan(&self, model: &Model, report: &mut Report) -> Outcome {
+        if self.import_only {
+            report.mark_history_not_asked();
+        }
         if self
             .plan_deadline
             .is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline)
@@ -555,14 +560,18 @@ impl SolidCraftWriter {
             };
         }
         let mut history_report = Report::default();
-        let mut mapping = history::map_until(
-            model,
-            &mut history_report,
-            self.resolved_version(),
-            self.sketches,
-            report.losses(),
-            self.plan_deadline,
-        );
+        let mut mapping = if sketches_only(model) && self.sketches {
+            history::map_with_sketches(model, &mut history_report, self.resolved_version(), true)
+        } else {
+            history::map_until(
+                model,
+                &mut history_report,
+                self.resolved_version(),
+                self.sketches,
+                report.losses(),
+                self.plan_deadline,
+            )
+        };
         self.plan_blends(&mut mapping);
         output_links::not_written(&mut mapping.features);
         let undecoded = no_decoded_history(&mapping.features);
@@ -606,7 +615,7 @@ impl SolidCraftWriter {
                 report.append(history_report);
                 Outcome {
                     mode: Mode::Import,
-                    check: Check::NotApplicable(reason),
+                    check: unrebuilt(model, reason),
                     features: Vec::new(),
                 }
             }
@@ -614,7 +623,7 @@ impl SolidCraftWriter {
                 report.append(history_report);
                 Outcome {
                     mode: Mode::Import,
-                    check: Check::NotApplicable(undecoded.unwrap_or_default()),
+                    check: Check::Flattened(undecoded.unwrap_or_default()),
                     features: mapping.features,
                 }
             }
@@ -951,7 +960,7 @@ impl SolidCraftWriter {
                     .iter()
                     .all(|body| body.center.is_some() && body.size.is_some()) =>
             {
-                match verify::bodies_differ(Some(stored), Some(&bodies)) {
+                match verify::profile_bodies_differ(Some(stored), Some(&bodies)) {
                     None => Fit::Matches(Measure {
                         against: InferredAgainst::StoredBodies,
                         deviation: None,
@@ -1008,7 +1017,7 @@ impl SolidCraftWriter {
                 .strip_prefix("replay differs (")
                 .and_then(|s| s.strip_suffix(')'))
                 .unwrap_or(&why);
-            let identified = self.stop_replay(mapping, error);
+            let identified = self.stop_replay(mapping, error, report);
             // An unverified pattern is represented as a replay difference so its
             // original stays visible; it is not a measured geometry mismatch.
             let measured = why.starts_with("replay differs (")
@@ -1028,6 +1037,7 @@ impl SolidCraftWriter {
                                 step,
                                 cli.as_ref(),
                                 self.timeout.saturating_sub(started.elapsed()),
+                                report,
                             )
                         })
                     });
@@ -1101,7 +1111,7 @@ impl SolidCraftWriter {
                     if !checkpoint_verified && (differs.is_some() || conflict.is_some()) {
                         let budget = self.timeout.saturating_sub(started.elapsed());
                         if let Some(stop) =
-                            self.checkpoint_stop(model, history, step, cli.as_ref(), budget)
+                            self.checkpoint_stop(model, history, step, cli.as_ref(), budget, report)
                         {
                             checkpoint_verified = true;
                             let Some((source, reason)) = stop else {
@@ -1160,7 +1170,7 @@ impl SolidCraftWriter {
                     )))
                 }
                 verify::Outcome::Differs(why) => {
-                    if !self.stop_replay(mapping, &why) {
+                    if !self.stop_replay(mapping, &why, report) {
                         mapping.result = Err(format!("cannot replay retained history: {why}"));
                         break;
                     }
@@ -1175,8 +1185,10 @@ impl SolidCraftWriter {
 
     /// Walk source checkpoints in order; never keep an edit across a missing or
     /// unverified checkpoint. It uses the endpoint comparison's tolerances, but passes a
-    /// checkpoint only when every replayed body was measured.
+    /// checkpoint only when every rebuilt body was measured. Named measurement errors
+    /// on stored base imports leave those source bodies explicitly unchecked.
     /// Outer None means no usable checkpoints; inner None means every edit passed.
+    #[allow(clippy::too_many_arguments)]
     fn checkpoint_stop(
         &self,
         model: &Model,
@@ -1184,6 +1196,7 @@ impl SolidCraftWriter {
         step: &str,
         cli: &(impl SolidCraftEvaluator + ?Sized),
         budget: Duration,
+        report: &mut Report,
     ) -> Option<Option<(usize, String)>> {
         if history.stored_bodies.is_empty() {
             return None;
@@ -1219,22 +1232,51 @@ impl SolidCraftWriter {
             if self.memory_refusal().is_some() {
                 return Some(Some(unverified()));
             }
-            let (outcome, bodies) =
-                if let Some(bodies) = batch.as_ref().and_then(|batch| batch.get(&id)) {
-                    (verify::Outcome::Matches, Some(bodies.clone()))
-                } else {
-                    let prefix = through_last(history, &[id]);
-                    let design = self
-                        .history_design(
-                            model,
-                            prefix.as_ref().unwrap_or(history),
-                            step,
-                            Live::History,
-                            false,
-                        )
-                        .ok()?;
-                    verify::replay(cli, remaining, &design)
-                };
+            let (outcome, bodies) = if let Some(bodies) =
+                batch.as_ref().and_then(|batch| batch.get(&id))
+            {
+                (verify::Outcome::Matches, Some(bodies.clone()))
+            } else {
+                let prefix = through_last(history, &[id]);
+                let design = self
+                    .history_design(
+                        model,
+                        prefix.as_ref().unwrap_or(history),
+                        step,
+                        Live::History,
+                        false,
+                    )
+                    .ok()?;
+                // Stored source imports remain source evidence at later checkpoints.
+                // Batch answers with body errors fall back here as well.
+                let names: Vec<Value> = history
+                    .features
+                    .iter()
+                    .take_while(|earlier| earlier.get("id").and_then(Value::as_u64) != Some(id))
+                    .chain(std::iter::once(feature))
+                    .filter(|earlier| earlier.get("type").and_then(Value::as_str) == Some("import"))
+                    .filter_map(|earlier| earlier.get("body_names").and_then(Value::as_array))
+                    .flatten()
+                    .cloned()
+                    .collect();
+                let (outcome, bodies, notes) =
+                    verify::source_checkpoint(cli, remaining, &design, &names, stored);
+                let unchecked = !notes.is_empty();
+                for note in notes {
+                    report.push_coded(
+                        Severity::Degraded,
+                        model.name.as_str(),
+                        "history/checkpoint-body-unchecked",
+                        &note,
+                    );
+                }
+                // The source checkpoint helper compared all measured bodies and
+                // accounted for the remaining centers with named source errors.
+                if unchecked && matches!(outcome, verify::Outcome::Matches) {
+                    continue;
+                }
+                (outcome, bodies)
+            };
             if !matches!(outcome, verify::Outcome::Matches) || bodies.is_none() {
                 return Some(Some(unverified()));
             }
@@ -1378,7 +1420,7 @@ impl SolidCraftWriter {
         }
     }
 
-    fn stop_replay(&self, mapping: &mut history::Mapping, why: &str) -> bool {
+    fn stop_replay(&self, mapping: &mut history::Mapping, why: &str, report: &mut Report) -> bool {
         let Ok(history) = &mut mapping.result else {
             return false;
         };
@@ -1403,6 +1445,15 @@ impl SolidCraftWriter {
                 .copied();
             let mut repaired = false;
             let mut dropped = 0usize;
+            // The refused feature is dropped below; a written replay keeps its command.
+            // A sketch is not a command, so only the features built from one are kept.
+            if let Some(feature) = history
+                .features
+                .get(at)
+                .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+            {
+                report.record_refused_command(replay::refused_command(feature, why));
+            }
             if history
                 .features
                 .get(at)
@@ -1486,6 +1537,122 @@ impl SolidCraftWriter {
             history.stop = Some(why.to_owned());
             false
         }
+    }
+
+    /// Retry retained loop subsets when the decoded face cannot replay faithfully.
+    /// Every candidate must be measured against the complete original shape; a
+    /// center-only match cannot distinguish a bore from an annular cut.
+    fn confirm_historical_profile(
+        &self,
+        model: &Model,
+        step: &str,
+        progress: Option<&dutchman_core::Progress<'_>>,
+        source_losses: &[dutchman_core::Loss],
+    ) -> Option<(history::Mapping, Report)> {
+        if matches!(self.verification, Verification::Off) {
+            return None;
+        }
+        if !VersionGate::HistoricalProfileRecovery.supported(self.resolved_version()) {
+            return None;
+        }
+        let started = dutchman_core::time::Instant::now();
+        let budget = self.timeout.min(Duration::from_secs(120));
+        let mut found = None;
+        let mut measured_count = 0usize;
+        let candidates = historical_profiles::candidates(model);
+        for (index, definition) in candidates {
+            if self.memory_refusal().is_some() {
+                return None;
+            }
+            let source = model.ir.model.features.get(index)?;
+            let source_id = source.id.to_string();
+            let subject = source.name.as_deref().unwrap_or("extrude");
+            let mut candidate = model.clone();
+            candidate
+                .ir
+                .model
+                .features
+                .get_mut(index)?
+                .evaluation
+                .edit(|current, _| *current = definition);
+            let remaining = budget.saturating_sub(started.elapsed());
+            if remaining.is_zero() {
+                return None;
+            }
+            let mut writer = self.clone();
+            writer.timeout = remaining;
+            let mut notes = Report::default();
+            let mut mapping = history::map_with_source_profile_check(
+                &candidate,
+                &mut notes,
+                self.resolved_version(),
+                self.sketches,
+                &mut Measuring {
+                    writer: &writer,
+                    model: &candidate,
+                    step,
+                    progress,
+                },
+                progress,
+                source_losses,
+            );
+            let Ok(history) = &mut mapping.result else {
+                continue;
+            };
+            if history.stop.is_some() || only_stored_geometry(&mapping.features) {
+                continue;
+            }
+            if history::base::restate(history, model).is_err() {
+                continue;
+            }
+            // Pending edge proofs are not candidates for this bounded retry.
+            if !history.blends.is_empty() {
+                continue;
+            }
+            let written = writer
+                .history_design(model, history, step, Live::History, false)
+                .ok()?;
+            writer.timeout = budget.saturating_sub(started.elapsed());
+            if writer.timeout.is_zero() {
+                return None;
+            }
+            let measured = writer
+                .check(model, history, step, &written, progress, &mut notes)
+                .ok()?;
+            measured_count = measured_count.checked_add(1)?;
+            match measured {
+                verify::Outcome::Matches => {
+                    if found.is_some() {
+                        return None;
+                    }
+                    notes.push_coded(
+                        Severity::Degraded,
+                        subject,
+                        "history/profile-selection-confirmed",
+                        "The complete source shape confirmed the retained sketch profile selection",
+                    );
+                    found = Some((mapping, notes, source_id));
+                }
+                verify::Outcome::Differs(_) => {}
+                verify::Outcome::Unverified(_) => return None,
+            }
+        }
+        if started.elapsed() >= budget {
+            return None;
+        }
+        let (mut mapping, notes, source_id) = found?;
+        let outcome = mapping
+            .features
+            .iter_mut()
+            .find(|feature| feature.source_id.as_deref() == Some(source_id.as_str()))?;
+        outcome.inferred = Some(dutchman_core::Inferred {
+            selection: dutchman_core::InferredSelection::ProfileRegion,
+            candidates: measured_count,
+            matches: 1,
+            against: dutchman_core::InferredAgainst::OriginalShape,
+            deviation_nm: None,
+        });
+        Some((mapping, notes))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1812,10 +1979,51 @@ fn only_stored_geometry(features: &[FeatureOutcome]) -> bool {
             .all(|f| f.status != FeatureStatus::Mapped || f.kind == "stored_geometry")
 }
 
-/// Why a design has no history to write, when cadmpeg decodes none of its features: every one
-/// it keeps (suppressed ones and those SolidCraft needs none for aside) is in its native form,
-/// as a part made of imported or base bodies is. Such a design converts as geometry with no
-/// history lost, rather than as a history flattened.
+/// The check of a design whose history mapped to no feature row, for `reason`. A source that
+/// holds a history only in its design layer (CADIR v11) has features nothing rebuilt: that is
+/// a stop, not a design without history.
+fn unrebuilt(model: &Model, reason: String) -> Check {
+    if design_history_to_rebuild(model) {
+        Check::Flattened(reason)
+    } else {
+        Check::NotApplicable(reason)
+    }
+}
+
+/// Whether `model` holds its feature history only in its design layer (CADIR v11), which
+/// Dutchman does not map yet: the same test `history::map_into` refuses on.
+pub(crate) fn design_only_history(model: &Model) -> bool {
+    model.ir.model.features.is_empty()
+        && !model.ir.design.features.is_empty()
+        && !dutchman_core::design_history::without_design_history(&model.ir)
+}
+
+/// Whether a design-only history (see [`design_only_history`]) holds anything to rebuild. A
+/// layer of stored solids alone (a base body), or of joints and component inserts, builds
+/// nothing a history could: that is a design without history, not a stop.
+pub(crate) fn design_history_to_rebuild(model: &Model) -> bool {
+    if !design_only_history(model) {
+        return false;
+    }
+    let Ok(rows) = serde_json::to_value(&model.ir.design.features) else {
+        return true;
+    };
+    rows.as_array().into_iter().flatten().any(|row| {
+        let kind = row
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        !(kind == "stored"
+            || kind.contains("joint")
+            || kind.contains("insert")
+            || kind.contains("occurrence"))
+    })
+}
+
+/// Why nothing of a design's history is rebuilt, when cadmpeg decodes none of its features:
+/// every one it keeps (suppressed ones and those SolidCraft needs none for aside) is in its
+/// native form. The design converts as geometry, and the history is reported `flattened` with
+/// this reason: the source has one, so it is a stop, not a design without history.
 fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {
     let kept: Vec<&FeatureOutcome> = features
         .iter()
@@ -1847,13 +2055,13 @@ fn parameters_only(model: &Model) -> bool {
         && matches!(step::restatable(model), Err(Error::NoGeometry(_)))
 }
 
-/// A neutral timeline that builds sketches and no bodies needs no STEP fallback.
+/// A neutral timeline that builds sketches and no solids or surfaces needs no STEP fallback.
+/// Use the STEP planner: stored sketch geometry can include a sheet whose faces have no
+/// writable bounds, as well as wire bodies. Neither supplies an imported body.
 fn sketches_only(model: &Model) -> bool {
     use cadmpeg_ir::features::FeatureOperation;
     model.assembly.is_none()
         && model.source_step.is_none()
-        && model.ir.geometry.bodies.is_empty()
-        && model.ir.geometry.faces.is_empty()
         && !model.ir.model.sketches.is_empty()
         && model.ir.model.features.iter().all(|feature| {
             feature.suppressed == Some(true)
@@ -1867,6 +2075,7 @@ fn sketches_only(model: &Model) -> bool {
                         | FeatureOperation::Native { .. }
                 )
         })
+        && matches!(step::geometry_restatable(model), Err(Error::NoGeometry(_)))
 }
 
 /// Whether any part `assembly` places, at any depth, has geometry SolidCraft can import.
@@ -1915,6 +2124,9 @@ fn empty_assembly(model: &Model) -> bool {
         .as_ref()
         .is_some_and(|assembly| assembly.placements.is_empty())
 }
+
+/// What the report says of a part that holds sketches and no solids or surfaces.
+const SKETCHES_ONLY_NOTE: &str = "This part has only sketches; Dutchman wrote them as sketches.";
 
 /// What writing an assembly that places no parts does.
 fn empty_outcome() -> Outcome {
@@ -2093,6 +2305,9 @@ impl Writer for SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
+        if self.import_only {
+            report.mark_history_not_asked();
+        }
         if let Some(document) = &model.openscad {
             return self.write_openscad(model, document, out, report);
         }
@@ -2122,6 +2337,7 @@ impl Writer for SolidCraftWriter {
             let bytes =
                 container::Container::empty().finish(&document::parameters_design(model, &[]))?;
             report.set_outcome(empty_outcome());
+            let bytes = self.with_thumbnail(bytes, report);
             return out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2152,6 +2368,7 @@ impl Writer for SolidCraftWriter {
                 &model.name,
                 final_evaluator.as_ref(),
             );
+            let bytes = self.with_thumbnail(bytes, report);
             let result = out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2183,6 +2400,7 @@ impl Writer for SolidCraftWriter {
                 features: Vec::new(),
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+            let bytes = self.with_thumbnail(bytes, report);
             return out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2200,6 +2418,7 @@ impl Writer for SolidCraftWriter {
             let bytes = container::Container::empty()
                 .finish(&document::parameters_design(model, &params))?;
             report.set_outcome(parameters_outcome(model));
+            let bytes = self.with_thumbnail(bytes, report);
             return out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2215,6 +2434,7 @@ impl Writer for SolidCraftWriter {
                 GEOMETRY,
                 "the design contains sketches and no bodies",
             );
+            report.set_result_note(SKETCHES_ONLY_NOTE);
             report.push(Severity::Info, HISTORY, self.history_summary(&history));
             let bytes = self.history_design_report(
                 model,
@@ -2244,6 +2464,7 @@ impl Writer for SolidCraftWriter {
                 features: mapping.features,
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+            let bytes = self.with_thumbnail(bytes, report);
             return out
                 .write_all(&bytes)
                 .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
@@ -2306,6 +2527,15 @@ impl Writer for SolidCraftWriter {
                     checked = Some(self.check(model, history, &step, &written, progress, report)?);
                 }
             }
+            if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
+                if let Some((confirmed, notes)) =
+                    self.confirm_historical_profile(model, &step, progress, report.losses())
+                {
+                    mapping = confirmed;
+                    history_report = notes;
+                    checked = Some(verify::Outcome::Matches);
+                }
+            }
             let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
                 Some(self.partial(
                     model,
@@ -2334,7 +2564,7 @@ impl Writer for SolidCraftWriter {
                     report.push(Severity::Info, HISTORY, format!("not written: {why}"));
                     let outcome = Outcome {
                         mode: Mode::Import,
-                        check: Check::NotApplicable(why),
+                        check: Check::Flattened(why),
                         features: mapping.features.clone(),
                     };
                     (
@@ -2348,7 +2578,7 @@ impl Writer for SolidCraftWriter {
                     let outcome = if mapping.features.is_empty() {
                         Outcome {
                             mode: Mode::Import,
-                            check: Check::NotApplicable(reason.clone()),
+                            check: unrebuilt(model, reason.clone()),
                             features: Vec::new(),
                         }
                     } else {
@@ -2517,6 +2747,7 @@ impl Writer for SolidCraftWriter {
             mesh::add_to_container(&bytes, model, &meshes, self.should_stand_up(), report)?
         };
         let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
+        let bytes = self.with_thumbnail(bytes, report);
         out.write_all(&bytes)
             .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))
     }

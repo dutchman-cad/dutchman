@@ -1,4 +1,6 @@
 //! Live diagnostics: privacy, member events, default placement, and a killed real converter.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::io::Write;

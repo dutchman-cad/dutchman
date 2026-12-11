@@ -30,6 +30,14 @@ pub(super) fn version(cli: &Path, live: bool) -> Answer {
     version_at(cli, live, cache_path())
 }
 
+/// An explicit choice is a fresh probe, including after a remembered timeout.
+pub(super) fn chosen_version(cli: &Path) -> Answer {
+    let waits = (super::VERSION_TIMEOUT, std::time::Duration::from_secs(15));
+    #[cfg(test)]
+    let waits = TEST_WAITS.with(std::cell::Cell::get).unwrap_or(waits);
+    probe_at_with_waits(cli, true, cache_path(), waits.0, waits.1, true)
+}
+
 fn version_at(cli: &Path, live: bool, cache: Option<PathBuf>) -> Answer {
     #[cfg(test)]
     if let Some((first, retry)) = TEST_WAITS.with(std::cell::Cell::get) {
@@ -71,22 +79,39 @@ fn version_at_with_waits(
     first: std::time::Duration,
     retry: std::time::Duration,
 ) -> Answer {
+    probe_at_with_waits(cli, live, cache, first, retry, false)
+}
+
+fn probe_at_with_waits(
+    cli: &Path,
+    live: bool,
+    cache: Option<PathBuf>,
+    first: std::time::Duration,
+    retry: std::time::Duration,
+    explicit: bool,
+) -> Answer {
     let cli = resolve(cli);
     // Hold the lock through discovery so concurrent conversions share one probe too.
     let mut versions = VERSIONS
         .get_or_init(Mutex::default)
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(answer) = versions.get(&cli) {
-        return answer.clone();
+    if !explicit {
+        if let Some(answer) = versions.get(&cli) {
+            return answer.clone();
+        }
     }
     let key = identity(&cli);
-    if let Some(line) = cache.as_deref().and_then(|path| disk_version(path, &key)) {
+    if let Some(line) = cache
+        .as_deref()
+        .filter(|_| !explicit)
+        .and_then(|path| disk_version(path, &key))
+    {
         let answer = Ok(Some(line));
         versions.insert(cli, answer.clone());
         return answer;
     }
-    if !live || recently_timed_out(&cli) {
+    if !live || (!explicit && recently_timed_out(&cli)) {
         return Ok(None);
     }
     let started = std::time::Instant::now();
@@ -111,7 +136,9 @@ fn version_at_with_waits(
             slow.remove(&cli);
         }
     }
-    if !timed_out {
+    if timed_out {
+        versions.remove(&cli);
+    } else {
         versions.insert(cli, answer.clone());
     }
     answer

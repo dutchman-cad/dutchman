@@ -1,3 +1,4 @@
+use crate::i18n::Text;
 use crate::updates::{
     model::{Action, Offer},
     source::{Checked, Context, Source},
@@ -68,7 +69,7 @@ impl Source for SolidCraft {
             item: self.id().into(),
             installed: label(installed),
             version: label(target),
-            summary: "A newer supported SolidCraft release is available.".into(),
+            summary: crate::updates::say(Text::UpdatesSolidCraftNewer, &[]),
             action: Action::Releases("https://github.com/tangency-labs/solidcraft/releases".into()),
         }))
     }

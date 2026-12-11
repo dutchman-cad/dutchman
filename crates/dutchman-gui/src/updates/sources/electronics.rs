@@ -1,4 +1,5 @@
 use crate::{
+    i18n::Text,
     module_update::{platform, Manifest},
     updates::{
         model::{Action, Offer},
@@ -16,8 +17,8 @@ impl Source for Electronics {
         platform().is_some()
     }
     fn check(&self, c: &Context) -> Result<Checked, String> {
-        let target =
-            platform().ok_or("Electronics updates are not supported yet on this platform.")?;
+        let target = platform()
+            .ok_or_else(|| crate::updates::say(Text::UpdatesElectronicsPlatformUnsupported, &[]))?;
         let parse = |bytes: &[u8]| -> Result<Manifest, String> {
             let manifest: Manifest = serde_json::from_slice(bytes).map_err(|e| e.to_string())?;
             manifest.newer(&self.installed)?;

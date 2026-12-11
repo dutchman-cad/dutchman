@@ -109,6 +109,7 @@ pub(crate) fn map(
         .find(|row| row.get("id").and_then(Value::as_str) == Some(sketch_id))
         .ok_or("the sketch it binds is missing")?;
     let (plane, frame) = plane(sketch)?;
+    let (plane, frame) = at_projected_origin(plane, frame, ctx);
     let entities: Vec<&Value> = ctx
         .arena("sketch_entities")
         .iter()
@@ -128,7 +129,12 @@ pub(crate) fn map(
     let super::crossing::Demoted {
         mut crossing,
         stray,
-    } = super::crossing::demoted(sketch, &entities, ctx.arena("features"));
+    } = super::crossing::demoted(
+        sketch,
+        &entities,
+        ctx.arena("features"),
+        crate::VersionGate::PinchedRegion.supported(ctx.target_version),
+    );
     let stray_count = stray.difference(&crossing).count();
     let crossing_count = crossing.len();
     crossing.extend(stray);
@@ -561,6 +567,12 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
     }
     let frame = placement.get("frame").unwrap_or(&Value::Null);
     let origin = v3(frame.get("origin")).ok_or("its plane has no origin")?;
+    if origin.iter().any(|n| !n.is_finite() || n.abs() > 1e9) {
+        return Err(
+            "numeric-range guard: sketch plane origin exceeds the supported length range"
+                .to_owned(),
+        );
+    }
     let normal = unit(v3(frame.get("normal")).ok_or("its plane has no normal")?)
         .ok_or("its plane's normal is zero")?;
     let x = unit(v3(frame.get("u_axis")).ok_or("its plane has no u axis")?)
@@ -595,6 +607,50 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
             y,
         },
     ))
+}
+
+/// A Fusion sketch's coordinates start at the model origin projected onto its plane. The frame
+/// of a sketch on a construction plane can carry the plane's own anchor point instead (a plane
+/// offset from an origin plane whose anchor lies far along it), which moves every profile by the
+/// anchor's in-plane part, so a cut through it misses its body. A frame that is exactly an
+/// earlier datum plane's own anchor is put back at the projected origin; a moved sketch, whose
+/// origin is its own, never matches one.
+fn at_projected_origin(plane: Value, frame: Frame, ctx: &Context) -> (Value, Frame) {
+    let height = dot(frame.origin, frame.normal);
+    let projected = [
+        frame.normal[0] * height,
+        frame.normal[1] * height,
+        frame.normal[2] * height,
+    ];
+    let anchored = frame
+        .origin
+        .iter()
+        .zip(projected)
+        .any(|(origin, projected)| (origin - projected).abs() > COINCIDENT)
+        && ctx.planes.values().any(|datum| {
+            dot(datum.normal, frame.normal).abs() > 1.0 - PARALLEL
+                && datum
+                    .origin
+                    .iter()
+                    .zip(frame.origin)
+                    .all(|(a, b)| (a - b).abs() <= COINCIDENT)
+        });
+    if !anchored {
+        return (plane, frame);
+    }
+    let named = plane.get("type").and_then(Value::as_str) == Some("origin");
+    let plane = if named {
+        plane
+    } else {
+        json!({"type": "custom", "plane": {"origin": projected, "x_dir": frame.x, "y_dir": frame.y}})
+    };
+    (
+        plane,
+        Frame {
+            origin: projected,
+            ..frame
+        },
+    )
 }
 
 /// Convert native sketch samples to model space before any emitted-plane rotation.
@@ -1870,6 +1926,13 @@ mod tests {
         json!({"placement": {"kind": "resolved", "frame": {
             "origin": v(origin), "normal": v(normal), "u_axis": v(u)
         }}})
+    }
+
+    #[test]
+    fn refuses_extreme_and_non_finite_plane_origins() {
+        for value in [1e170, f64::NAN] {
+            assert!(plane(&frame([value, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])).is_err());
+        }
     }
 
     #[test]

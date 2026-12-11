@@ -14,7 +14,6 @@ mod stand_up;
 
 use dutchman_core::{Error, Format, Report, Writer};
 use dutchman_solidcraft::{SolidCraftEvaluator, SolidCraftVersion, SolidCraftWriter, Verification};
-use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
 mod limits;
@@ -30,38 +29,9 @@ pub const EDITABLE_HISTORY_OFF: &str = "Keep editable history is turned off";
 /// SolidCraft hands the plugin is named after it.
 pub const PARTS_FOLDER: &str = "parts_folder";
 
-#[derive(Default, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum UpAxis {
-    /// Stand the design up when its source states it is Y-up; otherwise keep its axes.
-    #[default]
-    Auto,
-    /// Keep the file's axes.
-    AsIs,
-    /// Always rotate +Y to +Z.
-    StandUp,
-}
-
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct Options {
-    pub editable_history: bool,
-    pub up_axis: UpAxis,
-    pub include_hidden_bodies: bool,
-    /// The folder the person picked for part files, which SolidCraft grants for this import
-    /// only. The plugin reads it through the grant named [`PARTS_FOLDER`], never by this path.
-    pub parts_folder: Option<String>,
-}
-impl Default for Options {
-    fn default() -> Self {
-        Self {
-            editable_history: true,
-            up_axis: UpAxis::Auto,
-            include_hidden_bodies: false,
-            parts_folder: None,
-        }
-    }
-}
+mod options;
+pub use options::{Options, UpAxis};
+mod supported;
 
 pub fn validate_name(name: &str) -> Result<(), String> {
     if name.is_empty()
@@ -120,24 +90,24 @@ pub fn convert(
     resolve: &dyn Fn(&str, &Path) -> Option<PathBuf>,
     evaluator: Option<std::sync::Arc<dyn SolidCraftEvaluator>>,
 ) -> Result<(Vec<u8>, String), Error> {
+    convert_with_progress(name, options, reader, resolve, evaluator, None)
+}
+
+/// [`convert`] that also reports decoding, history mapping and checks, feature by feature,
+/// to `progress`. The result is the same.
+pub fn convert_with_progress(
+    name: &str,
+    options: Options,
+    reader: &dutchman_core::source::SourceReader<'_>,
+    resolve: &dyn Fn(&str, &Path) -> Option<PathBuf>,
+    evaluator: Option<std::sync::Arc<dyn SolidCraftEvaluator>>,
+    progress: Option<&dutchman_core::Progress<'_>>,
+) -> Result<(Vec<u8>, String), Error> {
     validate_name(name).map_err(Error::Decode)?;
     let path = Path::new(name);
     let format =
         Format::from_path(path).ok_or_else(|| Error::UnknownFormat { path: path.into() })?;
-    if !matches!(
-        format,
-        Format::FusionArchive
-            | Format::FusionMultiDocument
-            | Format::InventorPart
-            | Format::InventorAssembly
-            | Format::SolidWorksPart
-            | Format::SolidWorksAssembly
-            | Format::SolidEdgePart
-            | Format::SolidEdgeSheetMetal
-            | Format::SolidEdgeAssembly
-            | Format::FreeCadDocument
-            | Format::OnshapeBundle
-    ) {
+    if !supported::supports(format) {
         return Err(Error::NotSupportedYet { format });
     }
     let bytes = reader(path, dutchman_core::MAX_INPUT_BYTES)?;
@@ -159,7 +129,7 @@ pub fn convert(
         }
     };
     let mut report = Report::default();
-    let model = dutchman_core::source::read(
+    let model = dutchman_core::source::read_with_progress(
         format,
         path,
         options.include_hidden_bodies,
@@ -167,6 +137,7 @@ pub fn convert(
         &checked_reader,
         resolve,
         &mut report,
+        progress,
     )?;
     let mut design = Vec::new();
     // With the host's evaluator, the history is checked in SolidCraft itself, in a private
@@ -183,7 +154,7 @@ pub fn convert(
         Some(evaluator) => writer.evaluator(evaluator).verification(Verification::Auto),
         None => writer.verification(Verification::Off),
     };
-    writer.write(&model, &mut design, &mut report)?;
+    writer.write_with_progress(&model, &mut design, &mut report, progress)?;
     // The rotation is applied to the written design, so the writer leaves it to this choice.
     let orientation = match options.up_axis {
         UpAxis::Auto => dutchman_core::Orientation::Auto,

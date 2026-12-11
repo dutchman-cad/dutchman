@@ -417,7 +417,7 @@ mod token_file_tests {
                 Replacement::Symlink => symlink(&original, &path).unwrap(),
                 // The POSIX utility is available on Unix, including macOS where
                 // rustix does not expose mkfifoat. No writer is attached.
-                Replacement::Fifo => assert!(std::process::Command::new("mkfifo")
+                Replacement::Fifo => assert!(dutchman_core::background_command("mkfifo")
                     .args(["-m", "600"])
                     .arg(&path)
                     .status()

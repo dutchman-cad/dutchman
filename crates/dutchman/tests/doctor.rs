@@ -1,4 +1,6 @@
 //! Synthetic-only end-to-end folder checks, checkpoint reuse and matching exports.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use serde_json::Value;

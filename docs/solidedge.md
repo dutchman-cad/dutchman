@@ -13,6 +13,14 @@ register them. See [Drawings](formats.md#drawings).
 
 The remaining work is tracked under [#840](https://github.com/dutchman-cad/dutchman/issues/840).
 
+## Parts with only sketches
+
+When cadmpeg supplies only sketches and helper features, with no geometry SolidCraft can
+import, Dutchman writes a SolidCraft design of those sketches. This also covers stored wire bodies and sheets that
+cannot supply an imported body. The report is `ok` and says: "This part has only sketches; Dutchman wrote them as sketches."
+
+See `note` in [JSON reports](json.md).
+
 ## What has to land first
 
 The steps below track detection, geometry, and the remaining history and assembly work.
@@ -39,6 +47,18 @@ There are no Solid Edge test files yet. Tests use synthetic files only; Solid Ed
 from cadmpeg's encoders once the codec exists
 ([#854](https://github.com/dutchman-cad/dutchman/issues/854)). The `.dft` drawing tests build
 their files in code.
+
+## Design-layer extrusion and revolution limits
+
+When cadmpeg supplies design-layer history, Dutchman projects stated extrusion and
+revolution extents into the shared history mapper. Finite, symmetric, two-sided, and
+through-all extrusion extents retain their source limits and Boolean (protrusion or
+cutout). Equal two-sided revolutions rebuild as symmetric sweeps; two sides covering
+one full turn rebuild as a full turn. Unequal partial revolutions retain a named
+refusal. Through-all revolutions report that material-search termination is not
+supported yet. Missing profiles, axes, directions, or limits are never inferred
+from the final geometry; Dutchman keeps the original geometry when replay is refused.
+This does not add native Solid Edge decoding or establish STEP agreement for real parts.
 
 ## Sketch history mapping
 
@@ -79,3 +99,10 @@ Vertex setbacks are not supported yet and receive a named refusal, keeping the s
 geometry. Variable rounds require a proven chain direction and are refused without it.
 Missing input topology, parameter-bound dimensions and native selections retain explicit
 refusal reasons. This projection does not add a native Solid Edge decoder.
+
+Solid Edge assemblies read referenced `.par`, `.psm`, and nested `.asm` files from disk.
+Dutchman first matches the stored basename beside the assembly (including differences in
+letter case), then searches the project and additional search folders with the usual search
+limits. Directories saved on another machine are not used. Keep linked files beside the
+assembly or provide their project/search folders. A missing or unreadable reference name
+keeps an empty occurrence and reports the Solid Edge reference and folder searched.

@@ -80,6 +80,14 @@ conversion fails. The batch report's `plan` describes its conversion list;
 
 Everything the desktop app does is also a command. `dutchman convert --help` lists every option.
 
+## Fetch an Onshape document at a slower pace
+
+`dutchman onshape fetch <document-url> --min-interval SECONDS` leaves at least that many seconds
+(0 to 600, default 0) between one Onshape API call and the next, and between one fetch and the
+next when several run in a row, so a batch stays under Onshape's rate limit. A 429 still waits for
+`Retry-After`. A value outside 0 to 600, or not a number, is refused before any call.
+See [Onshape](onshape.md#before-you-fetch).
+
 ## Output files
 
 Omit the output to write beside the input, using its stem and the extension chosen by
@@ -115,10 +123,10 @@ CAD extension selects conversion.
 | `--stand-up`, `--keep-axes` | The up axis. By default (automatic) a design is stood up (+90° about +X, so +Y becomes SolidCraft's +Z) when its source states that it is Y-up, as a Fusion export's manifest does; a design that is Z-up, or whose up axis is unknown, keeps its axes. `--stand-up` always rotates; `--keep-axes` never rotates (`--no-stand-up` is the same option). The report's `up_axis` states what was found, where, and what was done. |
 | `--no-memory-check` | Bypass the memory refusal, Standard's history budget, and automatic history-check skipping. |
 | `--yes` | Never prompt to switch presets; refuse an over-budget conversion with exit 2. |
-| `--solidcraft PATH` | The `solidcraft-cli` that checks a converted history. Default: `$SOLIDCRAFT_CLI`, else `solidcraft-cli` on `PATH` or beside `dutchman`, else the one inside an installed SolidCraft app (macOS `SolidCraft*.app`, newest first; Windows `Program Files\SolidCraft`, else the install folder recorded in the registry). The same search runs in the desktop app; see [How Dutchman finds SolidCraft](desktop.md#how-dutchman-finds-solidcraft). When none is found, the report's `solidcraft.search` lists the places tried. |
+| `--solidcraft PATH` | The `solidcraft-cli` that checks a converted history. Default: `$SOLIDCRAFT_CLI`, else `solidcraft-cli` on `PATH` or beside `dutchman`, else the one inside an installed SolidCraft app (macOS `SolidCraft*.app`, newest first; Windows `Program Files\SolidCraft`, else the install folder recorded in the registry; on Linux, a Flatpak install of SolidCraft as the last resort). The same search runs in the desktop app; see [How Dutchman finds SolidCraft](desktop.md#how-dutchman-finds-solidcraft). When none is found, the report's `solidcraft.search` lists the places tried. |
 | `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.52, because 0.53's evaluation is slow; 0.53 stays supported). |
 | `--no-verify` | Write the history without checking it in SolidCraft. Cannot be combined with `--solidcraft`. |
-| `--write-replay` | For a `.sc` design, also write `<design>.replay.json` beside it (the design's name with `.replay.json` in place of `.sc`): the command script that rebuilds the history step by step. See [Replay a history by hand](troubleshooting.md#replay-a-history-by-hand). Works with `convert` and `convert-all`; the JSON report names it as `replay_script`. |
+| `--write-replay` | For a `.sc` design, also write `<design>.replay.json` beside it (the design's name with `.replay.json` in place of `.sc`): the command script that rebuilds the history step by step. See [Replay a history by hand](troubleshooting.md#replay-a-history-by-hand). Works with `convert` and `convert-all`; a feature SolidCraft refused is kept as its last step, with a `note`; the JSON report names it as `replay_script`. |
 | `--verify-timeout SECONDS` | How long each SolidCraft check may run before the history is written unverified. Default 120. |
 | `--replace` | Replace any existing design at the output, without asking; the old file goes to the trash. Without it only a design Dutchman made from the same input, unchanged since, is replaced: a taken name gets the next free one (`part (2).sc`, `part (3).sc`), and the `.report.json`, `.failed.json` and `.replay.json` beside it, the logs and the anonymous report follow the same rule. The report states the path written. |
 | `--no-clobber` | Does nothing: not replacing is the default. Kept so existing scripts work. |
@@ -582,7 +590,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.52, because 0.53's evaluation is slow). The current window is 0.43–0.54.
+default minor (currently 0.52, because 0.53's evaluation is slow). The current window is 0.43–0.61.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -691,3 +699,32 @@ folder to keep all of them under that folder instead, as `config`, `cache`, `dia
 `modules` and `home` subfolders. Scripts and tests use it so a run never reads or changes the
 machine's own Dutchman settings. Folders that belong to other programs, such as Fusion's add-ins,
 are not moved.
+
+## Calling Dutchman from another application
+
+Run `dutchman convert <file> -o <temporary-output>.sc --json` and read the
+single final JSON report on stdout; progress and diagnostics use stderr.
+Use a unique output path: occupied paths are numbered unless replacement is
+explicitly requested. Read the actual output path from the report.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Successful conversion. Ordinary loss notes can still be present; inspect `losses`. |
+| 1 | Conversion failed. Read the JSON error. |
+| 2 | Usage error or memory-budget refusal. |
+| 3 | Partial conversion: an output was produced with unplaced parts (`verification.status` is `partial`). |
+| 130 | Handled cancellation. |
+
+`dutchman --version` prints the build version. `dutchman version --json`
+returns `version` and `commit` strings (`unknown` when no commit was embedded),
+`report_schemas` (an array of supported schema identifiers), and `formats`
+(the format descriptors used by `formats --json`, including support status).
+A recognized format may have reading or conversion gaps; consult its status.
+
+Outputs are written to temporary files in the destination directory, synced,
+and published atomically only when complete. SIGINT/SIGTERM on Unix and
+Ctrl-C/Ctrl-Break on Windows remove pending temporary outputs on handled exit.
+A forced kill, including Windows TerminateProcess, may leave a hidden
+`.dutchman-*.tmp` file, but never a half-written destination. A cancellation
+racing publication may leave a complete output. Companion outputs and reports
+are published individually, so cancellation is not a multi-file rollback.

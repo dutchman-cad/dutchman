@@ -1,7 +1,8 @@
 //! A circuit board file converts through the optional electronics module, a separate program
 //! found next to `dutchman` or on PATH. The module here is a shell script that answers
 //! `info`, `detect` and `read` the way the real one does.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 #![cfg(unix)]
 

@@ -1,6 +1,8 @@
 //! OpenSCAD scripts through the reader and the SolidCraft writer. With `SOLIDCRAFT_CLI` set,
 //! each design is replayed in SolidCraft and its volume and box are compared with the exact
 //! values worked out here; a parameter edit is made with SolidCraft's own `--param`.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 
 use std::io::Read;

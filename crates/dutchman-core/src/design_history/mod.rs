@@ -13,12 +13,42 @@
 //! it as an unmapped feature and the history stops there. Every projected row carries
 //! `source_properties.projected_from = "design"`, and the report says the history came from the
 //! design layer.
+//!
+//! A datum feature (a plane, an axis or a point) is projected from what the design resolved, so
+//! the mapper reads its placement and a later feature can use it. A dimension bound to a
+//! parameter is projected as the value the design resolved the parameter to, and the row names
+//! the parameter in source property `bound_parameter`; a parameter with no resolved value
+//! declines the feature, naming the parameter.
 
+// `datum::read`, the scoped reader, has no converter caller yet; the projection uses `project`.
+#[allow(dead_code)]
+mod blend;
+#[allow(dead_code)]
+mod datum;
+#[allow(dead_code)]
+mod dress_up;
 mod extent;
 mod json;
+#[allow(dead_code)]
+mod move_face;
 mod ops;
+// `parameters::read`, the scoped reader, has no converter caller yet; the projection uses `Binder`.
+#[allow(dead_code)]
+mod parameters;
+#[allow(dead_code)]
+mod sheet;
 mod sketch;
-mod timeline;
+#[allow(dead_code)]
+mod sketch_constraints;
+#[allow(dead_code)]
+mod sketch_geometry;
+#[allow(dead_code)]
+mod spatial;
+#[allow(dead_code)]
+mod spreadsheets;
+#[allow(dead_code)]
+mod sweep;
+pub(crate) mod timeline;
 
 #[cfg(test)]
 mod tests;
@@ -57,16 +87,98 @@ pub struct Projected {
     pub unprojected: usize,
 }
 
+/// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
+/// An absent or unreadable timeline alone is insufficient evidence.
+pub fn without_design_history(ir: &CadIr) -> bool {
+    if !ir.model.features.is_empty() {
+        return false;
+    }
+    let Ok(design) = serde_json::to_value(&ir.design) else {
+        return false;
+    };
+    let containers: Vec<_> = json::rows(&design, "containers").collect();
+    let [container] = containers.as_slice() else {
+        return false;
+    };
+    kind(container) == Some("unordered")
+        && text(payload(container), "kind") == Some("group")
+        && json::rows(&design, "features").all(|feature| {
+            matches!(
+                feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str),
+                Some("stored" | "sketch")
+            )
+        })
+}
+
+fn project_without_history(
+    ir: &mut CadIr,
+    design: &Value,
+    report: &mut Report,
+) -> Option<Projected> {
+    let sketches = sketch::Sketches::new(design);
+    let mut model = ir.model.clone();
+    let mut count = 0;
+    for record in json::rows(design, "sketches") {
+        let id = text(record, "id")?;
+        if model.sketches.iter().any(|row| {
+            serde_json::to_value(row)
+                .ok()
+                .as_ref()
+                .and_then(|row| text(row, "id"))
+                == Some(id)
+        }) {
+            continue;
+        }
+        let (row, entities, _) = match sketches.build(id) {
+            Ok(built) => built,
+            Err(reason) => {
+                report.push(
+                    Severity::Degraded,
+                    SUBJECT,
+                    format!("sketch not supported yet: {reason}"),
+                );
+                return None;
+            }
+        };
+        model.sketches.push(serde_json::from_value(row).ok()?);
+        for entity in entities {
+            model
+                .sketch_entities
+                .push(serde_json::from_value(entity).ok()?);
+        }
+        count += 1;
+    }
+    ir.model = model;
+    report.push(
+        Severity::Info,
+        SUBJECT,
+        "this design was saved without design history; its bodies and sketches are carried across",
+    );
+    Some(Projected {
+        features: 0,
+        sketches: count,
+        unprojected: 0,
+    })
+}
+
 /// Fills `ir.model.{features, sketches, sketch_entities}` from `ir.design` when the model
 /// history is empty and the design history is not. It does nothing otherwise.
 ///
 /// Returns what it wrote, or `None` when it wrote nothing; a history it declines is named in
 /// the report.
 pub fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
-    if !ir.model.features.is_empty() || ir.design.features.is_empty() {
+    if !ir.model.features.is_empty() {
         return None;
     }
     let design = serde_json::to_value(&ir.design).ok()?;
+    if without_design_history(ir) {
+        return project_without_history(ir, &design, report);
+    }
+    if ir.design.features.is_empty() {
+        return None;
+    }
     let mut plan = match Plan::new(&design) {
         Ok(plan) => plan,
         Err(reason) => {
@@ -89,8 +201,9 @@ pub fn project(ir: &mut CadIr, report: &mut Report) -> Option<Projected> {
         .collect();
     let mut out = Rows::default();
     let sketches = sketch::Sketches::new(&design);
+    let binder = parameters::Binder::new(&design);
     for id in &plan.order.members {
-        plan.feature(id, &sketches, &mut out, report);
+        plan.feature(id, &sketches, &binder, &mut out, report);
     }
     out.finish(ir, report, &plan)
 }
@@ -163,6 +276,7 @@ impl Plan {
         &self,
         id: &str,
         sketches: &sketch::Sketches<'_>,
+        binder: &parameters::Binder<'_>,
         out: &mut Rows,
         report: &mut Report,
     ) {
@@ -190,6 +304,7 @@ impl Plan {
                     suppressed: Some(owner_state),
                     rolled_back,
                     native_ref: None,
+                    bound: Vec::new(),
                 },
                 built,
                 report,
@@ -202,12 +317,13 @@ impl Plan {
             (Err(reason), _) => (None, Some(reason.clone())),
             (Ok(state), refusal) => (*state, refusal),
         };
-        let header = Header {
+        let mut header = Header {
             id: id.to_owned(),
             name,
             suppressed,
             rolled_back,
             native_ref: text(feature, "native_ref").map(str::to_owned),
+            bound: Vec::new(),
         };
         if let Some(sketch) = sketch_of(feature) {
             let built = match refusal {
@@ -221,8 +337,17 @@ impl Plan {
         }
         let built = match refusal {
             Some(reason) => Err(reason),
-            None => ops::project(operation, id, self, sketches),
+            None if kind(operation) == Some("datum") => {
+                datum::project(feature).map(|operation| (operation, Vec::new()))
+            }
+            None => ops::project(operation, id, self, sketches, binder),
         };
+        // The parameters a projected row's dimensions bound are named on it, so the source's
+        // names survive beside the resolved values.
+        let bound = binder.take();
+        if built.is_ok() {
+            header.bound = bound;
+        }
         out.operation_feature(header, operation, built, report);
     }
 }
@@ -286,6 +411,8 @@ struct Header {
     suppressed: Option<bool>,
     rolled_back: bool,
     native_ref: Option<String>,
+    /// The names of the parameters the feature's dimensions are bound to.
+    bound: Vec<String>,
 }
 
 type BuiltSketch = Result<(Value, Value, Vec<Value>, bool), String>;
@@ -297,6 +424,9 @@ impl Rows {
         properties.insert("projected_from".to_owned(), json!("design"));
         if header.rolled_back {
             properties.insert("rolled_back".to_owned(), json!("true"));
+        }
+        if !header.bound.is_empty() {
+            properties.insert("bound_parameter".to_owned(), json!(header.bound.join(", ")));
         }
         let mut row = json!({
             "id": header.id,
@@ -529,4 +659,22 @@ fn set_operation(row: &mut Value, operation: Value) {
             json!({"kind": "operation", "value": operation}),
         );
     }
+}
+
+/// Internal entry points for cross-crate design-reader proofs.
+#[cfg(feature = "design-port-tests")]
+#[doc(hidden)]
+pub mod design_port {
+    pub use super::blend::{read as read_blends, Blend};
+    pub use super::datum::{read as read_datums, Datum};
+    pub use super::dress_up::{read_drafts, read_offset_faces, read_shells, DressUp};
+    pub use super::move_face::{read as read_move_faces, MoveFace};
+    pub use super::parameters::Parameter;
+    pub use super::sheet::{read as read_sheet, Sheet};
+    pub use super::sketch_constraints::{read as read_constraints, Constraints};
+    pub use super::sketch_geometry::{read as read_geometry, Geometry};
+    pub use super::spatial::{read as read_spatial, Spatial};
+    pub use super::sweep::{read as read_sweeps, Sweep};
+    pub use crate::ir_read::{Fallback, ReadView, Scope, ScopeRead, Source};
+    pub use crate::joints::read as read_joints;
 }

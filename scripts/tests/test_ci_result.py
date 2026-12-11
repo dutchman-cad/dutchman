@@ -12,19 +12,27 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class CiResultTests(unittest.TestCase):
+    def test_pin_requires_corpus_on_pr_and_merge_group(self):
+        for event in ("pull_request", "merge_group"):
+            self.assertEqual(self.check_results(event, pin=True).returncode, 0)
+            self.assertNotEqual(self.check_results(event, pin=True, failed="pin-corpus").returncode, 0)
+            self.assertEqual(self.check_results(event).returncode, 0)
+
     def check_results(self, event, release=False, failed=None, results=None, docs=False, platform=False, floor=False,
-                      placements=False, lockfile=False):
+                      placements=False, pin=False, lockfile=False, plugin=False, plugin_label=False, macos=False):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
         script = workflow.split('echo "$RESULTS" | python3 -c \'\n', 1)[1]
         script = textwrap.dedent(script.rsplit("\n          '", 1)[0])
         full = event not in ("pull_request", "merge_group")
         active = {"changes", "release-notes", "fmt", "clippy", "test"}
+        if event != "pull_request" or plugin or plugin_label:
+            active.add("plugin-size")
         if full:
             active |= {"wasm", "msrv", "solidcraft-roundtrip", "test-macos",
                        "docker", "test-arm", "placements"}
         if event == "workflow_dispatch" and release:
             active.add("release-build")
-        jobs = active | {"docs", "test-arm-again", "release-build", "wasm", "msrv",
+        jobs = active | {"pin-corpus", "docs", "test-arm-again", "release-build", "wasm", "msrv", "plugin-size",
                          "solidcraft-roundtrip", "test-macos", "docker", "test-arm", "placements"}
         needs = {job: {"result": "success" if job in active else "skipped"} for job in jobs}
         needs["changes"]["outputs"] = {key: "true" for key in ("code", "rust", "docker")}
@@ -33,7 +41,11 @@ class CiResultTests(unittest.TestCase):
             active |= {"placements", "solidcraft-roundtrip"}
             needs["placements"]["result"] = "success"
             needs["solidcraft-roundtrip"]["result"] = "success"
-        needs["changes"]["outputs"].update(platform=str(platform).lower(), floor=str(floor).lower())
+        needs["changes"]["outputs"].update(platform=str(platform).lower(), floor=str(floor).lower(),
+                                             plugin=str(plugin).lower(), macos=str(macos).lower())
+        if pin:
+            needs["changes"]["outputs"]["pin"] = "true"
+            needs["pin-corpus"]["result"] = "success"
         if lockfile:
             needs["changes"]["outputs"]["lockfile"] = "true"
             active.add("msrv")
@@ -43,12 +55,12 @@ class CiResultTests(unittest.TestCase):
             active.add("placements")
             needs["placements"]["result"] = "success"
         if event == "pull_request":
-            if platform:
+            if macos:
                 needs["test-macos"]["result"] = "success"
             if floor:
                 needs["solidcraft-roundtrip"]["result"] = "success"
         if docs:
-            for job in ("fmt", "clippy", "test", "placements", "solidcraft-roundtrip"):
+            for job in ("fmt", "clippy", "plugin-size", "test", "placements", "solidcraft-roundtrip", "test-macos"):
                 needs[job]["result"] = "skipped"
             needs["docs"]["result"] = "success"
             needs["changes"]["outputs"].update(code="false", rust="false", docker="false")
@@ -62,8 +74,59 @@ class CiResultTests(unittest.TestCase):
             [sys.executable, "-c", script], input=json.dumps(needs), text=True,
             capture_output=True,
             env={**os.environ, "EVENT": event, "RELEASE_BUILDS": str(release).lower(),
-                 "GITHUB_REF": "refs/heads/test"},
+                 "GITHUB_REF": "refs/heads/test", "PLUGIN_SIZE_LABEL": str(plugin_label).lower()},
         )
+
+    def test_size_job_matches_required_selection(self):
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        block = workflow.split("  plugin-size:\n", 1)[1]
+        job_if = next(line.strip()[4:] for line in block.splitlines()
+                      if line.startswith("    if: "))
+        self.assertEqual(job_if, "(github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1')"
+                         " && (needs.changes.outputs.plugin_size == 'true')")
+        condition = next(line.strip()[len("plugin_size: ${{ "):-len(" }}")]
+                         for line in workflow.splitlines()
+                         if line.strip().startswith("plugin_size: ${{ "))
+        for event in ("pull_request", "merge_group", "push"):
+            for code in (False, True):
+                for plugin, label in ((False, False), (True, False), (False, True)):
+                    with self.subTest(event=event, code=code, plugin=plugin, label=label):
+                        expression = condition
+                        values = {
+                            "contains(github.event.pull_request.labels.*.name, 'plugin-size')": label,
+                            "github.event_name": event,
+                            "steps.diff.outputs.code": str(code).lower(),
+                            "steps.diff.outputs.plugin": str(plugin).lower(),
+                        }
+                        for key, value in values.items():
+                            expression = expression.replace(key, repr(value))
+                        scheduled = eval(expression.replace("&&", "and").replace("||", "or"),
+                                         {"__builtins__": {}})
+                        self.assertEqual(scheduled, code and
+                                         (event != "pull_request" or plugin or label))
+
+    def test_pr_without_plugin_change_skips_size_check(self):
+        result = self.check_results("pull_request", results={"plugin-size": "skipped"})
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_plugin_pr_and_label_require_size_check(self):
+        for selection in ({"plugin": True}, {"plugin_label": True}):
+            with self.subTest(selection=selection):
+                result = self.check_results("pull_request", **selection)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                for outcome in ("failure", "skipped"):
+                    result = self.check_results("pull_request", **selection,
+                                                results={"plugin-size": outcome})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("plugin-size", result.stderr)
+
+    def test_queue_and_main_require_size_check(self):
+        for event in ("merge_group", "push"):
+            for outcome in ("failure", "skipped"):
+                with self.subTest(event=event, outcome=outcome):
+                    result = self.check_results(event, results={"plugin-size": outcome})
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn("plugin-size", result.stderr)
 
     def test_queue_does_not_require_release_packaging(self):
         result = self.check_results("merge_group")
@@ -92,7 +155,7 @@ class CiResultTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_queue_skips_platform_and_image_checks(self):
-        for job in ("test-arm", "test-macos", "wasm", "msrv"):
+        for job in ("test-arm", "wasm", "msrv"):
             with self.subTest(job=job):
                 result = self.check_results("merge_group", results={job: "success"})
                 self.assertNotEqual(result.returncode, 0)
@@ -133,8 +196,11 @@ class CiResultTests(unittest.TestCase):
                     result = self.check_results(event, failed=job)
                     self.assertNotEqual(result.returncode, 0)
 
-    def test_image_build_is_reported_not_required(self):
-        # release-image.yml checks the published image before pushing it.
+    def test_image_build_is_not_waited_for(self):
+        # release-image.yml checks the published image; a slow build must not hold ci-result.
+        workflow = (ROOT / ".github/workflows/ci.yml").read_text()
+        block = workflow.split("  ci-result:\n", 1)[1].split("\n    if:", 1)[0]
+        self.assertNotIn("docker", block)
         for event in ("push", "schedule", "workflow_dispatch"):
             for outcome in ("failure", "cancelled", "skipped"):
                 with self.subTest(event=event, outcome=outcome):
@@ -143,7 +209,7 @@ class CiResultTests(unittest.TestCase):
 
     def test_merge_group_does_not_schedule_moved_jobs(self):
         workflow = (ROOT / ".github/workflows/ci.yml").read_text()
-        for job in ("test-arm", "test-arm-again", "test-macos", "msrv", "wasm", "solidcraft-roundtrip", "docker"):
+        for job in ("test-arm", "test-arm-again", "msrv", "wasm", "solidcraft-roundtrip", "docker"):
             block = workflow.split("  " + job + ":\n", 1)[1]
             condition = next(line.strip()[4:] for line in block.splitlines() if line.startswith("    if: "))
             values = {"always()": True, "cancelled()": False, "github.event_name": "merge_group",
@@ -181,12 +247,27 @@ class CiResultTests(unittest.TestCase):
                     self.assertIn("test-arm", result.stderr)
 
     def test_selected_pr_requires_platform_and_floor_results(self):
-        result = self.check_results("pull_request", platform=True, floor=True)
+        result = self.check_results("pull_request", platform=True, floor=True, macos=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         for job in ("test-macos", "solidcraft-roundtrip"):
-            result = self.check_results("pull_request", platform=True, floor=True, failed=job)
+            result = self.check_results("pull_request", platform=True, floor=True, macos=True, failed=job)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn(job, result.stderr)
+
+    def test_platform_pr_without_macos_changes_skips_macos(self):
+        result = self.check_results("pull_request", platform=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = self.check_results("pull_request", platform=True, results={"test-macos": "success"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("test-macos", result.stderr)
+
+    def test_queue_does_not_run_macos(self):
+        # A hosted macOS runner is rarely free, so the queue never waits for one: macOS runs
+        # on main, nightly and on pull requests that touch macOS paths.
+        self.assertEqual(self.check_results("merge_group").returncode, 0)
+        result = self.check_results("merge_group", results={"test-macos": "success"})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("test-macos", result.stderr)
 
     def test_queue_keeps_linux_coverage_even_when_selector_matches(self):
         result = self.check_results("merge_group", platform=True, floor=True)

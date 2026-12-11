@@ -376,7 +376,11 @@ fn free_columns(rows: &mut [Vec<f64>], n: usize) -> Vec<usize> {
 /// constraints appended after `constraints`. Empty when the sketch has no parameter-driven
 /// dimension, is fully determined, or uses a curve or constraint this analysis does not model.
 pub(crate) fn holds(points: &[Value], curves: &[Value], constraints: &[Value]) -> Vec<Value> {
-    if !constraints.iter().any(|c| c.get("param").is_some()) {
+    // `half_of` marks a dimension that gets its own parameter after mapping.
+    if !constraints
+        .iter()
+        .any(|c| c.get("param").is_some() || c.get("half_of").is_some())
+    {
         return Vec::new();
     }
     let Some(sketch) = Sketch::read(points, curves) else {

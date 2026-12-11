@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use dutchman_core::drawing::{Plan, Projected, SheetPlan, Side, ViewPlan};
+use dutchman_core::drawing::{NotePlan, Plan, Projected, SheetPlan, Side, ViewPlan};
 use serde_json::{json, Value};
 
 /// The first SolidCraft release with drawings (drawing format 5).
@@ -34,6 +34,10 @@ pub struct Written {
     /// Projected views left at their parent view's scale because SolidCraft refused their own,
     /// as (view name, sheet name, why).
     pub scale_dropped: Vec<(String, String, String)>,
+    /// Notes in the saved drawing.
+    pub notes: usize,
+    /// Notes SolidCraft refused, as (note name, sheet name, why).
+    pub notes_refused: Vec<(String, String, String)>,
 }
 
 const STANDARD: [(&str, f64, f64); 6] = [
@@ -266,6 +270,47 @@ fn edit_script(
     (script, steps)
 }
 
+fn note_command(sheet: &str, note: &NotePlan) -> Value {
+    let mut params = json!({
+        "anchor": {"sheet": sheet},
+        "at": note.position_mm,
+        "content": note.text,
+        "align": "centre",
+    });
+    if let (Some(cap), Some(map)) = (note.cap_mm, params.as_object_mut()) {
+        map.insert("cap_mm".to_owned(), json!(cap));
+    }
+    json!({"command": "drawing.note.add", "params": params})
+}
+
+/// A note's place in the plan: (sheet index, note index).
+type NoteAt = (usize, usize);
+
+/// The script that adds the plan's notes but those in `skip`, and the note each step writes,
+/// as (step index, note).
+fn note_script(
+    plan: &Plan,
+    names: &[String],
+    drawing: &str,
+    skip: &[NoteAt],
+) -> (Vec<Value>, Vec<(usize, NoteAt)>) {
+    let mut script = vec![json!({"command": "drawing.open", "params": {"drawing": drawing}})];
+    let mut steps = Vec::new();
+    for (s, sheet) in plan.sheets.iter().enumerate() {
+        let Some(sheet_name) = names.get(s) else {
+            continue;
+        };
+        for (n, note) in sheet.notes.iter().enumerate() {
+            if skip.contains(&(s, n)) {
+                continue;
+            }
+            steps.push((script.len(), (s, n)));
+            script.push(note_command(sheet_name, note));
+        }
+    }
+    (script, steps)
+}
+
 /// The failed step's index in the script and SolidCraft's reason, or `None` when every step ran.
 fn failure(result: &Value) -> Option<(Option<usize>, String)> {
     let error = result.get("error").filter(|e| !e.is_null())?;
@@ -306,7 +351,7 @@ fn record_ids(result: &Value, steps: &[(usize, usize)], ids: &mut [Option<String
 /// replacing it. Views of a projection group are projected from their parent view, with their
 /// own scale set when it differs from the parent's; a view SolidCraft will not project is
 /// written as a base view, and one it refuses altogether is left out. Both are named in the
-/// result.
+/// result. Free text notes are added last; a note SolidCraft refuses is left out and named.
 pub fn add(
     cli: &Path,
     design: &Path,
@@ -335,6 +380,7 @@ pub fn add(
     let bases = dir.path().join("bases.sc");
     let projected = dir.path().join("projected.sc");
     let scaled = dir.path().join("scaled.sc");
+    let noted = dir.path().join("notes.sc");
     'attempt: for _ in 0..=40 {
         // A view whose parent is no longer a base view of its own is written as one itself.
         for index in 0..jobs.len() {
@@ -426,7 +472,63 @@ pub fn add(
                 }
             }
         }
+        // Notes go on last; a note SolidCraft refuses is left out and the rest are written.
+        let describe_note = |(s, n): (usize, usize)| {
+            (
+                plan.sheets
+                    .get(s)
+                    .and_then(|sheet| sheet.notes.get(n))
+                    .map(|note| note.name.clone())
+                    .unwrap_or_default(),
+                names.get(s).cloned().unwrap_or_default(),
+            )
+        };
+        let mut skip: Vec<(usize, usize)> = Vec::new();
+        let mut notes_refused = Vec::new();
+        for _ in 0..=40 {
+            let (script, steps) = note_script(plan, &names, &drawing, &skip);
+            if steps.is_empty() {
+                break;
+            }
+            let outcome =
+                crate::verify::run_and_save(cli, deadline, dir.path(), last, &noted, &script)
+                    .map(|result| failure(&result));
+            let (step, why) = match outcome {
+                Ok(None) => {
+                    last = noted.as_path();
+                    break;
+                }
+                Ok(Some((step, why))) => (step, why),
+                Err(why) => (None, why),
+            };
+            let failed = step.and_then(|step| steps.iter().find(|(s, _)| *s == step));
+            // When no note step failed, none of them can be written.
+            for (_, note) in steps.iter().filter(|s| failed.is_none_or(|f| f == *s)) {
+                skip.push(*note);
+                let (note, sheet) = describe_note(*note);
+                notes_refused.push((note, sheet, why.clone()));
+            }
+        }
+        let total: usize = plan.sheets.iter().map(|s| s.notes.len()).sum();
+        if last != noted.as_path() && skip.len() < total {
+            for (s, sheet) in plan.sheets.iter().enumerate() {
+                for n in 0..sheet.notes.len() {
+                    if !skip.contains(&(s, n)) {
+                        let (note, sheet) = describe_note((s, n));
+                        notes_refused.push((
+                            note,
+                            sheet,
+                            "SolidCraft refused too many notes of the drawing".to_owned(),
+                        ));
+                    }
+                }
+            }
+        }
         let (format, sheets, views) = inspect(last)?;
+        let notes = drawing_value(last)?
+            .get("notes")
+            .and_then(Value::as_array)
+            .map_or(0, Vec::len);
         // `design` is the file this run just wrote; replace it atomically so a crash part-way
         // never leaves a half-written design.
         std::fs::read(last)
@@ -439,6 +541,8 @@ pub fn add(
             refused,
             fell_back,
             scale_dropped,
+            notes,
+            notes_refused,
         });
     }
     Err("SolidCraft refused too many views of the drawing".to_owned())
@@ -446,6 +550,18 @@ pub fn add(
 
 /// The drawing format, sheet count and view count of the first drawing in the design `.sc`.
 pub fn inspect(design: &Path) -> Result<(String, usize, usize), String> {
+    let value = drawing_value(design)?;
+    let count = |key: &str| value.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+    let format = value
+        .get("format")
+        .and_then(Value::as_str)
+        .unwrap_or(DRAWING_FORMAT_PREFIX)
+        .to_owned();
+    Ok((format, count("sheets"), count("views")))
+}
+
+/// The first drawing in the design `.sc`, as saved.
+fn drawing_value(design: &Path) -> Result<Value, String> {
     let file =
         std::fs::File::open(design).map_err(|err| format!("cannot read the design: {err}"))?;
     let mut archive =
@@ -467,15 +583,7 @@ pub fn inspect(design: &Path) -> Result<(String, usize, usize), String> {
         .take(256 << 20)
         .read_to_string(&mut text)
         .map_err(|err| format!("cannot read the drawing: {err}"))?;
-    let value: Value =
-        serde_json::from_str(&text).map_err(|err| format!("the drawing is not readable: {err}"))?;
-    let count = |key: &str| value.get(key).and_then(Value::as_array).map_or(0, Vec::len);
-    let format = value
-        .get("format")
-        .and_then(Value::as_str)
-        .unwrap_or(DRAWING_FORMAT_PREFIX)
-        .to_owned();
-    Ok((format, count("sheets"), count("views")))
+    serde_json::from_str(&text).map_err(|err| format!("the drawing is not readable: {err}"))
 }
 
 #[cfg(test)]
@@ -504,6 +612,7 @@ mod tests {
             name: name.to_owned(),
             size_mm: None,
             views: vec![],
+            notes: vec![],
         };
         let names = sheet_names(&[sheet("Page"), sheet("Page"), sheet("  ")]);
         assert_eq!(names, ["Page", "Page 2", "Sheet 3"]);
@@ -547,6 +656,7 @@ mod tests {
                     ),
                     projected(plan_view("Left", [70.0, 100.0], None), 0, Side::Left),
                 ],
+                notes: vec![],
             }],
             projection: Some(Angle::Third),
             ..Plan::default()
@@ -660,6 +770,31 @@ mod tests {
             place(&below, &parent, Side::Right),
             json!({"at": [100.0, 20.0]})
         );
+    }
+
+    #[test]
+    fn notes_are_added_centered_on_their_sheet() {
+        let mut plan = group_plan();
+        let note = |name: &str, cap_mm| NotePlan {
+            name: name.to_owned(),
+            position_mm: [120.0, 100.0],
+            text: "Line one\nLine two".to_owned(),
+            cap_mm,
+        };
+        plan.sheets[0].notes = vec![note("Note", Some(3.5)), note("Plain", None)];
+        let names = sheet_names(&plan.sheets);
+        let (script, steps) = note_script(&plan, &names, "d", &[]);
+        assert_eq!(steps, [(1, (0, 0)), (2, (0, 1))]);
+        assert_eq!(
+            script[1],
+            json!({"command": "drawing.note.add", "params": {
+                "anchor": {"sheet": "Page"}, "at": [120.0, 100.0],
+                "content": "Line one\nLine two", "align": "centre", "cap_mm": 3.5,
+            }})
+        );
+        assert!(script[2]["params"].get("cap_mm").is_none());
+        let (_, steps) = note_script(&plan, &names, "d", &[(0, 0)]);
+        assert_eq!(steps, [(1, (0, 1))]);
     }
 
     #[test]

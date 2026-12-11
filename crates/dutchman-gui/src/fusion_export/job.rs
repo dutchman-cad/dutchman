@@ -304,8 +304,9 @@ pub fn submit(agent: &Agent, kind: Kind, job: &Value) -> Result<String, String> 
         .iter()
         .find(|feature| !agent.features.iter().any(|have| have == *feature))
     {
-        return Err(format!(
-            "This Fusion exporter is too old for this: it lacks {missing}. Update the Fusion exporter."
+        return Err(super::say(
+            Text::FusionExportTooOld,
+            &[("feature", missing)],
         ));
     }
     validate(job)?;
@@ -314,11 +315,15 @@ pub fn submit(agent: &Agent, kind: Kind, job: &Value) -> Result<String, String> 
         .and_then(Value::as_str)
         .ok_or("a job needs an id")?
         .to_owned();
-    std::fs::create_dir_all(&agent.jobs_dir)
-        .map_err(|why| format!("Cannot use the exporter's jobs folder: {why}"))?;
+    std::fs::create_dir_all(&agent.jobs_dir).map_err(|why| {
+        super::say(
+            Text::FusionExportJobsFolder,
+            &[("reason", &why.to_string())],
+        )
+    })?;
     let bytes = serde_json::to_vec_pretty(job).map_err(|why| why.to_string())?;
     atomic_write(&agent.jobs_dir, &format!("{id}.json"), &bytes)
-        .map_err(|why| format!("Cannot write the export job: {why}"))?;
+        .map_err(|why| super::say(Text::FusionExportWriteJob, &[("reason", &why.to_string())]))?;
     Ok(id)
 }
 
@@ -516,9 +521,7 @@ pub fn follow(
                 // The job file went away before any answer: withdrawn by someone else.
                 let _ = sender.send((
                     id.clone(),
-                    Update::Lost(
-                        "The export request disappeared before the Fusion exporter took it.".into(),
-                    ),
+                    Update::Lost(super::say(Text::FusionExportRequestGone, &[])),
                 ));
                 repaint();
                 return;

@@ -8,10 +8,14 @@ part's ACIS binary body in `SAB_DATA` and is written as geometry in the output d
 `STEP_DATA` holds the Alibre feature model as STEP text, rather than the body
 geometry. cadmpeg attempts to read and project that model into its design layer;
 it reports a history-stream loss when the model cannot be read or projected.
-Dutchman does not yet write it as editable Alibre history, sketches or parameters.
-The report names this output loss as `alibre/history.not-supported`. Keep the
-original Alibre file for history edits; the converted geometry can be edited in
-SolidCraft.
+Where cadmpeg projects it, Dutchman writes the features it can map as editable history:
+the origin point, axes and principal planes, and extrusions, including one whose depth is
+driven by a parameter (the parameter's name is kept on the feature as a source property).
+The history stops at the first feature it can't map, and the rest of the part comes across
+as geometry, with a loss for each feature that stopped it. When no history rows are written
+because the model can't be read at all, the report names this output loss as
+`alibre/history.not-supported`; it is not reported when rows are written. Keep the original Alibre file for history edits; the
+converted geometry can be edited in SolidCraft.
 
 If the file cannot be read or has no usable ACIS body, export STEP from Alibre
 Design and convert that export instead. Alibre assemblies (`.AD_ASM`) are not

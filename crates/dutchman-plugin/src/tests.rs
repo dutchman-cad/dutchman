@@ -883,6 +883,102 @@ fn the_plugin_path_never_reads_the_std_clock() {
 }
 
 #[test]
+fn plugin_dialog_catalog_selects_german_without_changing_options() {
+    use crate::settings::field_updates;
+    let saved = r#"{"editable_history":false,"up_axis":"as_is","include_hidden_bodies":true}"#;
+    for locale in ["de", "de-DE", "de_AT", "DE-ch"] {
+        let context = serde_json::json!({"locale":locale,"values":{},"file":{}}).to_string();
+        let patch: Value = serde_json::from_str(&field_updates(Some(saved), &context)).unwrap();
+        assert_eq!(
+            patch["fields"]["editable_history"]["title"],
+            "Bearbeitbaren Verlauf beibehalten"
+        );
+        assert_eq!(patch["fields"]["editable_history"]["default"], false);
+        assert_eq!(patch["fields"]["up_axis"]["default"], "as_is");
+        assert_eq!(patch["fields"]["include_hidden_bodies"]["default"], true);
+        assert_eq!(patch["fields"]["up_axis"]["oneOf"][0]["const"], "auto");
+        assert!(patch["fields"]["parts_folder"].get("default").is_none());
+    }
+    for context in [
+        "{}",
+        "null",
+        "broken",
+        r#"{"locale":42}"#,
+        r#"{"locale":"fr-FR"}"#,
+        r#"{"locale":"en-US"}"#,
+        r#"{"locale":"deutsch"}"#,
+    ] {
+        assert_eq!(
+            field_updates(Some(saved), context),
+            crate::settings::field_defaults(Some(saved), "")
+        );
+    }
+}
+
+#[test]
+fn translated_dialog_keeps_the_selected_formats_saved_options() {
+    use crate::settings::{encode, field_updates};
+    let fusion = Options {
+        editable_history: false,
+        up_axis: crate::UpAxis::AsIs,
+        include_hidden_bodies: true,
+        ..Options::default()
+    };
+    let saved = encode(&fusion, "f3d", None);
+    let saved = encode(&Options::default(), "ipt", Some(&saved));
+    for locale in ["de-DE", "en-US"] {
+        for extension in ["f3d", "ipt", "unknown"] {
+            let context = serde_json::json!({
+                "locale": locale, "file": {"extension": extension}
+            })
+            .to_string();
+            let patch: Value =
+                serde_json::from_str(&field_updates(Some(&saved), &context)).unwrap();
+            let defaults: Value =
+                serde_json::from_str(&crate::settings::field_defaults(Some(&saved), extension))
+                    .unwrap();
+            for field in ["editable_history", "up_axis", "include_hidden_bodies"] {
+                assert_eq!(
+                    patch["fields"][field]["default"],
+                    defaults["fields"][field]["default"]
+                );
+            }
+            if locale == "de-DE" {
+                assert_eq!(patch["fields"]["up_axis"]["title"], "Aufwärtsachse");
+            }
+        }
+    }
+}
+
+#[test]
+fn plugin_catalogs_cover_manifest_text_and_preserve_choice_values() {
+    let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+    let english: Value = serde_json::from_str(include_str!("../locales/en.json")).unwrap();
+    let german: Value = serde_json::from_str(include_str!("../locales/de.json")).unwrap();
+    assert_eq!(english["description"], manifest["description"]);
+    assert!(german["description"]
+        .as_str()
+        .is_some_and(|text| !text.is_empty()));
+    let fields = &manifest["runtime"]["entries"][0]["input_schema"]["properties"];
+    for (name, field) in fields.as_object().unwrap() {
+        for key in ["title", "description", "oneOf"] {
+            if let Some(text) = field.get(key) {
+                assert_eq!(&english["fields"][name][key], text);
+                assert!(german["fields"][name].get(key).is_some());
+            }
+        }
+    }
+    for (source, translated) in english["fields"]["up_axis"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(german["fields"]["up_axis"]["oneOf"].as_array().unwrap())
+    {
+        assert_eq!(source["const"], translated["const"]);
+    }
+}
+
+#[test]
 fn solid_edge_imports_reach_the_source_reader() {
     // No native bytes are needed: a host read refusal proves the importer accepts the
     // suffix and hands the file to the shared conversion path before decoding.

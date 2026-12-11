@@ -1,4 +1,6 @@
 //! No test in this file opens a socket. Responses are synthetic OpenAPI-shaped records.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(
     clippy::unwrap_used,
     clippy::expect_used,
@@ -137,8 +139,13 @@ fn parses_urls_and_version_override_without_echoing_input() {
     let url = format!("https://cad.onshape.com/documents/{DID}/w/{VID}/e/{PS}");
     let parsed = DocumentUrl::parse(&url, Some(MID)).unwrap();
     assert_eq!((parsed.kind.as_str(), parsed.version.as_str()), ("v", MID));
+    // Browser addresses carry query strings and fragments: accepted, and never kept.
+    for extra in [format!("?secret={SECRET}"), format!("#{SECRET}")] {
+        let parsed = DocumentUrl::parse(&format!("{url}{extra}"), None).unwrap();
+        assert_eq!(parsed.api_base(), "https://cad.onshape.com");
+        assert_eq!(parsed.element, PS);
+    }
     for url in [
-        format!("{url}?secret={SECRET}"),
         format!("https://{ACCESS}:{SECRET}@cad.onshape.com/documents/{DID}/w/{VID}/e/{PS}"),
         url.replace("cad.onshape.com", "evil.example"),
         url.replace("https:", "http:"),
@@ -883,6 +890,7 @@ fn report_handles_non_utf8_output_paths_without_panicking() {
     use std::os::unix::ffi::OsStringExt;
     let output = std::path::PathBuf::from(std::ffi::OsString::from_vec(vec![b'x', 0xff]));
     let result = Ok(FetchReport {
+        notes: Vec::new(),
         assembly_step_note: None,
         assembly_step: None,
         output,
@@ -1483,6 +1491,12 @@ fn sketch_only_fetch_skips_step_and_converts_without_a_body() {
     assert!(model.source_step.is_none());
     assert!(model.ir.geometry.bodies.is_empty());
     assert_eq!(model.ir.model.sketches.len(), 1);
+    let error = dutchman_solidcraft::restate_step(&model, &mut report).unwrap_err();
+    assert_eq!(error.kind(), "no_geometry");
+    assert_eq!(
+        error.to_string(),
+        "cannot convert this design: the Part Studio has only sketches, no bodies"
+    );
     use dutchman_core::Writer;
     let mut output = Vec::new();
     dutchman_solidcraft::SolidCraftWriter::new()
@@ -1907,6 +1921,89 @@ fn featurescript_snapshot_is_captured_verbatim_with_manifest_and_source_record()
 }
 
 #[test]
+fn unavailable_featurescript_snapshot_uses_rollback_and_reports_note() {
+    for reply in [
+        response(400, json!({})),
+        response(
+            200,
+            json!({"result":{"typeName":"Map","value":[
+                {"key":{"typeName":"String","value":"schemaVersion"},
+                 "value":{"typeName":"Number","value":1}}
+            ]}}),
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = partstudio_mock(MID, "1");
+        let status = reply.status;
+        // One synthetic NEW extrude needs both its before and final states.
+        mock.replies[0] = response(
+            200,
+            json!({
+                "sourceMicroversion": MID,
+                "features": [{"featureType":"extrude", "featureId":"extrude",
+                    "parameters":[{"parameterId":"operationType", "value":"NEW"}]}]
+            }),
+        );
+        mock.replies[2] = reply;
+        mock.replies.insert(4, response(200, json!({"bodies":[]})));
+        mock.replies
+            .insert(5, response(200, json!({"configurationParameters":[]})));
+        mock.replies
+            .insert(6, response(200, json!({"variables":[]})));
+        mock.replies
+            .push_back(response(200, json!({"sketches":[]})));
+        let report = run(&mut mock, &dir, PS, 50).unwrap();
+        let reason = if status == 400 { " (HTTP 400)" } else { "" };
+        let note = format!("Onshape did not run the FeatureScript snapshot{reason}, so this bundle uses rollback captures and the separate variables and sketches replies instead; the design still converts.");
+        assert!(report.notes.contains(&note));
+        let json_report = dutchman::json::onshape_fetch(&Ok(report));
+        assert!(json_report.to_string().contains(&note));
+        let mut zip = open_bundle(&dir);
+        assert!(zip
+            .by_name(&format!("partstudios/{PS}/featurescript.json"))
+            .is_err());
+        let manifest = zip_value(&mut zip, "manifest.json");
+        assert!(manifest["elements"][0]["files"]
+            .get("featurescript")
+            .is_none());
+        assert!(manifest["file_sources"]
+            .get(format!("partstudios/{PS}/featurescript.json"))
+            .is_none());
+        for key in ["configuration", "variables", "sketches"] {
+            let path = format!("partstudios/{PS}/{key}.json");
+            assert_eq!(manifest["elements"][0]["files"][key], path);
+            assert!(zip.by_name(&path).is_ok());
+        }
+        assert_eq!(
+            zip_value(
+                &mut zip,
+                &format!("partstudios/{PS}/bodydetails/index.json")
+            ),
+            json!([0, 1])
+        );
+        for i in [0, 1] {
+            assert!(zip
+                .by_name(&format!("partstudios/{PS}/bodydetails/{i}.json"))
+                .is_ok());
+        }
+        let bars: Vec<_> = mock
+            .sent
+            .iter()
+            .filter(|(_, path, _)| path.ends_with("/bodydetails"))
+            .map(|(_, _, query)| query.as_str())
+            .collect();
+        assert_eq!(
+            bars,
+            [
+                "rollbackBarIndex=0&includeGeometricData=true",
+                "rollbackBarIndex=-1&includeGeometricData=true"
+            ]
+        );
+        assert!(mock.replies.is_empty());
+    }
+}
+
+#[test]
 fn featurescript_snapshot_budget_stop_resumes_from_cached_feature_reads() {
     let dir = tempfile::tempdir().unwrap();
     std::fs::write(dir.path().join("test.onshape-bundle"), b"previous").unwrap();
@@ -1947,7 +2044,7 @@ fn featurescript_snapshot_uses_existing_microversion_privacy_and_http_guards() {
             json!({"sketches":[],"name":SECRET}),
             ErrorKind::Privacy,
         ),
-        (404, json!({}), ErrorKind::Response),
+        (403, json!({}), ErrorKind::Auth),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let mut mock = partstudio_mock(MID, "1");
@@ -3059,7 +3156,7 @@ fn enterprise_document_host_validation() {
         )
         .is_err());
     }
-    for (scheme, suffix) in [("http", ""), ("https", "?x=y"), ("https", "#fragment")] {
+    for (scheme, suffix) in [("http", ""), ("ftp", "")] {
         assert!(DocumentUrl::parse(
             &format!("{scheme}://acme.onshape.com/documents/{DID}/w/{VID}/e/{PS}{suffix}"),
             None
@@ -3321,4 +3418,219 @@ fn cold_six_feature_solid_fetch_uses_at_most_six_calls() {
         .sent
         .iter()
         .any(|(_, path, _)| path.ends_with("/elements") || path.ends_with("/currentmicroversion")));
+}
+
+#[test]
+fn assembly_fetch_lists_external_references_and_reports_the_missing_geometry() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = assembly_mock();
+    let mut definition: Value = serde_json::from_slice(&mock.replies.get(4).unwrap().body).unwrap();
+    let instances = definition["rootAssembly"]["instances"]
+        .as_array_mut()
+        .unwrap();
+    instances.push(json!({
+        "documentId": "aaaaaaaaaaaaaaaaaaaaaaaa",
+        "elementId": "bbbbbbbbbbbbbbbbbbbbbbbb",
+        "documentVersion": "cccccccccccccccccccccccc",
+        "partId": "standard"
+    }));
+    instances.push(json!({
+        "documentId": "dddddddddddddddddddddddd",
+        "elementId": "eeeeeeeeeeeeeeeeeeeeeeee",
+        "partId": "unversioned"
+    }));
+    mock.replies.get_mut(4).unwrap().body = serde_json::to_vec(&definition).unwrap();
+    mock.replies.push_back(response(404, json!({})));
+    let report = run(&mut mock, &dir, AS, 50).unwrap();
+    assert_eq!(
+        mock.sent.last().unwrap(),
+        &(
+            "GET".to_owned(),
+            "/api/v17/partstudios/d/aaaaaaaaaaaaaaaaaaaaaaaa/v/cccccccccccccccccccccccc/e/bbbbbbbbbbbbbbbbbbbbbbbb/features".to_owned(),
+            "configuration=".to_owned()
+        )
+    );
+    assert_eq!(report.notes, vec!["3 parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry."]);
+    let json_report = dutchman::json::onshape_fetch(&Ok(report));
+    assert_eq!(json_report["notes"][0], "3 parts or subassemblies from other Onshape documents (for example standard content) are listed in the bundle without their geometry.");
+    let mut zip = open_bundle(&dir);
+    let manifest = assert_sources(&mut zip, MID, "v");
+    assert!(manifest.get("external_format").is_none());
+    let external = manifest["external"].as_array().unwrap();
+    assert!(external.contains(&json!({
+        "documentId": "aaaaaaaaaaaaaaaaaaaaaaaa",
+        "elementId": "bbbbbbbbbbbbbbbbbbbbbbbb",
+        "versionId": "cccccccccccccccccccccccc"
+    })));
+    assert!(external.contains(&json!({
+        "documentId": "dddddddddddddddddddddddd",
+        "elementId": "eeeeeeeeeeeeeeeeeeeeeeee"
+    })));
+}
+
+/// A mock with a virtual clock: each call takes 50 ms, and a sleep moves the clock on.
+struct Timed {
+    mock: Mock,
+    clock: Duration,
+    starts: Vec<Duration>,
+    ends: Vec<Duration>,
+}
+impl Timed {
+    fn new(mock: Mock) -> Self {
+        Self {
+            mock,
+            clock: Duration::ZERO,
+            starts: Vec::new(),
+            ends: Vec::new(),
+        }
+    }
+}
+impl HttpClient for Timed {
+    fn send(&mut self, request: &Request) -> Result<Response> {
+        assert_eq!(
+            request.headers.get("Date"),
+            Some(&httpdate::fmt_http_date(self.now()))
+        );
+        self.starts.push(self.clock);
+        let reply = self.mock.send(request);
+        self.clock += Duration::from_millis(50);
+        self.ends.push(self.clock);
+        reply
+    }
+    fn now(&self) -> SystemTime {
+        self.mock.now() + self.clock
+    }
+    fn nonce(&self) -> Result<String> {
+        self.mock.nonce()
+    }
+    fn sleep(&mut self, delay: Duration) {
+        self.clock += delay;
+        self.mock.sleeps.push(delay);
+    }
+}
+
+fn fetch_into(client: &mut impl HttpClient, dir: &tempfile::TempDir) -> Result<FetchReport> {
+    fetch(
+        client,
+        &credentials(),
+        &source(PS),
+        &dir.path().join("test.onshape-bundle"),
+        &dir.path().join("cache"),
+        50,
+    )
+}
+
+fn assert_spaced(timed: &Timed, interval: Duration) {
+    assert!(timed.starts.len() > 3);
+    for (index, start) in timed.starts.iter().enumerate().skip(1) {
+        let gap = *start - timed.ends[index - 1];
+        assert!(
+            gap >= interval,
+            "call {index} started {gap:?} after the last"
+        );
+    }
+}
+
+#[test]
+fn a_min_interval_spaces_the_calls_of_a_fetch() {
+    let dir = tempfile::tempdir().unwrap();
+    let interval = Duration::from_secs(600);
+    let mut timed = Timed::new(partstudio_mock(MID, "1"));
+    let report = {
+        let mut paced = Paced::new(&mut timed, interval, LastCall::default());
+        fetch_into(&mut paced, &dir).unwrap()
+    };
+    assert_eq!(report.calls, 7);
+    assert_spaced(&timed, interval);
+    // No wait before the first call.
+    assert_eq!(timed.starts[0], Duration::ZERO);
+}
+
+#[test]
+fn a_min_interval_also_spaces_one_fetch_from_the_next() {
+    let interval = Duration::from_secs(5);
+    let last = LastCall::default();
+    let mut mock = partstudio_mock(MID, "1");
+    mock.replies.extend(partstudio_replies(MID, "2"));
+    let mut timed = Timed::new(mock);
+    for _ in 0..2 {
+        let dir = tempfile::tempdir().unwrap();
+        let mut paced = Paced::new(&mut timed, interval, last.clone());
+        fetch_into(&mut paced, &dir).unwrap();
+    }
+    assert_eq!(timed.starts.len(), 14);
+    assert_spaced(&timed, interval);
+}
+
+#[test]
+fn sequential_fetches_honor_both_intervals() {
+    for intervals in [[5, 0], [0, 5]] {
+        let last = LastCall::default();
+        let mut mock = partstudio_mock(MID, "1");
+        mock.replies.extend(partstudio_replies(MID, "2"));
+        let mut timed = Timed::new(mock);
+        for seconds in intervals {
+            let dir = tempfile::tempdir().unwrap();
+            let mut paced = Paced::new(&mut timed, Duration::from_secs(seconds), last.clone());
+            fetch_into(&mut paced, &dir).unwrap();
+        }
+        assert_eq!(timed.starts.len(), 14);
+        for index in 1..14 {
+            let seconds = if index == 7 {
+                5
+            } else if index < 7 {
+                intervals[0]
+            } else {
+                intervals[1]
+            };
+            // Each ACTIVE export waits one second before its first status poll.
+            // Pacing adds only the remainder of the interval after that backoff.
+            let poll_backoff = if index == 5 || index == 12 { 1 } else { 0 };
+            assert_eq!(
+                timed.starts[index] - timed.ends[index - 1],
+                Duration::from_secs(seconds.max(poll_backoff))
+            );
+        }
+    }
+}
+
+#[test]
+fn no_min_interval_adds_no_wait() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut timed = Timed::new(partstudio_mock(MID, "1"));
+    {
+        let mut paced = Paced::new(&mut timed, Duration::ZERO, LastCall::default());
+        fetch_into(&mut paced, &dir).unwrap();
+    }
+    // The ACTIVE export still needs its one-second status-poll backoff.
+    // No zero-duration pacing sleeps or other waits should be added.
+    assert_eq!(timed.mock.sleeps, vec![Duration::from_secs(1)]);
+}
+
+#[test]
+fn retry_after_is_still_honored_under_a_min_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = Mock::default();
+    let mut throttled = response(429, json!({}));
+    throttled.headers.insert("retry-after".into(), "7".into());
+    mock.replies.push_back(throttled);
+    mock.replies.extend(partstudio_replies(MID, "1"));
+    let mut timed = Timed::new(mock);
+    {
+        let mut paced = Paced::new(&mut timed, Duration::from_secs(1), LastCall::default());
+        fetch_into(&mut paced, &dir).unwrap();
+    }
+    assert!(timed.mock.sleeps.contains(&Duration::from_secs(7)));
+    assert_spaced(&timed, Duration::from_secs(1));
+}
+
+#[test]
+fn min_interval_must_be_from_zero_to_six_hundred_seconds() {
+    for good in [0.0, 0.5, 600.0] {
+        assert!(parse_min_interval(good).is_ok(), "{good}");
+    }
+    for bad in [-1.0, 600.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let error = parse_min_interval(bad).unwrap_err();
+        assert!(error.message.contains("0 to 600"), "{bad}");
+    }
 }

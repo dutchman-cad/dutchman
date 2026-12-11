@@ -39,6 +39,7 @@ const DEFAULT_JOBS: usize = 8;
 /// One file to convert, and where its design goes.
 #[derive(Clone, Debug)]
 pub struct Job {
+    pub checked_output: Option<dutchman_core::safe_output::CheckedOutput>,
     /// Keeps privately extracted project files alive through conversion and retries.
     pub project_files: Option<std::sync::Arc<tempfile::TempDir>>,
     /// Same-name STEP export, used only if the native conversion fails.
@@ -195,6 +196,11 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
         }
         job.search.also.clone_from(&options.search);
         job.search.models_dir.clone_from(&options.models_dir);
+        job.search.layers = options
+            .file_layers
+            .get(&job.input)
+            .unwrap_or(&options.layers)
+            .clone();
         job.search.threads = options.threads;
         job.search.part_positions = options.effective_part_positions();
     }
@@ -207,18 +213,21 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
 fn assign_free_names(jobs: &mut [Job], skip: &[usize]) {
     let key = dutchman_core::safe_output::portable_path_key;
     let mut claimed: BTreeSet<String> = jobs.iter().map(|job| key(&job.output)).collect();
+    let mut assigned = BTreeSet::new();
     for (index, job) in jobs.iter_mut().enumerate() {
-        if job.replace || skip.contains(&index) {
+        let duplicate = !assigned.insert(key(&job.output));
+        if (job.replace && !duplicate) || skip.contains(&index) {
             continue;
         }
         let planned = job.output.clone();
         let input = job.input.clone();
         let taken = |path: &Path| {
-            (path != planned.as_path() && claimed.contains(&key(path)))
+            ((duplicate || path != planned.as_path()) && claimed.contains(&key(path)))
                 || crate::mark::slot(path, &input) == crate::mark::Slot::Taken
         };
         let free = dutchman_core::safe_output::next_free(&planned, &taken);
         claimed.insert(key(&free));
+        assigned.insert(key(&free));
         // A design Dutchman made from this same file, untouched since, is replaced as the
         // normal re-convert; anything else keeps its name and this one is numbered.
         job.replace = crate::mark::slot(&free, &input) == crate::mark::Slot::Ours;
@@ -242,7 +251,7 @@ pub fn collisions(inputs: &[PathBuf], out_dir: &Path, options: &ConvertOptions) 
     let Plan { mut jobs, .. } = plan(inputs, out_dir);
     prepare_options(&mut jobs, options);
     jobs.into_iter()
-        .filter(|job| job.output.exists())
+        .filter(|job| job.output.exists() && !crate::mark::made_from(&job.output, &job.input))
         .map(|job| {
             let mark = crate::mark::read(&job.output);
             let same = mark.as_ref().is_some_and(|m| {
@@ -651,7 +660,11 @@ pub fn line(result: &Value) -> String {
             base.push_str(&models);
         }
     }
-    match result.pointer("/output/note").and_then(Value::as_str) {
+    let base = match result.pointer("/output/note").and_then(Value::as_str) {
+        Some(note) => format!("{base}\n           {note}"),
+        None => base,
+    };
+    match result.get("note").and_then(Value::as_str) {
         Some(note) => format!("{base}\n           {note}"),
         None => base,
     }
@@ -958,6 +971,7 @@ fn plan_with_zip_detection(
             );
             let replace = false;
             jobs.push(Job {
+                checked_output: None,
                 project_files: project_files.clone(),
                 fallback: fallbacks
                     .get(&path.with_extension("").to_string_lossy().to_lowercase())
@@ -973,6 +987,7 @@ fn plan_with_zip_detection(
                     also: Vec::new(),
                     copper: Default::default(),
                     board_bodies: Default::default(),
+                    layers: Default::default(),
                     board_mask: Default::default(),
                     board_variant: None,
                     models_dir: None,
@@ -1767,37 +1782,57 @@ fn convert_options_job_with_progress(
     options: &ConvertOptions,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    crate::telemetry::conversion(
-        &job.input,
-        crate::telemetry::entry(&job.input, options),
-        || {
-            let mut result = match make_folder(job) {
-                Some(failure) => failure,
-                None => crate::convert_options_with_progress(
-                    &job.input,
-                    &job.output,
-                    options,
-                    job.replace,
-                    &job.search,
-                    on_progress,
-                ),
-            };
-            note_numbered(job, &mut result);
-            with_fallback(job, result, |fallback| {
-                convert_options_job_with_progress(fallback, options, on_progress)
-            })
-        },
-    )
+    dutchman_core::safe_output::with_checked(&job.output, job.checked_output.as_ref(), || {
+        crate::telemetry::conversion(
+            &job.input,
+            crate::telemetry::entry(&job.input, options),
+            || {
+                let mut result = match make_folder(job) {
+                    Some(failure) => failure,
+                    None => crate::convert_options_with_progress(
+                        &job.input,
+                        &job.output,
+                        options,
+                        job.replace,
+                        &job.search,
+                        on_progress,
+                    ),
+                };
+                note_numbered(job, &mut result);
+                with_fallback(job, result, |fallback| {
+                    convert_options_job_with_progress(fallback, options, on_progress)
+                })
+            },
+        )
+    })
 }
 
 fn with_fallback(job: &Job, result: Value, convert: impl FnOnce(&Job) -> Value) -> Value {
     if result.get("ok").and_then(Value::as_bool) == Some(true) {
         return result;
     }
+    // A collision needs a replacement decision, not a second conversion attempt.
+    if crate::present::error_code(&result) == Some("output_exists") {
+        return result;
+    }
     let Some(input) = &job.fallback else {
         return result;
     };
     let mut fallback = job.clone();
+    // A partial assembly can have a published design even though its report says
+    // ok=false. The STEP attempt owns that output only while its mark is untouched.
+    if result
+        .pointer("/output/path")
+        .and_then(Value::as_str)
+        .is_some_and(|path| Path::new(path) == job.output)
+        && crate::mark::made_from(&job.output, &job.input)
+    {
+        fallback.replace = true;
+        fallback.checked_output = dutchman_core::safe_output::CheckedOutput::capture(&job.output);
+        if fallback.checked_output.is_none() {
+            return result;
+        }
+    }
     fallback.input = input.clone();
     fallback.fallback = None;
     let mut recovered = convert(&fallback);
@@ -1871,39 +1906,48 @@ fn convert_isolated_job_with_stop(
     stop: Option<worker::StopSignal<'_>>,
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Value {
-    crate::telemetry::conversion(
-        &job.input,
-        crate::telemetry::entry(&job.input, options),
-        || {
-            let started = Instant::now();
-            let mut report = make_folder(job).unwrap_or_else(|| {
-                worker::convert_isolated_with_stop(program, job, options, limits, stop, on_progress)
-            });
-            report::conversion_choices(&mut report, &job.input, options);
-            note_numbered(job, &mut report);
-            if let Some(fields) = report.as_object_mut() {
-                fields.insert(
-                    "elapsed_ms".into(),
-                    json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
-                );
-            }
-            // Stop applies to the whole job, including its optional STEP recovery. Starting that
-            // recovery now would restart work the user has cancelled.
-            if stop.is_some_and(worker::StopSignal::requested) {
-                return report;
-            }
-            with_fallback(job, report, |fallback| {
-                convert_isolated_job_with_stop(
-                    program,
-                    fallback,
-                    options,
-                    limits,
-                    stop,
-                    on_progress,
-                )
-            })
-        },
-    )
+    dutchman_core::safe_output::with_checked(&job.output, job.checked_output.as_ref(), || {
+        crate::telemetry::conversion(
+            &job.input,
+            crate::telemetry::entry(&job.input, options),
+            || {
+                let started = Instant::now();
+                let mut report = make_folder(job).unwrap_or_else(|| {
+                    worker::convert_isolated_with_stop(
+                        program,
+                        job,
+                        options,
+                        limits,
+                        stop,
+                        on_progress,
+                    )
+                });
+                report::conversion_choices(&mut report, &job.input, options);
+                note_numbered(job, &mut report);
+                if let Some(fields) = report.as_object_mut() {
+                    fields.insert(
+                        "elapsed_ms".into(),
+                        json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+                    );
+                }
+                // Stop applies to the whole job, including its optional STEP recovery. Starting that
+                // recovery now would restart work the user has cancelled.
+                if stop.is_some_and(worker::StopSignal::requested) {
+                    return report;
+                }
+                with_fallback(job, report, |fallback| {
+                    convert_isolated_job_with_stop(
+                        program,
+                        fallback,
+                        options,
+                        limits,
+                        stop,
+                        on_progress,
+                    )
+                })
+            },
+        )
+    })
 }
 
 /// Makes the folder `job`'s design goes in; a failure report when it cannot be made.
@@ -1925,6 +1969,7 @@ mod tests {
 
     fn named_job(name: &str) -> Job {
         Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input: PathBuf::from(name),
@@ -2105,6 +2150,7 @@ mod tests {
         std::fs::write(&fallback, []).unwrap();
         let jobs: Vec<_> = (0..2)
             .map(|index| Job {
+                checked_output: None,
                 project_files: None,
                 fallback: Some(fallback.clone()),
                 input: input.clone(),
@@ -2170,12 +2216,19 @@ mod tests {
     /// Runs one isolated conversion with a fake worker script and returns its report.
     #[cfg(unix)]
     fn isolated_with_script(script: &str) -> Value {
+        isolated_within(script, Duration::from_secs(60))
+    }
+
+    /// [`isolated_with_script`], stopped once it runs past `timeout`.
+    #[cfg(unix)]
+    fn isolated_within(script: &str, timeout: Duration) -> Value {
         let dir = tempfile::tempdir().unwrap();
         let program = dir.path().join("fake-worker");
         crate::worker::spawn_retry_tests::write_script(&program, &format!("#!/bin/sh\n{script}\n"));
         let input = dir.path().join("synthetic.f3z");
         std::fs::write(&input, []).unwrap();
         let job = Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input,
@@ -2185,7 +2238,7 @@ mod tests {
             search: PartSearch::default(),
         };
         let limits = Limits {
-            timeout: Duration::from_secs(60),
+            timeout,
             max_memory: None,
             design: None,
         };
@@ -2196,6 +2249,40 @@ mod tests {
         let mut report = convert_isolated_job(&program, &job, &options, &limits, None);
         report::ensure_reason(&mut report);
         report
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn the_activity_log_names_the_converter_and_how_it_ended() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("activity.log");
+        dutchman_core::activity::with_log(Some(log.clone()), || {
+            isolated_with_script("exit 3");
+            isolated_within("sleep 30", Duration::from_secs(1));
+        });
+        let text = std::fs::read_to_string(&log).unwrap();
+        // Other programs Dutchman starts on the way (such as the memory check on macOS)
+        // log their own start lines; only the converter's lines are checked here.
+        let processes: Vec<&str> = text
+            .lines()
+            .filter(|l| l.contains(" process ") && l.contains(": fake-worker (pid "))
+            .collect();
+        assert!(processes.len() >= 4, "{text}");
+        assert!(
+            processes[0].contains(" process start: fake-worker (pid ")
+                && processes[0].ends_with(") to convert the design"),
+            "{text}"
+        );
+        assert!(
+            processes[1].contains(" process end: fake-worker (pid ")
+                && processes[1].ends_with(") to convert the design: exit code 3"),
+            "{text}"
+        );
+        assert!(
+            processes.last().unwrap().ends_with(": stopped by Dutchman"),
+            "{text}"
+        );
+        assert!(!text.contains("no longer watched"), "{text}");
     }
 
     #[test]
@@ -2839,6 +2926,111 @@ mod tests {
     }
 
     #[test]
+    fn step_fallback_replaces_its_native_partial_output_but_not_a_user_edit() {
+        let dir = tempfile::tempdir().unwrap();
+        let native = dir.path().join("assembly.f3z");
+        let step = dir.path().join("assembly.step");
+        std::fs::write(&native, b"synthetic native source").unwrap();
+        std::fs::write(&step, b"synthetic STEP source").unwrap();
+        let output = dir.path().join("assembly.sc");
+        project_zip(&output, &[("document.json", b"{}")]);
+        let made = crate::mark::Made::of(&native, json!({}), "0.25.1".into()).unwrap();
+        let stamped = crate::mark::stamp(&std::fs::read(&output).unwrap(), &made).unwrap();
+        std::fs::write(&output, &stamped).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(stamped.clone())).unwrap();
+        let mut mark_bytes = Vec::new();
+        std::io::Read::read_to_end(
+            &mut archive.by_name("dutchman.json").unwrap(),
+            &mut mark_bytes,
+        )
+        .unwrap();
+        let job = Job {
+            input: native,
+            output: output.clone(),
+            fallback: Some(step),
+            replace: false,
+            requested: None,
+            checked_output: None,
+            project_files: None,
+            search: PartSearch::default(),
+        };
+        let mut partial = dutchman_core::Report::default();
+        partial.set_completeness(dutchman_core::Completeness {
+            placed: 1,
+            unplaced: [("Unresolved component".to_owned(), 1)].into(),
+            ..Default::default()
+        });
+        let report = crate::convert_success(&job.input, &output, &partial);
+        assert_eq!(report["ok"], false);
+        let options = ConvertOptions {
+            solidcraft_version: Some("0.25.1".parse().unwrap()),
+            ..Default::default()
+        };
+        assert!(collisions(std::slice::from_ref(&job.input), dir.path(), &options).is_empty());
+        for swap in [false, true] {
+            with_fallback(&job, report.clone(), |fallback| {
+                let checked = fallback.checked_output.as_ref().unwrap();
+                if swap {
+                    let foreign = dir.path().join("foreign.sc");
+                    std::fs::write(&foreign, b"foreign").unwrap();
+                    std::fs::rename(foreign, &output).unwrap();
+                } else {
+                    std::fs::write(&output, b"edited").unwrap();
+                }
+                let before = std::fs::read(&output).unwrap();
+                let result =
+                    dutchman_core::safe_output::with_checked(&output, Some(checked), || {
+                        dutchman_core::safe_output::write(&output, b"STEP result", true)
+                    });
+                assert_eq!(
+                    result.unwrap_err().kind(),
+                    std::io::ErrorKind::AlreadyExists
+                );
+                assert_eq!(std::fs::read(&output).unwrap(), before);
+                json!({"ok":false})
+            });
+            std::fs::write(&output, &stamped).unwrap();
+        }
+        let recovered = with_fallback(&job, report.clone(), |fallback| {
+            assert!(fallback.replace);
+            assert_eq!(fallback.output, output);
+            dutchman_core::safe_output::write(&fallback.output, b"STEP result", fallback.replace)
+                .unwrap();
+            json!({"ok": true})
+        });
+        assert_eq!(recovered["ok"], true);
+        assert_eq!(std::fs::read(&output).unwrap(), b"STEP result");
+        for keep_mark in [false, true] {
+            let mut entries: Vec<(&str, &[u8])> = vec![("document.json", b"user edit")];
+            if keep_mark {
+                entries.push(("dutchman.json", &mark_bytes));
+            }
+            project_zip(&output, &entries);
+            let edited = std::fs::read(&output).unwrap();
+            assert_eq!(
+                collisions(std::slice::from_ref(&job.input), dir.path(), &options).len(),
+                1
+            );
+            with_fallback(&job, report.clone(), |fallback| {
+                assert!(!fallback.replace);
+                assert!(!crate::mark::made_from(&fallback.output, &job.input));
+                assert_eq!(
+                    dutchman_core::safe_output::write(
+                        &fallback.output,
+                        b"STEP result",
+                        fallback.replace
+                    )
+                    .unwrap_err()
+                    .kind(),
+                    std::io::ErrorKind::AlreadyExists
+                );
+                json!({"ok": false})
+            });
+            assert_eq!(std::fs::read(&output).unwrap(), edited);
+        }
+    }
+
+    #[test]
     fn project_prefers_native_and_preserves_step_for_failure() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("cube.SLDPRT"), b"native").unwrap();
@@ -2912,11 +3104,83 @@ mod tests {
     }
 
     #[test]
+    fn keeping_both_does_not_take_another_jobs_planned_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let inputs: Vec<_> = ["Base.f3z", "Base (2).f3z"]
+            .into_iter()
+            .map(|name| {
+                let path = dir.path().join(name);
+                std::fs::write(&path, []).unwrap();
+                path
+            })
+            .collect();
+        let original = dir.path().join("Base.sc");
+        std::fs::write(&original, b"user design").unwrap();
+        let mut jobs = plan(&inputs, dir.path()).jobs;
+        let options = ConvertOptions {
+            solidcraft_version: Some("0.25.1".parse().unwrap()),
+            ..Default::default()
+        };
+        prepare_choices(
+            &mut jobs,
+            &options,
+            &[Collision {
+                output: original.clone(),
+                reason: "not made by Dutchman",
+                replace: false,
+            }],
+        );
+        assert_eq!(jobs.len(), 2);
+        assert_ne!(jobs[0].output, jobs[1].output);
+        assert!(jobs
+            .iter()
+            .all(|job| job.output != original && !job.replace));
+        assert_eq!(std::fs::read(original).unwrap(), b"user design");
+    }
+
+    #[test]
+    fn duplicate_outputs_are_numbered_even_when_replacement_is_enabled() {
+        let dir = tempfile::tempdir().unwrap();
+        for replace in [false, true] {
+            let mut jobs: Vec<_> = ["Base v1.f3z", "Base v1.step"]
+                .into_iter()
+                .map(|name| Job {
+                    input: dir.path().join(name),
+                    output: dir.path().join("Base v1.sc"),
+                    checked_output: None,
+                    project_files: None,
+                    fallback: None,
+                    requested: None,
+                    replace,
+                    search: PartSearch::default(),
+                })
+                .collect();
+            assign_free_names(&mut jobs, &[]);
+            assert_eq!(jobs[0].output, dir.path().join("Base v1.sc"));
+            assert_eq!(jobs[1].output, dir.path().join("Base v1 (2).sc"));
+            assert!(!jobs[1].replace);
+            let collision = crate::json::error(
+                crate::json::CONVERT,
+                json!({}),
+                &dutchman_core::Error::OutputExists {
+                    path: jobs[0].output.clone(),
+                },
+            );
+            jobs[0].fallback = Some(dir.path().join("Base v1.step"));
+            assert_eq!(
+                with_fallback(&jobs[0], collision.clone(), |_| panic!("collision retried")),
+                collision
+            );
+        }
+    }
+
+    #[test]
     fn a_taken_slot_gives_the_next_free_name_and_jobs_never_share_one() {
         let dir = tempfile::tempdir().unwrap();
         std::fs::write(dir.path().join("a.sc"), b"mine").unwrap();
         std::fs::write(dir.path().join("b.report.json"), b"mine").unwrap();
         let job = |name: &str| Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input: PathBuf::from(name),

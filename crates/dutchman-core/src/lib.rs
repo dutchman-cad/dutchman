@@ -5,6 +5,9 @@
 //! file and the decoder never sees the target; the [`Report`] carries everything that could
 //! not be carried across. See `docs/ARCHITECTURE.md`.
 
+pub use dutchman_launcher::{background_command, background_command_with_flags};
+
+pub mod activity;
 mod assembly;
 /// The file name of a bulk export's manifest.
 pub const EXPORT_MANIFEST: &str = export_folder::MANIFEST;
@@ -15,6 +18,9 @@ pub mod contents;
 mod decode;
 pub use decode::mesh_only_refusal;
 pub mod design_history;
+#[cfg(feature = "design-port-tests")]
+#[doc(hidden)]
+pub use design_history::design_port;
 pub mod drawing;
 mod error;
 pub mod estimate;
@@ -23,8 +29,12 @@ mod format;
 mod fusion_archive;
 mod hidden;
 mod input_edges;
+#[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
+mod ir_read;
 mod ir_retain;
 pub mod ir_wire;
+#[allow(dead_code)]
+mod joints;
 mod locate;
 mod memory;
 pub mod module;
@@ -206,9 +216,10 @@ pub fn is_native_binder(kind: &str) -> bool {
 
 /// Whether a source-native CADIR operation is a coordinate frame the source keeps only as
 /// construction references and expressions (a Fusion Coordinate System whose solved frame
-/// cadmpeg does not state). It builds no geometry; like a binder it is a helper.
+/// cadmpeg does not state, or a Fusion joint origin). It builds no geometry; like a binder
+/// it is a helper.
 pub fn is_native_coordinate_system(kind: &str) -> bool {
-    kind == "CoordinateSystem"
+    matches!(kind, "CoordinateSystem" | "JointOrigin")
 }
 
 /// The largest input file Dutchman will open, in bytes. Native CAD files beyond this are
@@ -287,6 +298,7 @@ pub fn assembly_references(
                 search.board_mask,
                 search.board_variant.as_deref(),
                 search.models_dir.as_deref(),
+                &search.layers,
             )
         };
         let Ok(model) = decode(Format::FusionArchive, input, &mut Report::default()) else {
@@ -322,6 +334,7 @@ pub fn assembly_references(
         search.board_mask,
         search.board_variant.as_deref(),
         search.models_dir.as_deref(),
+        &search.layers,
     )?;
     let value = assembly::products::occurrences(&model.ir.model).map_err(Error::Assembly)?;
     let finder = locate::Finder::new(search);
@@ -458,6 +471,7 @@ pub fn read_with_progress(
                 search.board_mask,
                 search.board_variant.as_deref(),
                 search.models_dir.as_deref(),
+                &search.layers,
             )?;
             source_version::record(report, path, input, &model.ir.native);
             // The codec owns Fusion archive members; do not count the whole archive as one.
@@ -761,6 +775,7 @@ fn decode_file(
     mask: module::BoardMask,
     variant: Option<&str>,
     models_dir: Option<&Path>,
+    layers: &[module::LayerMapping],
 ) -> Result<Model, Error> {
     if !format.can_convert() {
         return Err(Error::NotSupportedYet { format });
@@ -779,7 +794,7 @@ fn decode_file(
             report,
         )
         .ok_or(Error::NotSupportedYet { format })?;
-        let model = module::read_board_models_with(
+        let model = module::read_board_layers_with(
             &program,
             input,
             copper,
@@ -787,6 +802,7 @@ fn decode_file(
             mask,
             variant,
             models_dir,
+            layers,
             &Default::default(),
             report,
         )?;
@@ -1365,6 +1381,21 @@ mod output_checks {
     use std::cell::Cell;
 
     #[test]
+    fn a_file_appearing_after_precheck_is_preserved_until_replacement_is_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("synthetic.sc");
+        assert!(!output.exists());
+        std::fs::write(&output, b"another design").unwrap();
+        assert!(matches!(
+            write_output(&output, b"converted", false),
+            Err(Error::OutputExists { .. })
+        ));
+        assert_eq!(std::fs::read(&output).unwrap(), b"another design");
+        write_output(&output, b"converted", true).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"converted");
+    }
+
+    #[test]
     fn accepted_suffixes_do_not_probe_the_default_and_errors_still_name_it() {
         struct ProbedWriter(Cell<usize>);
         impl Writer for ProbedWriter {
@@ -1453,6 +1484,7 @@ mod missing_links_tests {
                 module::BoardMask::default(),
                 None,
                 None,
+                &[],
             )
             .unwrap();
             // Save the assembly under the name its own root component carries (a placed

@@ -208,6 +208,8 @@ fn fetch_using(
     let addresses = bounded(deadline, move || {
         screen(resolver.resolve(&netloc).map_err(|_| NETWORK.to_owned())?)
     })?;
+    // Recorded here, on the caller's thread, before the bounded helper thread sends it.
+    dutchman_core::activity::request(url.as_str(), "download a shared file link");
     let url = url.clone();
     bounded(deadline, move || connect(url, addresses, deadline))
 }

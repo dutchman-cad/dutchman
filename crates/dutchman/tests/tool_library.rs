@@ -1,5 +1,6 @@
 //! Fusion tool libraries converted to CamCraft's `.camtools` by the `dutchman` binary.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::io::Write;
