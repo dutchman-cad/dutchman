@@ -258,7 +258,9 @@ pub(super) fn map(
             return Some(found);
         }
     }
-    if let Some(why) = difference {
+    if let Some(why) = difference.filter(|why| {
+        inferred_profile && !final_state && (why.contains("volume") || why.contains("face count"))
+    }) {
         let reason = format!("{unconfirmed}: {why}");
         report.push_coded(
             Severity::Degraded,
