@@ -801,6 +801,12 @@ only by centroids are refused because a centroid may lie outside its own region.
 feature budget covers region discovery (including `sketch.inspect`), mapping and all candidate
 evaluations; late results keep the refusal.
 
+Blend picks can use structured input-edge names or native witnesses. Structured
+names must identify one stored input edge; adjacent face names can prove a bounded
+edge without unstated end constraints. Native witnesses must match both endpoints
+and the cached interior point of exactly one input edge. Missing or ambiguous
+matches keep the named refusal.
+
 Closed circular input edges can become editable fillets and equal-setback chamfers when
 targeting SolidCraft 0.44.1 or newer. Their source edge must reference an exact
 circle that the feature's input topology stores beside the edge, with center, axis, radius and a
