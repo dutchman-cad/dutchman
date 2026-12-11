@@ -39,6 +39,7 @@ impl Container {
 
     /// Adds another STEP payload, stored once by its content, and returns its blob path.
     pub(crate) fn add_step(&mut self, step: &[u8]) -> Result<String, Error> {
+        validate_step_numbers(step)?;
         let name = format!("blobs/{}.step", hex(&Sha256::digest(step)));
         if !self.blobs.contains(&name) {
             self.part(&name, step, CompressionMethod::Deflated)?;
@@ -73,6 +74,7 @@ impl Container {
 
     /// Adds `document` and the container stamp, and returns the finished container.
     pub(crate) fn finish(mut self, document: &Value) -> Result<Vec<u8>, Error> {
+        validate_numbers(document, "document", "")?;
         let document = serde_json::to_vec(document).map_err(encode)?;
         self.part("document.json", &document, CompressionMethod::Deflated)?;
         let stamp =
@@ -98,4 +100,189 @@ pub(crate) fn hex(bytes: &[u8]) -> String {
 
 fn encode(err: impl std::fmt::Display) -> Error {
     Error::Encode(format!("cannot build the design container: {err}"))
+}
+
+// Bounds are deliberately generous: millimetres (1,000 km), degrees/radians,
+// repeat counts, and otherwise scalar values. IDs retain their full integer range.
+pub(crate) fn validate_numbers(value: &Value, path: &str, kind: &str) -> Result<(), Error> {
+    let bound = match kind {
+        "angle" | "sweep" | "rotation" => 1e6,
+        "count" | "instances" | "degree" => 1e6,
+        _ => 1e9,
+    };
+    let reject = || {
+        Error::Encode(format!(
+        "cannot save the design: numeric-range guard at {path}; use finite values within the supported numeric range"
+    ))
+    };
+    match value {
+        Value::Number(n) => {
+            let is_id = matches!(
+                kind,
+                "id" | "next_id" | "component" | "parent" | "occurrence"
+            );
+            if !is_id && n.as_f64().is_none_or(|n| !n.is_finite() || n.abs() > bound) {
+                return Err(reject());
+            }
+        }
+        // serde_json turns non-finite floating point values into null. Numeric
+        // slots must therefore reject null as well as out-of-range numbers. A sketch
+        // constraint's slots name geometry (or nothing), so null there means "not set".
+        Value::Null
+            if !path.contains("/constraints/")
+                && matches!(
+                    kind,
+                    "x" | "y"
+                        | "z"
+                        | "u"
+                        | "v"
+                        | "origin"
+                        | "position"
+                        | "start"
+                        | "end"
+                        | "center"
+                        | "transform"
+                        | "x_dir"
+                        | "y_dir"
+                        | "normal"
+                        | "radius"
+                        | "distance"
+                        | "length"
+                        | "angle"
+                        | "count"
+                        | "points"
+                        | "knots"
+                        | "weights"
+                ) =>
+        {
+            return Err(reject())
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                validate_numbers(item, &format!("{path}/{i}"), kind)?;
+            }
+        }
+        Value::Object(fields) => {
+            for (key, item) in fields {
+                validate_numbers(item, &format!("{path}/{key}"), key)?;
+            }
+        }
+        Value::String(expr) if kind == "expr" => {
+            // Check numeric literals, including scientific notation, without
+            // treating digits in parameter names as numbers.
+            let mut chars = expr.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c.is_alphabetic() || c == '_' {
+                    while chars
+                        .peek()
+                        .is_some_and(|c| c.is_alphanumeric() || *c == '_')
+                    {
+                        chars.next();
+                    }
+                } else if c.is_ascii_digit() || c == '.' {
+                    let mut token = String::from(c);
+                    while let Some(&next) = chars.peek() {
+                        let exponent_sign =
+                            matches!(next, '+' | '-') && token.ends_with(['e', 'E']);
+                        if next.is_ascii_digit() || matches!(next, '.' | 'e' | 'E') || exponent_sign
+                        {
+                            token.push(next);
+                            chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if token
+                        .parse::<f64>()
+                        .is_ok_and(|n| !n.is_finite() || n.abs() > bound)
+                    {
+                        return Err(reject());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+// STEP strings and entity references are not measurements. Check the remaining
+// numeric tokens before embedding a payload from the geometry encoder.
+fn validate_step_numbers(bytes: &[u8]) -> Result<(), Error> {
+    let text = std::str::from_utf8(bytes).map_err(encode)?;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            while let Some(c) = chars.next() {
+                if c == '\'' {
+                    if chars.peek() == Some(&'\'') {
+                        chars.next();
+                    } else {
+                        break;
+                    }
+                }
+            }
+        } else if c == '#' || c.is_alphabetic() || c == '_' {
+            while chars
+                .peek()
+                .is_some_and(|c| c.is_alphanumeric() || *c == '_')
+            {
+                chars.next();
+            }
+        } else if c.is_ascii_digit() || c == '.' || c == '-' || c == '+' {
+            let mut token = String::from(c);
+            while chars
+                .peek()
+                .is_some_and(|c| c.is_ascii_digit() || matches!(c, '.' | 'e' | 'E' | '+' | '-'))
+            {
+                if let Some(c) = chars.next() {
+                    token.push(c);
+                }
+            }
+            if token
+                .parse::<f64>()
+                .is_ok_and(|n| !n.is_finite() || n.abs() > 1e9)
+            {
+                return Err(Error::Encode("cannot save the design: numeric-range guard in STEP geometry; reduce the geometry to supported finite lengths".to_owned()));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod numeric_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn numeric_step_guard_checks_measurements_but_skips_labels_and_references() {
+        assert!(
+            validate_step_numbers(b"#999999999999=CARTESIAN_POINT('1e170',(1.,2.,3.));").is_ok()
+        );
+        assert!(validate_step_numbers(b"#1=CARTESIAN_POINT('',(1.E170,2.,3.));").is_err());
+    }
+
+    #[test]
+    fn refuses_extreme_decoded_parameter_and_nan_coordinate_before_saving() {
+        let decoded = 1e170_f64;
+        let parameter = json!({"params": [{"expr": format!("{decoded} mm")}]});
+        let coordinate = json!({"features": [{"plane": {"origin": [f64::NAN, 0.0, 0.0]}}]});
+        for doc in [parameter, coordinate, json!({"radius": 1e170})] {
+            let error = Container::empty().finish(&doc).unwrap_err().to_string();
+            assert!(error.contains("numeric-range guard"));
+        }
+    }
+
+    #[test]
+    fn keeps_normal_values_and_parameter_names() {
+        let doc = json!({"params": [{"expr": "d1234567890123 + 2.5e-3 mm"}],
+            "origin": [10.0, -20.0, 0.0], "count": 12, "angle": 360.0});
+        assert!(Container::empty().finish(&doc).is_ok());
+        assert!(Container::empty()
+            .finish(&json!({"count": 1000001}))
+            .is_err());
+        assert!(Container::empty().finish(&json!({"angle": 1e7})).is_err());
+    }
 }
