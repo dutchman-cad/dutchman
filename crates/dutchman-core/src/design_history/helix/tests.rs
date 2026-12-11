@@ -33,6 +33,7 @@ fn operand(doc: &Value) -> Result<Value, String> {
         &design["features"][1]["definition"]["operation"]["value"],
         &sketches,
         &earlier,
+        &Binder::new(design),
     )
 }
 #[test]
@@ -44,4 +45,30 @@ fn projects_source_operands_and_refuses_unknown_options() {
     doc["design"]["features"][1]["definition"]["operation"]["value"]["native_options"] =
         json!({"unknown":true});
     assert!(operand(&doc).is_err());
+}
+
+#[test]
+fn parameter_laws_keep_the_binding_as_well_as_the_resolved_number() {
+    let mut doc = document("pitch_height", "right");
+    doc["design"]["parameters"] = json!([{
+        "id":"test:design:parameter#1", "name":"pitch",
+        "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+        "unit":[{"symbol":"mm","power":1}],
+        "value":{"kind":"number","value":5.0}
+    }]);
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"]["shape"]["value"]
+        ["law"]["value"]["pitch"] = json!({"kind":"parameter","value":"test:design:parameter#1"});
+    let design = &doc["design"];
+    let sketches = BTreeMap::from([("test:model:sketch#s", &design["sketches"][0])]);
+    let earlier = BTreeMap::from([("sketch-owner", &design["features"][0])]);
+    let binder = Binder::new(design);
+    let row = normalize(
+        &design["features"][1]["definition"]["operation"]["value"],
+        &sketches,
+        &earlier,
+        &binder,
+    )
+    .unwrap();
+    assert_eq!(row["construction"]["pitch"], 5.0);
+    assert_eq!(binder.take(), ["pitch"]);
 }

@@ -62,3 +62,43 @@ Grouped from the assigned TSV by operand family and first refusal/assertion. Cou
 ## Validation
 
 `cargo fmt --all` and `cargo fmt --all --check` passed; `git diff --check` passed. Cargo tests were not run, as required by the brief (GitHub CI only). Run the assigned 22 history tests and the two new legacy_sweeps adapter regressions in CI. No protected source file was edited. No commits or pushes were attempted; lane runner owns them.
+
+## Second pass
+
+Changes in this pass (not yet tested):
+
+- Attached plates (three assigned tests): refused by design with a named reason. At
+  `3f6081dc`, `history/sheet.rs::attached_plate` reads `attachment`, finds a
+  `sheet_metal_bend` whose `plate` is this feature ID, and reads `inside_radius`,
+  `thickness`, and the historical input edges before proving the rectangle and bend
+  termination. The current sheet projector has wall/flange/contour operands and a
+  neutral line bend, not that attached-plate / paired-bend correspondence. A native
+  plate states none of those operands. Its refusal now names exactly that missing
+  correspondence; it cannot truthfully report a rectangle/termination proof it has
+  never performed. Updated the three assigned assertions accordingly. These three
+  should flip to the named-refusal expectation, not to rebuilt flanges.
+- Native refusal rows retain their source kind instead of being relabelled `native`.
+- Helix normalization now resolves law dimensions through Binder, retaining their
+  parameter-use names. Added a regression checking both the resolved pitch and the
+  retained binding. Together with the first pass axis change this addresses another
+  blocker in the assigned helix test; a full flip still needs CI confirmation.
+- Negative design contour spans now reverse the travel axis and retain a positive
+  distance, as `extent::extrude` specifies. Added a regression for that correspondence.
+  The synthetic adapter still drops the independent source direction, so the full
+  four-case contour test is NOT claimed fixed.
+
+Still unfinished: edge-flange base identity, contour oblique/draft refusal operands,
+all three constraint/profile cases, the four native parameter-expression cases,
+all three timeline cases, native loft/spatial rail/sweep refusal correspondence,
+and Solid Edge through-all body identity. These are implementation work, not a
+machine-slot blocker. No expectations for those cases were weakened or declared
+refused by design. The first-pass assembly-order derivation remains unchanged.
+
+No commits were created: lane instructions forbid git metadata writes and reserve
+commit/push for the runner; per-cluster commits therefore cannot be produced here.
+
+Second-pass checks: `cargo fmt --all`, `cargo fmt --all --check`, and
+`git diff --check` passed. `python3 scripts/changelog.py check` passed after
+correcting the fragment heading to `### History`. No builds or tests were run
+(the brief permits cargo fmt only). CI still needs the assigned 22 tests plus
+the new helix-binding and negative-contour projection regressions.

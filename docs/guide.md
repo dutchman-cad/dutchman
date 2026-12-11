@@ -1639,3 +1639,10 @@ When conversion reports a `numeric-range guard`, a decoded or computed measureme
 what the design writer supports. Check the source dimensions and placement, then retry.
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes outside the length range are omitted with a history loss reason.
+
+### Design sheet and helix history
+
+Design-history projection keeps helix law parameter bindings and represents a
+negative contour span by reversing its travel axis. Attached plates supplied only
+as a native kind are refused with the missing attachment and paired-bend operands
+named; a neutral sheet bend does not establish that correspondence.

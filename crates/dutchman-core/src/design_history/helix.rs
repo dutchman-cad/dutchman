@@ -1,5 +1,5 @@
 //! Design operands projected for the existing history mapper.
-use super::json::{kind, number, payload, text, vector, xyz};
+use super::json::{kind, payload, text, vector, xyz};
 use super::{parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -8,7 +8,7 @@ pub(super) fn project(
     feature: &str,
     plan: &Plan,
     _sketches: &Sketches<'_>,
-    _binder: &Binder<'_>,
+    binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
     let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
         .chain(super::json::rows(&plan.design, "spatial_sketches"))
@@ -32,7 +32,7 @@ pub(super) fn project(
         .filter(|(id, _)| plan.positions.get(*id).is_some_and(|p| p < current))
         .map(|(id, row)| (id.as_str(), row))
         .collect();
-    let row = normalize(operation, &sketches, &earlier)?;
+    let row = normalize(operation, &sketches, &earlier, binder)?;
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"helical_sweep","value":row}), dependencies))
 }
@@ -40,6 +40,7 @@ fn normalize(
     operation: &Value,
     sketches: &BTreeMap<&str, &Value>,
     earlier: &BTreeMap<&str, &Value>,
+    binder: &Binder<'_>,
 ) -> Result<Value, String> {
     // Validate the public normalized contract, including all unknown fields, before
     // reading its resolved values. Bounded before serde traverses constructions.
@@ -126,7 +127,7 @@ fn normalize(
         .get("law")
         .ok_or("its helix parameter law is not supported yet")?;
     let positive = |key| -> Result<f64, String> {
-        let n = number(
+        let n = binder.number(
             payload(law)
                 .get(key)
                 .ok_or_else(|| format!("its helix {key} is malformed"))?,
