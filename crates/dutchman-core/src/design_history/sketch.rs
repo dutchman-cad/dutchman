@@ -30,11 +30,15 @@ impl<'a> Sketches<'a> {
         }
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         for feature in rows(design, "features") {
-            if let Some(picks) = feature
-                .pointer("/definition/operation/value/profile/picks/value")
-                .and_then(Value::as_array)
-            {
-                for pick in picks {
+            let operation = feature
+                .pointer("/definition/operation/value")
+                .unwrap_or(&Value::Null);
+            let selections = operation
+                .get("profile")
+                .into_iter()
+                .chain(rows(operation, "sections").filter_map(|section| section.get("form")));
+            for selection in selections {
+                for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
                     let target = pick.get("target").unwrap_or(&Value::Null);
                     if kind(target) == Some("sketch_region") {
                         if let (Some(sketch), Some(region)) = (
@@ -88,7 +92,7 @@ impl<'a> Sketches<'a> {
                 rows.push(row);
             }
         }
-        let mut row = json!({"id": sketch, "placement": placement(record), "profiles": self.regions.get(sketch).into_iter().flatten().map(|region| boundary(region)).collect::<Vec<_>>()});
+        let mut row = json!({"id": sketch, "placement": placement(record), "profiles": self.boundaries(sketch)});
         if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
             object.insert("name".to_owned(), json!(name));
         }
@@ -309,18 +313,51 @@ fn curve(curve: &Value) -> Result<Value, String> {
     }
 }
 
-fn boundary(region: &Value) -> Value {
-    json!(region
-        .get("outer")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .map(|edge| json!({"entity": edge.get("entity"), "reversed": false}))
-        .collect::<Vec<_>>())
-}
-
 impl Sketches<'_> {
+    fn boundaries(&self, sketch: &str) -> Vec<Value> {
+        let mut boundaries = Vec::new();
+        for region in self.regions.get(sketch).into_iter().flatten() {
+            for ring in region.get("outer").into_iter().chain(
+                region
+                    .get("holes")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            ) {
+                let boundary = json!(ring
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|edge| json!({"entity":edge.get("entity"), "reversed":edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)}))
+                    .collect::<Vec<_>>());
+                if !boundaries.contains(&boundary) {
+                    boundaries.push(boundary);
+                }
+            }
+        }
+        boundaries
+    }
+
     pub(super) fn selected(&self, selection: &Value, sketch: &str) -> Value {
+        let native: Vec<&str> = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                let target = p.get("target")?;
+                (kind(target) == Some("native"))
+                    .then(|| {
+                        payload(target)
+                            .pointer("/value/value")
+                            .and_then(Value::as_str)
+                    })
+                    .flatten()
+            })
+            .collect();
+        if !native.is_empty() {
+            return json!({"kind":"sketch_selection","value":{"sketch":sketch,"selections":native}});
+        }
         let entities: Vec<&Value> = selection
             .pointer("/picks/value")
             .and_then(Value::as_array)
@@ -334,23 +371,52 @@ impl Sketches<'_> {
         if !entities.is_empty() {
             return json!({"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}});
         }
-        let indices: Vec<usize> = selection
+        let regions: Vec<Value> = selection
             .pointer("/picks/value")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|pick| {
-                let region = pick.pointer("/target/value/region")?;
-                self.regions
-                    .get(sketch)?
-                    .iter()
-                    .position(|candidate| *candidate == region)
+            .filter_map(|pick| pick.pointer("/target/value/region"))
+            .map(|region| {
+                // Keep each consumer's boundaries local to its selection. A different
+                // consumer may select a trimmed portion of the same sketch.
+                let ring = |boundary: &Value| {
+                    json!(boundary.as_array().into_iter().flatten().map(|edge| {
+                        let mut row = json!({"entity": edge.get("entity"),
+                            "reversed": edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)});
+                        if let Some(range) = edge.get("interval") {
+                            if let Some(fields) = row.as_object_mut() {
+                                fields.insert("parameter_range".into(), range.clone());
+                            }
+                        }
+                        row
+                    }).collect::<Vec<_>>())
+                };
+                let whole = region.get("outer").into_iter().chain(
+                    region.get("holes").and_then(Value::as_array).into_iter().flatten())
+                    .flat_map(|ring| ring.as_array().into_iter().flatten())
+                    .all(|edge| edge.get("interval").is_none());
+                if whole {
+                    let boundaries = self.boundaries(sketch);
+                    let index = |ring: &Value| {
+                        let value = json!(ring.as_array().into_iter().flatten().map(|edge|
+                            json!({"entity":edge.get("entity"),"reversed":false})).collect::<Vec<_>>());
+                        boundaries.iter().position(|candidate| *candidate == value)
+                    };
+                    return json!({"kind":"loops", "outer":region.get("outer").and_then(index),
+                        "holes":region.get("holes").and_then(Value::as_array).into_iter().flatten()
+                            .map(index).collect::<Vec<_>>()});
+                }
+                let outer = ring(region.get("outer").unwrap_or(&Value::Null));
+                let holes: Vec<Value> = region.get("holes").and_then(Value::as_array)
+                    .into_iter().flatten().map(ring).collect();
+                json!({"kind":"trimmed", "outer_boundary":outer, "hole_boundaries":holes})
             })
             .collect();
-        if indices.is_empty() {
+        if regions.is_empty() {
             json!({"kind": "sketch", "value": sketch})
         } else {
-            json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": indices}})
+            json!({"kind": "sketch_regions", "value": {"sketch": sketch, "regions": regions}})
         }
     }
 }
@@ -416,5 +482,43 @@ mod curve_tests {
         assert_eq!(hyperbola["bounds"], json!([-0.5, 0.5]));
         assert!(curve(&json!({"kind":"parabola","value":{}})).is_err());
         assert!(curve(&json!({"kind":"hyperbola","value":{}})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn selected_regions_keep_holes_and_consumer_identity() {
+        let region = json!({"outer":[{"entity":"outer"}],"holes":[[{"entity":"inner"}]]});
+        let other = json!({"outer":[{"entity":"other"}],"holes":[]});
+        let selection = |region: Value| {
+            json!({"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch_region","value":{"sketch":"s","region":region}}}]}})
+        };
+        let design = json!({"features":[
+            {"definition":{"operation":{"value":{"profile":selection(region.clone())}}}},
+            {"definition":{"operation":{"value":{"profile":selection(other.clone())}}}}
+        ]});
+        let sketches = Sketches::new(&design);
+        assert_eq!(
+            sketches.selected(&selection(region), "s"),
+            json!({"kind":"sketch_regions",
+            "value":{"sketch":"s","regions":[{"kind":"loops","outer":0,"holes":[1]}]}})
+        );
+        assert_eq!(
+            sketches.selected(&selection(other), "s")["value"]["regions"][0]["outer"],
+            2
+        );
+        assert_eq!(sketches.boundaries("s").len(), 3);
+        assert_eq!(
+            sketches.selected(
+                &json!({"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch","value":"s"}}]}}),
+                "s"
+            ),
+            json!({"kind":"sketch","value":"s"})
+        );
     }
 }

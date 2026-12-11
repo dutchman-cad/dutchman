@@ -40,6 +40,7 @@ fn operand(doc: &Value) -> Result<Value, String> {
         entities: &entities,
         positions: &positions,
         consumer: "sw",
+        topologies: &[],
     };
     let op = &design["features"][0]["definition"]["operation"]["value"];
     normalize(op, &selections)

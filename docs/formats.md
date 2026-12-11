@@ -46,6 +46,11 @@ Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools`
 Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).
 <!-- /formats -->
 
+Resolved Creo datum planes can be projected into feature history. The provenance-only
+`creo:row_classes` and `creo:parents` native options are retained as an Info note naming
+the keys. Datum links and other native options stop projection with a named reason;
+unresolved datum geometry is not supported yet.
+
 ## How formats are recognized
 
 - Formats with geometry readers convert through STEP; Fusion, Inventor, and FreeCAD also

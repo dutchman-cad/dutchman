@@ -41,6 +41,29 @@ mod sweeps;
 #[path = "legacy_sketches.rs"]
 mod sketches;
 
+/// Append a synthetic pattern to the existing design timeline without translating its
+/// already decoded seed through the partial model-history adapter again.
+pub fn append_pattern(ir: &CadIr, id: &str, name: &str, value: &Value) -> CadIr {
+    let mut wire = serde_json::to_value(ir).unwrap();
+    let operation = dress_up::operation("pattern", value).unwrap();
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    let container = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|container| container["value"]["id"] == root)
+        .unwrap();
+    container["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":id}));
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":id,"name":name,"definition":{"operation":operation}}));
+    dutchman_core::ir_wire::from_value(wire).unwrap()
+}
+
 /// [`dutchman_core::ir_wire::from_str`] for a document whose history is stated as model rows.
 pub fn from_str(text: &str) -> Result<CadIr, String> {
     from_value(serde_json::from_str(text).map_err(|e| e.to_string())?)
@@ -53,6 +76,9 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     let legacy = wire.clone();
     to_design(&mut wire);
     outputs::translate(&mut wire, &legacy);
+    if let Some(inputs) = legacy.pointer("/model/feature_input_topologies") {
+        states::translate(&mut wire, inputs.clone());
+    }
     sketches::translate(&legacy, &mut wire);
     sweeps::spatial_arenas(&mut wire);
     let scope = wire
@@ -474,7 +500,8 @@ impl Ctx {
                 }
             }
         }
-        // Otherwise the first feature that names it, then the first feature.
+        // Otherwise only a feature that actually names the sketch can own it.
+        // Retained, unused sketches must not become children of an unrelated solid.
         for sketch in sketches {
             let Some(id) = sketch["id"].as_str() else {
                 continue;
@@ -485,7 +512,6 @@ impl Ctx {
             let owner = features
                 .iter()
                 .find(|feature| references(&feature["definition"], id))
-                .or_else(|| features.first())
                 .and_then(|feature| feature["id"].as_str());
             if let Some(owner) = owner {
                 owners.insert(id.to_owned(), owner.to_owned());
@@ -838,6 +864,22 @@ fn swept_profile(value: &Value) -> Option<Value> {
             }]}}),
         );
     }
+    if value["kind"] == "sketch_selection" {
+        let sketch = value["value"]["sketch"].as_str()?;
+        let mut picks = Vec::new();
+        for id in value["value"]["selections"].as_array()? {
+            let target = if id.as_str().is_some_and(|id| id.contains(":sketch-entity#")) {
+                json!({"kind":"sketch_entity","value":id})
+            } else {
+                json!({"kind":"native","value":{"codec":"test","value":{"kind":"text","value":id}}})
+            };
+            picks.push(json!({"target":target}));
+        }
+        if picks.iter().any(|p| p["target"]["kind"] == "native") {
+            picks.insert(0, json!({"target":{"kind":"sketch","value":sketch}}));
+        }
+        return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
+    }
     if value["kind"] == "sketch_entities" {
         let picks: Vec<Value> = value["value"]["entities"]
             .as_array()?
@@ -948,6 +990,19 @@ fn revolve(value: &Value) -> Option<Value> {
             "resolved": {"origin": body["axis"]["origin"], "direction": body["axis"]["direction"]}},
         "span": span, "output": output,
         "native_options": {}, "source_settings": {}}});
+    if let Some(reference) = body.pointer("/axis/reference") {
+        if reference["kind"] == "sketch_curves" {
+            let picks: Vec<_> = reference["value"]["curves"]
+                .as_array()?
+                .iter()
+                .map(|id| json!({"target":{"kind":"sketch_entity","value":id}}))
+                .collect();
+            operation["value"]["axis"]["inputs"] = json!([{
+                "role":{"subject":"whole","relation":{"kind":"coincident"}},
+                "reference":{"kind":"picks","value":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}}
+            }]);
+        }
+    }
     for key in ["profile", "axis", "span"] {
         if operation["value"][key].is_null() || (key == "axis" && body.get("axis").is_none()) {
             operation["value"].as_object_mut()?.remove(key);
@@ -1675,6 +1730,22 @@ mod hole_encoding_tests {
     use super::*;
 
     #[test]
+    fn revolve_axis_retains_its_selected_sketch_line() {
+        let row = revolve(&json!({"op":"new_body","construction":{"kind":"resolved","value":{
+            "profile":{"kind":"sketch","value":"test:model:sketch#1"},
+            "axis":{"origin":{"x":0.0,"y":0.0,"z":0.0},"direction":{"x":0.0,"y":0.0,"z":1.0},
+                "reference":{"kind":"sketch_curves","value":{"sketch":"test:model:sketch#1","curves":["test:model:sketch-entity#1"]}}},
+            "extent":{"kind":"one_sided","termination":{"kind":"angle","angle":1.0}}
+        }}})).unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(
+            row.pointer("/value/axis/inputs/0/reference/value/picks/value/0/target/value"),
+            Some(&json!("test:model:sketch-entity#1"))
+        );
+    }
+
+    #[test]
     fn axis_and_directed_locations_keep_distinct_evidence() {
         let operation = hole(&json!({"placements":[
             {"kind":"axis","origin":{"x":5.0,"y":5.0,"z":6.0},"axis":{"x":0.0,"y":0.0,"z":1.0}},
@@ -1758,10 +1829,29 @@ mod unused_sketch_tests {
                 "value":{"kind":"sphere","value":{"center":{"x":0,"y":0,"z":0},"radius":5,"op":"new_body"}}}}],
             "sketches":[{"id":"test:design:sketch#unused","placement":{"kind":"unresolved"}}]}});
         to_design(&mut wire);
+        assert!(wire["design"]["sketches"].as_array().unwrap().is_empty());
         assert_eq!(wire["design"]["features"].as_array().unwrap().len(), 1);
         assert_eq!(
             wire["design"]["features"][0]["definition"]["operation"]["kind"],
             "primitive"
         );
+    }
+}
+
+#[cfg(test)]
+mod native_selection_tests {
+    use super::*;
+
+    #[test]
+    fn native_candidates_keep_the_carrier_and_entity_candidates() {
+        let selection = swept_profile(&json!({"kind":"sketch_selection","value":{
+            "sketch":"test:model:sketch#1", "selections":["test:model:sketch-entity#1", "test:native:selection#1"]
+        }})).unwrap();
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(selection.clone()).unwrap();
+        let picks = selection["picks"]["value"].as_array().unwrap();
+        assert_eq!(picks[0]["target"]["kind"], "sketch");
+        assert_eq!(picks[1]["target"]["kind"], "sketch_entity");
+        assert_eq!(picks[2]["target"]["kind"], "native");
     }
 }

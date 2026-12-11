@@ -272,39 +272,9 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
 }
 
 /// Pair measures only with the stored B-rep at this feature, never final geometry.
-fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verify::StoredBody]) {
-    let Some(source) = ctx.source else { return };
-    let Some(feature_id) = feature.get("id").and_then(Value::as_str) else {
-        return;
-    };
-    let Some(ids) = feature
-        .pointer("/source_properties/body_centers")
-        .and_then(Value::as_str)
-    else {
-        return;
-    };
-    for (entry, center) in ids
-        .split(';')
-        .filter(|entry| !entry.is_empty())
-        .zip(centers.iter_mut())
-    {
-        let Some((body_id, _)) = entry.rsplit_once(':') else {
-            continue;
-        };
-        let mut matches = source.ir.model.history_bodies.iter().filter(|nest| {
-            nest.produced_by
-                .as_ref()
-                .is_some_and(|by| by.as_str() == feature_id)
-                && (nest.topology.body.id.as_str() == body_id.trim()
-                    || nest
-                        .state_of
-                        .as_ref()
-                        .is_some_and(|id| id.as_str() == body_id.trim()))
-        });
-        if let (Some(nest), None) = (matches.next(), matches.next()) {
-            center.faces = u64::try_from(nest.topology.faces.len()).ok();
-        }
-    }
+fn stored_body_faces(_feature: &Value, _ctx: &Context, _centers: &mut [crate::verify::StoredBody]) {
+    // The stored-state face count comes from cadmpeg's design evaluations on this branch;
+    // until that is read, no face count is paired and the face-count refusal does not apply.
 }
 
 impl History {

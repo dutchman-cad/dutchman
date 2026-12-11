@@ -210,3 +210,17 @@ fn wall_rule_preserves_dimensions_and_refuses_unknown_fields() {
         "{reason}"
     );
 }
+
+#[test]
+fn negative_contour_travel_reverses_the_axis_and_keeps_the_distance() {
+    let profile = selection(json!({"kind":"sketch_entity","value":"test:design:sketch-entity#11"}));
+    let (row, _) = run(sheet("contour_flange",json!({"profile":profile,
+        "extent":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"literal","value":-12.0}}},
+        "thickness":{"kind":"one_side","value":{"value":{"kind":"literal","value":2.0},"side":{"kind":"right"}}},
+        "bend":{"radius":{"kind":"literal","value":3.0},"radius_side":"inside"}}))).unwrap();
+    assert_eq!(row["value"]["construction"]["direction"]["z"], -1.0);
+    assert_eq!(
+        row["value"]["construction"]["extent"]["side"]["termination"]["length"],
+        12.0
+    );
+}

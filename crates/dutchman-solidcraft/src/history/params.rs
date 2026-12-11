@@ -103,7 +103,7 @@ pub(crate) fn map(
     let used: BTreeSet<&str> = references.iter().flatten().map(String::as_str).collect();
     // Inspect feature strings conservatively, including decoded parameter-id bindings.
     // Keeping a possible reference preserves the numeric guard's refusal.
-    let feature_data = serde_json::to_value(&model.ir.model.features).ok();
+    let feature_data = serde_json::to_value(&model.ir.design.features).ok();
     let mut feature_names = BTreeSet::new();
     if let Some(value) = &feature_data {
         reference_words(value, &mut feature_names);
