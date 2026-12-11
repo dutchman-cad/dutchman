@@ -88,7 +88,7 @@ impl<'a> Sketches<'a> {
                 rows.push(row);
             }
         }
-        let mut row = json!({"id": sketch, "placement": placement(record), "profiles": self.regions.get(sketch).into_iter().flatten().map(|region| boundary(region)).collect::<Vec<_>>()});
+        let mut row = json!({"id": sketch, "placement": placement(record), "profiles": self.regions.get(sketch).into_iter().flatten().flat_map(|region| boundaries(region)).collect::<Vec<_>>()});
         if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
             object.insert("name".to_owned(), json!(name));
         }
@@ -309,18 +309,37 @@ fn curve(curve: &Value) -> Result<Value, String> {
     }
 }
 
-fn boundary(region: &Value) -> Value {
-    json!(region
-        .get("outer")
-        .and_then(Value::as_array)
-        .into_iter()
+fn boundaries(region: &Value) -> Vec<Value> {
+    std::iter::once(region.get("outer"))
+        .chain(region.get("holes").and_then(Value::as_array).into_iter().flatten().map(Some))
         .flatten()
-        .map(|edge| json!({"entity": edge.get("entity"), "reversed": false}))
-        .collect::<Vec<_>>())
+        .map(|ring| json!(ring.as_array().into_iter().flatten().map(|edge|
+            json!({"entity": edge.get("entity"), "reversed": edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)})
+        ).collect::<Vec<_>>()))
+        .collect()
 }
 
 impl Sketches<'_> {
     pub(super) fn selected(&self, selection: &Value, sketch: &str) -> Value {
+        let native: Vec<&str> = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                let target = p.get("target")?;
+                (kind(target) == Some("native"))
+                    .then(|| {
+                        payload(target)
+                            .pointer("/value/value")
+                            .and_then(Value::as_str)
+                    })
+                    .flatten()
+            })
+            .collect();
+        if !native.is_empty() {
+            return json!({"kind":"sketch_selection","value":{"sketch":sketch,"selections":native}});
+        }
         let entities: Vec<&Value> = selection
             .pointer("/picks/value")
             .and_then(Value::as_array)
@@ -334,23 +353,29 @@ impl Sketches<'_> {
         if !entities.is_empty() {
             return json!({"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}});
         }
-        let indices: Vec<usize> = selection
+        let regions: Vec<Value> = selection
             .pointer("/picks/value")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|pick| {
                 let region = pick.pointer("/target/value/region")?;
-                self.regions
-                    .get(sketch)?
+                let list = self.regions.get(sketch)?;
+                let position = list.iter().position(|candidate| *candidate == region)?;
+                let offset: usize = list
                     .iter()
-                    .position(|candidate| *candidate == region)
+                    .take(position)
+                    .map(|r| boundaries(r).len())
+                    .sum();
+                let holes = boundaries(region).len().saturating_sub(1);
+                Some(json!({"kind":"loops", "outer":offset,
+                    "holes": (1..=holes).map(|i| offset + i).collect::<Vec<_>>()}))
             })
             .collect();
-        if indices.is_empty() {
+        if regions.is_empty() {
             json!({"kind": "sketch", "value": sketch})
         } else {
-            json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": indices}})
+            json!({"kind": "sketch_regions", "value": {"sketch": sketch, "regions": regions}})
         }
     }
 }
@@ -416,5 +441,31 @@ mod curve_tests {
         assert_eq!(hyperbola["bounds"], json!([-0.5, 0.5]));
         assert!(curve(&json!({"kind":"parabola","value":{}})).is_err());
         assert!(curve(&json!({"kind":"hyperbola","value":{}})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+
+    #[test]
+    fn selected_regions_keep_holes_and_offsets_after_an_annulus() {
+        let annulus =
+            json!({"outer":[{"entity":"outer"}],"holes":[[{"entity":"inner","reversed":true}]]});
+        let disc = json!({"outer":[{"entity":"disc"}],"holes":[]});
+        let design = json!({"features":[{"definition":{"operation":{"value":{"profile":{"picks":{"value":[
+            {"target":{"kind":"sketch_region","value":{"sketch":"s","region":annulus}}},
+            {"target":{"kind":"sketch_region","value":{"sketch":"s","region":disc}}}
+        ]}}}}}}]});
+        let sketches = Sketches::new(&design);
+        let selection = &design["features"][0]["definition"]["operation"]["value"]["profile"];
+        assert_eq!(
+            sketches.selected(selection, "s"),
+            json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[
+                {"kind":"loops","outer":0,"holes":[1]},
+                {"kind":"loops","outer":2,"holes":[]}
+            ]}})
+        );
+        assert_eq!(boundaries(&annulus)[1][0]["reversed"], true);
     }
 }

@@ -159,6 +159,23 @@ pub(super) fn profile<'a>(
                     .and_then(|id| sketches.sketch_of(id))
                     == Some(sketch)
             }
+            Some("native") => {
+                kind(target) == Some("native")
+                    && payload(target)
+                        .pointer("/value/kind")
+                        .and_then(Value::as_str)
+                        == Some("text")
+                    && payload(target)
+                        .pointer("/value/value")
+                        .and_then(Value::as_str)
+                        .is_some()
+                    && kind(
+                        named
+                            .first()
+                            .and_then(|p| p.get("target"))
+                            .unwrap_or(&Value::Null),
+                    ) == Some("sketch")
+            }
             _ => false,
         };
         if !same || pick.as_object().is_none_or(|p| p.len() != 1) {

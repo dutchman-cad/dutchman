@@ -53,7 +53,7 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                 let mut normalized = op["value"].clone();
                 let selected = json!({"kind":"sketch","value":sketch});
                 let converted = if kind == "extrude" {
-                    normalized["profile"] = selected;
+                    normalized["profile"] = json!({"kind":"planar","value":selected});
                     super::extrude(&normalized)
                 } else {
                     normalized["construction"]["value"]["profile"] = selected;

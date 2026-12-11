@@ -4,40 +4,69 @@ All 58 assigned tests grouped by `.lane/cluster.py` (fixture family, first panic
 
 | Count | Shared cause / ownership |
 |---:|---|
-| 12 | Sketch selection, construction and constraints (sketch lane) |
+| 12 | Sketch selection, construction and constraints |
 | 8 | History prefix and verification (protected Context / mod.rs) |
 | 8 | Design projection, native refusal and profile proof |
 | 6 | Primitive and coil fixture adaptation |
-| 5 | Sheet operands missing from design schema (sheet lane / upstream gap) |
-| 5 | Hole fields / feature position (hole lane) |
+| 5 | Sheet operands missing from design schema |
+| 5 | Hole fields / feature position |
 | 3 | Native fallback refusal / modify options |
-| 3 | Producer result and body naming (body lane) |
+| 3 | Producer result and body naming |
 | 3 | Feature-profile proof (protected face_profile.rs) |
 | 2 | Drafted extent operands missing in projection |
-| 2 | Pattern seed / compatibility (pattern lane) |
+| 2 | Pattern seed / compatibility |
 | 1 | Symmetric unbounded extent (fixed) |
 
 ## Implemented
 
 `extent::extrude` now projects a between span with two through-all ends as symmetric through-all. The adapter explicitly encodes the symmetric legacy extent as these two ends; both ends are unbounded in the design layer. The previous two-sided row reached the writer's normalization and became positive. No expected values changed. Expected flip: `a_symmetric_through_all_extent_is_mapped`. Added a core regression that also checks one unbounded end stays one-sided in both directions.
 
-## Remaining clusters and limits
+## Second pass
 
-- Sketch, hole, sheet, pattern and body clusters belong to the named parallel lanes; no edits made there.
-- Prefix/checkpoint and feature-profile verification need the protected history Context/mod.rs/face_profile.rs; no edits made there.
-- Primitive fixtures: current `legacy_primitives.rs` already builds typed operands; `legacy.rs` already omits unused retained sketches from the timeline. The older failure list alone cannot establish which remain failing. Coil fixtures still fall back to native because the adapter has no coil arm; implementing a coil requires a matching design representation and projection, not changing the expected output.
-- Sheet plates and hems still fall back to native: the design schema/projection does not express these operands, as documented by round 7. Do not weaken the tests.
-- Drafted extents: the fixture adapter drops side draft operands and the extrusion projector has no taper handling. Requires coordinated design operand/projection work; no change to taper expectations.
-- Native refusal tests still expect the old generic native message while design projection reports that the source states only its own kind. No expectations changed without a fresh run establishing all earlier checks.
-- Design-only/profile-proof failures require a fresh CI result to distinguish existing round-7 fixture fixes from remaining projection errors. No speculative output or verification changes made.
+These are this lane's tests; no other lane owns the remaining clusters below.
+No test expectations have changed.
+
+Implemented, pending CI:
+- Keep outer and hole boundaries separately in the sketch view and calculate selected-region indices across all rings. Regression covers an annulus followed by a separate disc, including reversed hole edges. Expected flips: `selected_regions_resolve_their_shared_circle_before_choosing_points`, `native_selections_resolve_one_even_odd_region`, `listed_concentric_profiles_with_a_thin_gap_are_one_annulus`. Trimmed interval proof still needs work.
+- Carry textual native sketch-selection candidates with their explicit sketch carrier, and entity candidates as entity picks, rather than replacing the entire operation with native. Expected flips: `an_open_selected_curve_candidate_can_fall_back_to_a_confirmed_carrier`, `an_inferred_partial_profile_needs_known_bodies_at_its_own_source_state`, `a_profile_region_is_inferred_when_only_one_candidate_measures_as_the_source`, `an_annulus_disc_and_remote_region_cannot_claim_uniqueness_from_shared_centroids`, `an_incomplete_alternative_cannot_make_a_matching_region_look_unique`. These continue through the existing writer proof; no verification gate changed.
+- Correct the planar wrapper when adapting a feature profile to the producer's sketch.
+- Do not give unused retained sketches an unrelated primitive owner. Expected flips: `spheres_and_tori_become_solidcraft_primitives`, `placed_cylinders_and_cones_become_solidcraft_primitives`, `boxes_along_the_model_axes_become_solidcraft_boxes`. The old regression checked only the timeline; it now also checks the sketch arena.
+- Read the explicit design edit in `a_design_extent_the_design_leaves_unstated_is_refused_not_guessed` directly, so the legacy adapter cannot restore the removed operand from stale model rows. Expected refusal unchanged; requires CI confirmation.
+
+Unfinished unprotected work (not delegated):
+- Sketch construction/atomic-region selection and trimmed intervals; repeated and signed-axis dimensions; spline fixed/projected constraints.
+- Coil fixture representation and projection (three tests); this pass does not implement coils.
+- Sheet operands and their named refusals (five tests). No schema-gap assertion or expectation change made without a complete operand derivation.
+- Hole fields/feature positions (five tests).
+- Native fallback/modify-option refusals (three tests), plus first-feature projection refusal and stale model-history test.
+- Producer result/body naming (three tests), drafted extent operands (two), pattern seed/compatibility (two).
+These remain implementation work, not a machine-slot blocker. The acceptance criterion for all unprotected clusters is not yet met.
+
+## needs protected files
+
+No protected file was edited. Exact requirements for the eleven protected tests:
+
+| Test | Required protected change |
+|---|---|
+| `transition_geometry_unchanged_leaves_out_an_unmappable_cut_and_continues` | Context/mod.rs must compare the cut's input/output captured states, omit only a proven unchanged cut, and continue mapping subsequent features. |
+| `transition_geometry_absent_still_blocks_an_unmappable_cut` | Context must retain the original profile-selection refusal when transition geometry is absent; never infer unchanged geometry. |
+| `transition_geometry_changed_still_blocks_an_unmappable_cut` | Context must retain the profile-selection refusal when the captured transition changes geometry. |
+| `partial_history_appearance_bindings_reach_the_visible_original` | Context/mod.rs must bind appearance to the visible imported remainder rather than a hidden/suppressed editable prefix. |
+| `partial_history_is_independent_of_the_native_source_format` | Context/mod.rs must preserve the same partial prefix and feature ordering across source formats. |
+| `overlapping_crossing_curves_keep_the_refusal` | Context/mod.rs must discard an unprovable prefix and retain the original import plus reference sketch with the expected visibility. |
+| `checkpoint_backoff_keeps_three_edits_before_the_fourth_difference` | Context/mod.rs must back off to the latest verified checkpoint and keep the three matching edits. |
+| `a_complete_replay_difference_checks_checkpoints_before_discarding_the_prefix` | Context/mod.rs must try captured prefix checkpoints after full replay differs, before discarding the prefix. |
+| `feature_profiles_still_compare_the_selected_area_with_the_source_cap` | face_profile.rs must compare the selected region's area against the source cap and refuse a mismatch. |
+| `feature_profiles_keep_original_geometry_for_targets_before_045` | face_profile.rs must retain its existing version gate and original geometry on older targets. |
+| `feature_profiles_do_not_treat_reference_axes_as_profile_geometry` | face_profile.rs must exclude reference axes from the profile-area proof. |
 
 ## Validation
 
-No cargo build or tests run: this brief requires GitHub CI. Run the new core regression and the assigned history tests there. Formatting and static diff checks are recorded in the final response.
+No cargo build or tests run, as instructed. CI must run the assigned history tests and new adapter/core regressions. `cargo fmt --all --check`, `git diff --check`, and `python3 scripts/changelog.py check` pass. No buildq job is running.
 
 ## Assigned tests by cluster
 
-### Sketch selection, construction and constraints (sketch lane) (12)
+### Sketch selection, construction and constraints (12)
 
 - `fixed_curves_hold_the_radius_and_ellipse_radius_dimensions_use_the_minor_radius`
 - `signed_axis_dimensions_keep_their_expression_and_drive_positive_magnitudes`
@@ -83,7 +112,7 @@ No cargo build or tests run: this brief requires GitHub CI. Run the new core reg
 - `coils_map_signed_extents_and_reverse_the_axis_and_turning_flag_together`
 - `coils_solidcraft_cannot_build_flatten_the_history`
 
-### Sheet operands missing from design schema (sheet lane / upstream gap) (5)
+### Sheet operands missing from design schema (5)
 
 - `hems_explain_the_form_or_dimension_that_cannot_be_expressed`
 - `translated_attached_plates_keep_rectangular_and_concave_base_edges`
@@ -91,7 +120,7 @@ No cargo build or tests run: this brief requires GitHub CI. Run the new core reg
 - `attached_plates_name_base_profiles_that_cannot_be_proven`
 - `attached_plates_name_curved_base_profiles_and_thickness_edge_picks`
 
-### Hole fields / feature position (hole lane) (5)
+### Hole fields / feature position (5)
 
 - `counterbores_and_countersinks_keep_their_entry_dimensions`
 - `bounded_entry_recess_points_follow_the_existing_version_gate`
@@ -105,7 +134,7 @@ No cargo build or tests run: this brief requires GitHub CI. Run the new core reg
 - `unsupported_modify_options_explain_what_stops_history`
 - `a_native_feature_named_as_built_still_stops_history`
 
-### Producer result and body naming (body lane) (3)
+### Producer result and body naming (3)
 
 - `booleans_map_target_tools_operation_and_retention`
 - `generated_combine_tools_require_a_single_declared_producer_result`
@@ -122,7 +151,7 @@ No cargo build or tests run: this brief requires GitHub CI. Run the new core reg
 - `unsupported_end_combinations_keep_specific_refusals`
 - `multi_side_tapers_require_052_and_preserve_travel`
 
-### Pattern seed / compatibility (pattern lane) (2)
+### Pattern seed / compatibility (2)
 
 - `full_turn_endpoints_keep_only_distinct_instances`
 - `compatibility_floor_blocks_composite_chains_but_keeps_single_stages`

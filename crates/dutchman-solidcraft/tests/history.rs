@@ -22540,7 +22540,7 @@ fn a_design_extent_the_design_leaves_unstated_is_refused_not_guessed() {
         .as_object_mut()
         .unwrap()
         .remove("span");
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (_, report) = projected(model);
     assert!(
         history_line(&report).contains("native is not mapped yet"),

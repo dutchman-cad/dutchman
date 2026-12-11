@@ -474,7 +474,8 @@ impl Ctx {
                 }
             }
         }
-        // Otherwise the first feature that names it, then the first feature.
+        // Otherwise only a feature that actually names the sketch can own it.
+        // Retained, unused sketches must not become children of an unrelated solid.
         for sketch in sketches {
             let Some(id) = sketch["id"].as_str() else {
                 continue;
@@ -485,7 +486,6 @@ impl Ctx {
             let owner = features
                 .iter()
                 .find(|feature| references(&feature["definition"], id))
-                .or_else(|| features.first())
                 .and_then(|feature| feature["id"].as_str());
             if let Some(owner) = owner {
                 owners.insert(id.to_owned(), owner.to_owned());
@@ -837,6 +837,22 @@ fn swept_profile(value: &Value) -> Option<Value> {
                 "target":{"kind":"native","value":{"codec":"test","value":{"kind":"text","value":value["value"]}}}
             }]}}),
         );
+    }
+    if value["kind"] == "sketch_selection" {
+        let sketch = value["value"]["sketch"].as_str()?;
+        let mut picks = Vec::new();
+        for id in value["value"]["selections"].as_array()? {
+            let target = if id.as_str().is_some_and(|id| id.contains(":sketch-entity#")) {
+                json!({"kind":"sketch_entity","value":id})
+            } else {
+                json!({"kind":"native","value":{"codec":"test","value":{"kind":"text","value":id}}})
+            };
+            picks.push(json!({"target":target}));
+        }
+        if picks.iter().any(|p| p["target"]["kind"] == "native") {
+            picks.insert(0, json!({"target":{"kind":"sketch","value":sketch}}));
+        }
+        return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
     }
     if value["kind"] == "sketch_entities" {
         let picks: Vec<Value> = value["value"]["entities"]
@@ -1758,10 +1774,29 @@ mod unused_sketch_tests {
                 "value":{"kind":"sphere","value":{"center":{"x":0,"y":0,"z":0},"radius":5,"op":"new_body"}}}}],
             "sketches":[{"id":"test:design:sketch#unused","placement":{"kind":"unresolved"}}]}});
         to_design(&mut wire);
+        assert!(wire["design"]["sketches"].as_array().unwrap().is_empty());
         assert_eq!(wire["design"]["features"].as_array().unwrap().len(), 1);
         assert_eq!(
             wire["design"]["features"][0]["definition"]["operation"]["kind"],
             "primitive"
         );
+    }
+}
+
+#[cfg(test)]
+mod native_selection_tests {
+    use super::*;
+
+    #[test]
+    fn native_candidates_keep_the_carrier_and_entity_candidates() {
+        let selection = swept_profile(&json!({"kind":"sketch_selection","value":{
+            "sketch":"test:model:sketch#1", "selections":["test:model:sketch-entity#1", "test:native:selection#1"]
+        }})).unwrap();
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(selection.clone()).unwrap();
+        let picks = selection["picks"]["value"].as_array().unwrap();
+        assert_eq!(picks[0]["target"]["kind"], "sketch");
+        assert_eq!(picks[1]["target"]["kind"], "sketch_entity");
+        assert_eq!(picks[2]["target"]["kind"], "native");
     }
 }
