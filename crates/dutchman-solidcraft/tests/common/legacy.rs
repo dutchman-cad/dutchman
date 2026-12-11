@@ -753,7 +753,7 @@ fn extent_faces(value: &Value) -> Option<Value> {
     let picks = match value["kind"].as_str()? {
         "unresolved" => json!({"kind":"unread"}),
         "native" => {
-            json!({"kind":"named","value":[{"target":{"kind":"native","value":{"codec":"test","value":{"kind":"text","value":value["value"]}}}}]})
+            json!({"kind":"named","value":[{"target":{"kind":"native","value":{}}}]})
         }
         _ => {
             let selected = body::selection(value, "face")?;
@@ -860,7 +860,7 @@ fn swept_profile(value: &Value) -> Option<Value> {
     if value["kind"] == "native" {
         return Some(
             json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
-                "target":{"kind":"native","value":{"codec":"test","value":{"kind":"text","value":value["value"]}}}
+                "target":{"kind":"native","value":{}}
             }]}}),
         );
     }
@@ -871,7 +871,7 @@ fn swept_profile(value: &Value) -> Option<Value> {
             let target = if id.as_str().is_some_and(|id| id.contains(":sketch-entity#")) {
                 json!({"kind":"sketch_entity","value":id})
             } else {
-                json!({"kind":"native","value":{"codec":"test","value":{"kind":"text","value":id}}})
+                json!({"kind":"native","value":{}})
             };
             picks.push(json!({"target":target}));
         }
