@@ -64,7 +64,9 @@ or keep the plugin from an earlier Dutchman release, which those versions instal
 Installing never runs the plugin. After that, **File > Open** offers the Dutchman file types, and
 Dutchman is listed in the Plugins menu. The dialog asks for the file first and then shows the
 options, so the options are the ones for that file; **File > Open** and drag-and-drop already have
-the file and go straight to the options. **Change file...** keeps the options open. To update, install the newer zip over the old one; to remove it, use **Remove** on its card
+the file and go straight to the options. **Change file...** keeps the options open. Updates now appear inside SolidCraft. Plugins from 0.5.2 and earlier (including 0.5.1)
+need one manual reinstall of the newer zip because their installed manifest names no update
+repository. After that, SolidCraft offers future updates. To remove the plugin, use **Remove** on its card
 in **Preferences > Plugins**. Designs you made with it stay as they are.
 
 The package includes a small Dutchman ship icon in SolidCraft's vector icon format,

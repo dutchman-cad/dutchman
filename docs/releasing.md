@@ -224,7 +224,13 @@ The SolidCraft plugin is built by `release.yml`'s `plugin` job, from the release
 commit: `dutchman-plugin` for `wasm32-unknown-unknown` with the size settings in
 `.cargo/config.toml`, wrapped by `scripts/package-plugin.sh` into `dutchman-plugin-X.Y.Z.zip`
 (the manifest stamped with the version, and the component) with its `.sha256`. The release
-checks that checksum, attaches the zip and adds the version-less `dutchman-plugin.zip`. The
+checks that checksum, attaches the zip and adds the version-less `dutchman-plugin.zip`.
+It also publishes the identical `dutchman-X.Y.Z.zip` and `dutchman-X.Y.Z.zip.sha256`
+for SolidCraft updates. Each checksum uses `sha256sum` format (hex digest, two spaces,
+filename). The manifest must name `updates.github` as `dutchman-cad/dutchman`.
+The release check requires both versioned ZIP names and their checksums, and checks
+the update repository in every plugin ZIP. App archives have platform suffixes, so
+only the plugin matches the exact `dutchman-X.Y.Z.zip` update asset name. The
 candidate builds (`release-build.yml`) don't build the plugin yet. A change to
 `crates/dutchman-plugin/plugin.json` or `.cargo/config.toml` starts the full build on a pull
 request. See [the plugin notes](plugin.md).
