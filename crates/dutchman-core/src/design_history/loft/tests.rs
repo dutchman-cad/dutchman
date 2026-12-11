@@ -30,7 +30,9 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let sketches = index(&sketches_rows)?;
     let entities = BTreeMap::new();
     let positions = BTreeMap::from([("a", 0), ("b", 1), ("loft", 2)]);
+    let projected = Sketches::new(design);
     let selections = Selections {
+        projected: &projected,
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -63,4 +65,19 @@ fn unread_topological_edge_rails_keep_the_named_refusal() {
         operand(&doc).unwrap_err(),
         "a guide rail of topological edges is not mapped yet"
     );
+}
+
+#[test]
+fn selected_section_regions_survive_projection_and_keep_timeline_checks() {
+    let mut doc = document();
+    let region = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[{"entity":"test:design:entity#1"}],"holes":[]}}}}]}});
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] =
+        region;
+    let row = operand(&doc).unwrap();
+    assert_eq!(
+        row["sections"][0]["value"],
+        json!({"kind":"sketch_profiles","value":{"sketch":"test:design:sketch#1","profiles":[0]}})
+    );
+    doc["design"]["sketches"][0]["owner"] = json!("loft");
+    assert!(operand(&doc).unwrap_err().contains("not available before"));
 }

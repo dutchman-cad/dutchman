@@ -32,6 +32,41 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
             continue;
         };
         let op = &row["definition"]["value"];
+        if op["kind"] == "loft" {
+            if let Some(sections) = feature
+                .pointer_mut("/definition/operation/value/sections")
+                .and_then(Value::as_array_mut)
+            {
+                for (section, original) in sections.iter_mut().zip(
+                    op["value"]["sections"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .filter(|s| s["kind"] != "point"),
+                ) {
+                    let profile = &original["value"];
+                    if profile["kind"] != "sketch_profiles" {
+                        continue;
+                    }
+                    let sketch = &profile["value"]["sketch"];
+                    let Some(row) = source["model"]["sketches"]
+                        .as_array()
+                        .and_then(|rows| rows.iter().find(|r| r["id"] == *sketch))
+                    else {
+                        continue;
+                    };
+                    let picks: Option<Vec<Value>> = profile["value"]["profiles"].as_array().and_then(|indices| indices.iter().map(|i| {
+                        let boundary = row["profiles"].get(usize::try_from(i.as_u64()?).ok()?)?.as_array()?;
+                        let outer: Vec<_> = boundary.iter().map(|e| json!({"entity":e["entity"]})).collect();
+                        Some(json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":{"outer":outer,"holes":[]}}}}))
+                    }).collect());
+                    if let Some(picks) = picks {
+                        section["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+                    }
+                }
+            }
+            continue;
+        }
         let (body, kind) = match op["kind"].as_str() {
             Some("extrude") => (&op["value"], "extrude"),
             Some("revolve") => (&op["value"]["construction"]["value"], "revolve"),

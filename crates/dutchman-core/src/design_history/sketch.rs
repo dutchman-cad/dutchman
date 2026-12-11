@@ -30,11 +30,15 @@ impl<'a> Sketches<'a> {
         }
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
         for feature in rows(design, "features") {
-            if let Some(picks) = feature
-                .pointer("/definition/operation/value/profile/picks/value")
-                .and_then(Value::as_array)
-            {
-                for pick in picks {
+            let operation = feature
+                .pointer("/definition/operation/value")
+                .unwrap_or(&Value::Null);
+            let selections = operation
+                .get("profile")
+                .into_iter()
+                .chain(rows(operation, "sections").filter_map(|section| section.get("form")));
+            for selection in selections {
+                for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
                     let target = pick.get("target").unwrap_or(&Value::Null);
                     if kind(target) == Some("sketch_region") {
                         if let (Some(sketch), Some(region)) = (

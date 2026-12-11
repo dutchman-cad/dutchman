@@ -1639,3 +1639,6 @@ When conversion reports a `numeric-range guard`, a decoded or computed measureme
 what the design writer supports. Check the source dimensions and placement, then retry.
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes outside the length range are omitted with a history loss reason.
+
+Explicit loft section profile selections retain their named sketch boundaries during
+history conversion. Sections that mix sketches, or regions with holes, are not supported yet.
