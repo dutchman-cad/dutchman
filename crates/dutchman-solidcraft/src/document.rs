@@ -66,7 +66,7 @@ pub(crate) const fn column_major(rows: &[[f64; 4]; 3]) -> [[f64; 4]; 4] {
     ]
 }
 
-/// Rotation from Fusion 360's default Y-up coordinate system to SolidCraft's default Z-up
+/// Rotation from a Y-up source coordinate system to SolidCraft's default Z-up
 /// coordinate system (+90° about +X: X -> X, Y -> Z, Z -> -Y), column-major.
 pub(crate) const STAND_UP_Y_TO_Z: [[f64; 4]; 4] =
     column_major(&dutchman_core::placement::STAND_UP_Y_TO_Z);
@@ -1073,6 +1073,52 @@ mod history_tests {
         let features = doc["features"].as_array().unwrap();
         assert!(features.iter().take(2).all(|f| f["suppressed"] == true));
         assert_eq!(features.last().unwrap()["suppressed"], false);
+    }
+
+    #[test]
+    fn source_frame_comparisons_keep_axes_for_import_and_history() {
+        let model = crate::testing::cube();
+        // Deliberately off-origin and asymmetric: a centred cube hides axis swaps.
+        let source_centroid = [2.0, 3.0, 7.0];
+        for stand_up in [false, true] {
+            let docs = [
+                import_design(&model, "blobs/source.step", stand_up),
+                history_design(
+                    &model,
+                    &history(),
+                    "",
+                    Live::Whole,
+                    SolidCraftVersion::default(),
+                    stand_up,
+                ),
+            ];
+            for doc in docs {
+                // Unrotated live history stays at the document root.
+                let matrix: [[f64; 4]; 4] = if doc.get("occurrences").is_some() {
+                    serde_json::from_value(doc["occurrences"][0]["transform"].clone()).unwrap()
+                } else {
+                    assert!(!stand_up);
+                    IDENTITY
+                };
+                let placed: [f64; 3] = std::array::from_fn(|row| {
+                    matrix[3][row]
+                        + source_centroid
+                            .iter()
+                            .enumerate()
+                            .map(|(col, coordinate)| matrix[col][row] * coordinate)
+                            .sum::<f64>()
+                });
+                assert_eq!(
+                    placed,
+                    if stand_up {
+                        [2.0, -7.0, 3.0]
+                    } else {
+                        source_centroid
+                    }
+                );
+                assert_eq!(matrix[3], [0.0, 0.0, 0.0, 1.0]);
+            }
+        }
     }
 
     #[test]

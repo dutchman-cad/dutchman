@@ -3151,6 +3151,11 @@ fn map_feature(
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
+        // Older Fusion decoders retain canvases as native operations. Match the
+        // record class, never the editable feature name: a canvas changes no solid.
+        Some("native") if definition.get("kind").and_then(Value::as_str) == Some("Canvas") => {
+            Ok(Mapped::Nothing)
+        }
         // cadmpeg synthesizes this sentinel when body states have no timeline owner.
         // It is evidence of an unplaced change, not a geometry-neutral native row.
         Some("native")
@@ -4307,6 +4312,38 @@ mod tests {
             name,
             json!({"kind": "native", "value": {"kind": native_kind, "parameters": {}}}),
         )
+    }
+
+    #[test]
+    fn native_canvases_are_not_needed_and_history_continues() {
+        let model = with(
+            cube(),
+            json!([
+                datum(1, 0),
+                native_named(2, 1, "Reference", "Canvas"),
+                opaque(3, 2, "Later")
+            ]),
+            json!([]),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(
+            mapping.result.unwrap_err(),
+            "feature \"Later\": native is not mapped yet"
+        );
+        assert_eq!(
+            mapping.features.get(1).map(|f| f.status),
+            Some(FeatureStatus::NotNeeded)
+        );
+
+        // A display name alone must never exempt an unknown geometry operation.
+        let empty = Value::Null;
+        let mut ctx = Context::testing(&empty);
+        let impostor = native_named(4, 3, "Canvas", "UnknownSolidOperation");
+        assert!(map_feature(&impostor, &mut ctx, &mut Report::default(), &mut Vec::new()).is_err());
     }
 
     #[test]
