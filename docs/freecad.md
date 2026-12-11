@@ -488,3 +488,8 @@ A clean cadmpeg native decode does not guarantee a lossless STEP restatement. Ch
 `step/` losses as well as the history blocker. SolidCraft import warnings about omitted
 geometry or solids imported as surfaces are also reported by the final opening check,
 even when its timeline reports success.
+
+Synthetic history regression coverage distinguishes whole input-edge picks from
+producer-local generated entities. Sketch copy and static pattern relations without
+neutral source and instance bindings retain their geometry and report the relation
+by name; they do not reconstruct editable associations from solved geometry alone.
