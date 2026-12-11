@@ -2901,3 +2901,76 @@ fn repeated_general_picks_select_one_rollback_entity() {
         }
     }
 }
+
+#[test]
+fn pinned_imported_variables_seed_features_but_final_local_snapshots_do_not() {
+    for source in ["pinned", "same-document", "local", "unpinned"] {
+        let bytes = changed(&fixture("plate-fillet"), |path, v| {
+            if path.ends_with("features.json") {
+                let p = v["features"][2]["parameters"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .find(|p| p["parameterId"] == "radius")
+                    .unwrap();
+                p["expression"] = json!("#edgeSize");
+            }
+        });
+        let mut input = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut output = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let mut prefix = String::new();
+        for i in 0..input.len() {
+            let mut entry = input.by_index(i).unwrap();
+            let name = entry.name().unwrap().to_owned();
+            if let Some(p) = name.strip_suffix("/features.json") {
+                prefix = p.to_owned();
+            }
+            if name.ends_with("/variables.json") {
+                continue;
+            }
+            let mut data = Vec::new();
+            entry.read_to_end(&mut data).unwrap();
+            output
+                .start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            output.write_all(&data).unwrap();
+        }
+        let reference = if source == "local" {
+            Value::Null
+        } else {
+            json!({"referenceDocumentId":if source == "same-document" {""} else {"doc"},"referenceElementId":"element","referenceVersionId":if source == "pinned" {"version"} else {""}})
+        };
+        let snapshot = json!([{"variableStudioReference":reference,"variables":[{"name":"edgeSize","type":"LENGTH","value":"0.001 meter","expression":"1 mm"}]}]);
+        output
+            .start_file(
+                format!("{prefix}/variables.json"),
+                zip::write::SimpleFileOptions::default(),
+            )
+            .unwrap();
+        output
+            .write_all(&serde_json::to_vec(&snapshot).unwrap())
+            .unwrap();
+        let (model, report) = read(&output.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(
+            kinds(&model).last().unwrap(),
+            if matches!(source, "pinned" | "same-document") {
+                "fillet"
+            } else {
+                "native"
+            },
+            "{:?}",
+            report.losses()
+        );
+        if matches!(source, "pinned" | "same-document") {
+            assert!(report
+                .losses()
+                .iter()
+                .any(|l| l.code.as_deref() == Some("onshape/history.variable-evaluated")));
+        } else {
+            assert!(report
+                .losses()
+                .iter()
+                .any(|l| l.detail.contains("not defined before this feature")));
+        }
+    }
+}
