@@ -189,6 +189,73 @@ pub struct Projected {
     pub unprojected: usize,
 }
 
+/// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
+/// An absent or unreadable timeline alone is insufficient evidence.
+pub fn without_design_history(ir: &CadIr) -> bool {
+    let Ok(design) = serde_json::to_value(&ir.design) else {
+        return false;
+    };
+    let containers: Vec<_> = json::rows(&design, "containers").collect();
+    let [container] = containers.as_slice() else {
+        return false;
+    };
+    kind(container) == Some("unordered")
+        && text(payload(container), "kind") == Some("group")
+        && json::rows(&design, "features").all(|feature| {
+            matches!(
+                feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str),
+                Some("stored" | "sketch")
+            )
+        })
+}
+
+fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
+    let sketches = sketch::Sketches::new(design);
+    let mut rows = Vec::new();
+    let mut entities = Vec::new();
+    for record in json::rows(design, "sketches") {
+        let id = text(record, "id")?;
+        let (row, built_entities, _) = match sketches.build(id) {
+            Ok(built) => built,
+            Err(reason) => {
+                report.push(
+                    Severity::Degraded,
+                    SUBJECT,
+                    format!("sketch not supported yet: {reason}"),
+                );
+                return None;
+            }
+        };
+        rows.push(row);
+        entities.extend(built_entities);
+    }
+    let written = Projected {
+        features: 0,
+        sketches: rows.len(),
+        unprojected: 0,
+    };
+    let constraints = sketch::constraints(design, &rows);
+    report.push(
+        Severity::Info,
+        SUBJECT,
+        "this design was saved without design history; its bodies and sketches are carried across",
+    );
+    Some((
+        json!({
+            "features": [],
+            "sketches": rows,
+            "sketch_entities": entities,
+            "sketch_constraints": constraints,
+            "spatial_sketches": [],
+            "spatial_sketch_entities": [],
+            "spatial_sketch_constraints": [],
+        }),
+        written,
+    ))
+}
+
 /// Builds the model-history rows (`features`, `sketches`, `sketch_entities`) the history
 /// mappers read from `ir.design`, as JSON rows of the document view. The document itself keeps
 /// no such rows: the design layer is its only history.
@@ -196,10 +263,13 @@ pub struct Projected {
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
+    let design = serde_json::to_value(&ir.design).ok()?;
+    if without_design_history(ir) {
+        return project_without_history(&design, report);
+    }
     if ir.design.features.is_empty() {
         return None;
     }
-    let design = serde_json::to_value(&ir.design).ok()?;
     let mut plan = match Plan::new(&design) {
         Ok(plan) => plan,
         Err(reason) => {

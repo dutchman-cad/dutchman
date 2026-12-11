@@ -1042,6 +1042,7 @@ fn an_unordered_group_at_the_root_projects_its_features_in_listed_order() {
         .map(|row| row["name"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(names, ["First", "Second"]);
+    assert!(!super::without_design_history(&ir));
     assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
 }
 
@@ -1388,4 +1389,38 @@ fn refused_sheet_rule_keeps_its_reason_on_the_native_row() {
         reason.contains("rule") && reason.contains("unsupported_relief"),
         "{reason}"
     );
+}
+
+#[test]
+fn unordered_snapshots_keep_sketches_without_inventing_a_timeline() {
+    let mut ir = design_only(
+        Vec::new(),
+        (1..=6).map(|n| square_sketch(n, n)).collect(),
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["containers"][0] = json!({"kind": "unordered", "value": {
+        "id": TIMELINE, "kind": "group", "members": []
+    }});
+    ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let bodies = ir.geometry.bodies.clone();
+    assert!(super::without_design_history(&ir));
+    let mut report = Report::default();
+    let (rows, written) = super::project(&ir, &mut report).unwrap();
+    assert_eq!(written.sketches, 6);
+    assert_eq!(written.features, 0);
+    assert_eq!(written.unprojected, 0);
+    assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
+    let view = crate::ir_wire::to_value(&ir).unwrap();
+    assert_eq!(view["model"]["sketches"], rows["sketches"]);
+    assert!(rows["features"].as_array().unwrap().is_empty());
+    assert_eq!(rows["sketch_entities"].as_array().unwrap().len(), 24);
+    assert_eq!(
+        serde_json::to_value(&ir.geometry.bodies).unwrap(),
+        serde_json::to_value(bodies).unwrap()
+    );
+    assert_eq!(rows["sketches"].as_array().unwrap().len(), 6);
+    // An ordered timeline must continue through the existing history path.
+    let ordered = design_only(Vec::new(), vec![square_sketch(1, 1)], None);
+    assert!(!super::without_design_history(&ordered));
 }

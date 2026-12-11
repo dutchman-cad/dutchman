@@ -240,6 +240,19 @@ pub(crate) fn add_to_design(
     stand_up: bool,
     report: &mut Report,
 ) -> Result<(), Error> {
+    for body in bodies {
+        if body
+            .positions
+            .iter()
+            .any(|n| !n.is_finite() || n.abs() > 1e9)
+            || body
+                .corner_normals
+                .iter()
+                .any(|n| !n.is_finite() || n.abs() > 1.0)
+        {
+            return Err(Error::Encode("cannot save the design: numeric-range guard in mesh coordinates; use finite coordinates within the supported length range".to_owned()));
+        }
+    }
     let bad =
         || Error::Encode("cannot add the mesh bodies: the design document is malformed".to_owned());
     let fields = doc.as_object_mut().ok_or_else(bad)?;
@@ -382,6 +395,7 @@ pub(crate) fn add_to_container(
             .compression_level(Some(1)),
     )
     .map_err(|e| encode(&e))?;
+    crate::container::validate_numbers(&doc, "document", "")?;
     out.write_all(&serde_json::to_vec(&doc).map_err(|e| encode(&e))?)
         .map_err(|e| encode(&e))?;
     Ok(out.finish().map_err(|e| encode(&e))?.into_inner())
@@ -423,6 +437,23 @@ mod tests {
             merge_bodies: false,
             openscad: None,
         }
+    }
+
+    #[test]
+    fn numeric_mesh_guard_refuses_nan_before_serializing() {
+        let body = MeshBody {
+            name: "Synthetic mesh".to_owned(),
+            positions: vec![f64::NAN, 0.0, 0.0],
+            triangles: vec![],
+            corner_normals: vec![],
+            color: None,
+            hidden: false,
+        };
+        let mut doc = serde_json::json!({});
+        let model = crate::testing::cube();
+        let error =
+            add_to_design(&mut doc, &model, &[body], false, &mut Report::default()).unwrap_err();
+        assert!(error.to_string().contains("numeric-range guard"));
     }
 
     #[test]

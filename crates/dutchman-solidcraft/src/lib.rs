@@ -1883,6 +1883,7 @@ fn unrebuilt(model: &Model, reason: String) -> Check {
 /// the mappers' rows declines as a whole: the same test `history::map_into` refuses on.
 pub(crate) fn design_only_history(model: &Model) -> bool {
     !model.ir.design.features.is_empty()
+        && !dutchman_core::design_history::without_design_history(&model.ir)
         && dutchman_core::design_history::project(&model.ir, &mut Report::default()).is_none()
 }
 
