@@ -2512,3 +2512,6 @@ Fetch reports also include `notes` (an array of strings) for non-fatal capture g
 
 Design-history projection refusals retain their specific reason in feature status
 and conversion diagnostics, including unsupported sheet-metal rule field names.
+
+Design history projection retains final body output identities proven by stored states and
+reads stored input topology for extrusions and revolves. No report fields change.

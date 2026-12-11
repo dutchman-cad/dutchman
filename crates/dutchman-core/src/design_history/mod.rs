@@ -228,6 +228,14 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     for id in &plan.order.members {
         plan.feature(id, &sketches, &binder, &mut out, report);
     }
+    for row in &mut out.features {
+        if let Some(id) = row.get("id").and_then(Value::as_str) {
+            let outputs = states::final_outputs(ir, id);
+            if !outputs.is_empty() {
+                row["outputs"] = json!(outputs);
+            }
+        }
+    }
     out.finish(report, &plan)
 }
 
@@ -328,7 +336,9 @@ impl Plan {
             .is_some_and(|kind| {
                 matches!(
                     kind,
-                    "hole"
+                    "extrude"
+                        | "revolve"
+                        | "hole"
                         | "fillet"
                         | "chamfer"
                         | "shell"

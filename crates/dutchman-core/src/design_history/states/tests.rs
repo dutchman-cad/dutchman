@@ -117,3 +117,17 @@ fn the_input_topology_of_a_feature_is_the_state_stored_before_it() {
     // The first feature has no stored state before it.
     assert!(input_topology(&ir, &feature_id(1)).is_none());
 }
+
+#[test]
+fn final_outputs_bind_only_bodies_first_appearing_after_the_feature() {
+    let mut ir = history(|_, _| Vec::new());
+    let geometry = serde_json::to_value(&ir.geometry).unwrap();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([state(1, 1, &geometry), state(2, 2, &geometry)]);
+    ir = crate::ir_wire::from_value(wire).unwrap();
+    assert_eq!(
+        super::final_outputs(&ir, &feature_id(1)),
+        vec!["synthetic:cube:body#0"]
+    );
+    assert!(super::final_outputs(&ir, &feature_id(2)).is_empty());
+}

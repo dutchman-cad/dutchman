@@ -194,6 +194,28 @@ pub fn made_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {
     found
 }
 
+/// Final bodies first appearing in the stored state after this feature. These are
+/// ordinary output bindings, rather than historical bodies requiring an import.
+pub(super) fn final_outputs(ir: &CadIr, feature: &str) -> Vec<String> {
+    let Some(place) = place(ir, feature) else {
+        return Vec::new();
+    };
+    let Some((_, after, records)) = bodies(ir, place.scope, &place.after) else {
+        return Vec::new();
+    };
+    let before = bodies(ir, place.scope, &place.before)
+        .map(|(_, bodies, _)| bodies)
+        .unwrap_or_default();
+    after
+        .into_keys()
+        .filter(|id| {
+            !before.contains_key(id)
+                && ir.geometry.bodies.iter().any(|body| body.id.as_str() == id)
+                && faces(&ir.geometry, id) == faces(&records, id)
+        })
+        .collect()
+}
+
 /// The bodies the state before `feature` holds that the state after it does not: the bodies the
 /// feature consumed. Empty when the design layer stores no state on either side of it.
 pub fn consumed_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {

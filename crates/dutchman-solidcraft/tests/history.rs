@@ -4531,7 +4531,7 @@ fn historical_hole(round: bool, placement: Value) -> Model {
             .unwrap();
     });
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["feature_input_topologies"] = json!([{"id": HOLE_INPUT, "input_of": "f3d:model:feature#4", "edges": [], "faces": [HOLE_FACE], "edge_geometry": input["edge_geometry"], "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []}]);
+    wire["model"]["feature_input_topologies"] = json!([{"id": HOLE_INPUT, "input_of": "f3d:model:feature#4", "edges": input["edge_geometry"].as_array().unwrap().iter().map(|e| e["edge"].clone()).collect::<Vec<_>>(), "faces": [HOLE_FACE], "edge_geometry": input["edge_geometry"], "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": []}]);
     Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
@@ -19552,6 +19552,22 @@ fn face_extrude(up: bool, change: impl FnOnce(&mut Value)) -> Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     }
+}
+
+#[test]
+fn historical_face_inputs_are_projected_from_stored_states() {
+    let model = face_extrude(true, |_| {});
+    let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let feature = &wire["model"]["features"][2];
+    assert_eq!(feature["definition"]["value"]["kind"], "extrude");
+    let states = wire["model"]["feature_input_topologies"]
+        .as_array()
+        .unwrap();
+    assert!(states.iter().any(|state| state["input_of"] == feature["id"]
+        && state["faces"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("test:face:historical-face#target"))));
 }
 
 #[test]
