@@ -21961,7 +21961,7 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
             let body = records.bodies[0].id.as_str().to_owned();
             if faces == 7 {
                 let mut extra = records.faces[0].clone();
-                extra.id = cadmpeg_ir::ids::FaceId::new("synthetic:nest:face#extra").unwrap();
+                extra.id = cadmpeg_ir::ids::FaceId::mint("synthetic:nest:face#extra").unwrap();
                 records.faces.push(extra);
             }
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();

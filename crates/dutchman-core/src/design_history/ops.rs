@@ -628,7 +628,13 @@ fn revolve(
                                     .ok_or("its axis curve is missing")
                             })
                             .collect();
-                        projected["reference"] = json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves?}});
+                        let curves = curves?;
+                        if let Some(object) = projected.as_object_mut() {
+                            object.insert(
+                                "reference".to_owned(),
+                                json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves}}),
+                            );
+                        }
                     }
                 }
             }
