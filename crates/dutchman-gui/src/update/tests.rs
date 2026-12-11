@@ -588,7 +588,7 @@ fn a_final_build_is_never_offered_a_candidate() {
 const UPDATE_WINDOW_ENGLISH: &[(Text, &str)] = &[
     (Text::UpdateWindowTitle, "Dutchman update"),
     (Text::UpdateWindowChecking, "Checking for updates…"),
-    (Text::UpdateWindowCheckFailed, "Could not check for updates. Retry, or download the installer from dutchmancad.xyz."),
+    (Text::UpdateWindowCheckFailed, "Could not check for updates."),
     (Text::UpdateWindowRetry, "Retry"),
     (Text::UpdateWindowDownloadPage, "Download page"),
     (Text::UpdateWindowNotesUnread, "Release notes could not be read. Open the release page to read them."),
@@ -645,4 +645,16 @@ fn the_update_window_reads_as_before_in_english_and_in_a_language_with_every_str
             "Dutchman 0.2.6 is available"
         );
     }
+}
+
+#[test]
+fn release_check_card_keeps_network_body_and_short_generic_failure() {
+    assert_eq!(
+        failure_text("network"),
+        "Could not reach GitHub. Check your internet connection and try again."
+    );
+    assert_eq!(
+        failure_text("unexpected response"),
+        "Could not check for updates."
+    );
 }

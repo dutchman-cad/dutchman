@@ -24,6 +24,53 @@ pub(super) fn unreachable_message() -> &'static str {
     windows::UNREACHABLE
 }
 
+/// Button cards show the failure alone; logs and standalone errors keep recovery advice.
+/// Match only known trailing advice, so periods in OS reasons and paths are preserved.
+pub(super) fn failure_headline(error: &str) -> &str {
+    for (full, headline) in [
+        (Text::UpdatePackageMetadataTooLarge, Text::UpdatePackageMetadataTooLargeHeadline),
+        (Text::UpdatePackageMetadataUnread, Text::UpdatePackageMetadataUnreadHeadline),
+        (Text::UpdatePackageScoopNotFound, Text::UpdatePackageScoopNotFoundHeadline),
+        (Text::UpdatePackageHomebrewNotFound, Text::UpdatePackageHomebrewNotFoundHeadline),
+        (Text::UpdatePackageOutputUnread, Text::UpdatePackageOutputUnreadHeadline),
+        (Text::UpdatePackageOutputUncaptured, Text::UpdatePackageOutputUncapturedHeadline),
+        (Text::UpdatePackageStartFailed, Text::UpdatePackageStartFailedHeadline),
+        (Text::UpdatePackageStdoutUncaptured, Text::UpdatePackageStdoutUncapturedHeadline),
+        (Text::UpdatePackageStderrUncaptured, Text::UpdatePackageStderrUncapturedHeadline),
+        (Text::UpdatePackageTimedOut, Text::UpdatePackageTimedOutHeadline),
+        (Text::UpdatePackageOutputWorkerStopped, Text::UpdatePackageOutputWorkerStoppedHeadline),
+        (Text::UpdatePackageExited, Text::UpdatePackageExitedHeadline),
+        (Text::UpdatePackageWaitFailed, Text::UpdatePackageWaitFailedHeadline),
+        (Text::UpdatePackageWorkerStopped, Text::UpdatePackageWorkerStoppedHeadline),
+        (Text::UpdatePackageWorkerStartFailed, Text::UpdatePackageWorkerStartFailedHeadline),
+        (Text::UpdatePackageDownloadWorkerStopped, Text::UpdatePackageDownloadWorkerStoppedHeadline),
+        (Text::UpdatePackageDownloadWorkerStartFailed, Text::UpdatePackageDownloadWorkerStartFailedHeadline),
+        (Text::UpdatePackageInstallerWorkerStopped, Text::UpdatePackageInstallerWorkerStoppedHeadline),
+        (Text::UpdatePackageHelperStartFailed, Text::UpdatePackageHelperStartFailedHeadline),
+        (Text::UpdatePackageRestartWorkerStartFailed, Text::UpdatePackageRestartWorkerStartFailedHeadline),
+    ] {
+        let full = i18n::text(Locale::default(), full);
+        let headline = i18n::text(Locale::default(), headline);
+        if let Some(advice) = full.strip_prefix(headline) {
+            if let Some(message) = error.strip_suffix(advice) {
+                return message;
+            }
+        }
+    }
+    for advice in [
+        " Retry, or download the installer from dutchmancad.xyz.",
+        " Copy the command to retry in PowerShell.",
+        " Copy the command to retry.",
+        " Close other Dutchman copies and restart before updating this portable folder.",
+        " Use the manual download link to get the new version.",
+    ] {
+        if let Some(message) = error.strip_suffix(advice) {
+            return message;
+        }
+    }
+    error
+}
+
 /// Marks a job as only downloading until finished or dropped (also on a panic), so Dutchman
 /// may close without losing anything.
 struct Downloading(Arc<AtomicBool>);

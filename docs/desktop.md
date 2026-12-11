@@ -834,3 +834,7 @@ preserved; use **Save STEP** to choose another location or confirm replacement.
 The Add files dialog lists formats from Dutchman’s format table and the installed
 electronics module, including KiCad and Altium boards. Its Drawings filter also
 includes FreeCAD documents containing TechDraw pages.
+
+Update failure cards state what happened, with recovery actions on their buttons. The
+release-check headline is “Could not check for updates.”; its **Retry** and **Download page**
+buttons provide the next step. Standalone errors and logs retain recovery instructions.

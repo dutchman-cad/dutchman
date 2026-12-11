@@ -471,3 +471,42 @@ fn download_heartbeat_explains_both_steps_and_keeps_elapsed_time() {
         "Checking the update and getting it ready… (6 seconds elapsed)."
     );
 }
+
+#[test]
+fn button_card_headlines_preserve_reasons_and_standalone_advice() {
+    let catalog: serde_json::Value =
+        serde_json::from_str(include_str!("../../../locales/en.json")).unwrap();
+    for (key, headline) in catalog.as_object().unwrap() {
+        let Some(full_key) = key.strip_suffix("_headline") else {
+            continue;
+        };
+        if !key.starts_with("update_package.") {
+            continue;
+        }
+        let full = catalog
+            .get(full_key)
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .replace("{reason}", "Failed at C:/folder.with.dots/file")
+            .replace("{program}", "brew")
+            .replace("{status}", "exit status: 1");
+        let headline = headline
+            .as_str()
+            .unwrap()
+            .replace("{reason}", "Failed at C:/folder.with.dots/file")
+            .replace("{program}", "brew")
+            .replace("{status}", "exit status: 1");
+        assert_eq!(failure_headline(&full), headline, "{key}");
+        assert!(full.len() > headline.len(), "standalone advice: {key}");
+    }
+    let full = "Could not prepare the update: disk.full. Retry, or download the installer from dutchmancad.xyz.";
+    assert_eq!(
+        failure_headline(full),
+        "Could not prepare the update: disk.full."
+    );
+    assert_eq!(
+        failure_headline("An unfamiliar error. More detail."),
+        "An unfamiliar error. More detail."
+    );
+}
