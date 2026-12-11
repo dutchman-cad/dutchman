@@ -6,6 +6,11 @@ fn pick(value: &Value) -> Option<Value> {
     if let Some(sketch) = whole_sketch(value) {
         return Some(profile(&sketch));
     }
+    if value.get("kind")?.as_str()? == "native" {
+        return Some(
+            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{}}}]}}),
+        );
+    }
     if value.get("kind")?.as_str()? == "edges" {
         // No edge identities were recovered, but the source still states an edge rail.
         if value.get("value")?.as_array()?.is_empty() {
@@ -102,6 +107,11 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                         p
                     };
                     let key = if sections.is_empty() { "start" } else { "end" };
+                    let p = if p.get("kind").and_then(Value::as_str) == Some("point") {
+                        p.get("value")?
+                    } else {
+                        p
+                    };
                     out[key] = json!({"point":resolved(p.clone())});
                 } else {
                     let mut form = pick(s.get("value")?)?;
@@ -116,6 +126,10 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 }
             }
             if let Some(g) = v.get("guidance") {
+                if g.get("kind").and_then(Value::as_str) == Some("centerline") {
+                    out["spine"] =
+                        json!({"kind":"centerline","path":pick(g.get("value")?)?,"stations":[]});
+                }
                 if g.get("kind").and_then(Value::as_str) == Some("guides") {
                     out["guides"] = json!(g
                         .get("value")?
@@ -277,6 +291,12 @@ pub(super) fn spatial_arenas(wire: &mut Value) {
             } else {
                 let d=row.get("definition")?;
                 let kind = d.get("kind")?.as_str()?;
+                if kind == "line_length" {
+                    return Some(json!({"id":row.get("id")?,"sketch":row.get("sketch")?,
+                        "relation":{"kind":"length","value":{"of":[d.get("entity")?],
+                            "value":{"kind":"parameter","value":d.get("parameter")?}}},
+                        "native_options":{},"source_settings":{}}));
+                }
                 let mut relation = json!({"kind":if kind == "point_distance" {"distance"} else {kind},"value":{"a":{"kind":"entity","value":d.get("first")?},"b":{"kind":"entity","value":d.get("second")?}}});
                 if kind == "point_distance" {
                     relation["value"]["value"] = json!({"kind":"parameter","value":d.get("parameter")?});
@@ -397,5 +417,88 @@ mod schema_tests {
             relation["value"]["value"],
             json!({"kind":"parameter","value":"test:design:parameter#1"})
         );
+    }
+}
+
+/// Resolve only explicit synthetic vertex identities through the fixture geometry.
+pub(super) fn resolve_vertices(wire: &mut Value) {
+    let vertices = wire["geometry"]["vertices"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    let points = wire["geometry"]["points"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    fn visit(value: &mut Value, vertices: &[Value], points: &[Value]) {
+        if value["kind"] == "vertex" {
+            if let Some(position) = vertices
+                .iter()
+                .find(|v| v["id"] == value["value"])
+                .and_then(|v| points.iter().find(|p| p["id"] == v["point"]))
+                .and_then(|p| p.get("position"))
+            {
+                *value = json!({"kind":"point","value":position});
+                return;
+            }
+        }
+        match value {
+            Value::Object(fields) => {
+                for child in fields.values_mut() {
+                    visit(child, vertices, points);
+                }
+            }
+            Value::Array(rows) => {
+                for child in rows {
+                    visit(child, vertices, points);
+                }
+            }
+            _ => {}
+        }
+    }
+    if let Some(features) = wire
+        .pointer_mut("/model/features")
+        .and_then(Value::as_array_mut)
+    {
+        for feature in features {
+            if feature
+                .pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+                == Some("loft")
+            {
+                if let Some(sections) = feature.pointer_mut("/definition/value/value/sections") {
+                    visit(sections, &vertices, &points);
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod point_tests {
+    use super::*;
+
+    #[test]
+    fn nested_point_sections_and_centerlines_use_typed_operands() {
+        let profile =
+            json!({"kind":"profile","value":{"kind":"sketch","value":"test:design:sketch#1"}});
+        let point =
+            json!({"kind":"point","value":{"kind":"point","value":{"x":5.,"y":5.,"z":10.}}});
+        for sections in [json!([point, profile]), json!([profile, point])] {
+            let row = operation(
+                "loft",
+                &json!({"op":"new_body","sections":sections,
+                "guidance":{"kind":"centerline","value":{"kind":"native","value":"unread"}}}),
+            )
+            .unwrap();
+            let _: cadmpeg_ir::design::ops::swept::Loft =
+                serde_json::from_value(row["value"].clone()).unwrap();
+            assert_eq!(row["value"]["spine"]["kind"], "centerline");
+            let end = row["value"]
+                .get("start")
+                .or_else(|| row["value"].get("end"))
+                .unwrap();
+            assert_eq!(end["point"]["resolved"]["z"], 10.);
+        }
     }
 }

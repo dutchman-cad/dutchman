@@ -115,13 +115,16 @@ fn boolean_projection_keeps_both_operands() {
     let binder = Binder::new(&d);
     let pick = |id: &str| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"test:design:feature#1"},"resolved":[{"kind":"body","value":id}]}]}});
     for keep in [true, false] {
-        let op = json!({"kind":"combine","value":{"target":pick("target"),"tools":pick("tool"),"op":{"kind":"cut"},"tools_after":if keep {"kept"} else {"consumed"},"native_options":{},"source_settings":{}}});
+        let op = json!({"kind":"combine","value":{"target":pick("test:model:body#target"),"tools":pick("test:model:body#tool"),"op":{"kind":"cut"},"tools_after":if keep {"kept"} else {"consumed"},"native_options":{},"source_settings":{}}});
         let row = project(&op, "f", &plan, &sketches, &binder).unwrap().0;
         assert_eq!(
             row["value"]["operands"]["target"]["value"],
-            json!(["target"])
+            json!(["test:model:body#target"])
         );
-        assert_eq!(row["value"]["operands"]["tools"]["value"], json!(["tool"]));
+        assert_eq!(
+            row["value"]["operands"]["tools"]["value"],
+            json!(["test:model:body#tool"])
+        );
         assert_eq!(row["value"]["keep_tools"], keep);
     }
 }

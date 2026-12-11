@@ -1275,7 +1275,7 @@ fn document_view_keeps_parameter_rows_when_a_fixture_edits_its_history() {
 /// The typed Solid Edge first-solid shape, without reading a native file.
 fn unread_join() -> Value {
     json!({"kind":"apply", "op":{"kind":"join"},
-        "targets":{"at":{"kind":"input"},"picks":{"kind":"unread"}}})
+        "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}})
 }
 
 #[test]
