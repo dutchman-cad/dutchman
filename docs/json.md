@@ -1,5 +1,13 @@
 # Machine-readable reports
 
+Blend history can retain an input edge named by two generated extrusion faces.
+The SolidCraft writer checks adjacency on the replayed input body. Missing
+producer faces, no shared edge, and ambiguous shared edges have distinct
+refusal reasons. This selection form requires SolidCraft 0.46.0 or newer; older
+targets retain the original geometry with a named reason. Source face generators, including split curves, and source indexes without a proven
+replay correspondence remain unsupported; native selection annotations do not
+block an otherwise resolved selection. Report schemas are unchanged.
+
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
 and then its unused parts. Nested placement, visibility, and suppression
@@ -2544,6 +2552,18 @@ CLI partial outputs now use exit 3; their existing JSON shape is unchanged.
 SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk to curved
 boundaries and recommend checking the source. They retain cadmpeg's fit evidence. The loss
 code, severity, stage, and JSON fields are unchanged; this is not a surface-faceting diagnosis.
+
+
+Design-history blend radii, chamfer distances and angles, and tangency weights use the
+same parameter binding projection as extrusion and revolution dimensions, for every
+input format. A binding uses the parameter's resolved IR value (including a negated
+binding) and retains its source name in the projected row's existing
+`source_properties.bound_parameter` property. An expression without a resolved value
+is refused with the parameter's name; Dutchman does not evaluate it or guess a value.
+A binding finds its parameter in whichever design scope states it (the root or a component),
+by its id, or by the id without a member-document qualifier (`f3d:<document>@model:...` and
+`f3d:model:...`) when exactly one parameter matches. The SolidCraft history writer reads the
+bound parameter names from `source_properties.bound_parameter`, for every feature kind.
 
 Datum history projection reports provenance keys retained as notes with Info code
 `design-history/native-options-kept`; the subject names the datum and the detail lists

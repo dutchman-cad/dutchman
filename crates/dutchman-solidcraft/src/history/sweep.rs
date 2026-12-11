@@ -196,6 +196,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
                 outcome: 0,
                 subject: String::new(),
                 edges: inputs,
+                named_edges: Vec::new(),
                 angle_chamfer: false,
                 curvature: false,
                 square_faces: false,

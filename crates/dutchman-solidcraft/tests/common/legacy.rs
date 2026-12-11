@@ -815,7 +815,11 @@ fn side_end(side: &Value) -> Option<Value> {
     let termination = &side["termination"];
     match termination["kind"].as_str() {
         Some("to_plane") => Some(json!({"kind":"to_plane","value":extent_plane(termination)})),
-        Some("blind") => Some(amount(termination["length"].as_f64()?)),
+        Some("blind") => Some(match termination.get("length_parameter") {
+            // A length the design binds to a parameter states no value of its own.
+            Some(bound) => json!({"kind": "amount", "value": bound}),
+            None => amount(termination["length"].as_f64()?),
+        }),
         Some("through_all") => Some(json!({"kind": "through_all"})),
         Some("to_vertex") => {
             let vertex = &termination["vertex"];

@@ -35,6 +35,25 @@ fn line(key: u32, a: [f64; 2], b: [f64; 2]) -> Value {
 /// The example cube with a history: a 10 mm square on XY, extruded by `length` with
 /// `extent` (`None`: one-sided blind) from `profile`.
 fn cube_with_history(length: f64, profile: Value, extent: Option<Value>) -> Model {
+    cube_model(&cube_wire_with_history(length, profile, extent))
+}
+
+fn cube_model(wire: &Value) -> Model {
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        fidelity: None,
+        name: "cube".to_owned(),
+        source_file: Some("cube.f3d".to_owned()),
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+        assembly: None,
+    }
+}
+
+/// The wire of `cube_with_history`, before it is read into a model, for tests that edit its rows.
+fn cube_wire_with_history(length: f64, profile: Value, extent: Option<Value>) -> Value {
     let ir = cadmpeg_ir::examples::unit_cube().unwrap();
     let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
     wire["geometry"]["bodies"][0]["color"] = json!({"r": 0.8, "g": 0.2, "b": 0.1, "a": 1.0});
@@ -112,17 +131,7 @@ fn cube_with_history(length: f64, profile: Value, extent: Option<Value>) -> Mode
         {"id": "f3d:model:parameter#1", "owner": "f3d:model:feature#2", "name": "d1", "expression": format!("{length} mm"), "value": {"kind": "length", "value": length}, "ordinal": 0, "dependencies": [], "properties": {}},
         {"id": "f3d:model:parameter#2", "owner": "f3d:model:feature#1", "ordinal": 1, "name": "side", "expression": "10 mm", "value": {"kind": "length", "value": 10.0}, "dependencies": [], "properties": {}},
     ]);
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        fidelity: None,
-        name: "cube".to_owned(),
-        source_file: Some("cube.f3d".to_owned()),
-        source_step: None,
-        configuration_geometry: Default::default(),
-        merge_bodies: false,
-        openscad: None,
-        assembly: None,
-    }
+    wire
 }
 
 const TOP: &str = "f3d:model:sketch#2";
@@ -20571,22 +20580,38 @@ fn sketch_entity_distances_keep_expressions_driving_geometry() {
 /// `cube_with_history` with the extrude's own parameter `d1` (an AlongDistance, as the source
 /// kind names it) reading a user parameter `Height`.
 fn cube_with_height_parameter(sign: f64) -> Model {
-    let mut model = cube_with_history(10.0, first_profile(), None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    height_parameter_model(sign, false)
+}
+
+/// The extrude's blind distance as a dimension: a literal, or bound to `d1` (negated when
+/// `d1` holds a negative value, as the design states a signed binding).
+fn bound_distance_extent(bound: bool, negated: bool) -> Option<Value> {
+    bound.then(|| {
+        let kind = if negated { "negated" } else { "parameter" };
+        json!({"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 10.0,
+            "length_parameter": {"kind": kind, "value": "f3d:model:parameter#1"}}}})
+    })
+}
+
+fn height_parameter_model(sign: f64, bound: bool) -> Model {
+    let mut wire = cube_wire_with_history(
+        10.0,
+        first_profile(),
+        bound_distance_extent(bound, sign < 0.0),
+    );
     let parameters = wire["model"]["parameters"].as_array_mut().unwrap();
     parameters[0]["expression"] = json!("Height");
     parameters[0]["value"]["value"] = json!(sign * 10.0);
     parameters[0]["dependencies"] = json!(["f3d:model:parameter#3"]);
     parameters[0]["properties"] = json!({"source_kind": "AlongDistance"});
     parameters.push(json!({"id": "f3d:model:parameter#3", "name": "Height", "expression": "10 mm", "value": {"kind": "length", "value": 10.0}, "ordinal": 0, "dependencies": [], "properties": {}}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]
 fn an_extrude_distance_follows_the_parameter_that_sets_it() {
     for sign in [1.0, -1.0] {
-        let model = cube_with_height_parameter(sign);
+        let model = height_parameter_model(sign, true);
         let (document, _) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -20607,23 +20632,20 @@ fn an_extrude_distance_follows_the_parameter_that_sets_it() {
 /// The extrude's distance as an Inventor file states it: a document parameter `d1` of the
 /// form `Height / 2 ul` that no feature owns, bound to the extrude by the feature's
 /// `source_properties`, with the user parameter `Height` (20 mm) behind it.
-fn cube_with_bound_distance_parameter() -> Model {
-    let mut model = cube_with_history(10.0, first_profile(), None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+fn cube_with_bound_distance_parameter(bound: bool) -> Model {
+    let mut wire =
+        cube_wire_with_history(10.0, first_profile(), bound_distance_extent(bound, false));
     let parameters = wire["model"]["parameters"].as_array_mut().unwrap();
     parameters[0].as_object_mut().unwrap().remove("owner");
     parameters[0]["expression"] = json!("(Height) / (2 ul)");
     parameters[0]["dependencies"] = json!(["f3d:model:parameter#3"]);
     parameters.push(json!({"id": "f3d:model:parameter#3", "name": "Height", "expression": "20 mm", "value": {"kind": "length", "value": 20.0}, "ordinal": 0, "dependencies": [], "properties": {}}));
-    wire["model"]["features"][1]["source_properties"] =
-        json!({"extent_distance_parameter": "f3d:model:parameter#1"});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]
 fn an_inventor_extrude_distance_keeps_its_expression_and_follows_the_user_parameter() {
-    let model = cube_with_bound_distance_parameter();
+    let model = cube_with_bound_distance_parameter(true);
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -20642,7 +20664,7 @@ fn an_inventor_extrude_distance_keeps_its_expression_and_follows_the_user_parame
 
 #[test]
 fn an_inventor_extrude_distance_keeps_its_value_when_the_bound_parameter_differs() {
-    let mut model = cube_with_bound_distance_parameter();
+    let mut model = cube_with_bound_distance_parameter(false);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["parameters"][0]["value"]["value"] = json!(7.0);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -20940,16 +20962,14 @@ fn an_inventor_part_keeps_its_parameter_expressions() {
         );
     }
     // The extrude distance is bound to d5 when the decoder records which parameter sets it
-    // (cadmpeg's `extent_distance_parameter`); before that it is the plain 30 mm.
+    // (the projection's `bound_parameter`); before that it is the plain 30 mm.
     let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let decoder_binds_distance = wire["model"]["features"]
         .as_array()
         .is_some_and(|features| {
-            features.iter().any(|f| {
-                f["source_properties"]
-                    .get("extent_distance_parameter")
-                    .is_some()
-            })
+            features
+                .iter()
+                .any(|f| f["source_properties"].get("bound_parameter").is_some())
         });
     let extrude = document["features"]
         .as_array()
