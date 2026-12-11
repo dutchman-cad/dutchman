@@ -7129,7 +7129,8 @@ fn parts_keep_their_histories_inside_an_assembly() {
         .iter()
         .map(|p| p["name"].as_str().unwrap())
         .collect();
-    assert_eq!(names, ["d1", "side", "Second_d1", "Second_side"]);
+    // Design parameter order follows the owning feature: sketch before extrusion.
+    assert_eq!(names, ["side", "d1", "Second_side", "Second_d1"]);
     let second_sketch = features
         .iter()
         .find(|f| f["type"] == "sketch" && f["component"] == second)
