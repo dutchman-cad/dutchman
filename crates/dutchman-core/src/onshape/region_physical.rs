@@ -91,11 +91,12 @@ pub(super) fn profile(
             [] => return Err("a sketch-region boundary selects construction geometry without a matching closed physical face; this selection is not supported yet".into()),
             _ => return Err(REFUSED.into()),
         };
-        if let Some(previous) = picks.insert(pick, index) {
-            if previous != index {
-                return Err("the sketch-region selection repeats a deterministic id with different resolved boundaries".into());
-            }
-        }
+        query::new_selection(
+            picks.get(pick),
+            &index,
+            "the sketch-region selection repeats a deterministic id with different resolved boundaries",
+        )?;
+        picks.insert(pick, index);
         selected.insert(index);
     }
     let mut regions = Vec::new();
