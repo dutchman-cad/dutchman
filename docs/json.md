@@ -2509,3 +2509,6 @@ label), and `body` (the reply's kind from its Content-Type header: `JSON`, `HTML
 request identifiers or response body text.
 
 Fetch reports also include `notes` (an array of strings) for non-fatal capture gaps, including the number of references to other documents whose geometry was not fetched. Versioned external Part Studios successfully stored in the bundle are excluded from this count; the report schema and fields are unchanged.
+
+Design-history projection refusals retain their specific reason in feature status
+and conversion diagnostics, including unsupported sheet-metal rule field names.

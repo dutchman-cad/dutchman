@@ -3125,6 +3125,9 @@ fn map_feature(
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
+        Some("native") if definition.get("projection_reason").and_then(Value::as_str).is_some() => {
+            Err(definition.get("projection_reason").and_then(Value::as_str).unwrap_or("its projection is not supported yet").to_owned())
+        }
         // Older Fusion decoders retain canvases as native operations. Match the
         // record class, never the editable feature name: a canvas changes no solid.
         Some("native") if definition.get("kind").and_then(Value::as_str) == Some("Canvas") => {
