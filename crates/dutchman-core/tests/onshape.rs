@@ -2987,3 +2987,51 @@ fn pinned_imported_variables_seed_features_but_final_local_snapshots_do_not() {
         }
     }
 }
+
+#[test]
+fn fillet_face_picks_expand_only_their_rollback_boundary() {
+    let original = fixture("plate-fillet");
+    let face = "synthetic-face";
+    for mode in ["face", "edge-kind", "missing-face"] {
+        let bytes = changed(&original, |path, v| {
+            if path.ends_with("bodydetails/2.json") {
+                let edge = v["bodies"][0]["edges"][0]["id"].clone();
+                v["bodies"][0]["faces"] = json!([{"id":face,"surface":{"type":"PLANE"},"loops":[{"coedges":[{"edgeId":edge}]}]}]);
+                let e = &mut v["bodies"][0]["edges"][0];
+                e["curve"] = json!({"type":"CIRCLE","origin":{"x":0,"y":0,"z":0},"normal":{"x":0,"y":0,"z":1},"radius":0.005});
+                e["vertices"] = json!([]);
+                e["geometry"] = json!({"startPoint":{"x":0.005,"y":0,"z":0},"endPoint":{"x":0.005,"y":0,"z":0},"midPoint":{"x":-0.005,"y":0,"z":0}});
+            }
+            if path.ends_with("features.json") {
+                let params = v["features"][2]["parameters"].as_array_mut().unwrap();
+                let query = &mut params
+                    .iter_mut()
+                    .find(|p| p["parameterId"] == "entities")
+                    .unwrap()["queries"][0];
+                query["deterministicIds"] = json!([if mode == "missing-face" {
+                    "not-at-this-rollback"
+                } else {
+                    face
+                }]);
+                let literal = json!({"queryType":"SWEPT_FACE","entityType":if mode == "edge-kind" {"EDGE"} else {"FACE"}});
+                query["queryString"] = json!(format!(
+                    "query=qCompressed(1.0,{},id);",
+                    serde_json::to_string(&format!("%{}", stop_compact(&literal))).unwrap()
+                ));
+            }
+        });
+        let (model, report) = read(&bytes).unwrap();
+        assert_eq!(
+            kinds(&model).last().unwrap(),
+            if mode == "face" { "fillet" } else { "native" },
+            "{:?}",
+            report.losses()
+        );
+        if mode != "face" {
+            assert!(report
+                .losses()
+                .iter()
+                .any(|l| l.detail.contains("absent at this feature's rollback index")));
+        }
+    }
+}
