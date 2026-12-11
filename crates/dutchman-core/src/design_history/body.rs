@@ -339,6 +339,15 @@ fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+/// A producer target with a resolved topology identity. The caller still proves
+/// that identity belongs to the selected state.
+pub(super) fn topology_target(target: &Value, expected: &str) -> bool {
+    kind(target) == Some("feature_result")
+        || (kind(target) == Some("entity")
+            && target.pointer("/value/kind").and_then(Value::as_str) == Some("generated")
+            && target.pointer("/value/value/kind").and_then(Value::as_str) == Some(expected))
+}
+
 // Resolved topology identifies the operand; the target may name its producer.
 fn selection_kind(pick: &Value) -> Option<&Value> {
     match pick.get("resolved") {
@@ -576,3 +585,26 @@ fn motion(value: &Value) -> Result<([f64; 3], Option<Value>), String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod topology_target_tests {
+    use super::*;
+
+    #[test]
+    fn generated_targets_keep_their_topology_kind() {
+        let face = json!({"kind":"entity","value":{"kind":"generated","value":{
+            "kind":"face","feature":"test:design:feature#1","index":0}}});
+        let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(json!({
+            "at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":face,"resolved":[{"kind":"face","value":"test:geometry:face#1"}]}]}
+        }))
+        .unwrap();
+        assert!(topology_target(&face, "face"));
+        assert!(!topology_target(&face, "body"));
+        assert!(!topology_target(&face, "edge"));
+        assert!(!topology_target(
+            &json!({"kind":"native","value":{}}),
+            "face"
+        ));
+    }
+}

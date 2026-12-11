@@ -1339,7 +1339,7 @@ fn unread_join_targets_after_a_possible_body_are_refused_by_name() {
 fn structural_native_nodes_project_without_a_refusal() {
     // The shared projection must not depend on the source codec's namespace.
     for kind in [
-        "tree_node",
+        "test:tree_node",
         "onshape:tree_node",
         "fusion:tree_node",
         "freecad:tree_node",
