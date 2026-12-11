@@ -274,6 +274,14 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
     if state.records().bodies.len() != 1 || state.records().faces.len() > SAMPLED_EDGES {
         return None;
     }
+    if state.names().len() > SAMPLED_EDGES {
+        return None;
+    }
+    let entity_names: Vec<_> = state
+        .names()
+        .iter()
+        .filter_map(|(entity, entry)| Some(json!({"entity": entity, "name": entry.name.as_ref()?})))
+        .collect();
     let records = state.records().clone();
     let rows = serde_json::to_value(&records).ok()?;
     let by_id = |arena: &str| -> BTreeMap<&str, &Value> {
@@ -362,7 +370,7 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
     Some(json!({
         "id": format!("{feature}:design-input"), "input_of": feature, "bodies": [body],
-        "faces": kept, "edges": edges, "edge_geometry": sampled,
+        "faces": kept, "edges": edges, "edge_geometry": sampled, "entity_names": entity_names,
         "face_geometry": face_geometry, "face_owners": owners,
         "body_writers": [], "vertices": [],
     }))

@@ -847,7 +847,6 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         return Ok(selection.clone());
     }
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || selection.get("native").is_some()
         || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
     {
         return Err("its blend selection has no resolved historical input topology; native or final-body edge picks are not projected yet".to_owned());
@@ -857,21 +856,6 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         .and_then(Value::as_array)
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)
         .ok_or("its input edge selection is empty or exceeds the blend limit")?;
-    let mut edges = Vec::new();
-    for pick in picks {
-        let target = pick.get("target").unwrap_or(&Value::Null);
-        if kind(target) != Some("edge") || !pick.as_object().is_some_and(|p| p.len() == 1) {
-            return Err(
-                "its blend selection is not a whole named edge, which is all that is projected yet"
-                    .to_owned(),
-            );
-        }
-        edges.push(
-            payload(target)
-                .as_str()
-                .ok_or("its input edge name is missing")?,
-        );
-    }
     if topologies.len() > 10_000 {
         return Err("its input topology exceeds the blend resolution limit".to_owned());
     }
@@ -889,20 +873,234 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         .and_then(Value::as_array)
         .filter(|members| members.len() <= 10_000)
         .ok_or("its input edges are missing")?;
-    if !edges
-        .iter()
-        .all(|edge| members.iter().any(|member| member.as_str() == Some(edge)))
-    {
-        return Err("its selected edges are not in its historical input topology".to_owned());
+    for key in ["entity_names", "edge_geometry"] {
+        if state
+            .get(key)
+            .and_then(Value::as_array)
+            .is_some_and(|rows| rows.len() > 10_000)
+        {
+            return Err("its input topology exceeds the blend resolution limit".into());
+        }
     }
+    let edges: Result<Vec<_>, _> = picks
+        .iter()
+        .map(|pick| resolve_blend_edge(pick, state, members))
+        .collect();
+    let edges = edges?;
     Ok(
         json!({"kind": "historical", "value": {"state": state.get("id").ok_or("its input topology has no id")?, "edges": edges, "native": "design input edges"}}),
     )
 }
 
+// Resolve only whole edges in the consumer's stored input state. A native name is
+// provenance, never an edge id; geometry must identify exactly one member.
+fn resolve_blend_edge<'a>(
+    pick: &Value,
+    state: &'a Value,
+    members: &'a [Value],
+) -> Result<&'a str, String> {
+    let refusal =
+        "its blend selection is not a whole named edge, which is all that is projected yet";
+    if ["context", "domain"]
+        .iter()
+        .any(|key| pick.get(*key).is_some_and(|v| !v.is_null()))
+    {
+        return Err(refusal.into());
+    }
+    let target = pick.get("target").ok_or(refusal)?;
+    let names = state.get("entity_names").and_then(Value::as_array);
+    let named = |id: &str, name: &Value| {
+        names.is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row.pointer("/entity/value").and_then(Value::as_str) == Some(id)
+                    && row.get("name") == Some(name)
+            })
+        })
+    };
+    let resolved = pick.get("resolved").and_then(Value::as_array);
+    let mut candidates = Vec::new();
+    for id in members.iter().filter_map(Value::as_str) {
+        let matches = match kind(target) {
+            Some("edge") => payload(target).as_str() == Some(id),
+            Some("entity") => {
+                let name = payload(target);
+                match kind(name) {
+                    Some("bounded") => {
+                        let faces = payload(name).get("faces").and_then(Value::as_array);
+                        // End-face constraints and discriminators require a stored exact name.
+                        named(id, name)
+                            || (payload(name).get("index").is_none()
+                                && payload(name)
+                                    .get("ends")
+                                    .and_then(Value::as_array)
+                                    .is_some_and(Vec::is_empty)
+                                && faces.is_some_and(|faces| {
+                                    !faces.is_empty()
+                                        && faces.len() <= 64
+                                        && state
+                                            .get("edge_geometry")
+                                            .and_then(Value::as_array)
+                                            .is_some_and(|samples| {
+                                                samples.iter().any(|sample| {
+                                                    sample.get("edge").and_then(Value::as_str)
+                                                        == Some(id)
+                                                        && sample
+                                                            .get("faces")
+                                                            .and_then(Value::as_array)
+                                                            .is_some_and(|beside| {
+                                                                beside.len() == faces.len()
+                                                                    && faces.iter().all(|face| {
+                                                                        beside
+                                                                            .iter()
+                                                                            .filter_map(
+                                                                                Value::as_str,
+                                                                            )
+                                                                            .any(|id| {
+                                                                                named(id, face)
+                                                                            })
+                                                                    })
+                                                            })
+                                                })
+                                            })
+                                }))
+                    }
+                    Some("generated" | "blend" | "instance") => {
+                        named(id, name)
+                            || resolved.is_some_and(|rows| {
+                                rows.len() == 1
+                                    && rows.first().is_some_and(|row| {
+                                        kind(row) == Some("edge")
+                                            && payload(row).as_str() == Some(id)
+                                    })
+                            })
+                    }
+                    _ => false,
+                }
+            }
+            Some("native") => state
+                .get("edge_geometry")
+                .and_then(Value::as_array)
+                .is_some_and(|samples| {
+                    samples.iter().any(|sample| {
+                        sample.get("edge").and_then(Value::as_str) == Some(id)
+                            && pick
+                                .get("witness")
+                                .is_some_and(|witness| blend_witness_matches(witness, sample))
+                    })
+                }),
+            _ => false,
+        };
+        if matches {
+            candidates.push(id);
+        }
+    }
+    match candidates.as_slice() {
+        [id] => Ok(*id),
+        [] => Err("its selected edges are not in its historical input topology".into()),
+        _ => Err("its historical input topology is ambiguous".into()),
+    }
+}
+
+fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
+    let close = |a: &Value, b: &Value| {
+        ["x", "y", "z"].iter().all(|axis| {
+            a.get(*axis)
+                .and_then(Value::as_f64)
+                .zip(b.get(*axis).and_then(Value::as_f64))
+                .is_some_and(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-8)
+        })
+    };
+    // Endpoints alone cannot distinguish different arcs with the same ends. Require
+    // the cached interior point as well; unsupported witnesses remain named refusals.
+    let Some(ends) = witness
+        .get("endpoints")
+        .and_then(Value::as_array)
+        .filter(|v| v.len() == 2)
+    else {
+        return false;
+    };
+    let (Some(a), Some(b), Some(start), Some(end), Some(point), Some(interior)) = (
+        ends.first(),
+        ends.get(1),
+        sample.get("start"),
+        sample.get("end"),
+        witness.get("point"),
+        sample.get("interior"),
+    ) else {
+        return false;
+    };
+    close(point, interior)
+        && ((close(a, start) && close(b, end)) || (close(a, end) && close(b, start)))
+}
+
 #[cfg(test)]
 mod blend_tests {
     use super::*;
+
+    #[test]
+    fn current_blend_targets_resolve_only_unique_input_edges() {
+        let face = json!({"kind":"generated","value":{"kind":"face","feature":"f","index":0}});
+        let bounded = json!({"kind":"bounded","value":{"faces":[face],"ends":[]}});
+        let sample = json!({"edge":"e","faces":["a"],"start":{"x":0.,"y":0.,"z":0.},"end":{"x":2.,"y":0.,"z":0.},"interior":{"x":1.,"y":0.,"z":0.}});
+        let witness = json!({"point":sample["interior"],"endpoints":[sample["start"],sample["end"]],"curves":[]});
+        let base = json!({"edges":["e"],"entity_names":[{"entity":{"kind":"face","value":"a"},"name":face}],"edge_geometry":[sample]});
+        let mut picks = vec![
+            json!({"target":{"kind":"edge","value":"e"}}),
+            json!({"target":{"kind":"entity","value":bounded}}),
+            json!({"target":{"kind":"native"},"witness":witness}),
+        ];
+        for name in [
+            json!({"kind":"generated","value":{"kind":"edge","feature":"f","index":0}}),
+            json!({"kind":"blend","value":{"feature":"f","between":[]}}),
+            json!({"kind":"instance","value":{"feature":"f","instance":[1],"of":bounded}}),
+        ] {
+            let mut state = base.clone();
+            state["entity_names"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"entity":{"kind":"edge","value":"e"},"name":name}));
+            let pick = json!({"target":{"kind":"entity","value":name}});
+            assert_eq!(
+                resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+                "e"
+            );
+            assert!(resolve_blend_edge(&pick, &base, base["edges"].as_array().unwrap()).is_err());
+            picks.push(json!({"target":{"kind":"entity","value":name},"resolved":[{"kind":"edge","value":"e"}]}));
+        }
+        for pick in picks {
+            assert_eq!(
+                resolve_blend_edge(&pick, &base, base["edges"].as_array().unwrap()).unwrap(),
+                "e"
+            );
+            assert!(resolve_blend_edge(&pick, &base, &[])
+                .unwrap_err()
+                .contains("not in"));
+        }
+        for pick in [
+            json!({"target":{"kind":"entity","value":bounded}}),
+            json!({"target":{"kind":"native"},"witness":witness}),
+        ] {
+            let mut state = base.clone();
+            state["edges"] = json!(["e", "other"]);
+            let mut other = sample.clone();
+            other["edge"] = json!("other");
+            state["edge_geometry"].as_array_mut().unwrap().push(other);
+            assert!(
+                resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
+                    .unwrap_err()
+                    .contains("ambiguous")
+            );
+        }
+        for field in ["context", "domain"] {
+            let mut pick = json!({"target":{"kind":"edge","value":"e"}});
+            pick[field] = json!({});
+            assert!(resolve_blend_edge(&pick, &base, base["edges"].as_array().unwrap()).is_err());
+        }
+        assert!(!blend_witness_matches(
+            &json!({"endpoints":witness["endpoints"]}),
+            &sample
+        ));
+    }
 
     #[test]
     fn typed_fillet_sets_keep_their_input_edges_and_radius() {
