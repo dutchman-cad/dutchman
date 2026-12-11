@@ -3,6 +3,13 @@ use serde_json::{json, Value};
 
 use super::{lit, resolved};
 
+fn qualified_body(value: &Value) -> Value {
+    match value.as_str() {
+        Some(id) if !id.contains('#') => json!(format!("test:historical:body#{id}")),
+        _ => value.clone(),
+    }
+}
+
 fn picks(ids: &[Value], kind: &str) -> Value {
     let rows: Vec<_> = ids
         .iter()
@@ -15,7 +22,7 @@ fn picks(ids: &[Value], kind: &str) -> Value {
     json!({"at":{"kind":"input"},"picks":{"kind":"named","value":rows}})
 }
 
-fn selection(value: &Value, kind: &str) -> Option<Value> {
+pub(super) fn selection(value: &Value, kind: &str) -> Option<Value> {
     let plural = if kind == "body" {
         "bodies".to_owned()
     } else {
@@ -41,7 +48,7 @@ fn selection(value: &Value, kind: &str) -> Option<Value> {
             .map(|body| {
                 Some(json!({
                     "target":{"kind":"feature_result","value":body.get("feature")?},
-                    "resolved":[{"kind":"body","value":body.get("local_id")?}]
+                    "resolved":[{"kind":"body","value":qualified_body(body.get("local_id")?)}]
                 }))
             })
             .collect();
@@ -372,7 +379,7 @@ mod generated_selection_tests {
         );
         assert_eq!(
             selected["picks"]["value"][0]["resolved"],
-            json!([{"kind":"body","value":"cube"}])
+            json!([{"kind":"body","value":"test:historical:body#cube"}])
         );
     }
 }
