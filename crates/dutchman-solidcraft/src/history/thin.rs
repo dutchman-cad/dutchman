@@ -738,4 +738,53 @@ mod tests {
             "{reason}"
         );
     }
+
+    #[test]
+    fn pairing_is_by_feature_id_not_position() {
+        let model = json!({
+            "direction":{"kind":"profile_normal"},
+            "start":{"kind":"profile_plane"},
+            "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":7}}},
+            "op":"new_body",
+            "profile":{"kind":"sketch_entities","value":{"sketch":"synthetic:sketch",
+                "entities":["synthetic:a"]}}
+        });
+        let extrude = |id: &str, body: Value, span: i64| {
+            json!({"id":id,"definition":{"operation":{"kind":"extrude","value":{
+                "origin":{"kind":"profile_plane"},
+                "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":false}},
+                "span":{"kind":"between","start":{"kind":"at_origin"},
+                    "end":{"kind":"amount","value":{"kind":"literal","value":span}}},
+                "output":{"body":body,"boolean":{"kind":"new_body"}},
+                "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                    {"target":{"kind":"sketch_entity","value":"synthetic:a"}}]}},
+                "source_settings":{}
+            }}}})
+        };
+        let thin_body = json!({"kind":"thin","thickness":{"kind":"symmetric",
+            "value":{"kind":"literal","value":2}}});
+        // A non-thin extrude and a sketch precede the thin one; the neighbour's
+        // span (9) differs from the thin feature's (7).
+        let design = json!({"features":[
+            extrude("synthetic:solid", json!({"kind":"solid"}), 9),
+            {"id":"synthetic:sketch-row","definition":{"operation":{"kind":"sketch"}}},
+            extrude("synthetic:thin", thin_body, 7),
+        ]});
+        let mut ctx = Context::new(&model);
+        ctx.design = &design;
+        // The non-thin neighbour is left to the model projection.
+        assert_eq!(
+            map(&json!({"id":"synthetic:solid"}), &model, &ctx).unwrap(),
+            None
+        );
+        // A row with no typed record is left alone.
+        assert_eq!(
+            map(&json!({"id":"synthetic:missing"}), &model, &ctx).unwrap(),
+            None
+        );
+        // The thin feature pairs with its own record: nothing disagrees, so the
+        // unmapped sketch is what stops it.
+        let reason = map(&json!({"id":"synthetic:thin"}), &model, &ctx).unwrap_err();
+        assert!(reason.contains("sketch is not mapped yet"), "{reason}");
+    }
 }
