@@ -872,6 +872,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadmpeg-codec-onshape"
+version = "0.7.2"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=20300339a80bef2ee27ba434fdd87b041b53fa6c#20300339a80bef2ee27ba434fdd87b041b53fa6c"
+dependencies = [
+ "base64 0.23.1",
+ "cadmpeg-container",
+ "cadmpeg-core",
+ "cadmpeg-ir",
+ "flate2",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "cadmpeg-codec-pvz"
 version = "0.7.4"
 source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
@@ -1056,6 +1071,7 @@ dependencies = [
  "cadmpeg-codec-iges",
  "cadmpeg-codec-inventor",
  "cadmpeg-codec-nx",
+ "cadmpeg-codec-onshape",
  "cadmpeg-codec-pvz",
  "cadmpeg-codec-rhino",
  "cadmpeg-codec-sat",
