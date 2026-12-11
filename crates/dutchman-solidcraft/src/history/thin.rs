@@ -347,8 +347,7 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
                     blind(&magnitude)
                 }
                 Some("through_all") => json!({"termination":{"kind":"through_all"}}),
-                Some("to_geometry") => json!({"termination":{
-                    "kind":"to_face","face":to_geometry_face(end)?}}),
+                Some("to_geometry") => json!({"termination":to_geometry_termination(end)?}),
                 _ => return Err(refusal("span end kind")),
             };
             json!({"kind":"one_sided","side":side})
@@ -418,33 +417,68 @@ fn typed_extrusion(design: &Value, ctx: &Context) -> Result<Typed, String> {
     })
 }
 
-/// The one face an up-to-geometry end names, as the face selection the extrude mapper
-/// reads for an up-to-face end.
-fn to_geometry_face(end: &Value) -> Result<Value, String> {
-    if end.get("offset").is_some() {
-        return Err(refusal("span end offset"));
-    }
-    let selection = end
+/// A point or direction as the `{x,y,z}` object the extrude mapper reads; cadmpeg writes
+/// these as objects, and a three-number array is taken the same way.
+fn xyz(value: Option<&Value>) -> Option<Value> {
+    let value = value?;
+    let part = |axis: &str, index: usize| -> Option<f64> {
+        value
+            .get(axis)
+            .or_else(|| value.get(index))
+            .and_then(Value::as_f64)
+            .filter(|n| n.is_finite())
+    };
+    Some(json!({"x":part("x", 0)?,"y":part("y", 1)?,"z":part("z", 2)?}))
+}
+
+/// The termination an up-to-geometry end names, in the form the extrude mapper reads:
+/// `to_face` for a pick of a face entity, `to_plane` for a native pick whose witness is a
+/// plane. The design record holds its lengths in the design's units, and the plane is passed on
+/// as recorded, as the extrude mapper reads any other plane.
+fn to_geometry_termination(end: &Value) -> Result<Value, String> {
+    let value = end
         .get("value")
         .ok_or_else(|| refusal("span end geometry"))?;
-    let picks = selection
-        .pointer("/picks/value")
-        .or_else(|| selection.as_array().map(|_| selection))
+    for key in ["offset", "extend", "far"] {
+        if value.get(key).is_some() {
+            return Err(refusal(&format!("span end {key}")));
+        }
+    }
+    let picks = value
+        .pointer("/target/picks/value")
         .and_then(Value::as_array)
-        .cloned()
-        .or_else(|| selection.get("target").map(|_| vec![selection.clone()]))
         .ok_or_else(|| refusal("span end geometry"))?;
-    let faces: Option<Vec<&str>> = picks
-        .iter()
-        .map(|pick| {
-            (pick.pointer("/target/kind").and_then(Value::as_str) == Some("face"))
-                .then(|| pick.pointer("/target/value").and_then(Value::as_str))
-                .flatten()
-        })
-        .collect();
-    match faces.as_deref() {
-        Some([face]) => Ok(json!({"kind":"faces","value":[face]})),
-        _ => Err(refusal("span end geometry (needs exactly one face pick)")),
+    let [pick] = picks.as_slice() else {
+        return Err(refusal("span end geometry (needs exactly one pick)"));
+    };
+    match pick.pointer("/target/kind").and_then(Value::as_str) {
+        Some("entity") => {
+            let name = pick.pointer("/target/value");
+            let face = name
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    name.filter(|n| n.get("kind").and_then(Value::as_str) == Some("face"))
+                        .and_then(|n| n.get("value"))
+                        .and_then(Value::as_str)
+                })
+                .ok_or_else(|| refusal("span end target entity (not a face id)"))?;
+            Ok(json!({"kind":"to_face","face":{"kind":"faces","value":[face]}}))
+        }
+        Some("native") => {
+            let surface = pick
+                .pointer("/witness/surface")
+                .ok_or_else(|| refusal("span end target native (no surface witness)"))?;
+            if surface.get("kind").and_then(Value::as_str) != Some("plane") {
+                return Err(refusal("span end target native (not a plane)"));
+            }
+            let origin = xyz(surface.get("origin"))
+                .ok_or_else(|| refusal("span end target native (plane origin)"))?;
+            let normal = xyz(surface.get("normal"))
+                .ok_or_else(|| refusal("span end target native (plane normal)"))?;
+            Ok(json!({"kind":"to_plane","plane":{"origin":origin,"normal":normal}}))
+        }
+        Some(kind) => Err(refusal(&format!("span end target {kind}"))),
+        None => Err(refusal("span end geometry")),
     }
 }
 
@@ -520,6 +554,19 @@ mod tests {
         )
     }
 
+    /// A native pick whose witness is a plane, as cadmpeg writes an up-to-plane end.
+    fn plane_pick() -> Value {
+        json!({"target":{"kind":"native","value":{}},"witness":{"curves":[],"surface":{
+            "kind":"plane","origin":{"x":0.0,"y":0.0,"z":12.5},
+            "normal":{"x":0.0,"y":0.0,"z":1.0},"u_axis":{"x":1.0,"y":0.0,"z":0.0}}}})
+    }
+
+    /// An end up to the given picks.
+    fn end_at(picks: Value) -> Value {
+        json!({"kind":"to_geometry","value":{"target":{"at":{"kind":"input"},
+            "picks":{"kind":"named","value":picks},"native":[]}}})
+    }
+
     /// Three open curves, a start amount bound to a parameter, an end up to a face, a join.
     fn operation() -> Value {
         json!({
@@ -527,8 +574,8 @@ mod tests {
             "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":false}},
             "span":{"kind":"between",
                 "start":{"kind":"amount","value":{"kind":"parameter","value":"synthetic:p"}},
-                "end":{"kind":"to_geometry","value":{"at":{"kind":"input"},"picks":{
-                    "kind":"named","value":[{"target":{"kind":"face","value":"synthetic:face"}}]}}}},
+                "end":{"kind":"to_geometry","value":{"target":{"at":{"kind":"input"},"picks":{
+                    "kind":"named","value":[plane_pick()]},"native":[]}}}},
             "output":{"body":{"kind":"thin","thickness":{"kind":"one_side","value":{
                 "side":{"kind":"inside"},"value":{"kind":"literal","value":2}}}},
                 "boolean":{"kind":"apply","op":{"kind":"join"},"targets":{"kind":"all"}}},
@@ -597,13 +644,25 @@ mod tests {
                 "direction":{"kind":"profile_normal"},
                 "start":{"kind":"offset_profile_plane","offset":-3.0},
                 "extent":{"kind":"one_sided","side":{"termination":{
-                    "kind":"to_face","face":{"kind":"faces","value":["synthetic:face"]}}}},
+                    "kind":"to_plane","plane":{
+                        "origin":{"x":0.0,"y":0.0,"z":12.5},
+                        "normal":{"x":0.0,"y":0.0,"z":1.0}}}}},
                 "op":"join"
             })
         );
         // The start amount keeps its parameter.
         assert_eq!(typed.start_expression.as_deref(), Some("-Offset"));
         assert_eq!(typed.distance_expression, None);
+    }
+
+    #[test]
+    fn an_entity_face_pick_ends_at_that_face() {
+        let mut op = operation();
+        op["span"]["end"] = end_at(json!([{"target":{"kind":"entity","value":"synthetic:face"}}]));
+        assert_eq!(
+            typed(&op).unwrap().definition["extent"]["side"]["termination"],
+            json!({"kind":"to_face","face":{"kind":"faces","value":["synthetic:face"]}})
+        );
     }
 
     #[test]
@@ -668,9 +727,15 @@ mod tests {
 
     #[test]
     fn unsupported_typed_pieces_refuse_by_name() {
-        let two_faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
-            {"target":{"kind":"face","value":"synthetic:f1"}},
-            {"target":{"kind":"face","value":"synthetic:f2"}}]}});
+        let two_picks = end_at(json!([plane_pick(), plane_pick()]))["value"].clone();
+        let mut offset_end = end_at(json!([plane_pick()]))["value"].clone();
+        offset_end["offset"] = json!({"kind":"literal","value":1});
+        let mut far_end = end_at(json!([plane_pick()]))["value"].clone();
+        far_end["far"] = json!({"kind":"literal","value":true});
+        let datum_end = end_at(json!([{"target":{"kind":"datum","value":{}}}]))["value"].clone();
+        let curved_end = end_at(json!([{"target":{"kind":"native","value":{}},
+            "witness":{"curves":[],"surface":{"kind":"sphere"}}}]))["value"]
+            .clone();
         for (pointer, replacement, field) in [
             ("/origin/kind", json!("offset"), "start/origin"),
             ("/direction/kind", json!("vector"), "direction kind"),
@@ -682,8 +747,16 @@ mod tests {
             ("/span/end/kind", json!("to_object"), "span end kind"),
             (
                 "/span/end/value",
-                two_faces,
-                "span end geometry (needs exactly one face pick)",
+                two_picks,
+                "span end geometry (needs exactly one pick)",
+            ),
+            ("/span/end/value", offset_end, "span end offset"),
+            ("/span/end/value", far_end, "span end far"),
+            ("/span/end/value", datum_end, "span end target datum"),
+            (
+                "/span/end/value",
+                curved_end,
+                "span end target native (not a plane)",
             ),
             ("/span/start/kind", json!("from_face"), "span start"),
             ("/output/boolean/kind", json!("unknown"), "boolean"),
