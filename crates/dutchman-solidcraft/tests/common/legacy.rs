@@ -358,7 +358,22 @@ fn to_design(wire: &mut Value) {
                 .map(|(position, row)| {
                     let mut row = row.clone();
                     row["ordinal"] = json!(position);
-                    parameter(&row, &scope, &members)
+                    // Output ownership may have placed the owner feature in another
+                    // product scope. Its parameters must follow that feature.
+                    let parameter_scope = row["owner"]
+                        .as_str()
+                        .and_then(|owner| {
+                            let container = design["containers"].as_array()?.iter().find(|c| {
+                                c["value"]["members"].as_array().is_some_and(|members| {
+                                    members.iter().any(|m| m["kind"] == "feature" && m["value"] == owner)
+                                })
+                            })?;
+                            design["scopes"].as_array()?.iter().find(|scope| {
+                                scope["roots"].as_array().is_some_and(|roots| roots.contains(&container["value"]["id"]))
+                            })?["definition"].as_str()
+                        })
+                        .unwrap_or(&scope);
+                    parameter(&row, parameter_scope, &members)
                 })
                 .collect(),
         );
@@ -1438,6 +1453,20 @@ mod tests {
             wire["design"]["features"][1]["definition"]["operation"]["value"]["kind"],
             "test:Child"
         );
+    }
+
+    #[test]
+    fn parameters_follow_their_owners_product_scope() {
+        let mut wire = json!({"model": {"features": [
+            {"id": "child", "product_definition": "component", "definition": {
+                "value": {"kind": "native", "value": {"kind": "Child"}}}}
+        ], "parameters": [
+            {"id": "height", "owner": "child", "name": "Height",
+                "value": {"kind": "length", "value": 10.0}}
+        ]}});
+        to_design(&mut wire);
+        assert_eq!(wire["design"]["parameters"][0]["scope"], "component");
+        assert_eq!(wire["design"]["parameters"][0]["owner"]["value"], "child");
     }
 
     #[test]

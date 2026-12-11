@@ -830,6 +830,7 @@ impl Rows {
         let constraints = sketch::constraints(&plan.design, &self.sketches);
         let rows = json!({
             "sketch_constraints": constraints,
+            "feature_input_topologies": plan.input_topologies,
             "features": self.features,
             "sketches": self.sketches,
             "sketch_entities": self.entities,
