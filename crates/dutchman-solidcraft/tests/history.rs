@@ -21971,12 +21971,12 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
         wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:cube:feature#later", "ordinal": 2, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Reference blocker", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
         model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         if let Some(faces) = faces {
-            let nest = &model.ir.model.history_bodies[0];
-            assert_eq!(nest.topology.faces.len(), faces);
-            assert_eq!(
-                nest.produced_by.as_ref(),
-                Some(&model.ir.model.features[1].id)
-            );
+            let producer = wire["model"]["features"][1]["id"].as_str().unwrap();
+            let nests = dutchman_core::design_history::states::made_by(&model.ir, producer);
+            let nest = nests.first().expect("captured output state");
+            let topology = dutchman_core::design_history::states::topology(&model.ir, nest)
+                .expect("resolved captured output");
+            assert_eq!(topology.faces.len(), faces);
         }
         let (_, report) = convert(
             &model,

@@ -3017,6 +3017,31 @@ fn map_feature(
     report: &mut Report,
     preceding: &mut Vec<Value>,
 ) -> Result<Mapped, String> {
+    // The design projection calls captured face selections `historical`. Keep
+    // the face-specific mapper arm, including its input membership and replay proofs.
+    let mut normalized = feature.clone();
+    for path in [
+        "/definition/value/value/profile",
+        "/definition/value/value/construction/value/profile",
+    ] {
+        if let Some(reference) = normalized.pointer_mut(path) {
+            let reference = if reference.get("kind").and_then(Value::as_str) == Some("planar") {
+                reference.get_mut("value")
+            } else {
+                Some(reference)
+            };
+            if let Some(reference) = reference {
+                if reference.get("kind").and_then(Value::as_str) == Some("historical")
+                    && reference.pointer("/value/faces").is_some()
+                {
+                    if let Some(fields) = reference.as_object_mut() {
+                        fields.insert("kind".into(), json!("historical_faces"));
+                    }
+                }
+            }
+        }
+    }
+    let feature = &normalized;
     let definition = operation(feature);
     if matches!(
         operation_kind(feature),
