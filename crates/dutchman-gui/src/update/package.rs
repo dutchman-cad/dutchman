@@ -28,26 +28,83 @@ pub(super) fn unreachable_message() -> &'static str {
 /// Match only known trailing advice, so periods in OS reasons and paths are preserved.
 pub(super) fn failure_headline(error: &str) -> &str {
     for (full, headline) in [
-        (Text::UpdatePackageMetadataTooLarge, Text::UpdatePackageMetadataTooLargeHeadline),
-        (Text::UpdatePackageMetadataUnread, Text::UpdatePackageMetadataUnreadHeadline),
-        (Text::UpdatePackageScoopNotFound, Text::UpdatePackageScoopNotFoundHeadline),
-        (Text::UpdatePackageHomebrewNotFound, Text::UpdatePackageHomebrewNotFoundHeadline),
-        (Text::UpdatePackageOutputUnread, Text::UpdatePackageOutputUnreadHeadline),
-        (Text::UpdatePackageOutputUncaptured, Text::UpdatePackageOutputUncapturedHeadline),
-        (Text::UpdatePackageStartFailed, Text::UpdatePackageStartFailedHeadline),
-        (Text::UpdatePackageStdoutUncaptured, Text::UpdatePackageStdoutUncapturedHeadline),
-        (Text::UpdatePackageStderrUncaptured, Text::UpdatePackageStderrUncapturedHeadline),
-        (Text::UpdatePackageTimedOut, Text::UpdatePackageTimedOutHeadline),
-        (Text::UpdatePackageOutputWorkerStopped, Text::UpdatePackageOutputWorkerStoppedHeadline),
+        (
+            Text::UpdatePackageMetadataTooLarge,
+            Text::UpdatePackageMetadataTooLargeHeadline,
+        ),
+        (
+            Text::UpdatePackageMetadataUnread,
+            Text::UpdatePackageMetadataUnreadHeadline,
+        ),
+        (
+            Text::UpdatePackageScoopNotFound,
+            Text::UpdatePackageScoopNotFoundHeadline,
+        ),
+        (
+            Text::UpdatePackageHomebrewNotFound,
+            Text::UpdatePackageHomebrewNotFoundHeadline,
+        ),
+        (
+            Text::UpdatePackageOutputUnread,
+            Text::UpdatePackageOutputUnreadHeadline,
+        ),
+        (
+            Text::UpdatePackageOutputUncaptured,
+            Text::UpdatePackageOutputUncapturedHeadline,
+        ),
+        (
+            Text::UpdatePackageStartFailed,
+            Text::UpdatePackageStartFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageStdoutUncaptured,
+            Text::UpdatePackageStdoutUncapturedHeadline,
+        ),
+        (
+            Text::UpdatePackageStderrUncaptured,
+            Text::UpdatePackageStderrUncapturedHeadline,
+        ),
+        (
+            Text::UpdatePackageTimedOut,
+            Text::UpdatePackageTimedOutHeadline,
+        ),
+        (
+            Text::UpdatePackageOutputWorkerStopped,
+            Text::UpdatePackageOutputWorkerStoppedHeadline,
+        ),
         (Text::UpdatePackageExited, Text::UpdatePackageExitedHeadline),
-        (Text::UpdatePackageWaitFailed, Text::UpdatePackageWaitFailedHeadline),
-        (Text::UpdatePackageWorkerStopped, Text::UpdatePackageWorkerStoppedHeadline),
-        (Text::UpdatePackageWorkerStartFailed, Text::UpdatePackageWorkerStartFailedHeadline),
-        (Text::UpdatePackageDownloadWorkerStopped, Text::UpdatePackageDownloadWorkerStoppedHeadline),
-        (Text::UpdatePackageDownloadWorkerStartFailed, Text::UpdatePackageDownloadWorkerStartFailedHeadline),
-        (Text::UpdatePackageInstallerWorkerStopped, Text::UpdatePackageInstallerWorkerStoppedHeadline),
-        (Text::UpdatePackageHelperStartFailed, Text::UpdatePackageHelperStartFailedHeadline),
-        (Text::UpdatePackageRestartWorkerStartFailed, Text::UpdatePackageRestartWorkerStartFailedHeadline),
+        (
+            Text::UpdatePackageWaitFailed,
+            Text::UpdatePackageWaitFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageWorkerStopped,
+            Text::UpdatePackageWorkerStoppedHeadline,
+        ),
+        (
+            Text::UpdatePackageWorkerStartFailed,
+            Text::UpdatePackageWorkerStartFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageDownloadWorkerStopped,
+            Text::UpdatePackageDownloadWorkerStoppedHeadline,
+        ),
+        (
+            Text::UpdatePackageDownloadWorkerStartFailed,
+            Text::UpdatePackageDownloadWorkerStartFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageInstallerWorkerStopped,
+            Text::UpdatePackageInstallerWorkerStoppedHeadline,
+        ),
+        (
+            Text::UpdatePackageHelperStartFailed,
+            Text::UpdatePackageHelperStartFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageRestartWorkerStartFailed,
+            Text::UpdatePackageRestartWorkerStartFailedHeadline,
+        ),
     ] {
         let full = i18n::text(Locale::default(), full);
         let headline = i18n::text(Locale::default(), headline);
