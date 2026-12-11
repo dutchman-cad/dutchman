@@ -64,12 +64,14 @@ fn timed_out(e: &std::io::Error) -> bool {
 }
 
 pub(crate) fn download(url: &str, limit: u64, out: &mut dyn Write) -> Result<(), String> {
-    // The package has no total limit (a slow download that keeps moving must finish); small
-    // files such as the checksum also get a deadline for the whole request.
+    // Bound even a peer that keeps dripping bytes. Small metadata has a shorter deadline.
     let timeouts = if limit <= SMALL_LIMIT {
         Timeouts::SMALL
     } else {
-        Timeouts::DEFAULT
+        Timeouts {
+            total: Some(std::time::Duration::from_secs(30 * 60)),
+            ..Timeouts::DEFAULT
+        }
     };
     download_with(url, limit, out, timeouts)
 }
@@ -80,12 +82,24 @@ pub(super) fn download_with(
     out: &mut dyn Write,
     timeouts: Timeouts,
 ) -> Result<(), String> {
-    let agent = crate::update::agent(timeouts, 0);
+    let deadline = timeouts
+        .total
+        .map(|total| std::time::Instant::now() + total);
     let mut url = url.to_owned();
     for _ in 0..6 {
         if !allowed_url(&url) {
             return Err("The update download host is not allowed. Open the release page.".into());
         }
+        let mut step = timeouts;
+        if let Some(deadline) = deadline {
+            step.total = Some(
+                deadline
+                    .checked_duration_since(std::time::Instant::now())
+                    .filter(|remaining| !remaining.is_zero())
+                    .ok_or(UNREACHABLE)?,
+            );
+        }
+        let agent = crate::update::agent(step, 0);
         dutchman_core::activity::request(&url, "download an update");
         let response = match agent
             .get(&url)

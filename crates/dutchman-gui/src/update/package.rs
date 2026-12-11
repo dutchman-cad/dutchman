@@ -714,6 +714,34 @@ impl Job {
                 // True for the whole download (checksum and package), cleared before the
                 // verification and install, and cleared if this thread panics.
                 let guard = Downloading::start(&downloading);
+                // A separate heartbeat keeps the window informative even during a stalled
+                // read, hashing or disk I/O. Dropping the sender stops it on every exit.
+                let (heartbeat, receiver) = std::sync::mpsc::channel::<()>();
+                let state = progress.clone();
+                let repaint = ctx.clone();
+                let flag = downloading.clone();
+                let started = Instant::now();
+                let _ = std::thread::Builder::new()
+                    .name("update-progress".into())
+                    .spawn(move || {
+                        while matches!(
+                            receiver.recv_timeout(Duration::from_secs(3)),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            if let Ok(mut p) = state.lock() {
+                                p.line(format!(
+                                    "{} ({} seconds elapsed).",
+                                    if flag.load(Ordering::SeqCst) {
+                                        "Downloading update; waiting for the server"
+                                    } else {
+                                        "Verifying and preparing update on disk"
+                                    },
+                                    started.elapsed().as_secs()
+                                ));
+                            }
+                            repaint.request_repaint();
+                        }
+                    });
                 let fetch = ending_download(&guard, &windows::download);
                 let result = windows::prepare(&install, &tag, &fetch).and_then(|package| {
                     if let Some(package) = package {
@@ -726,6 +754,7 @@ impl Job {
                         Ok(Phase::Installed)
                     }
                 });
+                drop(heartbeat);
                 if let Ok(mut p) = progress.lock() {
                     p.phase = result.unwrap_or_else(Phase::Failed);
                 }

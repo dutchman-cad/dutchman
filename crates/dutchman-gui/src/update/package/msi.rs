@@ -11,16 +11,32 @@ const RESULT: &str = "msi-update-result.json";
 #[cfg(windows)]
 pub(super) fn registered_folder() -> Option<PathBuf> {
     // Explicit UTF-8 avoids reg.exe's OEM encoding losing non-ASCII user names.
-    let mut command = Spec::new("powershell.exe", &[
-        "-NoProfile", "-NonInteractive", "-Command",
-        r#"[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-ItemProperty -LiteralPath 'HKCU:\Software\Dutchman CAD\Dutchman Convert' -Name InstallDir -ErrorAction Stop).InstallDir"#,
-    ]).command();
-    let output =
-        dutchman_core::activity::output(&mut command, "find where Dutchman is installed").ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = std::str::from_utf8(&output.stdout).ok()?.trim();
+    let spec = Spec::new(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-ItemProperty -LiteralPath 'HKCU:\Software\Dutchman CAD\Dutchman Convert' -Name InstallDir -ErrorAction Stop).InstallDir"#,
+        ],
+    );
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let captured = lines.clone();
+    super::run_for(
+        &spec,
+        "find where Dutchman is installed",
+        std::time::Instant::now() + std::time::Duration::from_secs(2),
+        std::sync::Arc::new(move |line| {
+            if let Ok(mut text) = captured.lock() {
+                if text.len() < 32768 {
+                    text.push_str(&line);
+                }
+            }
+        }),
+    )
+    .ok()?;
+    let text = lines.lock().ok()?;
+    let text = text.trim();
     (!text.is_empty()).then(|| PathBuf::from(text))
 }
 

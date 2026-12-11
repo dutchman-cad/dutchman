@@ -559,8 +559,9 @@ remains available for a manual install.
 The release check and the Windows and AppImage downloads give up on their own: up to 15 seconds
 for the host-name lookup and then up to 15 seconds for each connection attempt, and 30 seconds
 without a single byte arriving. The release check, the API fallback and the checksum file also
-have 20 seconds in total; the package download has no total limit, so a slow download that keeps
-moving is never cut. The Homebrew and Scoop hand-offs run those tools, which are only bounded
+have 20 seconds in total; each package download has a 30-minute deadline across redirects,
+including a connection that keeps sending tiny amounts of data. The window reports the current
+download or verification/preparation stage every three seconds, with elapsed time. The Homebrew and Scoop hand-offs run those tools, which are only bounded
 by the 15-minute limit on their commands.
 Behind a firewall that blocks `github.com` or its download hosts, the update then stops with a
 plain message, leaves the installed copy untouched, and offers **Try
@@ -582,7 +583,8 @@ Dutchman can be closed while a download is still running.
   PowerShell helper waits for the process to exit, runs `msiexec /i <file> /qb /norestart`
   without administrator rights, and restarts Dutchman after the installer finishes.
   Its verbose log is `%LOCALAPPDATA%\Dutchman\diagnostics\msi-update.log`. The helper
-  waits up to two minutes for exit and up to 15 minutes for installation. Failed or
+  waits up to two minutes for exit and up to 15 minutes for installation, including any
+  permission prompt. While installing it writes a waiting message to the log every three seconds. Failed or
   incomplete installations show the log location on the next start. Uninstall keeps settings and logs.
 - **Portable ZIP: Update now.** When neither MSI nor Scoop identifies the copy, all three
   release programs beside the Windows executable identify a portable folder. Dutchman
