@@ -168,7 +168,7 @@ fn run_prepared(command: Command, quiet: bool, stopped: &mut bool) -> Result<boo
                 .into(),
         );
     }
-    let stop = crate::share_scratch::graceful_shutdown()?;
+    let stop = crate::shutdown::graceful_shutdown()?;
     let inbox = std::fs::canonicalize(&command.inbox).map_err(|e| e.to_string())?;
     if !inbox.is_dir() {
         return Err("choose an inbox folder".into());

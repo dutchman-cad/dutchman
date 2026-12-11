@@ -135,7 +135,7 @@ pub fn run(command: &Command) -> Result<bool, String> {
         solidcraft: command.solidcraft.clone(),
     };
     if command.watch {
-        let stop = crate::share_scratch::graceful_shutdown()?;
+        let stop = crate::shutdown::graceful_shutdown()?;
         let mut printer = Printer {
             command,
             folder: &folder,

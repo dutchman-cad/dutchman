@@ -1,15 +1,15 @@
 //! CLI share downloads need cleanup even when an intentional exit bypasses destructors.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::atomic::Ordering;
+use std::sync::Mutex;
 
 pub(super) fn install_handler() -> Result<(), String> {
     static HANDLER: std::sync::OnceLock<Result<(), String>> = std::sync::OnceLock::new();
     HANDLER
         .get_or_init(|| {
             ctrlc::set_handler(|| {
-                if let Some(stop) = GRACEFUL_STOP.get() {
+                if let Some(stop) = dutchman::shutdown::graceful_flag() {
                     stop.store(true, Ordering::Relaxed);
                     return;
                 }
@@ -19,17 +19,6 @@ pub(super) fn install_handler() -> Result<(), String> {
             .map_err(|error| format!("Cannot listen for cancellation: {error}. Retry the command."))
         })
         .clone()
-}
-
-// Watch and sync finish their current work and save state before returning. Other
-// commands cancel pending writes and exit immediately through the same handler.
-static GRACEFUL_STOP: OnceLock<Arc<AtomicBool>> = OnceLock::new();
-
-pub(super) fn graceful_shutdown() -> Result<Arc<AtomicBool>, String> {
-    install_handler()?;
-    Ok(Arc::clone(
-        GRACEFUL_STOP.get_or_init(|| Arc::new(AtomicBool::new(false))),
-    ))
 }
 
 static ACTIVE: Mutex<Option<PathBuf>> = Mutex::new(None);
