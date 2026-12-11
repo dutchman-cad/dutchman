@@ -1,3 +1,6 @@
+#[path = "../../../../../dutchman/tests/support/net.rs"]
+mod test_support;
+
 use super::*;
 use std::io::Cursor;
 use std::time::Duration;
@@ -506,7 +509,11 @@ fn a_dripping_download_hits_its_total_deadline() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     let server = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
+        let mut stream = test_support::accept_blocking(
+            &listener,
+            std::time::Instant::now() + Duration::from_secs(30),
+        )
+        .unwrap();
         stream
             .set_write_timeout(Some(Duration::from_secs(1)))
             .unwrap();
