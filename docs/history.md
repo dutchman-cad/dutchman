@@ -825,3 +825,6 @@ drawing commands. The default Dutchman target remains 0.52. No command or CLI
 changes affect what Dutchman writes, so writer settings and version gates stay
 unchanged. Designs saved by 0.60 rebuild features whose kernel results changed
 once on first open in 0.61, which can make that first open slower.
+
+Explicit design sketch regions retain their outer and inner boundaries in the
+history projection. Region selections stay local to each consuming feature.
