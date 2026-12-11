@@ -1,5 +1,7 @@
 //! Synthetic legacy body operands expressed with the pinned design schema.
 use super::{lit, resolved};
+
+use super::dress_up;
 use serde_json::{json, Value};
 
 fn pick(kind: &str, ids: &[Value]) -> Value {
@@ -14,6 +16,9 @@ fn pick(kind: &str, ids: &[Value]) -> Value {
     json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
 }
 pub(super) fn selection(v: &Value, kind: &str) -> Option<Value> {
+    if v["kind"] == "generated" {
+        return dress_up::selection(v, kind);
+    }
     if v.get("kind")?.as_str()? == "native" {
         return Some(
             json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{

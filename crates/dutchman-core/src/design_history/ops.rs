@@ -301,6 +301,7 @@ fn solid(output: &Value) -> Result<Option<bool>, String> {
     match output.get("body").and_then(kind) {
         None => Ok(None),
         Some("solid") => Ok(Some(true)),
+        Some("sheet") => Ok(Some(false)),
         Some(other) => Err(format!("a {other} result is not projected yet")),
     }
 }
@@ -1033,5 +1034,16 @@ mod native_profile_tests {
         );
         selection["picks"]["value"][0]["instance"] = json!("unresolved");
         assert!(native_profile(&selection).is_none());
+    }
+}
+
+#[cfg(test)]
+mod sheet_output_tests {
+    #[test]
+    fn typed_sheet_output_projects_as_a_surface() {
+        assert_eq!(
+            super::solid(&serde_json::json!({"body":{"kind":"sheet"}})),
+            Ok(Some(false))
+        );
     }
 }

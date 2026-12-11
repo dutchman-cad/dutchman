@@ -41,6 +41,30 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
         if profile["kind"] == "planar" {
             profile = &profile["value"];
         }
+        // A feature profile names the sketch produced by that feature, rather than
+        // an opaque operation. Keep the producer's identity and timeline checks.
+        if profile["kind"] == "feature" {
+            let producer = source["model"]["features"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["id"] == profile["value"]));
+            if let Some(sketch) =
+                producer.and_then(|row| row.pointer("/definition/value/value/sketch/sketch"))
+            {
+                let mut normalized = op["value"].clone();
+                let selected = json!({"kind":"sketch","value":sketch});
+                let converted = if kind == "extrude" {
+                    normalized["profile"] = selected;
+                    super::extrude(&normalized)
+                } else {
+                    normalized["construction"]["value"]["profile"] = selected;
+                    super::revolve(&normalized)
+                };
+                if let Some(converted) = converted {
+                    feature["definition"]["operation"] = converted;
+                }
+            }
+            continue;
+        }
         if !matches!(
             profile["kind"].as_str(),
             Some("sketch_profiles" | "sketch_regions")
@@ -331,6 +355,36 @@ mod tests {
             row["relation"]["value"],
             json!({
             "a": {"kind": "entity", "value": "a"}, "b": {"kind": "entity", "value": "b"}})
+        );
+    }
+}
+
+#[cfg(test)]
+mod feature_profile_regressions {
+    use super::*;
+
+    #[test]
+    fn feature_profiles_use_the_producers_sketch() {
+        let source = json!({"model":{"features":[
+            {"id":"test:design:feature#1","definition":{"value":{"kind":"sketch","value":{
+                "sketch":{"kind":"planar","sketch":"test:design:sketch#1"}}}}},
+            {"id":"test:design:feature#2","definition":{"value":{"kind":"extrude","value":{
+                "profile":{"kind":"planar","value":{"kind":"feature","value":"test:design:feature#1"}},
+                "direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},
+                "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},
+                "op":"new_body"}}}}
+        ]}});
+        let mut wire = json!({"design":{"sketch_entities":[],"features":[{
+            "id":"test:design:feature#2","definition":{"operation":{"kind":"native"}}
+        }]}});
+        translate(&source, &mut wire);
+        let op = &wire["design"]["features"][0]["definition"]["operation"];
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(op.clone()).unwrap();
+        assert_eq!(op["kind"], "extrude");
+        assert_eq!(
+            op["value"]["profile"]["picks"]["value"][0]["target"],
+            json!({"kind":"sketch","value":"test:design:sketch#1"})
         );
     }
 }

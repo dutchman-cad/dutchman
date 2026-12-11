@@ -518,7 +518,7 @@ fn offset_datum(value: &Value) -> Option<Value> {
     }
     Some(datum(
         "plane",
-        json!({"origin":origin,"normal":normal,"x_axis":frame["u_axis"]}),
+        json!({"origin":origin,"normal":unit_vector(normal),"x_axis":unit_vector(&frame["u_axis"])}),
     ))
 }
 
@@ -566,7 +566,7 @@ fn output(op: &Value, solid: Option<bool>) -> Option<Value> {
     if solid == Some(true) {
         out.insert("body".to_owned(), json!({"kind": "solid"}));
     } else if solid.is_some() {
-        return None;
+        out.insert("body".to_owned(), json!({"kind": "sheet"}));
     }
     match op.as_str() {
         Some("new_body") => {
@@ -600,7 +600,7 @@ fn extent_faces(value: &Value) -> Option<Value> {
     let picks = match value["kind"].as_str()? {
         "unresolved" => json!({"kind":"unread"}),
         "native" => {
-            json!({"kind":"named","value":[{"target":{"kind":"native"},"native":value["value"]}]})
+            json!({"kind":"named","value":[{"target":{"kind":"native"},"native":{"codec":"test","value":{"kind":"text","value":value["value"]}}}]})
         }
         _ => {
             let selected = body::selection(value, "face")?;
@@ -610,10 +610,19 @@ fn extent_faces(value: &Value) -> Option<Value> {
     Some(json!({"at":{"kind":"current"},"picks":picks}))
 }
 
+fn unit_vector(value: &Value) -> Value {
+    let components = ["x", "y", "z"].map(|key| value[key].as_f64().unwrap());
+    let norm = components[0].hypot(components[1]).hypot(components[2]);
+    if norm == 0.0 || !norm.is_finite() {
+        return value.clone();
+    }
+    json!({"x":components[0]/norm,"y":components[1]/norm,"z":components[2]/norm})
+}
+
 fn extent_plane(value: &Value) -> Value {
     let plane = &value["plane"];
     let mut construction = resolved(
-        json!({"origin":plane["origin"],"normal":plane["normal"],"x_axis":plane["u_axis"]}),
+        json!({"origin":plane["origin"],"normal":unit_vector(&plane["normal"]),"x_axis":unit_vector(&plane["u_axis"])}),
     );
     if value["source"] == "face_surface" {
         if let Some(selection) = body::selection(&value["face"], "face") {
@@ -1449,5 +1458,17 @@ mod hole_encoding_tests {
             operation["value"].clone(),
         )
         .unwrap();
+    }
+}
+
+#[cfg(test)]
+mod sheet_output_tests {
+    use super::*;
+
+    #[test]
+    fn sheet_outputs_keep_the_boolean_operation() {
+        let row = output(&json!("new_body"), Some(false)).unwrap();
+        assert_eq!(row["body"], json!({"kind":"sheet"}));
+        assert_eq!(row["boolean"], json!({"kind":"new_body"}));
     }
 }
