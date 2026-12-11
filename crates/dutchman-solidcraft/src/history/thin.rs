@@ -32,18 +32,26 @@ pub(super) fn map(
     {
         return Ok(None);
     }
-    let refused="the typed extrusion and its model-history projection disagree; this thin extrude is not supported yet";
+    let refusal = |field: &str| {
+        format!(
+        "the typed extrusion and its model-history projection disagree on {field}; this thin extrude is not supported yet"
+    )
+    };
     if records.next().is_some() {
-        return Err(refused.to_owned());
+        return Err(refusal("feature identity (duplicate records)"));
     }
-    let op = record.pointer("/definition/operation").ok_or(refused)?;
+    let op = record
+        .pointer("/definition/operation")
+        .ok_or_else(|| refusal("operation"))?;
     if op.get("kind").and_then(Value::as_str) != Some("extrude") {
-        return Err(refused.to_owned());
+        return Err(refusal("operation kind"));
     }
-    let design = op.get("value").ok_or(refused)?;
-    let body = design.pointer("/output/body").ok_or(refused)?;
+    let design = op.get("value").ok_or_else(|| refusal("operation value"))?;
+    let body = design
+        .pointer("/output/body")
+        .ok_or_else(|| refusal("output body"))?;
     if body.get("kind").and_then(Value::as_str) != Some("thin") {
-        return Err(refused.to_owned());
+        return Err(refusal("output body kind"));
     }
     if !crate::VersionGate::ThinExtrude.supported(ctx.target_version) {
         return Err(
@@ -52,7 +60,7 @@ pub(super) fn map(
     }
     for field in ["draft", "fit", "outside", "sheet_cut"] {
         if design.get(field).is_some() {
-            return Err(refused.to_owned());
+            return Err(refusal(&format!("options.{field}")));
         }
     }
     for field in ["native_options", "source_settings"] {
@@ -61,7 +69,7 @@ pub(super) fn map(
             .and_then(Value::as_object)
             .is_none_or(|v| !v.is_empty())
         {
-            return Err(refused.to_owned());
+            return Err(refusal(&format!("options.{field}")));
         }
     }
     if !matches!(
@@ -70,46 +78,63 @@ pub(super) fn map(
     ) {
         return Err("this thin-wall extrusion direction is not supported yet".to_owned());
     }
-    if design.pointer("/origin/kind").and_then(Value::as_str) != Some("profile_plane")
-        || model.pointer("/start/kind").and_then(Value::as_str) != Some("profile_plane")
-        || design.pointer("/direction/kind").and_then(Value::as_str) != Some("profile_normal")
-        || design.pointer("/direction/reversed")
-            != Some(
-                &json!({"kind":"literal","value":model.pointer("/direction/kind").and_then(Value::as_str)==Some("reversed_profile_normal")}),
-            )
-    {
-        return Err(refused.to_owned());
+    for (field, agrees) in [
+        (
+            "start/origin",
+            design.pointer("/origin/kind").and_then(Value::as_str) == Some("profile_plane")
+                && model.pointer("/start/kind").and_then(Value::as_str) == Some("profile_plane"),
+        ),
+        (
+            "direction kind",
+            design.pointer("/direction/kind").and_then(Value::as_str) == Some("profile_normal"),
+        ),
+        (
+            "direction reversed",
+            design.pointer("/direction/reversed")
+                == Some(
+                    &json!({"kind":"literal","value":model.pointer("/direction/kind").and_then(Value::as_str)==Some("reversed_profile_normal")}),
+                ),
+        ),
+    ] {
+        if !agrees {
+            return Err(refusal(field));
+        }
     }
-    let extent = model.get("extent").ok_or(refused)?;
-    let termination = extent.pointer("/side/termination").ok_or(refused)?;
+    let extent = model.get("extent").ok_or_else(|| refusal("span/extent"))?;
+    let termination = extent
+        .pointer("/side/termination")
+        .ok_or_else(|| refusal("span/extent termination"))?;
     let literal = |value: &Value| json!({"kind":"literal","value":value});
     let end = match termination.get("kind").and_then(Value::as_str) {
         Some("blind") => {
-            json!({"kind":"amount","value":literal(termination.get("length").ok_or(refused)?)})
+            json!({"kind":"amount","value":literal(termination.get("length").ok_or_else(|| refusal("span/extent length"))?)})
         }
         Some("through_all") => json!({"kind":"through_all"}),
-        _ => return Err(refused.to_owned()),
+        _ => return Err(refusal("span/extent termination kind")),
     };
     let span = match extent.get("kind").and_then(Value::as_str) {
         Some("one_sided") => {
             json!({"kind":"between","start":{"kind":"at_origin"},"end":end})
         }
         Some("symmetric") => {
-            json!({"kind":"symmetric","amount":literal(termination.get("length").ok_or(refused)?),"measure":"total"})
+            json!({"kind":"symmetric","amount":literal(termination.get("length").ok_or_else(|| refusal("span/extent symmetric length"))?),"measure":"total"})
         }
-        _ => return Err(refused.to_owned()),
+        _ => return Err(refusal("span/extent kind")),
     };
     let boolean = match model.get("op").and_then(Value::as_str) {
         Some("new_body") => json!({"kind":"new_body"}),
         Some(op @ ("join" | "cut" | "intersect")) => {
             json!({"kind":"apply","op":{"kind":op},"targets":{"kind":"all"}})
         }
-        _ => return Err(refused.to_owned()),
+        _ => return Err(refusal("boolean operation")),
     };
-    if design.get("span") != Some(&span) || design.pointer("/output/boolean") != Some(&boolean) {
-        return Err(refused.to_owned());
+    if design.get("span") != Some(&span) {
+        return Err(refusal("span/extent"));
     }
-    let profile = planar(model.get("profile").ok_or(refused)?);
+    if design.pointer("/output/boolean") != Some(&boolean) {
+        return Err(refusal("boolean"));
+    }
+    let profile = planar(model.get("profile").ok_or_else(|| refusal("profile"))?);
     // A model-history projection can name the whole sketch rather than repeat
     // the typed operation's curve picks. Resolve that representation without
     // inventing wall semantics: thickness and side remain on the typed body.
@@ -119,7 +144,7 @@ pub(super) fn map(
     } else {
         profile.pointer("/value/sketch").and_then(Value::as_str)
     }
-    .ok_or(refused)?;
+    .ok_or_else(|| refusal("profile/curves"))?;
     let entities: Vec<Value> = if whole {
         ctx.arena("sketch_entities")
             .iter()
@@ -131,16 +156,21 @@ pub(super) fn map(
                         .and_then(Value::as_str)
                         .is_some_and(|kind| !matches!(kind, "point" | "reference_line"))
             })
-            .map(|entity| entity.get("id").cloned().ok_or(refused.to_owned()))
+            .map(|entity| {
+                entity
+                    .get("id")
+                    .cloned()
+                    .ok_or_else(|| refusal("profile/curve identity"))
+            })
             .collect::<Result<_, _>>()?
     } else if profile.get("kind").and_then(Value::as_str) == Some("sketch_entities") {
         profile
             .pointer("/value/entities")
             .and_then(Value::as_array)
-            .ok_or(refused)?
+            .ok_or_else(|| refusal("profile/curves"))?
             .clone()
     } else {
-        return Err(refused.to_owned());
+        return Err(refusal("profile kind"));
     };
     let picks: Vec<_> = entities
         .iter()
@@ -151,7 +181,7 @@ pub(super) fn map(
     if design.get("profile") != Some(&named_curves)
         && !(whole && design.get("profile") == Some(&named_sketch))
     {
-        return Err(refused.to_owned());
+        return Err(refusal("profile/curves"));
     }
     let mapped = ctx
         .sketches
@@ -160,7 +190,7 @@ pub(super) fn map(
     let mut curves = Vec::new();
     for entity in &entities {
         let curve = mapped
-            .curve(entity.as_str().ok_or(refused)?)
+            .curve(entity.as_str().ok_or_else(|| refusal("profile/curves"))?)
             .ok_or("the thin extrude curve is not mapped yet")?;
         curves.extend(curve.ids());
     }
@@ -170,7 +200,7 @@ pub(super) fn map(
     if body.get("ends").is_some() || body.get("corner_round").is_some() {
         return Err("thin-wall end and corner treatments are not supported yet".to_owned());
     }
-    let thickness = body.get("thickness").ok_or(refused)?;
+    let thickness = body.get("thickness").ok_or_else(|| refusal("thickness"))?;
     let mm = |value: Option<&Value>, positive: bool| -> Result<String, String> {
         let value = value
             .filter(|v| v.get("kind").and_then(Value::as_str) == Some("literal"))
@@ -181,7 +211,7 @@ pub(super) fn map(
         Ok(format!("{value} mm"))
     };
     let mut thin = json!({"curves":curves});
-    let fields = thin.as_object_mut().ok_or(refused)?;
+    let fields = thin.as_object_mut().ok_or_else(|| refusal("output body"))?;
     match thickness.get("kind").and_then(Value::as_str) {
         Some("symmetric") => {
             fields.insert("thickness".into(), json!(mm(thickness.get("value"), true)?));
@@ -236,6 +266,66 @@ mod tests {
             let mut ctx = Context::new(&model);
             ctx.design = &design;
             assert_eq!(map(&feature, &model, &ctx).unwrap(), None, "{design}");
+        }
+    }
+
+    #[test]
+    fn disagreements_name_the_field() {
+        let feature = json!({"id":"synthetic:feature"});
+        let model = json!({
+            "direction":{"kind":"profile_normal"},
+            "start":{"kind":"profile_plane"},
+            "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":7}}},
+            "op":"new_body",
+            "profile":{"kind":"sketch","value":"synthetic:sketch"}
+        });
+        let operation = json!({
+            "origin":{"kind":"profile_plane"},
+            "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":false}},
+            "span":{"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"amount","value":{"kind":"literal","value":7}}},
+            "output":{"body":{"kind":"thin","thickness":{"kind":"one_side","value":{
+                "side":{"kind":"inside"},"value":{"kind":"literal","value":2}}}},
+                "boolean":{"kind":"new_body"}},
+            "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"sketch","value":"synthetic:sketch"}}]}},
+            "native_options":{}, "source_settings":{}
+        });
+        for (pointer, replacement, field) in [
+            ("/origin/kind", json!("offset"), "start/origin"),
+            ("/direction/kind", json!("vector"), "direction kind"),
+            (
+                "/direction/reversed/value",
+                json!(true),
+                "direction reversed",
+            ),
+            ("/span/end/value/value", json!(9), "span/extent"),
+            ("/output/boolean/kind", json!("apply"), "boolean"),
+            ("/profile/picks/value", json!([]), "profile/curves"),
+            (
+                "/native_options",
+                json!({"synthetic":true}),
+                "options.native_options",
+            ),
+            (
+                "/source_settings",
+                json!({"synthetic":true}),
+                "options.source_settings",
+            ),
+        ] {
+            let mut changed = operation.clone();
+            *changed.pointer_mut(pointer).unwrap() = replacement;
+            let design = json!({"features":[{
+                "id":"synthetic:feature",
+                "definition":{"operation":{"kind":"extrude","value":changed}}
+            }]});
+            let mut ctx = Context::new(&model);
+            ctx.design = &design;
+            let reason = map(&feature, &model, &ctx).unwrap_err();
+            assert!(
+                reason.contains(&format!("disagree on {field};")),
+                "{reason}"
+            );
         }
     }
 
