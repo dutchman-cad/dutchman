@@ -47,6 +47,17 @@ macro_rules! texts {
 }
 
 texts! {
+    CheckSummary => "check.summary" [count, memory],
+    CheckUnknown => "check.unknown" [memory, time],
+    CheckIncluded => "check.included" [memory, minutes],
+    CheckFile => "check.file" [name, details],
+    CheckRunning => "check.running" [target, elapsed],
+    CheckStill => "check.still" [target, elapsed],
+    CheckHistory => "check.history" [name],
+    CheckLimit => "check.limit" [name, limit, outcome],
+    CheckKept => "check.kept",
+
+
     ExpectFusion => "expect.fusion",
     ExpectOnshape => "expect.onshape",
     ExpectFusionMore => "expect.fusion_more",
@@ -1033,6 +1044,80 @@ pub(crate) fn current_locale() -> Locale {
     }
 }
 
+/// Match the shared core's complete templates without translating file or design names.
+pub(crate) fn check_text(source: &str) -> String {
+    check_text_in(current_locale(), source)
+}
+
+fn check_text_in(locale: Locale, source: &str) -> String {
+    if locale == Locale::En {
+        return source.to_owned();
+    }
+    for id in [
+        Text::CheckSummary,
+        Text::CheckUnknown,
+        Text::CheckIncluded,
+        Text::CheckFile,
+        Text::CheckRunning,
+        Text::CheckStill,
+        Text::CheckHistory,
+        Text::CheckLimit,
+        Text::CheckKept,
+    ] {
+        let template = text(Locale::En, id);
+        let mut pattern = template;
+        let mut rest = source;
+        let mut values = Vec::new();
+        let mut matched = true;
+        while let Some((literal, tail)) = pattern.split_once('{') {
+            let Some(after_literal) = rest.strip_prefix(literal) else {
+                matched = false;
+                break;
+            };
+            let Some((key, tail)) = tail.split_once('}') else {
+                matched = false;
+                break;
+            };
+            let delimiter = tail.split('{').next().unwrap_or(tail);
+            let end = if delimiter.is_empty() {
+                Some(after_literal.len())
+            } else {
+                after_literal.find(delimiter)
+            };
+            let Some(end) = end else {
+                matched = false;
+                break;
+            };
+            let Some(value) = after_literal.get(..end) else {
+                matched = false;
+                break;
+            };
+            let value = if key == "details" {
+                check_text_in(locale, &value.replacen(" of memory and ", ", ", 1)).replacen(
+                    ", ",
+                    " Arbeitsspeicher und ",
+                    1,
+                )
+            } else if matches!(key, "target" | "outcome") {
+                check_text_in(locale, value)
+            } else {
+                value.to_owned()
+            };
+            values.push((key, value));
+            rest = after_literal.get(end..).unwrap_or_default();
+            pattern = tail;
+        }
+        if matched && rest == pattern {
+            let values: Vec<_> = values
+                .iter()
+                .map(|(key, value)| (*key, value.as_str()))
+                .collect();
+            return format(locale, id, &values);
+        }
+    }
+    source.to_owned()
+}
+
 pub(crate) fn board_text(source: &str) -> String {
     board_text_in(current_locale(), source)
 }
@@ -1072,6 +1157,24 @@ fn board_text_in(locale: Locale, source: &str) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+    #[test]
+    fn check_wording_preserves_design_names_and_translates_details() {
+        let source = "Checking Still checking (rebuilt history) in SolidCraft: 1 min (--no-verify skips this step)";
+        let translated = super::check_text_in(super::Locale::De, source);
+        assert!(translated.contains("Still checking (rekonstruierter Verlauf)"));
+        assert!(translated.starts_with("Prüfung von"));
+        assert_eq!(super::check_text_in(super::Locale::En, source), source);
+        let file = "Bracket.ipt needs 100 MB of memory and conversion 2 min; SolidCraft check duration cannot be estimated to convert.";
+        let translated = super::check_text_in(super::Locale::De, file);
+        assert!(translated.starts_with("Bracket.ipt benötigt"));
+        assert!(translated.contains("kann nicht geschätzt werden"));
+        assert!(super::check_text_in(
+            super::Locale::De,
+            "100 MB, about 3 minutes, including the SolidCraft check"
+        )
+        .contains("etwa 3 Minuten"));
+    }
 
     use std::collections::BTreeSet;
 

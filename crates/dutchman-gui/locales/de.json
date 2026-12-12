@@ -182,5 +182,41 @@
   "onshape.pace_minute": {
     "source": "1 minute",
     "text": "1 Minute"
+  },
+  "check.summary": {
+    "source": "{count} designs need {memory} of memory at peak; see each file’s estimate for the SolidCraft check duration.",
+    "text": "{count} Konstruktionen benötigen {memory} Arbeitsspeicher in der Spitze; die Dauer der SolidCraft-Prüfung steht in der Schätzung zur jeweiligen Datei."
+  },
+  "check.unknown": {
+    "source": "{memory}, conversion {time}; SolidCraft check duration cannot be estimated",
+    "text": "{memory}, Konvertierung {time}; die Dauer der SolidCraft-Prüfung kann nicht geschätzt werden"
+  },
+  "check.included": {
+    "source": "{memory}, about {minutes} minutes, including the SolidCraft check",
+    "text": "{memory}, etwa {minutes} Minuten, einschließlich der SolidCraft-Prüfung"
+  },
+  "check.file": {
+    "source": "{name} needs {details} to convert.",
+    "text": "{name} benötigt {details} für die Konvertierung."
+  },
+  "check.running": {
+    "source": "Checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)",
+    "text": "Prüfung von {target} in SolidCraft: {elapsed} (--no-verify überspringt diesen Schritt)"
+  },
+  "check.still": {
+    "source": "Still checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)",
+    "text": "Prüfung läuft weiterhin für {target} in SolidCraft: {elapsed} (--no-verify überspringt diesen Schritt)"
+  },
+  "check.history": {
+    "source": "{name} (rebuilt history)",
+    "text": "{name} (rekonstruierter Verlauf)"
+  },
+  "check.limit": {
+    "source": "{name}: SolidCraft's check passed its {limit} limit and stopped; {outcome}.",
+    "text": "{name}: Die SolidCraft-Prüfung hat ihr Zeitlimit von {limit} überschritten und wurde beendet; {outcome}."
+  },
+  "check.kept": {
+    "source": "the history is kept unverified",
+    "text": "der Verlauf bleibt ungeprüft erhalten"
   }
 }

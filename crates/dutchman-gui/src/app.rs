@@ -2228,7 +2228,18 @@ impl App {
             } else {
                 subject
             };
-            format!("{subject} {memory} of memory at peak and {time} in total to convert.")
+            if estimates.iter().any(|(path, _)| {
+                self.sizes
+                    .iter()
+                    .find(|(input, _)| input == *path)
+                    .and_then(|(_, sizes)| *sizes)
+                    .and_then(|sizes| self.desktop_parts(sizes))
+                    .is_some_and(|parts| parts.check.is_some())
+            }) {
+                format!("{subject} {memory} of memory at peak; see each file’s estimate for the SolidCraft check duration.")
+            } else {
+                format!("{subject} {memory} of memory at peak and {time} in total to convert.")
+            }
         };
         let mut hover = "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.".to_owned();
         for sentence in sentences {
@@ -2240,7 +2251,11 @@ impl App {
             hover.push('\n');
             hover.push_str(LARGE_ESTIMATE);
         }
-        Some((text, hover, large))
+        Some((
+            crate::i18n::check_text(&text),
+            crate::i18n::check_text(&hover),
+            large,
+        ))
     }
 
     fn models_retry(&mut self, index: usize, folder: PathBuf) -> Option<PendingRun> {
@@ -6039,12 +6054,14 @@ fn row_ui(
             }
             if event.assembly.is_some() && event.feature_line().is_some() {
                 if let Some(step) = &event.running {
-                    ui.label(dutchman_core::progress_words::running_without_name(step));
+                    ui.label(crate::i18n::check_text(
+                        &dutchman_core::progress_words::running_without_name(step),
+                    ));
                 } else {
-                    ui.label(event.running_line());
+                    ui.label(crate::i18n::check_text(&event.running_line()));
                 }
             } else {
-                ui.label(event.running_line());
+                ui.label(crate::i18n::check_text(&event.running_line()));
             }
         } else {
             ui.add(egui::Spinner::new().size(14.0).color(p.lantern));
@@ -8804,7 +8821,7 @@ mod tests {
         ];
         assert_eq!(
             running_file_line(&rows).unwrap(),
-            "Assembly.iam: building history (1 other file running)\nStill checking Bracket (rebuilt history): 1 min 1 s"
+            "Assembly.iam: building history (1 other file running)\nStill checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s (--no-verify skips this step)"
         );
         rows.push(row("another.iam", Status::Converting, 10_000, 10_000));
         assert!(running_file_line(&rows)
