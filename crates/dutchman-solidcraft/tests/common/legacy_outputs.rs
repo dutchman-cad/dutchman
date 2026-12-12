@@ -152,45 +152,94 @@ pub(super) fn capture_checkpoint(feature: &Value, records: &mut Value) {
     else {
         return;
     };
+    let bodies = rows_in(records, "bodies");
     let entries: Vec<_> = text.split(';').filter(|v| !v.is_empty()).collect();
-    if entries.len() != 1 || records["bodies"].as_array().is_none_or(|b| b.len() != 1) {
+    if entries.len() != bodies.len() {
         return;
     }
-    let Some((_, coords)) = entries[0].rsplit_once(':') else {
-        return;
-    };
-    let Some(target) = coords
-        .split(',')
-        .map(|v| v.parse::<f64>().ok().filter(|v| v.is_finite()))
-        .collect::<Option<Vec<_>>>()
-    else {
-        return;
-    };
-    if target.len() != 3 {
-        return;
-    }
-    let points = records["points"].as_array().cloned().unwrap_or_default();
-    if points.is_empty() {
-        return;
-    }
-    let mut lo = [f64::INFINITY; 3];
-    let mut hi = [f64::NEG_INFINITY; 3];
-    for point in &points {
-        for (i, key) in ["x", "y", "z"].iter().enumerate() {
-            let Some(n) = point["position"][key].as_f64().filter(|v| v.is_finite()) else {
-                return;
-            };
-            lo[i] = lo[i].min(n);
-            hi[i] = hi[i].max(n);
+    let mut moves = std::collections::BTreeMap::new();
+    for (body, entry) in bodies.iter().zip(entries) {
+        let Some((_, coords)) = entry.rsplit_once(':') else {
+            return;
+        };
+        let Some(target) = coords
+            .split(',')
+            .map(|v| v.parse::<f64>().ok().filter(|v| v.is_finite()))
+            .collect::<Option<Vec<_>>>()
+        else {
+            return;
+        };
+        if target.len() != 3 {
+            return;
+        }
+        let mut selected = BTreeSet::new();
+        strings(&body["id"], &mut selected);
+        loop {
+            let before = selected.len();
+            for arena in records
+                .as_object()
+                .unwrap()
+                .values()
+                .filter_map(Value::as_array)
+            {
+                for row in arena {
+                    let owned = ["body", "region", "shell"]
+                        .iter()
+                        .any(|key| row[key].as_str().is_some_and(|id| selected.contains(id)));
+                    if owned || row["id"].as_str().is_some_and(|id| selected.contains(id)) {
+                        strings(row, &mut selected);
+                    }
+                }
+            }
+            if before == selected.len() {
+                break;
+            }
+        }
+        let points: Vec<_> = rows_in(records, "points")
+            .into_iter()
+            .filter(|p| p["id"].as_str().is_some_and(|id| selected.contains(id)))
+            .collect();
+        if points.is_empty() {
+            return;
+        }
+        let mut lo = [f64::INFINITY; 3];
+        let mut hi = [f64::NEG_INFINITY; 3];
+        for point in &points {
+            for (i, key) in ["x", "y", "z"].iter().enumerate() {
+                let Some(n) = point["position"][key].as_f64().filter(|v| v.is_finite()) else {
+                    return;
+                };
+                lo[i] = lo[i].min(n);
+                hi[i] = hi[i].max(n);
+            }
+        }
+        let delta: [f64; 3] = std::array::from_fn(|i| target[i] - (lo[i] * 0.5 + hi[i] * 0.5));
+        for id in selected.into_iter().filter(|id| {
+            ["points", "curves", "surfaces"].iter().any(|arena| {
+                rows_in(records, arena)
+                    .iter()
+                    .any(|row| row["id"].as_str() == Some(id.as_str()))
+            })
+        }) {
+            if let Some(previous) = moves.insert(id, delta) {
+                // Shared carriers cannot describe two independently moved bodies.
+                if previous != delta {
+                    return;
+                }
+            }
         }
     }
-    let delta: [f64; 3] = std::array::from_fn(|i| target[i] - (lo[i] * 0.5 + hi[i] * 0.5));
     for (arena, path) in [
         ("points", "/position"),
         ("curves", "/geometry/value/origin"),
+        ("curves", "/geometry/value/center"),
         ("surfaces", "/geometry/value/origin"),
+        ("surfaces", "/geometry/value/center"),
     ] {
         for row in records[arena].as_array_mut().into_iter().flatten() {
+            let Some(delta) = row["id"].as_str().and_then(|id| moves.get(id)) else {
+                continue;
+            };
             if let Some(point) = row.pointer_mut(path) {
                 for (i, key) in ["x", "y", "z"].iter().enumerate() {
                     if let Some(n) = point[key].as_f64() {
@@ -202,9 +251,40 @@ pub(super) fn capture_checkpoint(feature: &Value, records: &mut Value) {
     }
 }
 
+fn rows_in(value: &Value, arena: &str) -> Vec<Value> {
+    value[arena].as_array().cloned().unwrap_or_default()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkpoint_centers_move_each_body_independently() {
+        let mut records = json!({
+            "bodies":[{"id":"a"},{"id":"b"}],
+            "regions":[{"id":"ra","body":"a","shells":["sa"]},{"id":"rb","body":"b","shells":["sb"]}],
+            "shells":[{"id":"sa","region":"ra","members":[{"kind":"wire_edge","id":"ea"}]},
+                {"id":"sb","region":"rb","members":[{"kind":"wire_edge","id":"eb"}]}],
+            "edges":[{"id":"ea","ends":{"start":"va","end":"va"}},
+                {"id":"eb","ends":{"start":"vb","end":"vb"}}],
+            "vertices":[{"id":"va","point":"pa"},{"id":"vb","point":"pb"}],
+            "points":[{"id":"pa","position":{"x":0.,"y":0.,"z":0.}},
+                {"id":"pb","position":{"x":0.,"y":0.,"z":0.}}],
+            "curves":[],"surfaces":[]});
+        capture_checkpoint(
+            &json!({"source_properties":{"body_centers":"1:5,5,10;2:5,5,5"}}),
+            &mut records,
+        );
+        assert_eq!(
+            records["points"][0]["position"],
+            json!({"x":5.,"y":5.,"z":10.})
+        );
+        assert_eq!(
+            records["points"][1]["position"],
+            json!({"x":5.,"y":5.,"z":5.})
+        );
+    }
 
     #[test]
     fn outputs_introduce_only_the_declared_body_at_each_position() {
