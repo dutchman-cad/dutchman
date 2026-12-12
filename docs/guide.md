@@ -1665,7 +1665,3 @@ history conversion. Sections that mix sketches, or regions with holes, are not s
 Inferred partial-history profiles are checked against face counts in the stored design
 evaluation after their feature, when a unique stored body matches the source body id.
 A different face count keeps the original geometry with a named refusal reason.
-
-Design-history conversion reuses immutable stored evaluation records within each projection
-and mapping pass. Scope-only parameter and timeline reads do not project the full geometry;
-these internal caches do not change the converted output or the available conversion options.
