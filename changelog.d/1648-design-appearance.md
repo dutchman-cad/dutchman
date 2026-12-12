@@ -1,3 +1,3 @@
 ### Formats
 
-- Preserve decoded opacity and dielectric IOR in SolidCraft looks, name unsupported appearance properties, and recover renamed faces with matching stored trims and surfaces. See docs/guide.md.
+- Fusion appearances keep their opacity and refraction index in SolidCraft, unsupported appearance properties are named, and face colors survive faces that were renamed.
