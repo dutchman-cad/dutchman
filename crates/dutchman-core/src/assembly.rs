@@ -6258,15 +6258,18 @@ mod tests {
             .unwrap();
         assert!(!feature_ids(baseline_part).contains(&"synthetic:model:feature#sketch".to_owned()));
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let extrude = wire["model"]["features"]
+        let extrude = wire["design"]["features"]
             .as_array_mut()
             .unwrap()
             .iter_mut()
             .find(|feature| feature["id"] == "synthetic:model:feature#extrude")
             .unwrap();
-        extrude["source_properties"] = json!({
-            "historical_face_sketch": "synthetic:model:sketch#layout",
-            "historical_face_profiles": "0"
+        // Model history is a projection, so author provenance in the design operation.
+        extrude["definition"]["operation"]["value"]["source_settings"] = json!({
+            "dutchman:historical_face_sketch": {"kind":"text", "value":{
+                "kind":"literal", "value":"synthetic:model:sketch#layout"}},
+            "dutchman:historical_face_profiles": {"kind":"text", "value":{
+                "kind":"literal", "value":"0"}}
         });
         model.ir = crate::test_products::read(&wire);
         let assembly = local_assembly(&model).unwrap().unwrap();
