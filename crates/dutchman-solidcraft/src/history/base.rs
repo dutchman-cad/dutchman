@@ -699,9 +699,6 @@ pub(crate) fn restate(history: &mut History, model: &Model) -> Result<(), String
             .map_err(|why| format!("base feature \"{title}\": {why}"))?;
         let text = step::restate(&part, &mut Report::default())
             .map_err(|err| format!("base feature \"{title}\": {err}"))?;
-        if text.len() > step::MAX_STEP_BYTES {
-            return Err(format!("base feature \"{title}\": its STEP exceeds the per-import limit; retain the final geometry as separate whole-body imports"));
-        }
         if fields
             .get("body_names")
             .and_then(Value::as_array)

@@ -45,13 +45,26 @@ impl Container {
         let mut container = Self::empty();
         // This reference is replaced in finish; the oversized payload is never stored.
         container.step_blob = "split-original-step".to_owned();
-        for text in crate::step::imports(model, step, limit)? {
-            let path = container.add_step(text.as_bytes())?;
-            container
-                .split_steps
-                .push((path, crate::history::faces::shape_count(&text)));
-        }
+        container.split_steps = container.add_imports(model, step, limit)?;
         Ok(container)
+    }
+
+    /// Adds `step` as one payload, or one for each body when it is over the import limit,
+    /// returning each blob path with the number of shapes it holds.
+    pub(crate) fn add_imports(
+        &mut self,
+        model: &dutchman_core::Model,
+        step: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, usize)>, Error> {
+        let shapes = crate::history::faces::shape_count;
+        if step.len() <= limit {
+            return Ok(vec![(self.add_step(step.as_bytes())?, shapes(step))]);
+        }
+        crate::step::imports(model, step, limit)?
+            .iter()
+            .map(|text| Ok((self.add_step(text.as_bytes())?, shapes(text))))
+            .collect()
     }
 
     /// Starts a container with no payloads yet.
@@ -127,37 +140,13 @@ impl Container {
                     expanded.push(feature.clone());
                     continue;
                 }
-                let mut offset = 0_usize;
-                for (index, (blob, count)) in self.split_steps.iter().enumerate() {
-                    let mut part = feature.clone();
-                    part["step_blob"] = Value::String(blob.clone());
-                    if index > 0 {
-                        part["id"] = Value::from(next);
-                        next = next
-                            .checked_add(1)
-                            .ok_or_else(|| encode("too many import features"))?;
-                    }
-                    if let Some(names) = feature.get("body_names").and_then(Value::as_array) {
-                        let end = offset
-                            .checked_add(*count)
-                            .ok_or_else(|| encode("too many body names"))?;
-                        let names = names.get(offset..end).ok_or_else(|| {
-                            encode("split STEP bodies cannot be matched to their names")
-                        })?;
-                        part["body_names"] = Value::Array(names.to_vec());
-                        offset = end;
-                    }
-                    expanded.push(part);
-                }
-                if feature
-                    .get("body_names")
-                    .and_then(Value::as_array)
-                    .is_some_and(|names| names.len() != offset)
-                {
-                    return Err(encode(
-                        "split STEP bodies cannot be matched to all their names",
-                    ));
-                }
+                expanded.extend(split_import(feature, &self.split_steps, || {
+                    let id = next;
+                    next = next
+                        .checked_add(1)
+                        .ok_or_else(|| encode("too many import features"))?;
+                    Ok(id)
+                })?);
             }
             *features = expanded;
         }
@@ -330,6 +319,43 @@ fn validate_step_numbers(bytes: &[u8]) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+/// One copy of the import `feature` for each of `parts`, sharing its component, suppression
+/// and placement, with its body names divided between them. The first keeps the feature's
+/// id; `next_id` supplies the others.
+pub(crate) fn split_import(
+    feature: &Value,
+    parts: &[(String, usize)],
+    mut next_id: impl FnMut() -> Result<u64, Error>,
+) -> Result<Vec<Value>, Error> {
+    let names = feature.get("body_names").and_then(Value::as_array);
+    let mut offset = 0_usize;
+    let mut split = Vec::new();
+    for (index, (blob, count)) in parts.iter().enumerate() {
+        let mut part = feature.clone();
+        part["step_blob"] = Value::String(blob.clone());
+        if index > 0 {
+            part["id"] = Value::from(next_id()?);
+        }
+        if let Some(names) = names {
+            let end = offset
+                .checked_add(*count)
+                .ok_or_else(|| encode("too many body names"))?;
+            let names = names
+                .get(offset..end)
+                .ok_or_else(|| encode("split STEP bodies cannot be matched to their names"))?;
+            part["body_names"] = Value::Array(names.to_vec());
+            offset = end;
+        }
+        split.push(part);
+    }
+    if names.is_some_and(|names| names.len() != offset) {
+        return Err(encode(
+            "split STEP bodies cannot be matched to all their names",
+        ));
+    }
+    Ok(split)
 }
 
 #[cfg(test)]

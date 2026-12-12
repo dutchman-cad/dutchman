@@ -1,10 +1,5 @@
 # Getting started
 
-STEP restatements larger than SolidCraft’s 512 MB per-import limit are stored as
-separate whole-body imports in the same design. Smaller restatements keep their
-existing output. If one body exceeds the limit, simplify the named body in the
-source application and convert again. Splitting does not reduce conversion memory use.
-
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
 
 Component catalogs follow assembly nesting, including repeated insertions.
@@ -237,6 +232,12 @@ The current release is v0.5.1. See the [v0.5.1 release notes](https://github.com
 [changelog](../CHANGELOG.md).
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
+
+SolidCraft also limits each STEP import to 512 MB (536,870,912 bytes), before compression.
+A restatement over that limit is stored as one import per body in the same design; smaller
+restatements are stored as a single import. Splitting does not reduce the memory a conversion
+uses. A single body over the limit is refused with its name and STEP size.
+If one part alone is too large, simplify it in the source application and convert again.
 
 ## Install
 

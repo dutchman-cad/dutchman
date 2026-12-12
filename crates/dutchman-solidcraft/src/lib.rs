@@ -2466,7 +2466,7 @@ impl Writer for SolidCraftWriter {
                 );
                 text.clone()
             }
-            None => step::restate(model, report)?,
+            None => step::restate_for_imports(model, report)?,
         };
         let (bytes, outcome) = if self.import_only {
             report.push(

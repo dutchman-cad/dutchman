@@ -7,6 +7,7 @@ use cadmpeg_ir::codec::write::target::TargetRequest;
 use cadmpeg_ir::codec::write::EncodeInput;
 use cadmpeg_registry::{build_encoder, Format};
 use dutchman_core::{Error, Model, Report, Severity, Stage};
+use std::io::{self, Write};
 
 /// The STEP schema written: AP214, which SolidCraft writes and reads natively.
 const SCHEMA: &str = "ap214";
@@ -20,13 +21,76 @@ const PROCEDURAL_NOT_WRITTEN: &str = "step/geometry.procedural-definition-not-wr
 /// The largest STEP text SolidCraft's reader accepts.
 pub(crate) const MAX_STEP_BYTES: usize = 512 << 20;
 
+/// Holds a restatement up to the import limit. Past it the bytes are dropped and only
+/// counted, so a refusal can state the size without keeping an oversized STEP in memory.
+struct StepBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+    len: usize,
+}
+
+impl StepBuffer {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit,
+            len: 0,
+        }
+    }
+
+    fn exceeded(&self) -> bool {
+        self.len > self.limit
+    }
+}
+
+impl Write for StepBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.len = self.len.saturating_add(bytes.len());
+        if self.exceeded() {
+            self.bytes = Vec::new();
+        } else {
+            self.bytes.extend_from_slice(bytes);
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn step_too_large(model: &Model, bytes: usize, limit: usize) -> Error {
+    if let [body] = model.ir.geometry.bodies.as_slice() {
+        let id = body.id.to_string();
+        return Error::Encode(format!(
+            "body {} needs {bytes} bytes of STEP, over SolidCraft's {limit} byte import limit; simplify it in the source application and convert again",
+            body.name.as_deref().unwrap_or(&id)
+        ));
+    }
+    Error::Encode(
+        "the design's STEP restatement is over SolidCraft's 512 MB import limit; convert parts separately with `dutchman convert FILE --part N` (use `dutchman diagnose FILE` to find part numbers), or export fewer components from the source application and convert again".to_owned(),
+    )
+}
+
 /// Restates the model as STEP AP214 text, recording what the restatement drops.
 ///
 /// cadmpeg is third-party code run on models decoded from hostile input, so a panic inside it
 /// is caught and returned as [`Error::Encode`] instead of taking the process down.
 pub(crate) fn restate(model: &Model, report: &mut Report) -> Result<String, Error> {
+    guarded(model, report, MAX_STEP_BYTES, false)
+}
+
+/// [`restate`] for text that is stored with [`Container::add_imports`]: a design over the
+/// import limit is restated whole when each of its bodies fits an import of its own.
+///
+/// [`Container::add_imports`]: crate::container::Container::add_imports
+pub(crate) fn restate_for_imports(model: &Model, report: &mut Report) -> Result<String, Error> {
+    guarded(model, report, MAX_STEP_BYTES, true)
+}
+
+fn guarded(model: &Model, report: &mut Report, limit: usize, split: bool) -> Result<String, Error> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        restate_unguarded(model, report)
+        restate_with_limit(model, report, limit, split)
     }))
     .unwrap_or_else(|_| {
         Err(Error::Restate(
@@ -155,7 +219,12 @@ fn no_geometry() -> Error {
     Error::NoGeometry("the model has no solids or surfaces SolidCraft can import".to_owned())
 }
 
-fn restate_unguarded(model: &Model, report: &mut Report) -> Result<String, Error> {
+fn restate_with_limit(
+    model: &Model,
+    report: &mut Report,
+    limit: usize,
+    split: bool,
+) -> Result<String, Error> {
     let plan = plan(model)?;
     report.extend_from_cadmpeg_export(&plan.report().losses);
     let reduced = plan
@@ -188,12 +257,26 @@ fn restate_unguarded(model: &Model, report: &mut Report) -> Result<String, Error
         }
     }
 
-    let mut bytes = Vec::new();
-    plan.write_to(&mut bytes)
+    // A design of several bodies can be stored as one import per body, so only a single
+    // import is bounded while it is written.
+    let splittable = split && model.ir.geometry.bodies.len() > 1;
+    let mut output = StepBuffer::new(if splittable { usize::MAX } else { limit });
+    plan.write_to(&mut output)
         .map_err(|err| Error::Restate(format!("cannot write STEP: {err}")))?;
-    let text = String::from_utf8(bytes)
+    if output.exceeded() {
+        return Err(step_too_large(model, output.len, limit));
+    }
+    let text = String::from_utf8(output.bytes)
         .map_err(|_| Error::Restate("cadmpeg wrote STEP that is not UTF-8".to_owned()))?;
-    Ok(name_unnamed_product(text, &model.name))
+    let text = name_unnamed_product(text, &model.name);
+    if text.len() > limit {
+        if !splittable {
+            return Err(step_too_large(model, text.len(), limit));
+        }
+        // Refuse a body that is too large on its own before any further work is done.
+        imports(model, &text, limit)?;
+    }
+    Ok(text)
 }
 
 /// Split only oversized restatements, at whole-body boundaries. The original text is
@@ -207,18 +290,11 @@ pub(crate) fn imports(model: &Model, text: &str, limit: usize) -> Result<Vec<Str
         let id = body.id.to_string();
         let part = dutchman_core::with_bodies(model, &[id.as_str()], model.name.clone())
             .map_err(Error::Restate)?;
-        let text = match restate(&part, &mut Report::default()) {
-            Ok(text) => text,
-            Err(Error::NoGeometry(_)) => continue,
+        match guarded(&part, &mut Report::default(), limit, false) {
+            Ok(text) => parts.push(text),
+            Err(Error::NoGeometry(_)) => {}
             Err(err) => return Err(err),
-        };
-        if text.len() > limit {
-            return Err(Error::Encode(format!(
-                "body {} needs {} bytes of STEP, over SolidCraft's {} byte import limit; simplify this body in the source application and convert again",
-                body.name.as_deref().unwrap_or(&id), text.len(), limit
-            )));
         }
-        parts.push(text);
     }
     if parts.is_empty() {
         return Err(no_geometry());
@@ -315,6 +391,35 @@ mod tests {
 
     #[test]
     fn oversized_restatement_splits_at_body_boundaries() {
+        let model = two_cubes();
+        let text = restate(&model, &mut Report::default()).unwrap();
+        let chunks = imports(&model, &text, text.len() - 1).unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks.iter().all(|chunk| chunk.len() < text.len()));
+        assert!(chunks.iter().all(|chunk| import_name(chunk).is_some()));
+    }
+
+    #[test]
+    fn oversized_design_of_several_bodies_is_restated_for_splitting() {
+        let model = two_cubes();
+        let text = restate(&model, &mut Report::default()).unwrap();
+        let limit = text.len() - 1;
+        assert_eq!(
+            restate_with_limit(&model, &mut Report::default(), limit, true).unwrap(),
+            text
+        );
+        // A caller that stores one import still refuses the whole design.
+        let err = restate_with_limit(&model, &mut Report::default(), limit, false).unwrap_err();
+        assert!(err.to_string().contains("dutchman convert FILE --part N"));
+        // One body over the limit on its own cannot be split further.
+        let err = restate_with_limit(&model, &mut Report::default(), 32, true).unwrap_err();
+        assert!(matches!(err, Error::Encode(_)));
+        assert!(err
+            .to_string()
+            .contains("simplify it in the source application"));
+    }
+
+    fn two_cubes() -> Model {
         fn renumber(value: &mut serde_json::Value) {
             match value {
                 serde_json::Value::String(text) => {
@@ -341,11 +446,46 @@ mod tests {
             }
         }
         model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-        let text = restate(&model, &mut Report::default()).unwrap();
-        let chunks = imports(&model, &text, text.len() - 1).unwrap();
-        assert_eq!(chunks.len(), 2);
-        assert!(chunks.iter().all(|chunk| chunk.len() < text.len()));
-        assert!(chunks.iter().all(|chunk| import_name(chunk).is_some()));
+        model
+    }
+
+    #[test]
+    fn bounded_step_buffer_counts_but_drops_an_oversized_payload() {
+        let mut output = StepBuffer::new(4);
+        output.write_all(b"STEP").unwrap();
+        assert_eq!(output.bytes, b"STEP");
+        assert!(!output.exceeded());
+        output.write_all(b"!").unwrap();
+        output.write_all(b"more").unwrap();
+        assert!(output.exceeded());
+        assert_eq!(output.len, 9);
+        assert!(output.bytes.is_empty());
+    }
+
+    #[test]
+    fn restatement_limit_preserves_bytes_and_refuses_one_large_body() {
+        let mut model = crate::testing::cube();
+        model.name = "Synthetic design with a longer product name".into();
+        let mut bytes = Vec::new();
+        plan(&model).unwrap().write_to(&mut bytes).unwrap();
+        let raw_len = bytes.len();
+        let expected = name_unnamed_product(String::from_utf8(bytes).unwrap(), &model.name);
+        assert!(expected.len() > raw_len);
+        for split in [false, true] {
+            // Naming the product must not push an otherwise accepted stream over the limit.
+            assert!(matches!(
+                restate_with_limit(&model, &mut Report::default(), raw_len, split),
+                Err(Error::Encode(_))
+            ));
+            let actual =
+                restate_with_limit(&model, &mut Report::default(), expected.len(), split).unwrap();
+            assert_eq!(actual, expected);
+            let err = restate_with_limit(&model, &mut Report::default(), 32, split).unwrap_err();
+            assert!(matches!(err, Error::Encode(_)));
+            let message = err.to_string();
+            assert!(message.contains(&format!("needs {raw_len} bytes of STEP")));
+            assert!(message.contains("simplify it in the source application"));
+        }
     }
 
     #[test]
