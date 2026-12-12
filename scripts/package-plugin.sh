@@ -101,6 +101,9 @@ python3 - "$out/plugin.json" "$legacy/plugin.json" <<'PYTHON'
 import json, sys
 manifest = json.load(open(sys.argv[1]))
 manifest["min_host_version"] = "0.52.0"
+# SolidCraft updates from the latest release's dutchman[-X.Y.Z].zip, which needs 0.55,
+# whatever the running host is. Without a repository, 0.52-0.54 are never offered it.
+del manifest["updates"]
 for entry in manifest["runtime"]["entries"]:
     entry["extensions"] = [e for e in entry["extensions"] if e != "onshape-bundle"]
 with open(sys.argv[2], "w") as stream:

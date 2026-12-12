@@ -33,6 +33,26 @@ class PluginPackage(unittest.TestCase):
         self.assertIn('! -f "$file.sha256"', workflow)
         self.assertIn('m.get("updates", {}).get("github")', workflow)
 
+    def assert_update_offers(self, main, legacy):
+        """SolidCraft refuses a package below its minimum host, and offers updates only to an
+        installed manifest that names a repository. It always downloads the main package."""
+        def version(text):
+            return tuple(map(int, text.split(".")))
+
+        for host, installed, offered in (
+            ("0.51.2", None, False),
+            ("0.52.0", legacy, False),
+            ("0.54.1", legacy, False),
+            ("0.55.0", main, True),
+            ("0.62.0", main, True),
+        ):
+            with self.subTest(host=host):
+                usable = [m for m in (main, legacy)
+                          if version(m["min_host_version"]) <= version(host)]
+                # The main package where it installs, else the legacy one.
+                self.assertEqual(usable[0] if usable else None, installed)
+                self.assertEqual("updates" in (installed or {}), offered)
+
     def test_icon_ships_in_unversioned_and_release_archives(self):
         # Component assembly is tested separately. Isolate the packaging step with
         # a synthetic wasm-tools stand-in; no compiler or CAD files are needed.
@@ -97,11 +117,12 @@ class PluginPackage(unittest.TestCase):
                         self.assertNotIn("onshape-bundle", extensions)
                         self.assertEqual(legacy.read("dutchman.wasm"), b"component fixture")
                         self.assertEqual(old_manifest["version"], expected_version)
-                        self.assertEqual(old_manifest["updates"], manifest["updates"])
                         expected_legacy = json.loads(json.dumps(manifest))
                         expected_legacy["min_host_version"] = "0.52.0"
+                        del expected_legacy["updates"]
                         expected_legacy["runtime"]["entries"][0]["extensions"].remove("onshape-bundle")
                         self.assertEqual(old_manifest, expected_legacy)
+                    self.assert_update_offers(manifest, old_manifest)
                     legacy_archive = out / legacy_name
                     checksum = (out / f"{legacy_name}.sha256").read_text().split()
                     self.assertEqual(checksum, [hashlib.sha256(legacy_archive.read_bytes()).hexdigest(), legacy_name])

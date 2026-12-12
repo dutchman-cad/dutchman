@@ -46,7 +46,8 @@ SolidCraft 0.52 and 0.54 reject the entire manifest containing a hyphenated exte
 (confirmed with each release's `solidcraft-cli plugin check`). Packaging also produces
 `dutchman-plugin[-X.Y.Z]-solidcraft-0.52-0.54.zip`, using the same component and a
 manifest with minimum host 0.52.0 and only the `onshapebundle` alias. Install that
-package on 0.52–0.54 and rename the download to `.onshapebundle`. The main package
+package on 0.52–0.54 and rename the download to `.onshapebundle`. It names no update
+repository, so those releases are not offered the 0.55 package as an update. The main package
 requires 0.55.0; no runtime capability changes.
 
 Open Fusion, Inventor, SolidWorks, or FreeCAD files, or designs exported from Onshape, with
