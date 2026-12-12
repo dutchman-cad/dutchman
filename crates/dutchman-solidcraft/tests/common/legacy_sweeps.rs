@@ -3,6 +3,18 @@ use super::{lit, output, profile, resolved, whole_sketch};
 use serde_json::{json, Value};
 
 fn pick(value: &Value) -> Option<Value> {
+    let value = if value["kind"] == "planar" {
+        &value["value"]
+    } else {
+        value
+    };
+    // Region boundaries are installed by sketches::translate once all entities exist.
+    if matches!(
+        value["kind"].as_str(),
+        Some("sketch_profiles" | "sketch_regions")
+    ) {
+        return Some(profile(value["value"]["sketch"].as_str()?));
+    }
     if let Some(sketch) = whole_sketch(value) {
         return Some(profile(&sketch));
     }
@@ -17,9 +29,11 @@ fn pick(value: &Value) -> Option<Value> {
         let picks: Vec<_> = edges
             .iter()
             .enumerate()
-            .map(|(index, edge)| json!({"target":{"kind":"entity","value":{"kind":"generated","value":{
+            .map(|(index, edge)| {
+                json!({"target":{"kind":"entity","value":{"kind":"generated","value":{
                 "kind":"edge","feature":super::super::feature_id(1),"index":index}}},
-                "resolved":[{"kind":"edge","value":edge}]}))
+                "resolved":[{"kind":"edge","value":edge}]})
+            })
             .collect();
         return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
     }
@@ -382,10 +396,18 @@ mod tests {
     #[test]
     fn historical_edge_rails_keep_resolved_identities_in_typed_picks() {
         let selected = pick(&json!({"kind":"historical_edges","value":{"edges":[
-            "synthetic:geometry:edge#1","synthetic:geometry:edge#2"]}})).unwrap();
-        let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(selected.clone()).unwrap();
-        assert_eq!(selected["picks"]["value"][0]["resolved"][0]["value"], "synthetic:geometry:edge#1");
-        assert_eq!(selected["picks"]["value"][1]["resolved"][0]["value"], "synthetic:geometry:edge#2");
+            "synthetic:geometry:edge#1","synthetic:geometry:edge#2"]}}))
+        .unwrap();
+        let _: cadmpeg_ir::design::selection::SetSelection =
+            serde_json::from_value(selected.clone()).unwrap();
+        assert_eq!(
+            selected["picks"]["value"][0]["resolved"][0]["value"],
+            "synthetic:geometry:edge#1"
+        );
+        assert_eq!(
+            selected["picks"]["value"][1]["resolved"][0]["value"],
+            "synthetic:geometry:edge#2"
+        );
     }
 
     #[test]

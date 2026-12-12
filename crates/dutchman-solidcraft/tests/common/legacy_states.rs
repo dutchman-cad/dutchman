@@ -74,7 +74,11 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
     let mut evaluations = rows(&wire["design"], "evaluations");
     // Input snapshots are regenerated from the current projection. Their indices can
     // move when a fixture inserts a feature; do not keep an old id at another position.
-    evaluations.retain(|evaluation| !evaluation["id"].as_str().is_some_and(|id| id.starts_with("test:input-")));
+    evaluations.retain(|evaluation| {
+        !evaluation["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("test:input-"))
+    });
 
     for (index, input) in inputs.as_array().into_iter().flatten().enumerate() {
         let feature = &input["input_of"];

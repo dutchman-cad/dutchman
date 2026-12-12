@@ -45,6 +45,11 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                         .filter(|s| s["kind"] != "point"),
                 ) {
                     let profile = &original["value"];
+                    let profile = if profile["kind"] == "planar" {
+                        &profile["value"]
+                    } else {
+                        profile
+                    };
                     if profile["kind"] != "sketch_profiles" {
                         continue;
                     }
@@ -70,11 +75,19 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
         let (body, kind) = match op["kind"].as_str() {
             Some("extrude") => (&op["value"], "extrude"),
             Some("revolve") => (&op["value"]["construction"]["value"], "revolve"),
+            Some("sweep") => (&op["value"]["shape"], "sweep"),
             _ => continue,
         };
-        let mut profile = &body["profile"];
+        let mut profile = if kind == "sweep" {
+            &body["section"]["value"]
+        } else {
+            &body["profile"]
+        };
         if profile["kind"] == "planar" {
             profile = &profile["value"];
+        }
+        if kind == "sweep" && profile["kind"] != "sketch_regions" {
+            continue;
         }
         // A feature profile names the sketch produced by that feature, rather than
         // an opaque operation. Keep the producer's identity and timeline checks.
@@ -139,6 +152,10 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
             picks
         };
         let Some(picks) = picks else { continue };
+        if kind == "sweep" {
+            feature["definition"]["operation"]["value"]["section"] = json!({"kind":"profile", "at":{"kind":"input"}, "picks":{"kind":"named","value":picks}});
+            continue;
+        }
         // Reuse the established extent/direction conversion, replacing only its profile.
         let mut normalized = op["value"].clone();
         let whole = json!({"kind": "sketch", "value": sketch});
