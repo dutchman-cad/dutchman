@@ -504,14 +504,89 @@ fn pbr(properties: Option<&Value>) -> Option<Value> {
             .filter(|v| v.is_finite())
     };
     let (metallic, roughness) = (get("metallic"), get("roughness"));
-    if metallic.is_none() && roughness.is_none() {
+    if metallic.is_none() && roughness.is_none() && get("dielectric_ior").is_none() {
         return None;
     }
     Some(json!({
         "metallic": metallic.unwrap_or(0.0).clamp(0.0, 1.0),
         "roughness": roughness.unwrap_or(0.5).clamp(0.045, 1.0),
-        "dielectric_ior": 1.5,
+        "dielectric_ior": get("dielectric_ior").filter(|v| *v >= 1.0).unwrap_or(1.5),
     }))
+}
+
+/// Recover a renamed face only when its stored trim identity agrees and its
+/// support agrees within tolerance. Surface equality alone cannot distinguish
+/// adjacent painted patches. Scoped state/occurrence bindings are never inferred.
+fn same_trim(ctx: &Context, stored: &Value, current: &Value) -> bool {
+    let owner = |face: &Value| {
+        let shell = ctx.row("shells", face.get("shell")?.as_str()?)?;
+        ctx.row("regions", shell.get("region")?.as_str()?)?
+            .get("body")
+    };
+    if owner(stored).is_none()
+        || owner(stored) != owner(current)
+        || stored.get("loops").is_none()
+        || stored.get("loops") != current.get("loops")
+    {
+        return false;
+    }
+    let support = |face: &Value| {
+        ctx.row("surfaces", face.get("surface")?.as_str()?)?
+            .get("geometry")
+    };
+    match (support(stored), support(current)) {
+        (Some(a), Some(b)) => geometry_near(a, b),
+        _ => false,
+    }
+}
+
+fn geometry_near(a: &Value, b: &Value) -> bool {
+    geometry_near_bounded(a, b, 0)
+}
+
+fn geometry_near_bounded(a: &Value, b: &Value, depth: usize) -> bool {
+    if depth > 16 {
+        return false;
+    }
+    match (a, b) {
+        (Value::Number(a), Value::Number(b)) => a
+            .as_f64()
+            .zip(b.as_f64())
+            .is_some_and(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= 1e-8),
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b)
+                    .all(|(a, b)| geometry_near_bounded(a, b, depth + 1))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter().all(|(key, a)| {
+                    b.get(key)
+                        .is_some_and(|b| geometry_near_bounded(a, b, depth + 1))
+                })
+        }
+        _ => a == b,
+    }
+}
+
+fn appearance_look(appearance: &Value) -> Option<Value> {
+    let mut look = super::extrude::look(appearance.get("base_color")?)?;
+    let fields = look.as_object_mut()?;
+    if let Some(name) = appearance.get("name") {
+        fields.insert("name".to_owned(), name.clone());
+    }
+    if let Some(opacity) = appearance
+        .pointer("/properties/opacity")
+        .and_then(Value::as_f64)
+        .filter(|v| v.is_finite() && (0.0..=1.0).contains(v))
+    {
+        fields.insert("opacity".to_owned(), json!(opacity));
+    }
+    if let Some(pbr) = pbr(appearance.get("properties")) {
+        fields.insert("pbr".to_owned(), pbr);
+    }
+    Some(look)
 }
 
 /// Body and face bindings override inline colours. Uniform, fully painted bodies need only
@@ -519,6 +594,31 @@ fn pbr(properties: Option<&Value>) -> Option<Value> {
 pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Vec<Value> {
     use std::collections::{BTreeMap, BTreeSet};
 
+    for appearance in ctx.arena("appearances") {
+        if let Some(properties) = appearance.get("properties").and_then(Value::as_object) {
+            for key in properties.keys().filter(|key| {
+                !matches!(
+                    key.as_str(),
+                    "metallic" | "roughness" | "dielectric_ior" | "opacity"
+                )
+            }) {
+                report.push_appearance(
+                    AppearanceLoss::Other,
+                    format!("Appearance property {key} is not supported yet in SolidCraft looks"),
+                );
+            }
+        }
+        if appearance
+            .get("textures")
+            .and_then(Value::as_array)
+            .is_some_and(|v| !v.is_empty())
+        {
+            report.push_appearance(
+                AppearanceLoss::Other,
+                "Appearance textures are not supported yet in SolidCraft looks".to_owned(),
+            );
+        }
+    }
     let mut bound: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for binding in ctx.arena("appearance_bindings") {
         if let Some(reason) = scoped_appearance_reason(binding) {
@@ -539,6 +639,48 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
             .and_then(Value::as_str)
         {
             bound.entry(id).or_default().push(binding);
+        }
+    }
+    let current_faces: Vec<_> = ctx
+        .named_bodies
+        .iter()
+        .flat_map(|(id, name)| {
+            if let Some(region) = ctx.imported_regions.get(name) {
+                ctx.row("regions", region)
+                    .map_or_else(Vec::new, |region| region_faces(ctx, region))
+            } else {
+                ctx.row("bodies", id)
+                    .map_or_else(Vec::new, |body| faces(ctx, body))
+            }
+        })
+        .collect();
+    let original_bound = bound.clone();
+    let mut recovered = BTreeMap::new();
+    for (id, bindings) in &original_bound {
+        if current_faces
+            .iter()
+            .any(|face| face.get("id").and_then(Value::as_str) == Some(*id))
+        {
+            continue;
+        }
+        let Some(stored) = ctx.row("faces", id) else {
+            continue;
+        };
+        let mut candidates = current_faces
+            .iter()
+            .filter(|face| same_trim(ctx, stored, face));
+        let Some(candidate) = candidates.next() else {
+            continue;
+        };
+        if candidates.next().is_some() {
+            continue;
+        }
+        if let Some(current) = candidate.get("id").and_then(Value::as_str) {
+            bound
+                .entry(current)
+                .or_default()
+                .extend(bindings.iter().copied());
+            recovered.insert(*id, current);
         }
     }
     let wire_edges: BTreeSet<&str> = ctx
@@ -562,16 +704,7 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
                 return None;
             }
             let appearance = ctx.row("appearances", first)?;
-            let mut look = super::extrude::look(appearance.get("base_color")?)?;
-            if let (Some(name), Some(fields)) = (appearance.get("name"), look.as_object_mut()) {
-                fields.insert("name".to_owned(), name.clone());
-            }
-            if let (Some(pbr), Some(fields)) =
-                (pbr(appearance.get("properties")), look.as_object_mut())
-            {
-                fields.insert("pbr".to_owned(), pbr);
-            }
-            Some(look)
+            appearance_look(appearance)
         } else {
             row.get("color").and_then(super::extrude::look)
         }
@@ -641,6 +774,11 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
                     applied.insert(id);
                 }
             }
+        }
+    }
+    for (stored, current) in recovered {
+        if applied.contains(current) {
+            applied.insert(stored);
         }
     }
     for binding in ctx.arena("appearance_bindings") {
@@ -1159,6 +1297,40 @@ mod tests {
 
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn appearance_properties_keep_opacity_and_optical_surface() {
+        let look = appearance_look(&json!({
+            "base_color": {"r": 0.2, "g": 0.4, "b": 0.6, "a": 1.0},
+            "properties": {"opacity": 0.4, "metallic": 0.7,
+                           "roughness": 0.2, "dielectric_ior": 1.6}
+        }))
+        .unwrap();
+        assert_eq!(look["opacity"], json!(0.4));
+        assert_eq!(
+            look["pbr"],
+            json!({"metallic": 0.7, "roughness": 0.2, "dielectric_ior": 1.6})
+        );
+    }
+
+    #[test]
+    fn renamed_face_requires_same_owner_trim_and_near_support() {
+        let model = json!({
+            "regions": [{"id":"old-region", "body":"body"}, {"id":"region", "body":"body"}],
+            "shells": [{"id":"old-shell", "region":"old-region"}, {"id":"shell", "region":"region"}],
+            "surfaces": [
+                {"id":"old", "geometry":{"kind":"solved", "value":{"kind":"plane", "origin":[0,0,0]}}},
+                {"id":"new", "geometry":{"kind":"solved", "value":{"kind":"plane", "origin":[0,0,0.000000001]}}}
+            ]
+        });
+        let ctx = Context::testing(&model);
+        let stored = json!({"shell":"old-shell", "surface":"old", "loops":{"loops":["trim"]}});
+        let mut current = json!({"shell":"shell", "surface":"new", "loops":{"loops":["trim"]}});
+        assert!(same_trim(&ctx, &stored, &current));
+        current["loops"] = json!({"loops":["different-trim"]});
+        assert!(!same_trim(&ctx, &stored, &current));
+        assert!(!geometry_near(&json!([0.0]), &json!([0.01])));
+    }
 
     #[test]
     fn historical_curved_surface_requires_unique_members_and_carriers() {

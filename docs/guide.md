@@ -479,6 +479,13 @@ default material: the decoded model does not establish that no source appearance
 Appearance or attribute bindings for one placed instance or an evaluation state are
 left out with a specific loss: Dutchman has no per-occurrence override for them.
 Definition-level appearance bindings still color every placement of that definition.
+SolidCraft looks retain base color, alpha, metallic and roughness, plus decoded
+`opacity` and `dielectric_ior` properties. Texture bindings and other unsupported
+properties are reported by name. STEP restatement may still report a reduction
+because STEP and the SolidCraft design carry different appearance fields.
+Face identity is preferred; renamed faces can also match stored trim identity
+and surface geometry within 1e-8 model units on the same body. Ambiguous matches
+and split faces without matching trim identity keep their loss notes.
 
 A Dropped definition-level appearance binding names its body or face target.
 “Its target is absent from the decoded model” means no decoded geometry can receive it; “its target exists in the decoded
