@@ -342,6 +342,8 @@ the assembly or give `--project DIR` and `--search DIR`. Missing or unreadable o
 are reported and left out; unavailable referenced configurations use the saved active
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
 If no referenced part can be read, the stop message names up to three distinct part files to find.
+Repeated SolidWorks component reads share decoded models to reduce memory use; configuration
+selection and subassembly resolution preserve the cached source and the converted output.
 
 Before a history is built, Dutchman checks each extrude's profile region against the
 source. When the design's only geometry-building feature is a blind one-sided extrude whose

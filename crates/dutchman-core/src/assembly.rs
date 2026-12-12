@@ -24,6 +24,7 @@ pub(crate) use poses::flattened_completeness;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use serde_json::Value;
 
@@ -474,6 +475,7 @@ pub(crate) fn read(
         &mut SolidWorksReads::new(),
         None,
     )
+    .map(Rc::unwrap_or_clone)
 }
 
 /// Release saved display meshes after decode validation, before any conversion-side
@@ -530,38 +532,44 @@ fn read_cached(
     open: &mut Vec<PathBuf>,
     reads: &mut SolidWorksReads,
     configuration: Option<&str>,
-) -> Result<Model, Error> {
+) -> Result<Rc<Model>, Error> {
     let key = input.canonicalize().unwrap_or_else(|_| input.to_path_buf());
     let cache_key = (key.clone(), configuration.map(str::to_owned));
+    let cacheable = matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly);
     let mut model = match reads.get(&cache_key) {
-        Some(Ok(source)) => source.as_ref().clone(),
+        Some(Ok(source)) => Rc::clone(source),
         _ => {
             let base_key = (key.clone(), None);
-            let mut model = match reads.get(&base_key) {
-                Some(Ok(source)) => source.as_ref().clone(),
+            let source = match reads.get(&base_key) {
+                Some(Ok(source)) => Rc::clone(source),
                 _ => {
                     let mut source = decode(format, input, report)?;
-                    if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
+                    if cacheable {
                         release_solidworks_display(&mut source, report);
-                        reads
-                            .entry(base_key)
-                            .or_insert_with(|| Ok(std::rc::Rc::new(source.clone())));
+                    }
+                    let source = Rc::new(source);
+                    if cacheable {
+                        reads.insert(base_key, Ok(Rc::clone(&source)));
                     }
                     source
                 }
             };
-            if let Some(requested) = configuration {
-                solidworks::select_configuration(&mut model, requested, report);
+            let selected = configuration
+                .and_then(|requested| solidworks::select_configuration(&source, requested, report));
+            let model = selected
+                .map(|mut selected| {
+                    if cacheable {
+                        release_solidworks_display(&mut selected, report);
+                    }
+                    Rc::new(selected)
+                })
+                .unwrap_or(source);
+            if cacheable {
+                reads.insert(cache_key, Ok(Rc::clone(&model)));
             }
             model
         }
     };
-    if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
-        release_solidworks_display(&mut model, report);
-        reads
-            .entry(cache_key)
-            .or_insert_with(|| Ok(std::rc::Rc::new(model.clone())));
-    }
     if format.is_assembly() || format == Format::FreeCadDocument {
         if open.contains(&key) {
             return Err(Error::Assembly(
@@ -582,7 +590,7 @@ fn read_cached(
             resolve(&model, input, report, decode, finder, open).map(Some)
         };
         open.pop();
-        model.assembly = resolved?;
+        Rc::make_mut(&mut model).assembly = resolved?;
     }
     Ok(model)
 }
@@ -4578,6 +4586,57 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    fn cached_part(reads: &mut SolidWorksReads, decodes: &std::cell::Cell<usize>) -> Rc<Model> {
+        read_cached(
+            Format::SolidWorksPart,
+            Path::new("synthetic-cache-part.sldprt"),
+            &mut Report::default(),
+            &|_, _, _| {
+                decodes.set(decodes.get() + 1);
+                Ok(Model {
+                    ir: cadmpeg_ir::CadIr::empty(),
+                    fidelity: None,
+                    name: "Synthetic part".to_owned(),
+                    source_file: None,
+                    assembly: None,
+                    source_step: None,
+                    merge_bodies: false,
+                    openscad: None,
+                    configuration_geometry: BTreeMap::new(),
+                })
+            },
+            &Finder::new(&PartSearch::default()),
+            &mut Vec::new(),
+            reads,
+            None,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn cached_reads_share_the_decoded_model() {
+        let mut reads = SolidWorksReads::new();
+        let decodes = std::cell::Cell::new(0);
+        let first = cached_part(&mut reads, &decodes);
+        let second = cached_part(&mut reads, &decodes);
+        assert!(Rc::ptr_eq(&first, &second));
+        assert_eq!(decodes.get(), 1);
+    }
+
+    #[test]
+    fn mutating_a_shared_read_leaves_the_cached_model_unchanged() {
+        let mut reads = SolidWorksReads::new();
+        let decodes = std::cell::Cell::new(0);
+        let original = cached_part(&mut reads, &decodes);
+        let mut changed = cached_part(&mut reads, &decodes);
+        Rc::make_mut(&mut changed).name = "Selected configuration".to_owned();
+        let next = cached_part(&mut reads, &decodes);
+        assert!(Rc::ptr_eq(&original, &next));
+        assert!(!Rc::ptr_eq(&changed, &next));
+        assert_eq!(next.name, "Synthetic part");
+        assert_eq!(decodes.get(), 1);
+    }
 
     #[test]
     fn native_occurrence_order_survives_uuid_order_and_preserves_names() {
