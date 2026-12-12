@@ -567,6 +567,18 @@ impl eframe::App for Window {
     }
 }
 
+/// Builds the real Sync window with an explicit language and isolated state for UI tests.
+#[cfg(feature = "test-support")]
+pub fn first_screen_for_test(
+    cc: &eframe::CreationContext<'_>,
+    state_file: PathBuf,
+    german: bool,
+) -> impl eframe::App {
+    let mut window = Window::new(cc, state_file);
+    window.locale = if german { Locale::De } else { Locale::En };
+    window
+}
+
 /// Opens the window and returns when it is closed.
 pub fn run() -> Result<(), String> {
     let state_file = sync_state::path().ok_or("cannot find the per-user config folder")?;
