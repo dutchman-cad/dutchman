@@ -18142,7 +18142,23 @@ fn hidden_partial_component(document: &Value) -> bool {
 fn assert_rest_visible(document: &Value, sketches: usize) {
     assert!(!hidden_partial_component(document));
     let features = document["features"].as_array().unwrap();
-    let rest = features.last().unwrap();
+    // Sketches of features the import holds follow it, in one folder.
+    let at = features.iter().position(|f| f["type"] == "import").unwrap();
+    let rest = &features[at];
+    let folded: Vec<_> = features[at + 1..].iter().map(|f| f["id"].clone()).collect();
+    assert!(features[at + 1..].iter().all(|f| f["type"] == "sketch"));
+    if folded.is_empty() {
+        assert!(document.get("timeline_groups").is_none());
+    } else {
+        let groups = document["timeline_groups"].as_array().unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0]["features"], json!(folded));
+        assert_eq!(groups[0]["name"], "Source sketches");
+        let hidden = document["visibility"]["hidden_sketches"]
+            .as_array()
+            .unwrap();
+        assert!(folded.iter().all(|id| hidden.contains(id)));
+    }
     assert_eq!(rest["type"], "import");
     assert_eq!(rest["suppressed"], false);
     assert!(
@@ -18152,7 +18168,7 @@ fn assert_rest_visible(document: &Value, sketches: usize) {
             .starts_with("Rest of the design"),
         "{rest}"
     );
-    let remove = &features[features.len() - 2];
+    let remove = &features[at - 1];
     assert_eq!(remove["type"], "remove");
     assert_eq!(remove["suppressed"], false);
     assert!(!remove["bodies"].as_array().unwrap().is_empty());
@@ -18365,14 +18381,64 @@ fn a_partial_part_keeps_its_features_then_removes_their_bodies_and_imports_the_r
     assert_partial(&document, &report, 2);
     assert_rest_visible(&document, 2);
     let features = document["features"].as_array().unwrap();
-    let remove = &features[features.len() - 2];
-    assert_eq!(remove["bodies"], json!(["Body1"]));
+    let at = features.iter().position(|f| f["type"] == "import").unwrap();
+    assert_eq!(features[at - 1]["bodies"], json!(["Body1"]));
     assert_eq!(
-        features.last().unwrap()["name"],
+        features[at]["name"],
         format!("Rest of the design (from {})", first_blocked(&report))
     );
     // Nothing is hidden or stood in for the history anywhere.
     assert!(!document.to_string().contains("Editable history"));
+}
+
+#[test]
+fn sketches_of_features_the_import_holds_are_one_hidden_folder_after_it() {
+    let model = partial_history_model();
+    let (document, report) = convert(&model, &naming_writer(Some("Body1")));
+    let features = document["features"].as_array().unwrap();
+    let at = features.iter().position(|f| f["type"] == "import").unwrap();
+    let used: std::collections::BTreeSet<u64> = features
+        .iter()
+        .filter_map(|f| f["sketch"].as_u64())
+        .collect();
+    let sketches: Vec<u64> = features
+        .iter()
+        .filter(|f| f["type"] == "sketch")
+        .map(|f| f["id"].as_u64().unwrap())
+        .collect();
+    let folded: Vec<u64> = sketches
+        .iter()
+        .copied()
+        .filter(|id| !used.contains(id))
+        .collect();
+    // A sketch a kept feature builds on stays before the import; the others follow it.
+    assert!(!folded.is_empty());
+    let after: Vec<u64> = features[at + 1..]
+        .iter()
+        .map(|f| f["id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(after, folded);
+    assert!(features[..at]
+        .iter()
+        .filter(|f| f["type"] == "sketch")
+        .all(|f| used.contains(&f["id"].as_u64().unwrap())));
+    let groups = document["timeline_groups"].as_array().unwrap();
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0]["features"], json!(folded));
+    assert!(document["visibility"]["hidden_sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|id| sketches.contains(&id.as_u64().unwrap())));
+    assert!(folded
+        .iter()
+        .all(|id| document["visibility"]["hidden_sketches"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(id))));
+    assert!(report.losses().iter().any(|l| l.severity == Severity::Info
+        && l.detail.contains("Source sketches")
+        && l.detail.contains("build nothing here")));
 }
 
 #[test]
