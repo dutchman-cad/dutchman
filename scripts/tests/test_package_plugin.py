@@ -3,6 +3,7 @@ import hashlib
 import json
 import tomllib
 import os
+import re
 from pathlib import Path
 import subprocess
 import tempfile
@@ -13,6 +14,25 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class PluginPackage(unittest.TestCase):
+    def test_update_manifest_and_release_assets(self):
+        manifest = json.loads((ROOT / "crates/dutchman-plugin/plugin.json").read_text())
+        self.assertEqual(manifest["updates"]["github"], "dutchman-cad/dutchman")
+        workflow = (ROOT / ".github/workflows/release.yml").read_text()
+        expected = workflow.split("          expected=(", 1)[1].split(")", 1)[0]
+        version = "0.5.3"
+        assets = re.findall(r'"([^"\n]+)"', expected)
+        assets = [name.replace("$VERSION", version) for name in assets]
+        # SolidCraft's documented rule: exact id.zip or id-version.zip;
+        # platform suffixes and the legacy dutchman-plugin name do not match.
+        matches = [name for name in assets
+                   if name in (f"{manifest['id']}.zip", f"{manifest['id']}-{version}.zip")]
+        self.assertEqual(matches, [f"dutchman-{version}.zip"])
+        upload = workflow.split("name: dutchman-plugin", 1)[1].split("  publish:", 1)[0]
+        self.assertIn("plugin-out/dutchman-${{ needs.find.outputs.version }}.zip\n", upload)
+        self.assertIn("plugin-out/dutchman-${{ needs.find.outputs.version }}.zip.sha256", upload)
+        self.assertIn('! -f "$file.sha256"', workflow)
+        self.assertIn('m.get("updates", {}).get("github")', workflow)
+
     def test_icon_ships_in_unversioned_and_release_archives(self):
         # Component assembly is tested separately. Isolate the packaging step with
         # a synthetic wasm-tools stand-in; no compiler or CAD files are needed.
@@ -46,6 +66,7 @@ class PluginPackage(unittest.TestCase):
                     archive = out / name
                     with zipfile.ZipFile(archive) as package:
                         manifest = json.loads(package.read("plugin.json"))
+                        self.assertEqual(manifest["updates"]["github"], "dutchman-cad/dutchman")
                         entries = manifest["runtime"]["entries"] + manifest["runtime"]["commands"]
                         self.assertTrue(entries)
                         for entry in entries:
@@ -59,6 +80,10 @@ class PluginPackage(unittest.TestCase):
                         expected_version = version or workspace["workspace"]["package"]["version"]
                         self.assertEqual(manifest["version"], expected_version)
                     if version:
+                        alias = out / f"dutchman-{version}.zip"
+                        self.assertEqual(alias.read_bytes(), archive.read_bytes())
+                        checksum = alias.with_suffix(".zip.sha256").read_text().split()
+                        self.assertEqual(checksum, [hashlib.sha256(alias.read_bytes()).hexdigest(), alias.name])
                         digest = (out / f"{name}.sha256").read_text().split()[0]
                         self.assertEqual(digest, hashlib.sha256(archive.read_bytes()).hexdigest())
 
