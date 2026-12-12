@@ -2191,7 +2191,9 @@ impl App {
                 under |= stage.seconds < 60;
             }
             let details = self.file_estimate_text(path, *estimate);
-            if let Some(details) = details.strip_suffix("; SolidCraft check duration cannot be estimated") {
+            if let Some(details) =
+                details.strip_suffix("; SolidCraft check duration cannot be estimated")
+            {
                 if let Some((memory, time)) = details.split_once(", conversion ") {
                     sentences.push(format!("{} needs {memory} of memory; converting takes {time}. We can't estimate how long the SolidCraft check takes.", file_name(path)));
                 }

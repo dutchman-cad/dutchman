@@ -5324,32 +5324,35 @@ fn check_estimate_bilingual_screenshots() {
         h.set_size(egui::vec2(1280.0, 800.0));
         h.state_mut().preview_solidcraft(Some("0.50.0"));
         h.state_mut().set_checker_for_test(true);
-        h.state_mut().preview_running_for_test(dutchman_gui::app::Row {
-            input: PathBuf::from("Bracket.ipt"),
-            output: None,
-            status: Status::Converting,
-            report: None,
-            job: None,
-            size: None,
-            progress: Some(dutchman_core::ProgressEvent {
-                stage: dutchman_core::Stage::Map,
-                elapsed_ms: 91_000,
-                designs_read: 1,
-                designs_total: Some(1),
+        h.state_mut()
+            .preview_running_for_test(dutchman_gui::app::Row {
+                input: PathBuf::from("Bracket.ipt"),
+                output: None,
+                status: Status::Converting,
+                report: None,
                 job: None,
-                assembly: None,
-                heartbeat: true,
-                running: Some(dutchman_core::RunningStep {
-                    kind: dutchman_core::StepKind::CheckingHistory,
-                    name: Some("Bracket".into()),
-                    elapsed_ms: 61_000,
-                    usual_ms: dutchman_core::StepKind::Checking.usual_ms(),
-                    limit_ms: Some(dutchman_solidcraft::DEFAULT_TIMEOUT.as_secs() * 1000),
-                    consequence: Some(dutchman_core::progress_words::history_limit(false, false).into()),
-                    feature: None,
+                size: None,
+                progress: Some(dutchman_core::ProgressEvent {
+                    stage: dutchman_core::Stage::Map,
+                    elapsed_ms: 91_000,
+                    designs_read: 1,
+                    designs_total: Some(1),
+                    job: None,
+                    assembly: None,
+                    heartbeat: true,
+                    running: Some(dutchman_core::RunningStep {
+                        kind: dutchman_core::StepKind::CheckingHistory,
+                        name: Some("Bracket".into()),
+                        elapsed_ms: 61_000,
+                        usual_ms: dutchman_core::StepKind::Checking.usual_ms(),
+                        limit_ms: Some(dutchman_solidcraft::DEFAULT_TIMEOUT.as_secs() * 1000),
+                        consequence: Some(
+                            dutchman_core::progress_words::history_limit(false, false).into(),
+                        ),
+                        feature: None,
+                    }),
                 }),
-            }),
-        });
+            });
         h.run_steps(8);
         let expected = if language == "de" {
             "Prüfung läuft weiterhin für Bracket (rekonstruierter Verlauf) in SolidCraft: 1 min"
@@ -5357,12 +5360,16 @@ fn check_estimate_bilingual_screenshots() {
             "Still checking Bracket (rebuilt history) in SolidCraft: 1 min"
         };
         let progress = h.get_by_label_contains(expected).rect();
-        assert!(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0)).contains_rect(progress));
+        assert!(
+            egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))
+                .contains_rect(progress)
+        );
         let image = h.render().unwrap();
         assert_eq!(image.dimensions(), (1280, 800));
-        image.save(dir.join(format!("check-estimate-running-{language}-{label}.png"))).unwrap();
+        image
+            .save(dir.join(format!("check-estimate-running-{language}-{label}.png")))
+            .unwrap();
     }
-
 }
 
 #[cfg(feature = "test-support")]
