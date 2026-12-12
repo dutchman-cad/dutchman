@@ -1665,7 +1665,3 @@ history conversion. Sections that mix sketches, or regions with holes, are not s
 Inferred partial-history profiles are checked against face counts in the stored design
 evaluation after their feature, when a unique stored body matches the source body id.
 A different face count keeps the original geometry with a named refusal reason.
-
-Design history projection indexes feature positions and named body outputs once
-per projection to reduce repeated lookups on large designs. Output ordering and
-conversion loss reporting are unchanged.
