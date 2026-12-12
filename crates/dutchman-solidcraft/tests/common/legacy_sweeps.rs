@@ -17,9 +17,11 @@ fn pick(value: &Value) -> Option<Value> {
         let picks: Vec<_> = edges
             .iter()
             .enumerate()
-            .map(|(index, edge)| json!({"target":{"kind":"entity","value":{"kind":"generated","value":{
+            .map(|(index, edge)| {
+                json!({"target":{"kind":"entity","value":{"kind":"generated","value":{
                 "kind":"edge","feature":super::super::feature_id(1),"index":index}}},
-                "resolved":[{"kind":"edge","value":edge}]}))
+                "resolved":[{"kind":"edge","value":edge}]})
+            })
             .collect();
         return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
     }
@@ -382,10 +384,18 @@ mod tests {
     #[test]
     fn historical_edge_rails_keep_resolved_identities_in_typed_picks() {
         let selected = pick(&json!({"kind":"historical_edges","value":{"edges":[
-            "synthetic:geometry:edge#1","synthetic:geometry:edge#2"]}})).unwrap();
-        let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(selected.clone()).unwrap();
-        assert_eq!(selected["picks"]["value"][0]["resolved"][0]["value"], "synthetic:geometry:edge#1");
-        assert_eq!(selected["picks"]["value"][1]["resolved"][0]["value"], "synthetic:geometry:edge#2");
+            "synthetic:geometry:edge#1","synthetic:geometry:edge#2"]}}))
+        .unwrap();
+        let _: cadmpeg_ir::design::selection::SetSelection =
+            serde_json::from_value(selected.clone()).unwrap();
+        assert_eq!(
+            selected["picks"]["value"][0]["resolved"][0]["value"],
+            "synthetic:geometry:edge#1"
+        );
+        assert_eq!(
+            selected["picks"]["value"][1]["resolved"][0]["value"],
+            "synthetic:geometry:edge#2"
+        );
     }
 
     #[test]
