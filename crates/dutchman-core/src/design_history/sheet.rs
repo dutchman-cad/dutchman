@@ -16,7 +16,7 @@ pub(super) fn project(
     let row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
         flange(sheet, feature, plan)?
     } else {
-        operation(sheet, sketches, binder)?
+        operation(sheet, sketches, binder, plan)?
     };
     let mut dependencies = Vec::new();
     if let Some(sketch) = row
@@ -33,13 +33,61 @@ pub(super) fn project(
 }
 
 // Rules are operands, not opaque native settings. Keep unknown settings visible.
-fn rule(data: &Value, row: &mut Value) -> Result<(), String> {
+fn rule(data: &Value, row: &mut Value, plan: &Plan) -> Result<(), String> {
     let Some(rule) = data.get("rule").filter(|v| !v.is_null()) else {
         return Ok(());
     };
-    if !rule.is_object() {
-        return Err("its sheet-metal rule is not resolved yet".into());
-    }
+    let resolved;
+    let rule = if rule.is_object() {
+        rule
+    } else {
+        let id = rule
+            .as_str()
+            .ok_or("its sheet-metal rule is not resolved yet")?;
+        let rules = plan
+            .design
+            .get("sheet_metal_rules")
+            .and_then(Value::as_array)
+            .filter(|rows| rows.len() <= 100_000)
+            .ok_or("its sheet-metal rule is not resolved yet")?;
+        let mut matches = rules.iter().filter(|rule| text(rule, "id") == Some(id));
+        let rule = matches
+            .next()
+            .ok_or("its sheet-metal rule is not resolved yet")?;
+        if matches.next().is_some() {
+            return Err("its sheet-metal rule identity is ambiguous".into());
+        }
+        super::ops::refuse_stated(
+            rule,
+            &[
+                "id",
+                "scope",
+                "name",
+                "thickness",
+                "bend",
+                "allowance",
+                "native_ref",
+            ],
+            &[
+                ("native_options", "native options"),
+                ("source_settings", "source settings"),
+            ],
+        )?;
+        let bend = rule
+            .get("bend")
+            .ok_or("its sheet-metal rule bend is missing")?;
+        super::ops::refuse_stated(bend, &["radius", "radius_side"], &[])?;
+        if bend.get("radius").is_some() && text(bend, "radius_side") != Some("inside") {
+            return Err("its sheet-metal rule radius side is not supported yet".into());
+        }
+        let allowance = rule.get("allowance").filter(|v| !v.is_null());
+        if allowance.is_some_and(|v| kind(v) != Some("k_factor")) {
+            return Err("its sheet-metal rule allowance is not supported yet".into());
+        }
+        resolved = json!({"thickness":rule.get("thickness"), "bend_radius":bend.get("radius"),
+        "k_factor":allowance.map(payload)});
+        &resolved
+    };
     super::ops::refuse_stated(rule, &["thickness", "bend_radius", "k_factor"], &[])
         .map_err(|why| format!("its sheet-metal rule: {why}"))?;
     for (source, target) in [
@@ -74,7 +122,12 @@ fn rule(data: &Value, row: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Result<Value, String> {
+fn operation(
+    sheet: &Value,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+    plan: &Plan,
+) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
         if sheet
@@ -101,11 +154,11 @@ fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Res
                 };
                 if let Some(fields) = row.as_object_mut() { fields.insert("side".into(), json!(side)); }
             }
-            rule(data, &mut row)?;
+            rule(data, &mut row, plan)?;
             Ok(json!({"kind":"sheet_metal_base_flange", "value":row}))
         }
         Some("contour_flange") => {
-            super::ops::refuse_stated(data, &["profile", "extent", "thickness", "bend", "rule"], &[])?;
+            super::ops::refuse_stated(data, &["profile", "extent", "thickness", "bend", "rule"], &[("vertex_bends", "vertex bends")])?;
             let thickness = data.get("thickness").ok_or("its contour thickness is missing")?;
             if kind(thickness) != Some("one_side") {
                 return Err("its contour thickness is not on one side".into());
@@ -150,7 +203,7 @@ fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Res
                 "direction":super::json::xyz(direction),"extent":extent,"thickness":thickness,"inside_radius":radius,"side":side
             });
             let mut operands = json!({"thickness":thickness,"bend_radius":radius});
-            rule(data, &mut operands)?;
+            rule(data, &mut operands, plan)?;
             if let (Some(factor), Some(fields)) = (operands.get("neutral_factor"), construction.as_object_mut()) { fields.insert("neutral_factor".into(), factor.clone()); }
             Ok(json!({"kind":"sheet_metal_contour_flange","value":{"construction":construction}}))
         }
@@ -334,7 +387,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
         row.insert("bend_radius".into(), json!(number(radius)?));
     }
     let mut row = Value::Object(row);
-    rule(data, &mut row)?;
+    rule(data, &mut row, plan)?;
     Ok(json!({"kind":"sheet_metal_edge_flange","value":row}))
 }
 
