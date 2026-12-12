@@ -1915,6 +1915,7 @@ dependencies = [
 name = "dutchman-solidcraft"
 version = "0.5.2"
 dependencies = [
+ "cadmpeg-core",
  "cadmpeg-ir",
  "cadmpeg-registry",
  "dutchman-core",
