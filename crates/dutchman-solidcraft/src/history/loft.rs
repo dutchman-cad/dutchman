@@ -301,3 +301,129 @@ mod tests {
         assert!(!super::split_spline(&plain, None));
     }
 }
+
+#[cfg(test)]
+mod design_port_tests {
+    use super::*;
+    use dutchman_core::design_history::design_port::{read_lofts, ReadView, Source};
+    use std::collections::BTreeMap;
+
+    fn position(side: &str) -> Value {
+        json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":"loft"}}})
+    }
+
+    #[test]
+    fn normalized_lofts_keep_complete_rows_apexes_and_refusals() {
+        for case in [
+            "solid",
+            "surface",
+            "ruled",
+            "closed",
+            "degree",
+            "point",
+            "rail",
+            "join",
+            "cut",
+            "intersect",
+        ] {
+            let pick = |id| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":id}}]}});
+            let mut form = pick("test:design:sketch#1");
+            form["kind"] = json!("profile");
+            let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
+            let mut op = json!({"sections":[{"form":form},{"form":form}],"cross":[],"guides":[],"shape":{},
+                "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}});
+            let mut old = json!({"sections":[{"kind":"profile","value":{"kind":"sketch","value":"test:design:sketch#1"}},
+                {"kind":"profile","value":{"kind":"sketch","value":"test:design:sketch#1"}}],"solid":true,"op":"new_body"});
+            match case {
+                "join" | "cut" | "intersect" => {
+                    op["output"]["boolean"] = json!({"kind":"apply","op":{"kind":case}});
+                    old["op"] = json!(case);
+                }
+                "surface" => {
+                    op["output"]["body"]["kind"] = json!("sheet");
+                    old["solid"] = json!(false);
+                }
+                "ruled" | "closed" => {
+                    op["shape"][case] = json!({"kind":"literal","value":true});
+                    old[case] = json!(true);
+                }
+                "degree" => {
+                    op["shape"]["max_degree"] = json!({"kind":"literal","value":3});
+                    old["max_degree"] = json!(3);
+                }
+                "point" => {
+                    op["start"] = json!({"point":{"inputs":[],"after":[],"resolved_in":{},"resolved":{"x":0.0,"y":0.0,"z":2.0}}});
+                    old["sections"].as_array_mut().unwrap().insert(0, json!({"kind":"point","value":{"kind":"point","value":{"x":0.0,"y":0.0,"z":2.0}}}));
+                }
+                "rail" => {
+                    op["guides"] = json!([{"path":pick("test:design:sketch#1")}]);
+                    old["guidance"] = json!({"kind":"guides","value":[{"kind":"sketch","value":"test:design:sketch#1"}]});
+                }
+                _ => {}
+            }
+            let feature = json!({"id":"loft","name":"Transition","suppressed":false,"definition":{"operation":{"kind":"loft","value":op}}});
+            let wire = json!({"design":{
+                "scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":"owner"},{"kind":"feature","value":"loft"}]}}],
+                "features":[{"id":"owner","definition":{"operation":{"kind":"sketch"}}},feature],
+                "sketches":[{"id":"test:design:sketch#1","owner":"owner"}],
+                "evaluations":[{"id":"in","scope":"part","status":"current","of":position("before"),"content":{"base":{"kind":"empty"},"delta":delta}},
+                    {"id":"out","scope":"part","status":"current","of":position("after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":delta}}]}});
+            let read = read_lofts(&ReadView::from_test_document(wire), "part", |_| vec![]);
+            assert_eq!(read.source, Source::Design, "{case}: {:?}", read.fallback);
+            assert_eq!(read.rows[0].definition, old, "{case}");
+            let model = json!({"sketches":[{"id":"test:design:sketch#1","profiles":[[]]}],
+                "sketch_entities":[{"id":"edge","sketch":"test:design:sketch#1","construction":false,
+                    "geometry":{"kind":"line","start":{"x":0.0,"y":0.0},"end":{"x":1.0,"y":0.0}}}]});
+            let context = || {
+                let mut ctx = Context::testing(&model);
+                ctx.sketches.insert(
+                    "test:design:sketch#1".into(),
+                    Mapped {
+                        feature: 1,
+                        normal: [0.0, 0.0, 1.0],
+                        origin: [0.0; 3],
+                        x_dir: [1.0, 0.0, 0.0],
+                        y_dir: [0.0, 1.0, 0.0],
+                        point_displacement: 0.0,
+                        points: vec![],
+                        shapes: BTreeMap::from([(
+                            "edge".into(),
+                            Shape::Curve(super::super::sketch::Curve {
+                                pieces: vec![],
+                                index: 0,
+                                id: "edge".into(),
+                                kind: "line",
+                                start: None,
+                                end: None,
+                                center: None,
+                            }),
+                        )]),
+                    },
+                );
+                ctx
+            };
+            let mut before = context();
+            let mut after = context();
+            let mut before_rows = Vec::new();
+            let mut after_rows = Vec::new();
+            let expected = map(&feature, &old, &mut before, &mut before_rows);
+            let actual = map(
+                &read.rows[0].feature,
+                &read.rows[0].definition,
+                &mut after,
+                &mut after_rows,
+            );
+            if matches!(
+                case,
+                "solid" | "surface" | "ruled" | "point" | "rail" | "join" | "cut" | "intersect"
+            ) {
+                assert!(expected.is_ok(), "{case}: {expected:?}");
+            } else {
+                assert!(expected.is_err(), "{case}");
+            }
+            assert_eq!(actual, expected, "{case}");
+            assert_eq!(after_rows, before_rows, "{case}");
+        }
+    }
+}

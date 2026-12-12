@@ -14,23 +14,23 @@ const LIMIT: usize = 100_000;
 
 /// The alias is the final-body selection name, not a second topology record.
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct BodyView {
-    pub(super) feature: String,
-    pub(super) state_of: String,
-    pub(super) body: Value,
-    pub(super) topology: Value,
+pub(crate) struct BodyView {
+    pub(crate) feature: String,
+    pub(crate) state_of: String,
+    pub(crate) body: Value,
+    pub(crate) topology: Value,
 }
 
-pub(super) struct BodyRequest {
-    pub(super) state: Request,
-    pub(super) bodies: Vec<String>,
+pub(crate) struct BodyRequest {
+    pub(crate) state: Request,
+    pub(crate) bodies: Vec<String>,
     /// Explicit per-position correspondence when a stored copy has its own ID.
-    pub(super) aliases: BTreeMap<String, String>,
+    pub(crate) aliases: BTreeMap<String, String>,
 }
 
 /// Read an entire scope or retain its entire legacy baseline and named reason.
 /// State resolver failures must survive the second transaction unchanged.
-pub(super) fn read(
+pub(crate) fn read(
     view: &ReadView,
     definition: &str,
     configuration: Option<&str>,

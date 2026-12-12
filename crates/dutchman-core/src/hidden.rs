@@ -319,7 +319,7 @@ fn plan(model: &Model, fusion: bool) -> Result<Option<Plan>, String> {
 
 /// A definition used in any shown occurrence remains available. A hidden occurrence hides
 /// its descendants, even when their own visibility is explicitly true.
-fn hidden_bodies(document: &Value, model: &Value) -> BTreeSet<String> {
+pub(crate) fn hidden_bodies(document: &Value, model: &Value) -> BTreeSet<String> {
     let mut hidden: BTreeSet<String> = listed(document.pointer("/geometry/bodies"))
         .iter()
         .filter(|body| body.get("visible").and_then(Value::as_bool) == Some(false))
@@ -400,7 +400,7 @@ fn hidden_bodies(document: &Value, model: &Value) -> BTreeSet<String> {
     hidden
 }
 
-fn concealed_occurrences<'a>(
+pub(crate) fn concealed_occurrences<'a>(
     model: &'a Value,
     concealed_objects: &BTreeSet<&str>,
 ) -> BTreeSet<&'a str> {

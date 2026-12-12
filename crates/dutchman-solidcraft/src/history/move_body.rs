@@ -230,4 +230,63 @@ mod tests {
             assert!(map(&json!({}), &definition, &mut ctx, &[]).is_err());
         }
     }
+
+    fn design_move_document() -> Value {
+        let delta = json!({"records":{"bodies":[{"id":"synthetic:model:body#1"}]},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
+        json!({"design":{
+            "scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":"f"}]}}],
+            "features":[{"id":"f","name":"Move","definition":{"operation":{"kind":"transform_bodies","value":{
+                "bodies":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"body","feature":"synthetic:model:feature#1"}}},"resolved":[{"kind":"body","value":"synthetic:model:body#1"}]}]}},
+                "mode":{"kind":"move"},"native_options":{},"source_settings":{},
+                "transformation":{"steps":[{"kind":"components","value":{"frame":{"inputs":[],"after":[],"resolved_in":{},"resolved":{"origin":{"x":0.0,"y":0.0,"z":0.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0},"y_axis":{"x":0.0,"y":1.0,"z":0.0},"z_axis":{"x":0.0,"y":0.0,"z":1.0}}},"delta":[{"kind":"literal","value":3.0},{"kind":"literal","value":0.0},{"kind":"literal","value":0.0}]}}]}
+            }}}}],
+            "evaluations":[
+                {"id":"in","scope":"part","status":"current","of":json!({"kind":"state","value":{"kind":"start","value":"root"}}),"content":{"base":{"kind":"empty"},"delta":delta}},
+                {"id":"out","scope":"part","status":"current","of":json!({"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":"f"}}}),"content":{"base":{"kind":"evaluation","value":"in"},"delta":{"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]
+        }})
+    }
+
+    #[test]
+    fn design_move_rows_match_legacy_success_and_refusals() {
+        use dutchman_core::design_port::{read_move_bodies, ReadView, Source};
+        for copies in [0, 1, 2] {
+            let mut wire = design_move_document();
+            if copies > 0 {
+                wire["design"]["features"][0]["definition"]["operation"]["value"]["mode"] = json!({"kind":"copy","count":{"kind":"literal","value":copies},"divisions":{"kind":"literal","value":1}});
+                wire["design"]["evaluations"][1]["content"]["delta"]["records"] = json!({"bodies": if copies == 1 { vec![json!({"id":"copy"})] } else { vec![json!({"id":"copy"}),json!({"id":"copy2"})] }});
+            }
+            let result = read_move_bodies(&ReadView::from_test_document(wire), "part", |_| {
+                panic!("no legacy fallback")
+            });
+            assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+            let row = &result.rows[0];
+            let legacy = json!({"bodies":{"kind":"bodies","value":["synthetic:model:body#1"]},"copies":copies,"translation":{"x":3.0,"y":0.0,"z":0.0}});
+            assert_eq!(row.operation["value"], legacy);
+            for final_only in [false, true] {
+                let model = json!({});
+                let mut left = Context::testing(&model);
+                let mut right = Context::testing(&model);
+                left.named_bodies
+                    .push(("synthetic:model:body#1".into(), "Block".into()));
+                right.named_bodies = left.named_bodies.clone();
+                let feature = json!({"name":"Move","outputs":row.outputs});
+                let preceding = if final_only {
+                    vec![json!({"_bodies":["synthetic:model:body#1"],"body_names":["Block"]})]
+                } else {
+                    vec![]
+                };
+                let expected = map(&feature, &legacy, &mut left, &preceding);
+                let actual = map(&feature, &row.operation["value"], &mut right, &preceding);
+                assert_eq!(actual, expected);
+                assert_eq!(left.named_bodies, right.named_bodies);
+                if copies == 0 && !final_only {
+                    assert!(actual.is_ok());
+                }
+                if final_only || copies == 2 {
+                    assert!(actual.is_err());
+                }
+            }
+        }
+    }
 }
