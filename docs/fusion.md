@@ -559,6 +559,16 @@ timeline is in the file, but cadmpeg could not decode it, followed by what it co
 
 ## Trimmed and unresolved profile regions
 
+Design-layer sketch regions retain their outer boundary and inner loops for extrudes
+and loft sections. Whole-sketch loft sections keep their sketch identity. A loft section
+selected from input faces uses the recorded input checkpoint; the existing face mapper
+must prove a planar boundary before it can rebuild the section. Opaque native profile
+names alone still do not supply a boundary and remain unsupported.
+
+Measured inference also considers a region whose outer boundary and holes together use
+all the sketch's loops. It compares that explicit selection against the source body;
+unknown checks, mismatches and ambiguous matches still refuse the feature.
+
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
 region takes its single sketch loop. The complete cap boundary must still match; a
 face present only in the final shape does not prove an entry face for the hole.

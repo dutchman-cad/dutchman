@@ -29,6 +29,7 @@ pub(super) fn project(
         .collect();
     let selections = Selections {
         projected: _sketches,
+        input: Some((plan, feature)),
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -54,6 +55,7 @@ fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
 
 struct Selections<'a> {
     projected: &'a Sketches<'a>,
+    input: Option<(&'a Plan, &'a str)>,
     sketches: &'a BTreeMap<&'a str, &'a Value>,
     entities: &'a BTreeMap<&'a str, &'a Value>,
     positions: &'a BTreeMap<&'a str, usize>,
@@ -104,6 +106,15 @@ impl Selections<'_> {
             .as_array()
             .filter(|p| !p.is_empty())
             .ok_or("a loft selection is empty")?;
+        if !path
+            && picks
+                .iter()
+                .any(|p| p.get("target").and_then(kind) == Some("face"))
+        {
+            let (plan, feature) = self.input.ok_or("its input topology is missing")?;
+            let historical = super::body::historical(Some(selection), feature, plan)?;
+            return Ok(json!({"kind":"historical_faces","value":payload(&historical)}));
+        }
         let mut sketch = None;
         let mut curves = Vec::new();
         for pick in picks {
@@ -114,13 +125,6 @@ impl Selections<'_> {
             if !path && kind(target) == Some("sketch_region") {
                 let owner = text(payload(target), "sketch").ok_or("a loft region has no sketch")?;
                 self.sketch(owner)?;
-                if picks.iter().any(|p| {
-                    p.pointer("/target/value/region/holes")
-                        .and_then(Value::as_array)
-                        .is_none_or(|holes| !holes.is_empty())
-                }) {
-                    return Err("loft regions with holes are not supported yet".into());
-                }
                 if picks.iter().any(|p| {
                     p.pointer("/target/kind").and_then(Value::as_str) != Some("sketch_region")
                         || p.pointer("/target/value/sketch").and_then(Value::as_str) != Some(owner)

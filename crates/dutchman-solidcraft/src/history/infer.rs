@@ -672,7 +672,10 @@ fn regions(
             }
         }
         taken.sort_unstable();
-        if taken.is_empty() || taken.len() == count || seen.contains(&taken) {
+        // Every loop can bound one material region: an outer loop and its holes.
+        // The whole-sketch trial does not prove that explicit boundary selection, so
+        // measure this candidate too, under the same uniqueness and source checks.
+        if taken.is_empty() || seen.contains(&taken) {
             continue;
         }
         let mut candidate = feature.clone();
