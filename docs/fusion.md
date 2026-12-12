@@ -1126,3 +1126,8 @@ frame or establish that every offset reported in issue #924 is resolved.
 Dimension parameter lookup preserves scope and feature-owner qualifiers when resolving
 source names. Stable parameter identities take precedence; ambiguous or absent references
 keep the original geometry and name the unresolved reference in the report.
+
+Dimension parameter lookup compares member-qualified Fusion stream identities, including
+references that spell the stream with an encoded `f3d:` prefix while the parameter table
+names the stream directly. Member and record identities must still agree; a missing
+parameter stops that feature with its reference named in the reason.

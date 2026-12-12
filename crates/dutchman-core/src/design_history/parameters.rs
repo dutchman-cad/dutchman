@@ -570,7 +570,9 @@ fn fusion_parameter_key(id: &str) -> Option<(String, String, u32)> {
         }
     }
     let stream = String::from_utf8(bytes).ok()?;
-    let local = stream.strip_prefix("f3d:")?;
+    // A parameter table can name the native stream directly, while a dimension
+    // names its f3d-qualified stream. The outer namespace still owns the member.
+    let local = stream.strip_prefix("f3d:").unwrap_or(&stream);
     let (embedded, local) = match local.split_once('@') {
         Some((member, local)) => (Some(member), local),
         None => (None, local),

@@ -352,3 +352,60 @@ fn fusion_member_stream_keys_resolve_without_crossing_members() {
         );
     }
 }
+
+#[test]
+fn fusion_member_dimensions_bind_unprefixed_stream_table_keys() {
+    let members = [
+        ("11111111-1111-4111-8111-111111111111.f3d", 4.0),
+        ("22222222-2222-4222-8222-222222222222.f3d", 8.0),
+    ];
+    for asset in ["FusionAssetName", "FusionAssetName_2"] {
+        let stream = format!("{asset}[Active]/Design1/BulkStream.dat");
+        let table_id = |member: &str, record| {
+            format!(
+                "f3d:{member}@model:parameter#{}:{stream}{record}",
+                stream.len()
+            )
+        };
+        let reference = |member: &str, record| {
+            let encoded = format!("f3d%3A{stream}");
+            format!(
+                "f3d:{member}@model:parameter#{}:{encoded}{record}",
+                encoded.len()
+            )
+        };
+        let rows: Vec<_> = members
+            .iter()
+            .map(|(member, value)| {
+                let mut row = parameter(&table_id(member, 17), 0, None);
+                row["value"]["value"] = json!(value);
+                row
+            })
+            .collect();
+        let design = json!({"parameters":rows});
+        for (member, value) in members {
+            let key = reference(member, 17);
+            eprintln!("dimension lookup: {key}");
+            for row in crate::design_history::json::rows(&design, "parameters") {
+                eprintln!("parameter table key: {}", row["id"]);
+            }
+            assert_eq!(
+                bound(&design, &json!({"kind":"parameter","value":key}))
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                value
+            );
+            let missing = reference(member, 18);
+            assert_eq!(
+                bound(&design, &json!({"kind":"parameter","value":missing})),
+                Err(format!("dimension parameter {missing} is missing"))
+            );
+        }
+        let missing = reference("absent.f3d", 17);
+        assert_eq!(
+            bound(&design, &json!({"kind":"parameter","value":missing})),
+            Err(format!("dimension parameter {missing} is missing"))
+        );
+    }
+}
