@@ -226,7 +226,7 @@ platforms below. Each archive holds `dutchman` (the command), `dutchman-mcp` (th
 |---|---|
 | Linux, x86_64 | `dutchman-VERSION-x86_64-unknown-linux-gnu.tar.gz` |
 | Linux, ARM64 | `dutchman-VERSION-aarch64-unknown-linux-gnu.tar.gz` |
-| macOS, Apple silicon or Intel | `dutchman-VERSION-macos-universal.tar.gz` |
+| macOS, Apple silicon, or Intel | `dutchman-VERSION-macos-universal.tar.gz` |
 | macOS, Apple silicon (per-chip archive) | `dutchman-VERSION-aarch64-apple-darwin.tar.gz` |
 | macOS, Intel (per-chip archive) | `dutchman-VERSION-x86_64-apple-darwin.tar.gz` |
 | Windows, x86_64 | `dutchman-VERSION-x86_64-pc-windows-msvc.zip` |
@@ -375,7 +375,7 @@ it says so under the check option:
 
 Dutchman is made for the current SolidCraft (any release from the last two weeks);
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
-`convert`, `convert-all`, or `watch`. The current window is 0.43–0.61; roundtrip
+`convert`, `convert-all`, or `watch`. The current window is 0.43–0.62; roundtrip
 checks cover the 0.18.2 opens-in floor and newest release. Each design targets the found CLI's version,
 even with `--no-verify`, else the default (currently 0.52, because 0.53's evaluation is slow).
 Versions below 0.18.2 and malformed versions are refused. Older targets remain accepted

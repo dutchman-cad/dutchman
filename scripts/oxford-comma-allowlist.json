@@ -1,0 +1,322 @@
+[
+  {
+    "path": "crates/dutchman/src/present.rs",
+    "text": ", 76 kept and ",
+    "reason": "not a list: 'N features rebuilt, M kept and re-applied' pairs two counts; the second clause is one item"
+  },
+  {
+    "path": "crates/dutchman-gui/src/update/notes/tests.rs",
+    "text": ", *soft* and ",
+    "reason": "test fixture: the expected Markdown must mirror the sample HTML input word for word"
+  },
+  {
+    "path": "README.md",
+    "text": ", Windows installer and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "README.md",
+    "text": ", release archives and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/ARCHITECTURE.md",
+    "text": ", bounded parabolas and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/ARCHITECTURE.md",
+    "text": ", blind or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/ARCHITECTURE.md",
+    "text": ", solid or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/ARCHITECTURE.md",
+    "text": ", traveling up or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/ARCHITECTURE.md",
+    "text": ", of round or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/ARCHITECTURE.md",
+    "text": ", `convert` and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/cadir-v11.md",
+    "text": ", parameter dependencies and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/camcraft-tools.md",
+    "text": ", turret and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/claiming.md",
+    "text": ", author and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/claiming.md",
+    "text": ", issue and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/claiming.md",
+    "text": ", issues write and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/command-line.md",
+    "text": ", minutes and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/desktop.md",
+    "text": ", 76 kept and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/desktop.md",
+    "text": ", **Review and ",
+    "reason": "Exact desktop button label: Review and send report."
+  },
+  {
+    "path": "docs/desktop.md",
+    "text": ", skipped versions and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/desktop.md",
+    "text": ", `.deb` or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/diagnose.md",
+    "text": ", slowest first and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/freecad-addon.md",
+    "text": ", cancel and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/freecad.md",
+    "text": ", delete or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/freecad.md",
+    "text": ", linear and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/fusion.md",
+    "text": ", unfold and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/fusion.md",
+    "text": ", combinations and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/fusion.md",
+    "text": ", Fusion signed out or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/guide.md",
+    "text": ", `autodesk360.com` and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/history.md",
+    "text": ", angles between zero and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/history.md",
+    "text": ", delete or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/json.md",
+    "text": ", disallowed host or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/json.md",
+    "text": ", merged topology counts and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/json.md",
+    "text": ", `findings` and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/mcp.md",
+    "text": ", delete or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/mcp.md",
+    "text": ", use `.exe` and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/mcp.md",
+    "text": ", `30s` or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/mcp.md",
+    "text": ", use `bearer_token_file` or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/onshape.md",
+    "text": ", rigid axes and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/onshape.md",
+    "text": ", blind and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/onshape.md",
+    "text": ", open or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/onshape.md",
+    "text": ", line ends or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/plugin.md",
+    "text": ", SolidWorks `.sldprt` and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/plugin.md",
+    "text": ", truncated and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/privacy.md",
+    "text": ", user and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/releasing.md",
+    "text": ", Solid Edge assembly occurrences and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/report-anon.md",
+    "text": ", uniform face colors or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/sldprt.md",
+    "text": ", offset and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/sldprt.md",
+    "text": ", like Fusion and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/sldprt.md",
+    "text": ", out-of-plane or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/solidworks-macro-validation.md",
+    "text": ", surface and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/testing-your-library.md",
+    "text": ", checked or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/testing-your-library.md",
+    "text": ", confidential or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/testing-your-library.md",
+    "text": ", call report_preview and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/translations.md",
+    "text": ", too large or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/translations.md",
+    "text": ", done or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/translations.md",
+    "text": ", times out or ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "docs/troubleshooting.md",
+    "text": ", classifying and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "crates/dutchman-solidcraft/src/history/constraints.rs",
+    "text": ", point and ",
+    "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "README.md",
+    "text": ", Alibre planes and ",
+    "reason": "This conjunction joins Alibre planes and parameter-driven extrusions within one item of a longer list of format-specific improvements."
+  },
+  {
+    "path": "README.md",
+    "text": ", **Review and ",
+    "reason": "Exact desktop button label: Review and send report."
+  },
+  {
+    "path": "docs/desktop.md",
+    "text": ", **Close and ",
+    "reason": "Exact desktop button label: Close and install."
+  },
+  {
+    "path": "docs/json.md",
+    "text": ", concurrent upload and ",
+    "reason": "Concurrent upload and saved-data limits form one compound item in a longer list of limits and settings."
+  },
+  {
+    "path": "docs/sldprt.md",
+    "text": ", Dutchman rotates SolidWorks parts and ",
+    "reason": "The comma follows the introductory phrase By default; parts and assemblies are only two objects of rotates."
+  },
+  {
+    "path": "changelog.d/updater-hang.md",
+    "text": ", report elapsed download and ",
+    "reason": "This conjunction pairs download and preparation time within the second of three actions."
+  }
+]

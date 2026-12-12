@@ -15,7 +15,7 @@ It writes three files under `reproduction/kit`:
 
 | File | How to use it |
 |---|---|
-| `anonymous.json` | Safe to share: versions, format, coarse size class, stage/category, finding codes and kind counts, anonymous narrowing path and limits. No source names, paths, ids, geometry or parameter values. |
+| `anonymous.json` | Safe to share: versions, format, coarse size class, stage/category, finding codes, and kind counts, anonymous narrowing path, and limits. No source names, paths, ids, geometry, or parameter values. |
 | `local-key.json` | **Do not share.** Look up anonymous ordinals here to find your own names in your CAD program. Missing names require manual lookup; CADIR order may differ from the program's order. |
 | `next-steps.md` | Follow the recipe to build a small candidate in a new design. It contains only anonymous ordinals and fixed instructions. |
 
@@ -28,8 +28,8 @@ while you look up private names yourself.
 
 For a model check failure, Dutchman rechecks the retained decoded model on independent
 subsets. Multi-document Fusion archives first use cadmpeg's member-session API. It then
-tries components/occurrences, bodies, features and sketches as available. Each confirmed
-step keeps the same stage, category and complete check-code set; counts may decrease.
+tries components/occurrences, bodies, features, and sketches as available. Each confirmed
+step keeps the same stage, category, and complete check-code set; counts may decrease.
 No native file is edited, and stored final geometry does not identify the operation that
 created it. Dependencies may prevent a unit standing alone. The kit records those limits
 and its bounded trial/entity budget.
@@ -48,17 +48,17 @@ A killed process can leave a temporary directory under the output folder; keep i
 2. Save the small candidate and run `dutchman repro small-file --out next-reproduction`.
    Compare its failure stage and **complete set of finding codes** with the original
    anonymous report. Counts may shrink from 88 findings to one.
-3. Remove unrelated features, sketches and components, one change at a time. Keep a change
+3. Remove unrelated features, sketches, and components, one change at a time. Keep a change
    only if the same stage and codes remain. If no recipe matches, the generic instructions
    suggest copying the failing body into a new design locally, then rebuilding the small
    shape from scratch with simple dimensions you are free to share.
 4. Review an issue draft with anonymous.json's `versions` block copied verbatim and its
-   format, stage, category, code counts, kinds, anonymous ordinals and limits. An agent runs
+   format, stage, category, code counts, kinds, anonymous ordinals, and limits. An agent runs
    `dutchman --version` and `solidcraft-cli --version` if installed (using its full path or
    `SOLIDCRAFT_CLI` if needed), adding the outputs separately, or "none" if no SolidCraft
    was installed. State the source program/version from metadata already reported by
    Dutchman or the program's About screen; the agent asks once if missing. If exact builds
-   are unknown, give the program, desktop or web, and the years the files are from.
+   are unknown, give the program, desktop, or web, and the years the files are from.
    Post it on Dutchman's issues yourself. If rebuilding did not reproduce, say so.
 
 Share the reviewed anonymous.json; include a synthetic file rebuilt from scratch only
