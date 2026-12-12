@@ -315,8 +315,8 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     }
     // Ambiguous history bodies cannot establish which result belongs here.
     if feature.get("id").and_then(Value::as_str).is_some_and(|id| {
-        ctx.source
-            .is_some_and(|model| !made_by(model, id).is_empty())
+        ctx.states()
+            .is_some_and(|states| !states.made_by(id).is_empty())
     }) || feature.get("ordinal").and_then(Value::as_u64).is_none()
     {
         return Err("its unchanged result body is not available".to_owned());
@@ -335,10 +335,6 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
 
 /// The history bodies of the source that `feature` made, from the stored states of its design
 /// layer.
-fn made_by(model: &Model, feature: &str) -> Vec<StoredBody> {
-    dutchman_core::design_history::states::made_by(&model.ir, feature)
-}
-
 /// The body a base feature of one body made, as it stood when the base feature ended: the
 /// history body the source keeps for it, from the stored state after the feature. The design
 /// layer keeps one only when a later feature changes the body. None for a base feature of
@@ -352,7 +348,7 @@ fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBo
 
 fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
     let id = feature.get("id").and_then(Value::as_str)?;
-    let mut nests = made_by(ctx.source?, id).into_iter();
+    let mut nests = ctx.states()?.made_by(id).into_iter();
     match (nests.next(), nests.next()) {
         (Some(nest), None) => Some(nest),
         _ => None,
@@ -375,7 +371,7 @@ fn import_history_body(
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Base Feature{id}"));
     let model = ctx.source.ok_or("its source geometry is not available")?;
-    let part = nested_model(model, nest, &name)?;
+    let part = nested_model(model, nest, &name, ctx)?;
     let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.clone())
         .map_err(|why| format!("base feature \"{name}\": its own body {why}"))?;
     let text = step::restate(&part, &mut Report::default())
@@ -407,8 +403,15 @@ fn import_history_body(
 
 /// A model holding only the records of the stored state that holds `nest`, with `model`'s source
 /// and tolerances. The state's references resolve among its own records.
-fn nested_model(model: &Model, nest: &StoredBody, name: &str) -> Result<Model, String> {
-    let records = dutchman_core::design_history::states::topology(&model.ir, nest)
+fn nested_model(
+    model: &Model,
+    nest: &StoredBody,
+    name: &str,
+    ctx: &Context,
+) -> Result<Model, String> {
+    let records = ctx
+        .states()
+        .and_then(|states| states.topology(nest))
         .ok_or("its stored state does not resolve")?;
     let mut ir = cadmpeg_ir::CadIr::empty();
     ir.source.clone_from(&model.ir.source);
@@ -480,7 +483,7 @@ fn require_history_version(ctx: &Context) -> Result<(), String> {
 fn nest_step(label: &str, name: &str, nest: &StoredBody, ctx: &Context) -> Result<String, String> {
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
-    let part = nested_model(model, nest, name)?;
+    let part = nested_model(model, nest, name, ctx)?;
     let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.to_owned())
         .map_err(|why| format!("{label} \"{name}\": {why}"))?;
     let text = step::restate(&part, &mut Report::default())
@@ -505,10 +508,7 @@ pub(super) fn import_consumed(
 ) -> Result<Option<String>, String> {
     let id = feature.get("id").and_then(Value::as_str);
     let mut nests = id
-        .and_then(|id| {
-            ctx.source
-                .map(|model| dutchman_core::design_history::states::consumed_by(&model.ir, id))
-        })
+        .and_then(|id| ctx.states().map(|states| states.consumed_by(id)))
         .unwrap_or_default()
         .into_iter();
     let nest = match (nests.next(), nests.next()) {
