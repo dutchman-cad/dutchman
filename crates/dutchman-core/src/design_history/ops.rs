@@ -160,25 +160,25 @@ pub(super) fn profile<'a>(
                     == Some(sketch)
             }
             Some("native") => {
-                kind(target) == Some("native")
-                    && payload(target)
-                        .pointer("/value/kind")
-                        .and_then(Value::as_str)
-                        == Some("text")
-                    && payload(target)
-                        .pointer("/value/value")
+                pick.pointer("/native/value/kind").and_then(Value::as_str) == Some("text")
+                    && pick
+                        .pointer("/native/value/value")
                         .and_then(Value::as_str)
                         .is_some()
-                    && kind(
-                        named
-                            .first()
-                            .and_then(|p| p.get("target"))
-                            .unwrap_or(&Value::Null),
-                    ) == Some("sketch")
+                    && named
+                        .first()
+                        .and_then(|p| p.pointer("/target/kind"))
+                        .and_then(Value::as_str)
+                        == Some("sketch")
             }
             _ => false,
         };
-        if !same || pick.as_object().is_none_or(|p| p.len() != 1) {
+        if !same
+            || pick.as_object().is_none_or(|p| {
+                p.keys()
+                    .any(|k| k != "target" && !(kind(target) == Some("native") && k == "native"))
+            })
+        {
             return Err("its profile picks are not boundaries of one sketch".to_owned());
         }
     }
@@ -455,10 +455,21 @@ fn swept_profile(
         ));
     }
     let (sketch, carrier) = profile(selection, feature, plan, sketches)?;
-    Ok((
-        sketches.selected(selection.unwrap_or(&Value::Null), sketch),
-        vec![carrier.to_owned()],
-    ))
+    let mut selected = sketches.selected(selection.unwrap_or(&Value::Null), sketch);
+    // Several complete circular boundaries denote a listed set of loops; let the
+    // existing mapper prove their even-odd nesting. Keep general region picks as
+    // regions, including empty, crossed, and partial boundaries.
+    if selected
+        .pointer("/value/regions")
+        .and_then(Value::as_array)
+        .is_some_and(|regions| regions.len() > 1)
+        && sketches.build(sketch)?.1.iter().all(|entity| {
+            entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("circle")
+        })
+    {
+        selected = super::sketch::whole_loops_as_profiles(selected);
+    }
+    Ok((selected, vec![carrier.to_owned()]))
 }
 
 fn extrude(

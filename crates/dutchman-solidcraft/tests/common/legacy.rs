@@ -974,6 +974,7 @@ fn side_end(side: &Value) -> Option<Value> {
         Some("to_plane") => Some(json!({"kind":"to_plane","value":extent_plane(termination)})),
         Some("blind") => Some(amount(termination["length"].as_f64()?)),
         Some("through_all") => Some(json!({"kind": "through_all"})),
+        Some("through_next") => Some(json!({"kind":"next"})),
         Some("to_vertex") => {
             let vertex = &termination["vertex"];
             let point = if vertex["kind"] == "point" {
@@ -1030,7 +1031,11 @@ fn swept_profile(value: &Value) -> Option<Value> {
             } else {
                 json!({"kind":"native","value":{}})
             };
-            picks.push(json!({"target":target}));
+            if target["kind"] == "native" {
+                picks.push(json!({"target":target,"native":{"codec":"test","value":{"kind":"text","value":id}}}));
+            } else {
+                picks.push(json!({"target":target}));
+            }
         }
         if picks.iter().any(|p| p["target"]["kind"] == "native") {
             picks.insert(0, json!({"target":{"kind":"sketch","value":sketch}}));

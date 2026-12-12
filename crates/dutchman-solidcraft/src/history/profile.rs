@@ -443,7 +443,9 @@ pub(super) fn sweep_enclosure(
     let value = profile.get("value")?;
     let sketch = match profile.get("kind")?.as_str()? {
         "sketch" => value.as_str()?,
-        "sketch_profiles" => value.get("sketch")?.as_str()?,
+        // The enclosure covers every primitive curve of the carrier, so it
+        // also encloses a selected region (including trimmed boundaries).
+        "sketch_profiles" | "sketch_regions" => value.get("sketch")?.as_str()?,
         _ => return None,
     };
     let row = ctx.row("sketches", sketch)?;

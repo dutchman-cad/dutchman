@@ -1665,3 +1665,7 @@ history conversion. Sections that mix sketches, or regions with holes, are not s
 Inferred partial-history profiles are checked against face counts in the stored design
 evaluation after their feature, when a unique stored body matches the source body id.
 A different face count keeps the original geometry with a named refusal reason.
+
+Design history retains whole-loop profile selections, native picks of nested circles, and
+through-next extrusion limits. Through-next still requires stored input face geometry,
+a supported target release, and successful result replay before it is kept editable.

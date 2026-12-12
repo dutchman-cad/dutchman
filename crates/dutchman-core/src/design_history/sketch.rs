@@ -335,6 +335,31 @@ impl Sketches<'_> {
                 }
             }
         }
+        // A closed circle supplies its own whole boundary even when no consumer
+        // has a resolved region. The writer still proves nesting and uniqueness
+        // before interpreting a native selection as an even-odd region.
+        if boundaries.is_empty() {
+            let entities = self.entities.get(sketch).map_or(&[][..], Vec::as_slice);
+            if entities.len() > 2048 {
+                return boundaries;
+            }
+            for entity in entities {
+                if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                if entity_row(entity, sketch)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|row| {
+                        row.pointer("/geometry/kind").and_then(Value::as_str) == Some("circle")
+                    })
+                {
+                    boundaries.push(json!([{"entity":entity.get("id"),"reversed":false}]));
+                } else {
+                    return Vec::new();
+                }
+            }
+        }
         boundaries
     }
 
@@ -347,11 +372,7 @@ impl Sketches<'_> {
             .filter_map(|p| {
                 let target = p.get("target")?;
                 (kind(target) == Some("native"))
-                    .then(|| {
-                        payload(target)
-                            .pointer("/value/value")
-                            .and_then(Value::as_str)
-                    })
+                    .then(|| p.pointer("/native/value/value").and_then(Value::as_str))
                     .flatten()
             })
             .collect();
