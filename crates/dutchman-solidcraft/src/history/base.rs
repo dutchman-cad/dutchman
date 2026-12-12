@@ -1004,7 +1004,7 @@ mod tests {
         let err = map(&base(1), &definition, &mut ctx).unwrap_err();
         assert_eq!(
             err,
-            "its body is stored only as the design ends, and the later feature \"Move 1\" changes it"
+            "its body is stored only as the design ends, and the later feature \"Move 1\" changes it; we need a unique stored body from the end of this base feature to replay it, which is not supported yet for this file"
         );
         assert!(ctx.reapplied.is_empty());
     }
