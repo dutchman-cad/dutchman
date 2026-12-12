@@ -304,6 +304,9 @@ replaced: the design is written to the next free name (`part (2).sc`), and its r
 beside it carry the same number. `--replace` replaces it. Nothing is written when the
 conversion fails.
 
+The design-history path currently keeps attached plates and their paired bends as native
+features: cadmpeg’s design layer does not yet state their attachment and pairing data.
+
 Inventor attached sheet-metal plates and their bends can keep editable history on an unchanged
 L-shaped or notched base. The plate must span one proven straight profile edge at 90 degrees;
 see [sheet-metal limits](history.md#sheet-metal). Unproven picks or base perimeters with curved,
