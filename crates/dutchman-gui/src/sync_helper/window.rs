@@ -783,7 +783,10 @@ mod tests {
             ("missing", "Quelle fehlt"),
             ("up_to_date", "Aktuell"),
             ("", "Noch nicht geprüft"),
-            ("onshape", "Onshape-Quelle: Zum Aktualisieren erneut abrufen"),
+            (
+                "onshape",
+                "Onshape-Quelle: Zum Aktualisieren erneut abrufen",
+            ),
         ] {
             assert_eq!(status_text(Locale::De, status, 7), expected);
         }
