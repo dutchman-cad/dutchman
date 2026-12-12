@@ -38,12 +38,8 @@ pub(crate) struct Timeline {
 }
 
 /// Read one scope completely or retain its legacy reading and the precise reason.
-pub(crate) fn read(
-    view: &ReadView,
-    definition: &str,
-    legacy: impl FnOnce(Scope<'_>) -> Vec<Timeline>,
-) -> ScopeRead<Timeline, String> {
-    view.read_design_first(definition, legacy, |scope, record| {
+pub(crate) fn read(view: &ReadView, definition: &str) -> ScopeRead<Timeline, String> {
+    view.read_design_first(definition, |scope, record| {
         let timeline = timeline(scope, record)?;
         if timeline.members.is_empty() {
             Ok(Vec::new())
@@ -62,8 +58,10 @@ fn list<'a>(value: &'a Value, key: &str) -> Result<&'a [Value], String> {
 }
 
 fn timeline(scope: Scope<'_>, record: &Value) -> Result<Timeline, String> {
-    if record.get("active_configuration").is_some() {
-        return Err("active configuration overrides are not supported yet".to_owned());
+    let configurations: Vec<&Value> = scope.design.rows("configurations").iter().collect();
+    if let Some(reason) = crate::design_history::configuration::overridden(&configurations, record)
+    {
+        return Err(reason);
     }
     if scope.design.rows("containers").len() > MAX_RECORDS
         || scope.design.rows("features").len() > MAX_RECORDS

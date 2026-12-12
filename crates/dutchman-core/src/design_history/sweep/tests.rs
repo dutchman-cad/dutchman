@@ -1,0 +1,57 @@
+use super::*;
+
+fn selection(target: impl Into<Value>) -> Value {
+    let target: Value = target.into();
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":target}]}})
+}
+fn position(id: &str, side: &str) -> Value {
+    json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":id}}})
+}
+fn document() -> Value {
+    let mut section = selection(json!({"kind":"sketch","value":"test:model:sketch#s"}));
+    section["kind"] = json!("profile");
+    let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
+    json!({"design":{
+        "scopes":[{"definition":"part","roots":["t"]}],
+        "containers":[{"kind":"ordered","value":{"id":"t","members":[
+            {"kind":"feature","value":"sk"},{"kind":"feature","value":"sw"}]}}],
+        "features":[{"id":"sw","name":"Sweep","suppressed":false,
+            "definition":{"operation":{"kind":"sweep","value":{
+                "section":section,"path":selection(json!({"kind":"sketch","value":"test:model:sketch#s"})),"controls":{},"guides":[],
+                "limits":{},"output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
+                "native_options":{},"source_settings":{}}}}}, {"id":"sk"}],
+        "sketches":[{"id":"test:model:sketch#s","owner":"sk"}],
+        "evaluations":[
+            {"id":"in","scope":"part","status":"current","of":position("sw","before"),"content":{"base":{"kind":"empty"},"delta":delta}},
+            {"id":"out","scope":"part","status":"current","of":position("sw","after"),"content":{"base":{"kind":"evaluation","value":"in"},"delta":delta}}]
+    }})
+}
+
+fn operand(doc: &Value) -> Result<Value, String> {
+    let design = &doc["design"];
+    let sketches_rows: Vec<Value> = super::super::json::rows(design, "sketches")
+        .cloned()
+        .collect();
+    let sketches = index(&sketches_rows)?;
+    let entities = BTreeMap::new();
+    let positions = BTreeMap::from([("sk", 0), ("sw", 1)]);
+    let selections = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: "sw",
+        topologies: &[],
+    };
+    let op = &design["features"][0]["definition"]["operation"]["value"];
+    normalize(op, &selections)
+}
+#[test]
+fn projects_source_operands_and_refuses_unknown_options() {
+    let doc = document();
+    let row = operand(&doc).unwrap();
+    assert!(row.is_object());
+    let mut doc = doc;
+    doc["design"]["features"][0]["definition"]["operation"]["value"]["path"] =
+        json!({"at":{"kind":"input"},"picks":{"kind":"unresolved"}});
+    assert!(operand(&doc).is_err());
+}

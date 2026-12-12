@@ -837,6 +837,34 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
             }
             let mut omitted = std::collections::BTreeSet::new();
             for body in bodies {
+                // A stated empty shell cannot carry a STEP solid or surface. In
+                // particular, faces whose reverse shell link survives decoding
+                // do not turn an empty membership list into a writable shell.
+                // Avoid asking the encoder to restate that incomplete fragment.
+                let empty_shells = ctx
+                    .arena("regions")
+                    .iter()
+                    .filter(|region| region.get("body").and_then(Value::as_str) == Some(body))
+                    .flat_map(|region| {
+                        region
+                            .get("shells")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                    })
+                    .map(|shell| shell.as_str().and_then(|id| ctx.row("shells", id)))
+                    .collect::<Vec<_>>();
+                if !empty_shells.is_empty()
+                    && empty_shells.iter().all(|shell| {
+                        shell
+                            .and_then(|shell| shell.get("members"))
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty)
+                    })
+                {
+                    omitted.insert(body.to_owned());
+                    continue;
+                }
                 let Ok(part) = dutchman_core::with_bodies(source, &[body], source.name.clone())
                 else {
                     return Vec::new();

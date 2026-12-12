@@ -1,6 +1,7 @@
 //! Code-built bundles: no account, stored design or private identifiers.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
 use super::review::{decode, kind, loss, parameter, validate, wire};
+use super::History;
 use serde_json::{json, Value};
 use std::{
     collections::BTreeMap,
@@ -213,7 +214,7 @@ fn three_midpoints_charge_complete_output_before_projection_and_keep_resource_op
         let arena = DecodeArena::new();
         let (ctx, _) = DecodeContext::from_root_bytes(&[], &arena, &policy).unwrap();
         ctx.charge_entities(2, "synthetic assets").unwrap();
-        let mut model = cadmpeg_ir::CadIr::empty().model;
+        let mut model = History::default();
         let result = super::admit_history(&ctx, &feature, &mut model);
         // Two stored entities, three carriers, nine constraints, one sketch and one feature.
         if maximum < 18 {
@@ -234,7 +235,7 @@ fn three_midpoints_charge_complete_output_before_projection_and_keep_resource_op
     let arena = DecodeArena::new();
     let (ctx, _) = DecodeContext::from_root_bytes(&[], &arena, &policy).unwrap();
     assert!(ctx.charge_entities(2, "synthetic asset admission").is_err());
-    let mut model = cadmpeg_ir::CadIr::empty().model;
+    let mut model = History::default();
     let error = super::admit_history(&ctx, &feature, &mut model)
         .unwrap_err()
         .to_string();
@@ -245,8 +246,20 @@ fn three_midpoints_charge_complete_output_before_projection_and_keep_resource_op
     assert!(model.features.is_empty() && model.sketch_entities.is_empty());
     let result = decode(&bundle(vec![feature], &[]));
     assert_eq!(kind(&wire(&result), 0), "sketch");
-    assert_eq!(result.ir().model.sketch_entities.len(), 5);
-    assert_eq!(result.ir().model.sketch_constraints.len(), 9);
+    assert_eq!(
+        wire(&result)["model"]["sketch_entities"]
+            .as_array()
+            .unwrap()
+            .len(),
+        5
+    );
+    assert_eq!(
+        wire(&result)["model"]["sketch_constraints"]
+            .as_array()
+            .unwrap()
+            .len(),
+        9
+    );
     validate(result);
 }
 

@@ -122,15 +122,11 @@ pub(super) fn wire(result: &ResultModel) -> Value {
     wire
 }
 pub(super) fn validate(result: ResultModel) {
-    let validation = cadmpeg_ir::validate_neutral(&result.model.ir, Vec::new()).unwrap();
+    let validation = cadmpeg_ir::validate_neutral(&result.model.ir).unwrap();
     assert!(validation.is_ok(), "{validation:#?}");
     if let Some(fidelity) = result.model.fidelity {
-        let validation = cadmpeg_ir::validate_neutral_with_source_fidelity(
-            &result.model.ir,
-            &fidelity,
-            Vec::new(),
-        )
-        .unwrap();
+        let validation =
+            cadmpeg_ir::validate_neutral_with_source_fidelity(&result.model.ir, &fidelity).unwrap();
         assert!(validation.is_ok(), "{validation:#?}");
     }
 }
@@ -498,11 +494,9 @@ fn negative_variable_angles_keep_their_signed_parameter_value() {
         (variable["value"]["value"].as_f64().unwrap() + std::f64::consts::FRAC_PI_2).abs()
             < f64::EPSILON
     );
-    assert!(result.ir().model.parameters.iter().all(|p| {
-        p.owner
-            .as_ref()
-            .is_none_or(|owner| owner.as_str() != super::id("feature", "Ring"))
-    }));
+    assert!(parameters
+        .iter()
+        .all(|p| p["owner"].as_str() != Some(super::id("feature", "Ring").as_str())));
     validate(result);
 }
 
@@ -564,11 +558,11 @@ fn unresolved_variables_refuse_sketch_dimension_values_and_leave_inactive_values
                 "Plate"
             },
         );
-        assert!(result.ir().model.parameters.iter().all(|p| {
-            p.owner
-                .as_ref()
-                .is_none_or(|owner| owner.as_str() != consumer)
-        }));
+        assert!(wire["model"]["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["owner"].as_str() != Some(consumer.as_str())));
         if constraint_consumer {
             assert!(result.report().losses().iter().any(|l| l.code.as_deref()
                 == Some("onshape/sketch.constraint-not-supported")

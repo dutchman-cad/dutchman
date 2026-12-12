@@ -200,17 +200,57 @@ fn restate_unguarded(model: &Model, report: &mut Report) -> Result<String, Error
     }
     let text = String::from_utf8(bytes)
         .map_err(|_| Error::Restate("cadmpeg wrote STEP that is not UTF-8".to_owned()))?;
-    Ok(name_unnamed_product(text, &model.name))
+    Ok(component_product_name(text, &model.name))
+}
+
+fn component_product_name(text: String, design: &str) -> String {
+    // A restatement is one component, even when its source carries product metadata.
+    // Keep the import name used before the STEP writer began retaining product ids.
+    let text = if text
+        .lines()
+        .filter(|line| line.contains("= PRODUCT(") || line.contains("=PRODUCT("))
+        .count()
+        == 1
+    {
+        if let Some(id) = import_name(&text) {
+            let prefix = format!("PRODUCT('{}',", id.replace('\'', "''"));
+            // SolidCraft reads the display name too. Retained product metadata must
+            // not split the import's body name from its appearance correspondence.
+            let label = text
+                .split_once(&prefix)
+                .and_then(|(_, rest)| import_name(&format!("#1=PRODUCT({rest}")));
+            let paired = label.as_deref() == Some(id.as_str());
+            let old = label.filter(|_| paired).map_or(prefix.clone(), |label| {
+                format!("{prefix}'{}'", label.replace('\'', "''"))
+            });
+            let name: String = design
+                .chars()
+                .filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '-' | '_' | '.'))
+                .collect();
+            if name.trim().is_empty() {
+                text
+            } else {
+                let replacement = if paired {
+                    format!("PRODUCT('{name}','{name}'")
+                } else {
+                    format!("PRODUCT('{name}',")
+                };
+                text.replacen(&old, &replacement, 1)
+            }
+        } else {
+            text
+        }
+    } else {
+        text
+    };
+    name_unnamed_product(text, design)
 }
 
 /// What the procedural surfaces cadmpeg could not restate are, said plainly: a coil's helix
 /// surface is left out of the STEP, so the solid it bounds opens with no volume.
 fn unwritten_surfaces(model: &Model) -> Option<String> {
-    let wire = dutchman_core::ir_wire::to_value(&model.ir).ok()?;
-    let surfaces = wire
-        .get("geometry")?
-        .get("procedural_surfaces")?
-        .as_array()?;
+    let surfaces = serde_json::to_value(&model.ir.geometry.procedural_surfaces).ok()?;
+    let surfaces = surfaces.as_array()?;
     let helices = surfaces
         .iter()
         .filter(|surface| {
@@ -275,6 +315,24 @@ pub(crate) fn import_name(step: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn component_restatements_keep_the_existing_import_name() {
+        let step = "#1 = PRODUCT('synthetic:part#1','Part label','',());";
+        let named = component_product_name(step.into(), "Stored solid");
+        assert_eq!(import_name(&named).as_deref(), Some("Stored solid"));
+        assert!(named.contains("'Part label'"));
+        let multi = format!("{step}\n#2 = PRODUCT('second','Second','',());");
+        assert_eq!(component_product_name(multi.clone(), "Block"), multi);
+    }
+
+    #[test]
+    fn retained_product_names_follow_the_component_import_name() {
+        let step = "#1 = PRODUCT('source','source','',());";
+        let named = component_product_name(step.into(), "Block");
+        assert!(named.contains("PRODUCT('Block','Block'"));
+        assert_eq!(import_name(&named).as_deref(), Some("Block"));
+    }
 
     #[test]
     fn solidworks_multiple_shell_regions_are_refused_before_export() {

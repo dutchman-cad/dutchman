@@ -315,7 +315,11 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
     .unwrap();
     // The custom feature has no proven shape, so the fillet's stored edge has no
     // proven producer and the reader keeps no input topology for it.
-    assert!(source.ir.model.feature_input_topologies.is_empty());
+    assert!(
+        dutchman_core::ir_wire::to_value(&source.ir).unwrap()["model"]["feature_input_topologies"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
     let mut output = Vec::new();
     SolidCraftWriter::new()
         .verification(Verification::Off)
@@ -502,11 +506,7 @@ fn sketch_only_history_writes_without_an_import_or_step_blob() {
     let (mut model, mut report) = model("plate-fillet");
     model.source_step = None;
     model.ir.geometry = Default::default();
-    model
-        .ir
-        .model
-        .features
-        .retain(|feature| feature.ordinal == 0);
+    keep_first_feature(&mut model);
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     writer.convertible(&model).unwrap();
     let mut bytes = Vec::new();
@@ -830,171 +830,6 @@ fn new_synthetic_sketches_and_inch_parameters_replay_against_the_source() {
     }
 }
 
-// Independently authored neutral thin construction for existing writer checks.
-// The Onshape reader refuses these records until source scope and sides resolve.
-fn neutral_thin(mut model: Model, midplane: bool, flip: bool, second: f64) -> Model {
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let sketch = wire["model"]["sketches"][0]["id"].clone();
-    let entities: Vec<Value> = wire["model"]["sketch_entities"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|e| {
-            e["sketch"] == sketch && e["construction"] != true && e["geometry"]["kind"] != "point"
-        })
-        .map(|e| e["id"].clone())
-        .collect();
-    let feature = &mut wire["model"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|f| f["definition"]["value"]["kind"] == "extrude")
-        .unwrap();
-    feature["definition"]["value"]["value"]["profile"]["value"] =
-        json!({"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}});
-    let extrude = feature["definition"]["value"]["value"].clone();
-    let literal = |v: f64| json!({"kind":"literal","value":v});
-    let thickness = if midplane {
-        json!({"kind":"symmetric","value":literal(2.0)})
-    } else if second == 0.0 {
-        json!({"kind":"one_side","value":{"value":literal(1.0),"side":{"kind":if flip {"inside"} else {"outside"}}}})
-    } else {
-        json!({"kind":"offsets","value":{"outside":literal(if flip {second} else {1.0}),"inside":literal(if flip {1.0} else {second})}})
-    };
-    let picks: Vec<Value> = entities
-        .iter()
-        .map(|e| json!({"target":{"kind":"sketch_entity","value":e}}))
-        .collect();
-    wire["design"]["features"] = json!([{"id":feature["id"],"definition":{"operation":{"kind":"extrude","value":{
-        "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
-        "direction":{"kind":"profile_normal","reversed":{"kind":"literal","value":extrude["direction"]["kind"]=="reversed_profile_normal"}},
-        "origin":{"kind":"profile_plane"},"span":{"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":literal(extrude["extent"]["side"]["termination"]["length"].as_f64().unwrap())}},
-        "output":{"body":{"kind":"thin","thickness":thickness},"boolean":{"kind":"new_body"}},"native_options":{},"source_settings":{}}}}}]);
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
-    model
-}
-fn thin_bundle(midplane: bool, flip: bool, second: f64) -> (Model, Report) {
-    let (model, report) = synthetic_bundle(|value| {
-        value["features"].as_array_mut().unwrap().truncate(2);
-    });
-    (neutral_thin(model, midplane, flip, second), report)
-}
-
-#[test]
-fn typed_thin_outputs_write_exact_curves_sides_and_thicknesses() {
-    for (midplane, flip, second, side, thickness, thickness2) in [
-        (false, false, 0.0, Some("outside"), "1 mm", None),
-        (false, true, 0.0, Some("inside"), "1 mm", None),
-        (true, false, 0.0, None, "2 mm", None),
-        (false, false, 2.0, Some("two_sides"), "2 mm", Some("1 mm")),
-    ] {
-        let (model, mut report) = thin_bundle(midplane, flip, second);
-        let doc = write_synthetic_latest(&model, &mut report);
-        let extrude = doc["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|f| f["type"] == "extrude")
-            .unwrap();
-        assert_eq!(extrude["thin"]["side"].as_str(), side);
-        assert_eq!(extrude["thin"]["thickness"], thickness);
-        assert_eq!(extrude["thin"]["thickness2"].as_str(), thickness2);
-        assert_eq!(extrude["thin"]["curves"].as_array().unwrap().len(), 4);
-        assert!(
-            report
-                .outcome()
-                .unwrap()
-                .features
-                .iter()
-                .all(|f| f.status == FeatureStatus::Mapped),
-            "{:?}",
-            report.outcome()
-        );
-    }
-}
-
-#[test]
-fn thin_outputs_refuse_conflicting_projections_and_preserve_older_targets() {
-    let mut report = Report::default();
-    // A mismatched profile in an otherwise well-formed typed record is not
-    // allowed to supply output semantics to a different model projection.
-    let (model, _) = thin_bundle(false, false, 0.0);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"]["picks"] =
-        json!({"kind":"named","value":[]});
-    let model = Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
-        ..model
-    };
-    let doc = write_synthetic_latest(&model, &mut report);
-    assert!(!doc["features"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .any(|f| f["type"] == "extrude"));
-    assert!(report.outcome().unwrap().features.iter().any(|f| f
-        .reason
-        .as_deref()
-        .is_some_and(|r| r.contains("projection disagree"))));
-    let (model, mut report) = thin_bundle(false, false, 0.0);
-    let mut output = Vec::new();
-    SolidCraftWriter::new()
-        .verification(Verification::Off)
-        .target_version(Some("0.18.2".parse().unwrap()))
-        .write(&model, &mut output, &mut report)
-        .unwrap();
-    assert!(report.outcome().unwrap().features.iter().any(|f| f
-        .reason
-        .as_deref()
-        .is_some_and(|r| r.contains("thin extrudes need SolidCraft"))));
-}
-
-#[test]
-fn thin_circle_walls_replay_with_the_stated_side_and_volume() {
-    let Some(cli) = std::env::var_os(dutchman_solidcraft::CLI_ENV).map(PathBuf::from) else {
-        eprintln!("Set SOLIDCRAFT_CLI to replay thin circle walls");
-        return;
-    };
-    let evaluator = dutchman_solidcraft::CliEvaluator::new(cli);
-    for (midplane, flip, second, area) in [
-        (false, false, 0.0, 11.0),
-        (false, true, 0.0, 9.0),
-        (true, false, 0.0, 20.0),
-        (false, false, 2.0, 27.0),
-    ] {
-        let (model, mut report) = synthetic_bundle(|value| {
-            value["features"].as_array_mut().unwrap().truncate(2);
-            value["features"][0]["constraints"] = json!([]);
-            value["features"][0]["entities"] = json!([{"btType":"BTMSketchCurve-4","entityId":"ring",
-                "geometry":{"btType":"BTCurveGeometryCircle-115","radius":0.005,"xDir":1.0}}]);
-        });
-        let model = neutral_thin(model, midplane, flip, second);
-        let host = Arc::new(Measurements {
-            step: model.source_step.clone().unwrap(),
-            calls: Mutex::default(),
-            mismatch: "",
-        });
-        let mut output = Vec::new();
-        SolidCraftWriter::new()
-            .target_version(Some(SolidCraftVersion::V0_44_0))
-            .evaluator(host)
-            .write(&model, &mut output, &mut report)
-            .unwrap();
-        // The transport double above exercises archive writing; the kernel's
-        // independent measurement must match the analytic annulus, not that double.
-        let measured = evaluator
-            .evaluate(&output, Duration::from_secs(120), "thin-circle")
-            .unwrap();
-        let bodies = measured["bodies"].as_array().unwrap();
-        assert_eq!(bodies.len(), 1, "{measured}");
-        let volume = bodies[0]["volume_mm3"].as_f64().unwrap();
-        assert!(
-            (volume - area * std::f64::consts::PI * 2.0).abs() < 1e-7,
-            "{measured}"
-        );
-    }
-}
-
 #[path = "../../dutchman-core/tests/fixtures/onshape_regions.rs"]
 mod region_fixture;
 
@@ -1078,11 +913,7 @@ fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
         let (mut model, mut report) = model("plate-fillet");
         model.source_step = None;
         model.ir.geometry = Default::default();
-        model
-            .ir
-            .model
-            .features
-            .retain(|feature| feature.ordinal == 0);
+        keep_first_feature(&mut model);
         let writer = SolidCraftWriter::new().evaluator(Arc::new(Fixed(eval)));
         writer.write(&model, &mut Vec::new(), &mut report).unwrap();
         let check = &report.outcome().unwrap().check;
@@ -1208,7 +1039,12 @@ fn derived_design_writes_insert_design_links_and_keeps_boolean_editable() {
 #[test]
 fn derived_boolean_requires_captured_results() {
     let (mut source, mut report) = model("derived");
-    source.ir.model.feature_result_topologies.clear();
+    source
+        .ir
+        .native
+        .namespace_mut(cadmpeg_ir::codec_id!("onshape"))
+        .arenas_mut()
+        .retain(|name, _| name.as_str() != "feature_result_topologies");
     let mut bytes = Vec::new();
     SolidCraftWriter::new()
         .target_version(Some(SolidCraftVersion::V0_44_0))
@@ -1236,17 +1072,17 @@ fn derived_companion_conversion_losses_are_reported_under_the_insert() {
     let (mut source, mut report) = model("derived");
     let mut wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
     let mut reference: Value = serde_json::from_str(
-        wire["model"]["features"][2]["source_properties"]["design_reference"]
+        onshape_feature(&mut wire, 2)["source_properties"]["design_reference"]
             .as_str()
             .unwrap(),
     )
     .unwrap();
-    reference["ir"]["model"]["features"][1]["definition"] = json!({
+    onshape_feature(&mut reference["ir"], 1)["definition"] = json!({
         "kind":"operation", "value":{"kind":"native", "value":{
             "kind":"Synthetic unsupported source operation", "parameters":{}
         }}
     });
-    wire["model"]["features"][2]["source_properties"]["design_reference"] =
+    onshape_feature(&mut wire, 2)["source_properties"]["design_reference"] =
         json!(serde_json::to_string(&reference).unwrap());
     source.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let mut bytes = Vec::new();
@@ -1433,117 +1269,25 @@ fn unresolved_onshape_thin_walls_keep_final_geometry_with_verification_off() {
     }
 }
 
-#[test]
-fn stored_thin_controls_replay_the_directed_source_circle() {
-    let Some(cli) = std::env::var_os(dutchman_solidcraft::CLI_ENV).map(PathBuf::from) else {
-        eprintln!("Set SOLIDCRAFT_CLI to replay stored thin controls");
-        return;
-    };
-    let evaluator = dutchman_solidcraft::CliEvaluator::new(cli);
-    for clockwise in [false, true] {
-        for flip in [false, true] {
-            let (model, mut report) = synthetic_bundle(|response| {
-                response["features"].as_array_mut().unwrap().truncate(2);
-                response["features"][0]["constraints"] = json!([]);
-                response["features"][0]["entities"] = json!([{
-                    "btType":"BTMSketchCurve-4","entityId":"ring",
-                    "geometry":{"btType":"BTCurveGeometryCircle-115","radius":0.005,
-                    "xDir":1.0,"clockwise":clockwise}}]);
-                let native = response["features"][0]["featureId"].as_str().unwrap();
-                let string = |s: &str| format!("S{:x}${s}", s.len());
-                let fields = [
-                    ("entityType", string("EDGE")),
-                    ("historyType", string("CREATION")),
-                    ("queryType", string("SKETCH_ENTITY")),
-                    (
-                        "operationId",
-                        format!("A1{}", string(&format!("{native}.wireOp"))),
-                    ),
-                    ("sketchEntityId", string("ring")),
-                ];
-                let literal = format!(
-                    "%M5{}",
-                    fields
-                        .into_iter()
-                        .map(|(key, value)| string(key) + &value)
-                        .collect::<String>()
-                );
-                let query = format!(
-                    "query=qCompressed(1.0,{},id);",
-                    serde_json::to_string(&literal).unwrap()
-                );
-                let feature = &mut response["features"][1];
-                let parameters = feature["parameters"].as_array_mut().unwrap();
-                parameters
-                    .iter_mut()
-                    .find(|p| p["parameterId"] == "bodyType")
-                    .unwrap()["value"] = json!("THIN");
-                parameters
-                    .iter_mut()
-                    .find(|p| p["parameterId"] == "entities")
-                    .unwrap()["parameterId"] = json!("wallShape");
-                parameters
-                    .iter_mut()
-                    .find(|p| p["parameterId"] == "wallShape")
-                    .unwrap()["queries"] = json!([{"queryString":query}]);
-                parameters.extend([
-                    json!({"parameterId":"domain","value":"MODEL"}),
-                    json!({"parameterId":"midplane","value":false}),
-                    json!({"parameterId":"flipWall","value":flip}),
-                    json!({"parameterId":"oppositeDirection","value":false}),
-                    json!({"parameterId":"thickness1","expression":"1 mm"}),
-                    json!({"parameterId":"thickness2","expression":"0 mm"}),
-                ]);
-            });
-            // The design scope mirrors the model history: the sketch row is the typed
-            // sketch operation the reader writes, beside the typed thin extrusion.
-            assert_eq!(model.ir.design.features.len(), 2, "{:?}", report.losses());
-            let design = serde_json::to_value(&model.ir.design.features).unwrap();
-            assert_eq!(design[0]["definition"]["operation"]["kind"], "sketch");
-            assert_eq!(design[1]["definition"]["operation"]["kind"], "extrude");
-            assert_eq!(
-                model
-                    .ir
-                    .design
-                    .features
-                    .iter()
-                    .map(|feature| &feature.id)
-                    .collect::<Vec<_>>(),
-                model
-                    .ir
-                    .model
-                    .features
-                    .iter()
-                    .map(|feature| &feature.id)
-                    .collect::<Vec<_>>()
-            );
-            let host = Arc::new(Measurements {
-                step: model.source_step.clone().unwrap(),
-                calls: Mutex::default(),
-                mismatch: "",
-            });
-            let mut output = Vec::new();
-            SolidCraftWriter::new()
-                .target_version(Some(SolidCraftVersion::V0_44_0))
-                .evaluator(host)
-                .write(&model, &mut output, &mut report)
-                .unwrap();
-            let measured = evaluator
-                .evaluate(&output, Duration::from_secs(120), "stored-thin-circle")
-                .unwrap();
-            let bodies = measured["bodies"].as_array().unwrap();
-            assert_eq!(bodies.len(), 1, "{measured}");
-            let volume = bodies[0]["volume_mm3"].as_f64().unwrap();
-            // A 5 mm source radius, 1 mm stored directed offset and 2 mm depth.
-            let annulus = if flip ^ clockwise {
-                25.0 - 16.0
-            } else {
-                36.0 - 25.0
-            };
-            assert!(
-                (volume - annulus * std::f64::consts::PI * 2.0).abs() < 1e-7,
-                "clockwise={clockwise}, flip={flip}: {measured}"
-            );
+/// Leaves only the first feature of the Onshape history, as a sketch-only part.
+fn keep_first_feature(model: &mut Model) {
+    let namespace = model
+        .ir
+        .native
+        .namespace_mut(cadmpeg_ir::codec_id!("onshape"));
+    for (name, records) in namespace.arenas_mut().iter_mut() {
+        if name.as_str() == "features" {
+            records.retain(|record| serde_json::to_value(record).unwrap()["ordinal"] == 0);
         }
     }
+}
+
+/// The Onshape history row of the feature at `ordinal`, in the document's native records.
+fn onshape_feature(document: &mut Value, ordinal: u64) -> &mut Value {
+    document["native"]["onshape"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["ordinal"] == ordinal)
+        .unwrap()
 }

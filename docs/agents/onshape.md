@@ -14,9 +14,9 @@ REST responses for one Part Studio at one pinned microversion ([docs/onshape.md]
 `dutchman onshape fetch` writes it with the user's own API keys (`crates/dutchman/src/onshape/`);
 conversion is offline.
 
-Today `crates/dutchman-core/src/onshape/` reads the bundle. That reader is moving to cadmpeg's
+Part Studio history now routes through cadmpeg's
 `cadmpeg-codec-onshape` ([cadmpeg#1572](https://github.com/cadmpeg/cadmpeg/pull/1572)), with the
-format in cadmpeg's `docs/formats/onshape.md`. Do not add new reading to the in-tree reader: put
+format in cadmpeg's `docs/formats/onshape.md`. The in-tree reader is a fallback for codec refusals. Do not add new reading to it: put
 it in cadmpeg, and keep the Dutchman pull request a draft until Dutchman's cadmpeg pin includes
 it (the `rev` of the `cadmpeg-*` crates in the workspace `Cargo.toml`). Fetch work (#896) and
 docs work (#897) are Dutchman's.

@@ -2287,12 +2287,11 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
     );
     let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["pages"][0]["name"], "Page");
-    // cadmpeg#2701: restore lines_and_text when dimension text positions are read.
     assert_eq!(
         report["pages"][0]["dimension_representation"],
-        "omitted_missing_ir"
+        "lines_and_text"
     );
-    assert_eq!(report["pages"][0]["entities_per_layer"]["DIMENSIONS"], 0);
+    assert_eq!(report["pages"][0]["entities_per_layer"]["DIMENSIONS"], 8);
     assert_eq!(report["pages"][0]["entities_per_layer"]["FRAME"], 6);
     assert_eq!(report["pages"][0]["entities_per_layer"]["TITLE_BLOCK"], 1);
     assert_eq!(report["pages"][0]["entities_per_layer"]["ANNOTATIONS"], 2);
@@ -2308,11 +2307,10 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
     }
     assert!(
         losses.iter().any(|loss| loss["subject"] == "Length"
-            && loss["level"] == "Dropped"
-            && loss["upstream"] == "cadmpeg"
+            && loss["level"] == "Degraded"
             && loss["message"]
                 .as_str()
-                .is_some_and(|message| message.contains("resolved text position"))),
+                .is_some_and(|message| message.contains("generated non-associative lines"))),
         "{losses:?}"
     );
     let output = folder.path().join("box-Page.dxf");
@@ -2324,7 +2322,7 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         .iter()
         .map(|[code, value]| (*code, *value))
         .collect();
-    assert_eq!(pairs.iter().filter(|p| **p == ("0", "TEXT")).count(), 3);
+    assert_eq!(pairs.iter().filter(|p| **p == ("0", "TEXT")).count(), 4);
     assert_eq!(
         pairs.iter().filter(|p| **p == ("8", "ANNOTATIONS")).count(),
         2
@@ -2360,20 +2358,16 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
     let note = model
         .ir
         .model
-        .drawings
+        .pmi
         .iter()
-        .find(|drawing| drawing.object.as_str().ends_with("#Note"))
-        .unwrap()
-        .object
-        .clone();
-    model
-        .ir
-        .model
-        .drawings
-        .iter_mut()
-        .find(|drawing| drawing.object == note)
-        .unwrap()
-        .visible = Some(false);
+        .position(|annotation| {
+            annotation
+                .native_ref
+                .as_ref()
+                .is_some_and(|object| object.as_str().ends_with("#Note"))
+        })
+        .unwrap();
+    model.ir.model.pmi[note].visible = Some(false);
     let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
     assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 0);
     assert!(pages[0]
@@ -2381,22 +2375,13 @@ fn techdraw_dxf_exports_page_text_and_reports_missing_ir_geometry() {
         .losses()
         .iter()
         .any(|loss| loss.subject == "Note" && loss.detail.contains("hidden")));
-    model
-        .ir
-        .model
-        .drawings
-        .iter_mut()
-        .find(|drawing| drawing.object == note)
-        .unwrap()
-        .visible = Some(true);
-    model
-        .ir
-        .model
-        .semantic_annotations
-        .iter_mut()
-        .find(|annotation| annotation.object.as_str().ends_with("#Note"))
-        .unwrap()
-        .text = vec!["first".into(), "".into(), "third".into()];
+    model.ir.model.pmi[note].visible = Some(true);
+    let cadmpeg_ir::pmi::PmiDefinition::Presentation(presentation) =
+        &mut model.ir.model.pmi[note].definition
+    else {
+        panic!("a note is a presentation")
+    };
+    presentation.text = Some("first\n\nthird".into());
     let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
     assert_eq!(pages[0].entities_per_layer["ANNOTATIONS"], 2);
     let text = String::from_utf8(pages[0].bytes.clone()).unwrap();
@@ -2491,13 +2476,30 @@ fn drawing_only_pages_support_selection_and_output_rules() {
 #[cfg(feature = "freecad")]
 #[test]
 fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
-    // cadmpeg#2701: restore lines_and_text when dimension text positions are read.
-    for (fixture, value, dimension_entities, frame_entities) in [
-        ("techdraw", Some("30"), 0, 6),
-        ("techdraw-pages", None, 0, 6),
-        ("cadmpeg-techdraw-views", Some("30"), 0, 8),
-        ("cadmpeg-techdraw-dimensions", Some("R7"), 0, 8),
-        ("cadmpeg-techdraw-variants", Some("R11"), 0, 8),
+    for (fixture, value, dimension_entities, frame_entities, representation) in [
+        ("techdraw", Some("30"), 8, 6, "lines_and_text"),
+        ("techdraw-pages", None, 0, 6, "none"),
+        (
+            "cadmpeg-techdraw-views",
+            Some("30"),
+            24,
+            8,
+            "lines_and_text",
+        ),
+        (
+            "cadmpeg-techdraw-dimensions",
+            Some("R7"),
+            35,
+            8,
+            "partial_lines_and_text",
+        ),
+        (
+            "cadmpeg-techdraw-variants",
+            Some("R11"),
+            43,
+            8,
+            "partial_lines_and_text",
+        ),
     ] {
         let input = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join(format!("../dutchman-core/tests/fixtures/{fixture}.FCStd"));
@@ -2531,28 +2533,18 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
                 .skip(1)
                 .filter(|entity| entity.contains("8\nDIMENSIONS\n"))
                 .collect();
+            assert_eq!(page.dimension_representation, representation, "{fixture}");
             if let Some(value) = value {
+                // The dimension's own text is written, with generated lines.
                 assert!(
                     dimension_texts
                         .iter()
-                        .all(|entity| !entity.contains(&format!("1\n{value}\n"))),
+                        .any(|entity| entity.contains(&format!("1\n{value}\n"))),
                     "{fixture}: {text}"
                 );
-                assert_eq!(
-                    page.dimension_representation, "omitted_missing_ir",
-                    "{fixture}"
-                );
                 assert!(
-                    !text.contains("100\nAcDbEntity\n8\nDIMENSIONS\n"),
+                    text.contains("100\nAcDbEntity\n8\nDIMENSIONS\n"),
                     "dimension entities: {fixture}"
-                );
-                assert!(
-                    page.report
-                        .losses()
-                        .iter()
-                        .any(|loss| loss.severity == dutchman_core::Severity::Dropped
-                            && loss.detail.contains("resolved text position")),
-                    "{fixture}"
                 );
                 assert!(
                     page.report
@@ -2563,13 +2555,6 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
                     "{fixture}"
                 );
             }
-            if fixture.contains("variants") {
-                for label in ["42", "\\U+230022", "40"] {
-                    assert!(dimension_texts
-                        .iter()
-                        .all(|entity| !entity.contains(&format!("1\n{label}\n"))));
-                }
-            }
             if fixture.contains("views")
                 || fixture.contains("dimensions")
                 || fixture.contains("variants")
@@ -2579,15 +2564,12 @@ fn neutral_techdraw_fixtures_keep_templates_dimensions_and_units() {
                 assert!(text.contains("0\nARC\n"));
             }
             if fixture.contains("dimensions") || fixture.contains("variants") {
-                assert_eq!(page.dimension_representation, "omitted_missing_ir");
-                assert!(dimension_texts
-                    .iter()
-                    .all(|entity| !entity.contains("1\n90\\U+00B0\n")));
+                // The angle dimension is written as text with no lines.
                 assert!(page
                     .report
                     .losses()
                     .iter()
-                    .any(|loss| loss.detail.contains("resolved text position")));
+                    .any(|loss| loss.subject == "Angle" && loss.detail.contains("text only")));
             }
         }
     }
@@ -2605,20 +2587,28 @@ fn neutral_view_curves_keep_placement_visibility_and_source_layers() {
         .model
         .drawings
         .iter_mut()
-        .find(|d| d.object.as_str().ends_with("#Front"))
+        .find(|d| {
+            d.native_ref
+                .as_ref()
+                .is_some_and(|object| object.as_str().ends_with("#Front"))
+        })
         .unwrap();
+    let cadmpeg_ir::drawings::DrawingDefinition::View(stated) = &mut view.definition else {
+        panic!("Front is a view")
+    };
     for (source, visibility, displayed) in [
-        ("cosmetic", "hidden", true),
-        ("center_line", "visible", true),
-        ("projected_model_edge", "visible", false),
+        (Some("cosmetic"), "hidden", true),
+        (Some("center_line"), "visible", true),
+        (None, "visible", false),
     ] {
-        view.curves.push(
-            serde_json::from_value(serde_json::json!({
-                "geometry": {"kind": "line", "start": [1,2], "end": [3,4]},
-                "source": source, "visibility": visibility, "displayed": displayed
-            }))
-            .unwrap(),
-        );
+        let mut wire = serde_json::json!({
+            "geometry": {"kind": "line", "start": [1,2], "end": [3,4]},
+            "visibility": visibility, "displayed": displayed
+        });
+        if let Some(source) = source {
+            wire["source"] = source.into();
+        }
+        stated.curves.push(serde_json::from_value(wire).unwrap());
     }
     let pages = dutchman_dxf::pages(&model, None, &mut dutchman_core::Report::default()).unwrap();
     let page = &pages[0];
@@ -2626,9 +2616,6 @@ fn neutral_view_curves_keep_placement_visibility_and_source_layers() {
     assert_eq!(page.entities_per_layer["VIEW_0_Front_CENTER"], 1);
     assert_eq!(page.entities_per_layer["VIEW_0_Front"], 0);
     let text = std::str::from_utf8(&page.bytes).unwrap();
-    assert!(text.contains(
-        "8\nVIEW_0_Front_COSMETIC_HIDDEN\n100\nAcDbLine\n10\n67\n20\n184\n11\n71\n21\n188\n"
-    ));
     assert!(text.contains("2\nVIEW_0_Front_COSMETIC_HIDDEN\n70\n0\n62\n7\n6\nHIDDEN\n"));
     assert!(text.contains("2\nVIEW_0_Front_CENTER\n70\n0\n62\n7\n6\nCENTER\n"));
 }

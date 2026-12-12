@@ -1,0 +1,440 @@
+//! Synthetic stored states for the sampled input topology used by history fixtures.
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+
+fn rows(v: &Value, key: &str) -> Vec<Value> {
+    v[key].as_array().cloned().unwrap_or_default()
+}
+fn point(v: &Value) -> [f64; 3] {
+    ["x", "y", "z"].map(|k| v[k].as_f64().unwrap())
+}
+fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    std::array::from_fn(|i| a[i] - b[i])
+}
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (0..3).map(|i| a[i] * b[i]).sum()
+}
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+fn unit(a: [f64; 3]) -> [f64; 3] {
+    let n = dot(a, a).sqrt();
+    a.map(|v| v / n)
+}
+fn xyz(a: [f64; 3]) -> Value {
+    json!({"x":a[0],"y":a[1],"z":a[2]})
+}
+
+/// Recover the line or circular carrier from the three synthetic samples.
+fn carrier(s: &Value) -> (Value, [f64; 2]) {
+    let a = point(&s["start"]);
+    let b = point(&s["end"]);
+    let m = point(&s["interior"]);
+    let u = sub(m, a);
+    let v = sub(b, a);
+    let n = cross(u, v);
+    let nn = dot(n, n);
+    if nn < 1e-16 {
+        if dot(v, v) > 1e-16 {
+            return (
+                json!({"kind":"line","origin":xyz(a),"direction":xyz(unit(v))}),
+                [0.0, dot(v, v).sqrt()],
+            );
+        }
+        // Closed circle: the interior is its antipode and the tangent fixes the plane.
+        let center = std::array::from_fn(|i| (a[i] + m[i]) * 0.5);
+        let x = unit(sub(a, center));
+        let z = unit(cross(x, point(&s["tangent"])));
+        return (
+            json!({"kind":"circle","center":xyz(center),"axis":xyz(z),"ref_direction":xyz(x),"radius":dot(sub(a,center),sub(a,center)).sqrt()}),
+            [0.0, std::f64::consts::TAU],
+        );
+    }
+    let p = cross(v, n);
+    let q = cross(n, u);
+    let center = std::array::from_fn(|i| a[i] + (dot(u, u) * p[i] + dot(v, v) * q[i]) / (2.0 * nn));
+    let x = unit(sub(a, center));
+    let z = unit(n);
+    let y = cross(z, x);
+    let angle = |p| {
+        let d = sub(p, center);
+        dot(d, y).atan2(dot(d, x)).rem_euclid(std::f64::consts::TAU)
+    };
+    (
+        json!({"kind":"circle","center":xyz(center),"axis":xyz(z),"ref_direction":xyz(x),"radius":dot(sub(a,center),sub(a,center)).sqrt()}),
+        [0.0, angle(b)],
+    )
+}
+
+pub(super) fn translate(wire: &mut Value, inputs: Value) {
+    let mut evaluations = rows(&wire["design"], "evaluations");
+    for (index, input) in inputs.as_array().into_iter().flatten().enumerate() {
+        let feature = &input["input_of"];
+        let containers = rows(&wire["design"], "containers");
+        let Some(container) = containers.iter().find(|c| {
+            rows(&c["value"], "members")
+                .iter()
+                .any(|m| m["kind"] == "feature" && &m["value"] == feature)
+        }) else {
+            continue;
+        };
+        let members = rows(&container["value"], "members");
+        let at = members.iter().position(|m| &m["value"] == feature).unwrap();
+        let position = if at == 0 {
+            json!({"kind":"start","value":container["value"]["id"]})
+        } else {
+            json!({"kind":"after","value":members[at-1]})
+        };
+        let scope = rows(&wire["design"], "scopes")
+            .into_iter()
+            .find(|s| rows(s, "roots").contains(&container["value"]["id"]))
+            .unwrap();
+        let id = |kind: &str, n: usize| format!("test:input-{index}:{kind}#{n}");
+        let mut bodies = rows(input, "bodies");
+        if bodies.is_empty() {
+            bodies = rows(&wire["geometry"], "bodies")
+                .iter()
+                .map(|b| b["id"].clone())
+                .collect();
+        }
+        if bodies.is_empty() {
+            bodies.push(json!(id("body", 0)));
+        }
+        let mut records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        for arena in [
+            "curves", "points", "vertices", "edges", "coedges", "surfaces", "loops", "faces",
+        ] {
+            records[arena] = json!([]);
+        }
+        records["bodies"] = json!(bodies
+            .iter()
+            .map(|b| json!({"id":b,"kind":"solid"}))
+            .collect::<Vec<_>>());
+        records["regions"] = json!(bodies
+            .iter()
+            .enumerate()
+            .map(|(i, b)| json!({"id":id("region",i),"body":b,"shells":[id("shell",i)]}))
+            .collect::<Vec<_>>());
+        records["shells"] = json!(bodies
+            .iter()
+            .enumerate()
+            .map(|(i, _)| json!({"id":id("shell",i),"region":id("region",i),"members":[]}))
+            .collect::<Vec<_>>());
+        let mut boundaries: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+        let mut vertices: BTreeMap<String, String> = BTreeMap::new();
+        // Membership is authoritative: samples retained by a negative fixture must
+        // not resurrect an edge that the fixture explicitly removed.
+        let selected_edges = rows(input, "edges");
+        let samples: Vec<_> = rows(input, "edge_geometry")
+            .into_iter()
+            .filter(|s| selected_edges.contains(&s["edge"]))
+            .collect();
+        for (i, sample) in samples.iter().enumerate() {
+            let (curve, range) = carrier(sample);
+            records["curves"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":id("curve",i),"geometry":{"kind":"solved","value":curve}}));
+            let mut ends = Vec::new();
+            for key in ["start", "end"] {
+                let position = sample[key].clone();
+                let coordinate = serde_json::to_string(&point(&position)).unwrap();
+                let next = vertices.len();
+                let vertex = vertices.entry(coordinate).or_insert_with(|| {
+                    records["points"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id":id("point",next),"position":position}));
+                    records["vertices"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id":id("vertex",next),"point":id("point",next)}));
+                    id("vertex", next)
+                });
+                ends.push(vertex.clone());
+            }
+            records["edges"].as_array_mut().unwrap().push(json!({"id":sample["edge"],"carrier":{"curve":id("curve",i),"param_range":range},"ends":{"start":ends[0],"end":ends[1]}}));
+            let faces = rows(sample, "faces");
+            for (j, face) in faces.iter().enumerate() {
+                let co = id("coedge", i * 100 + j);
+                boundaries
+                    .entry(face.as_str().unwrap().to_owned())
+                    .or_default()
+                    .push(json!(co));
+                records["coedges"].as_array_mut().unwrap().push(json!({"id":co,"owner_loop":format!("test:input-{index}:loop#{}", face.as_str().unwrap().replace('#', "_")),"edge":sample["edge"],"radial_next":id("coedge",i*100+(j+1)%faces.len()),"sense":"forward","pcurves":[]}));
+            }
+        }
+        for face in rows(input, "faces") {
+            let name = face.as_str().unwrap();
+            let ring = format!("test:input-{index}:loop#{}", name.replace('#', "_"));
+            let surface = format!("test:input-{index}:surface#{}", name.replace('#', "_"));
+            let geometry = rows(input, "face_geometry")
+                .into_iter()
+                .find(|f| f["face"] == face);
+            let shape = geometry
+                .as_ref()
+                .and_then(|f| f.get("surface").filter(|s| !s.is_null()).cloned())
+                .or_else(|| {
+                    rows(&wire["geometry"], "faces")
+                        .iter()
+                        .find(|f| f["id"] == face)
+                        .and_then(|f| {
+                            rows(&wire["geometry"], "surfaces")
+                                .into_iter()
+                                .find(|s| s["id"] == f["surface"])
+                        })
+                        .map(|s| s["geometry"]["value"].clone())
+                });
+            let shape = shape.or_else(|| infer_surface(wire, input, &face));
+            let Some(shape) = shape else { continue };
+            let coedges = boundaries.remove(name).unwrap_or_default();
+            records["surfaces"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":surface,"geometry":{"kind":"solved","value":shape}}));
+            if !coedges.is_empty() {
+                records["loops"].as_array_mut().unwrap().push(json!({"id":ring,"face":face,"boundary":{"kind":"ring","coedges":coedges,"vertex_uses":[]}}));
+            }
+            let owner = rows(input, "face_owners")
+                .into_iter()
+                .find(|o| o["face"] == face);
+            let body_index = owner
+                .as_ref()
+                .and_then(|o| bodies.iter().position(|b| *b == o["body"]))
+                .unwrap_or(0);
+            // Faces belong to shells through Face.shell; shell members hold only
+            // wire edges, free vertices and SubD, not duplicate face references.
+            records["faces"].as_array_mut().unwrap().push(json!({"id":face,"shell":id("shell",body_index),"surface":surface,"sense":if geometry.as_ref().is_some_and(|g|g["reversed"]==true){"reversed"}else{"forward"},"loops":if coedges.is_empty() {json!({"kind":"partial_unspecified","loops":[]})} else {json!({"kind":"classified","outer":ring,"inner":[]})}}));
+        }
+        // Edges without face adjacency are explicit wire members, not orphan records.
+        let wires: Vec<_> = samples
+            .into_iter()
+            .filter(|s| rows(s, "faces").is_empty())
+            .map(|s| json!({"kind":"wire_edge","id":s["edge"]}))
+            .collect();
+        records["shells"][0]["members"]
+            .as_array_mut()
+            .unwrap()
+            .extend(wires);
+        for arena in records
+            .as_object_mut()
+            .unwrap()
+            .values_mut()
+            .filter_map(Value::as_array_mut)
+        {
+            arena.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        }
+        evaluations.retain(|e| {
+            e["scope"] != scope["definition"] || e["of"] != json!({"kind":"state","value":position})
+        });
+        evaluations.push(json!({"id":id("evaluation",0),"scope":scope["definition"],"status":"current","of":{"kind":"state","value":position},"content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":bodies.iter().filter_map(|b| b.as_str().map(|id| (id.to_owned(), scope["definition"].clone()))).collect::<serde_json::Map<String, Value>>(),"members":{},"instance_bodies":[],"poses":[]}}}));
+    }
+    wire["design"]["evaluations"] = json!(evaluations);
+}
+
+// Missing surfaces in old sampled rows come from the synthetic body's carriers.
+// Prefer the carrier on which all samples lie; never replace an explicit surface.
+fn infer_surface(wire: &Value, input: &Value, face: &Value) -> Option<Value> {
+    let samples: Vec<_> = rows(input, "edge_geometry")
+        .into_iter()
+        .filter(|s| rows(s, "faces").contains(face))
+        .collect();
+    let points: Vec<_> = samples
+        .iter()
+        .flat_map(|s| [point(&s["start"]), point(&s["interior"]), point(&s["end"])])
+        .collect();
+    rows(&wire["geometry"], "surfaces")
+        .into_iter()
+        .filter_map(|s| {
+            let g = s["geometry"]["value"].clone();
+            if g["kind"] != "plane" {
+                return None;
+            }
+            let origin = point(&g["origin"]);
+            let normal = point(&g["normal"]);
+            let error: f64 = points
+                .iter()
+                .map(|p| dot(sub(*p, origin), normal).abs())
+                .sum();
+            Some((error, g))
+        })
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, g)| g)
+}
+
+/// Qualify historical labels once, before translating either selections or states.
+/// Names and opaque native payloads are intentionally left as supplied by the test.
+pub(super) fn qualify(wire: &mut Value) {
+    let mut labels = BTreeMap::new();
+    for state in rows(&wire["model"], "feature_input_topologies") {
+        for (arena, kind) in [
+            ("edges", "edge"),
+            ("faces", "face"),
+            ("vertices", "vertex"),
+            ("bodies", "body"),
+        ] {
+            for id in rows(&state, arena) {
+                if let Some(id) = id.as_str().filter(|s| !s.contains('#')) {
+                    labels.insert(id.to_owned(), format!("test:historical:{kind}#{id}"));
+                }
+            }
+        }
+    }
+    // Selection-only labels need the same qualification even when no state exists.
+    fn selections(v: &Value, labels: &mut BTreeMap<String, String>) {
+        match v {
+            Value::Array(a) => {
+                for v in a {
+                    selections(v, labels);
+                }
+            }
+            Value::Object(o) => {
+                for (key, v) in o {
+                    if ["name", "native", "codec"].contains(&key.as_str()) {
+                        continue;
+                    }
+                    if let Some(kind) = match key.as_str() {
+                        "edges" => Some("edge"),
+                        "faces" => Some("face"),
+                        "vertices" => Some("vertex"),
+                        "bodies" => Some("body"),
+                        _ => None,
+                    } {
+                        for id in v
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .filter(|s| !s.contains('#'))
+                        {
+                            labels
+                                .entry(id.to_owned())
+                                .or_insert_with(|| format!("test:historical:{kind}#{id}"));
+                        }
+                    }
+                    selections(v, labels);
+                }
+            }
+            _ => {}
+        }
+    }
+    selections(wire, &mut labels);
+    fn visit(v: &mut Value, labels: &BTreeMap<String, String>) {
+        match v {
+            Value::String(s) => {
+                if let Some(id) = labels.get(s) {
+                    *s = id.clone();
+                }
+            }
+            Value::Array(a) => {
+                for v in a {
+                    visit(v, labels);
+                }
+            }
+            Value::Object(o) => {
+                for (k, v) in o {
+                    if !["name", "native", "codec"].contains(&k.as_str()) {
+                        visit(v, labels);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    visit(wire, &labels);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn selection_only_labels_are_qualified_without_a_stored_input() {
+        let mut wire = json!({"model":{"features":[{"name":"lower","edges":["lower"]}]}});
+        qualify(&mut wire);
+        assert_eq!(
+            wire["model"]["features"][0]["edges"][0],
+            "test:historical:edge#lower"
+        );
+        assert_eq!(wire["model"]["features"][0]["name"], "lower");
+    }
+
+    #[test]
+    fn historical_labels_match_selections_without_renaming_display_names() {
+        let mut wire = json!({"model": {"feature_input_topologies": [{"edges":["lower"],"faces":["wall"]}],
+            "features":[{"name":"lower","selection":{"edges":["lower"],"faces":["wall"]}}]}});
+        qualify(&mut wire);
+        assert_eq!(wire["model"]["features"][0]["name"], "lower");
+        assert_eq!(
+            wire["model"]["features"][0]["selection"]["edges"][0],
+            "test:historical:edge#lower"
+        );
+        assert_eq!(
+            wire["model"]["feature_input_topologies"][0]["faces"][0],
+            "test:historical:face#wall"
+        );
+    }
+
+    #[test]
+    fn input_states_use_the_position_before_the_feature_and_keep_all_bodies() {
+        let mut wire = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+        wire["design"]["containers"] = json!([{"kind":"ordered","value":{"id":"test:design:container#1",
+            "members":[{"kind":"feature","value":"test:design:feature#1"},{"kind":"feature","value":"test:design:feature#2"}]}}]);
+        wire["design"]["scopes"] =
+            json!([{"definition":"test:design:product#1","roots":["test:design:container#1"]}]);
+        wire["design"]["evaluations"] = json!([]);
+        translate(
+            &mut wire,
+            json!([{"input_of":"test:design:feature#2", "bodies":["test:design:body#1","test:design:body#2"]}]),
+        );
+        let evaluation = &wire["design"]["evaluations"][0];
+        assert_eq!(
+            evaluation["of"]["value"],
+            json!({"kind":"after","value":{"kind":"feature","value":"test:design:feature#1"}})
+        );
+        let _: cadmpeg_ir::design::evaluation::Evaluation =
+            serde_json::from_value(evaluation.clone()).unwrap();
+        assert_eq!(
+            evaluation["content"]["delta"]["records"]["bodies"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+    }
+
+    #[test]
+    fn captured_faces_record_their_owning_shell() {
+        let mut wire = json!({"geometry":{"bodies":[]}, "design":{
+            "containers":[{"kind":"ordered","value":{"id":"test:design:container#1",
+                "members":[{"kind":"feature","value":"test:design:feature#1"}]}}],
+            "scopes":[{"definition":"test:design:product#1","roots":["test:design:container#1"]}]}});
+        translate(
+            &mut wire,
+            json!([{"input_of":"test:design:feature#1",
+            "bodies":["test:design:body#1"],"faces":["test:design:face#1"],
+            "face_geometry":[{"face":"test:design:face#1", "surface":{
+                "kind":"plane","origin":xyz([0.,0.,0.]),
+                "normal":xyz([0.,0.,1.]),"u_axis":xyz([1.,0.,0.])}}]}]),
+        );
+        let records = &wire["design"]["evaluations"][0]["content"]["delta"]["records"];
+        assert_eq!(records["shells"][0]["members"], json!([]));
+        assert_eq!(records["faces"][0]["id"], "test:design:face#1");
+        assert_eq!(records["faces"][0]["shell"], records["shells"][0]["id"]);
+        let _: cadmpeg_ir::document::Topology = serde_json::from_value(records.clone()).unwrap();
+        let _: cadmpeg_ir::design::evaluation::Evaluation =
+            serde_json::from_value(wire["design"]["evaluations"][0].clone()).unwrap();
+    }
+
+    #[test]
+    fn closed_circle_follows_the_supplied_tangent() {
+        let (curve, range) = carrier(&json!({"start":xyz([1.,0.,0.]),"end":xyz([1.,0.,0.]),
+            "interior":xyz([-1.,0.,0.]),"tangent":xyz([0.,1.,0.])}));
+        assert_eq!(curve["axis"], xyz([0., 0., 1.]));
+        assert_eq!(range, [0., std::f64::consts::TAU]);
+    }
+}

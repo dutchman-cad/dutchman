@@ -89,8 +89,9 @@ fn p01a_history_keeps_its_datums_and_parameter_driven_extrusion() {
     let bytes = std::fs::read(&path).unwrap();
     let mut report = Report::default();
     let model = read_bytes(Format::AlibrePart, &path, &bytes, &mut report).unwrap();
-    let rows = serde_json::to_value(&model.ir.model.features).unwrap();
-    let kinds: Vec<&str> = rows
+    let (projected, _) =
+        dutchman_core::design_history::project(&model.ir, &mut Report::default()).unwrap();
+    let kinds: Vec<&str> = projected["features"]
         .as_array()
         .unwrap()
         .iter()

@@ -26,11 +26,12 @@ mod output_links;
 #[cfg(not(target_family = "wasm"))]
 pub use evaluator::CliEvaluator;
 pub use evaluator::SolidCraftEvaluator;
-mod historical_profiles;
 mod history;
+mod onshape_rows;
 mod placements;
 mod repeats;
 mod replay;
+mod source_params;
 mod step;
 mod tolerances;
 pub use tolerances::report as verification_tolerances;
@@ -675,7 +676,9 @@ impl SolidCraftWriter {
         if let Some(references) = references {
             document::keep_sketches(&mut doc, references, model);
             let kept = references.features.len();
-            let left_out = model.ir.model.sketches.len().saturating_sub(kept);
+            let left_out = (model.ir.design.sketches.len()
+                + onshape_rows::rows(model, "sketches").len())
+            .saturating_sub(kept);
             if kept > 0 || left_out > 0 {
                 let noun = if kept == 1 { "sketch" } else { "sketches" };
                 let detail = if left_out > 0 {
@@ -1531,115 +1534,14 @@ impl SolidCraftWriter {
     /// center-only match cannot distinguish a bore from an annular cut.
     fn confirm_historical_profile(
         &self,
-        model: &Model,
-        step: &str,
-        progress: Option<&dutchman_core::Progress<'_>>,
-        source_losses: &[dutchman_core::Loss],
+        _model: &Model,
+        _step: &str,
+        _progress: Option<&dutchman_core::Progress<'_>>,
+        _source_losses: &[dutchman_core::Loss],
     ) -> Option<(history::Mapping, Report)> {
-        if matches!(self.verification, Verification::Off) {
-            return None;
-        }
-        if !VersionGate::HistoricalProfileRecovery.supported(self.resolved_version()) {
-            return None;
-        }
-        let started = dutchman_core::time::Instant::now();
-        let budget = self.timeout.min(Duration::from_secs(120));
-        let mut found = None;
-        let mut measured_count = 0usize;
-        let candidates = historical_profiles::candidates(model);
-        for (index, definition) in candidates {
-            if self.memory_refusal().is_some() {
-                return None;
-            }
-            let source = model.ir.model.features.get(index)?;
-            let source_id = source.id.to_string();
-            let subject = source.name.as_deref().unwrap_or("extrude");
-            let mut candidate = model.clone();
-            candidate
-                .ir
-                .model
-                .features
-                .get_mut(index)?
-                .evaluation
-                .edit(|current, _| *current = definition);
-            let remaining = budget.saturating_sub(started.elapsed());
-            if remaining.is_zero() {
-                return None;
-            }
-            let mut writer = self.clone();
-            writer.timeout = remaining;
-            let mut notes = Report::default();
-            let mut mapping = history::map_with_source_profile_check(
-                &candidate,
-                &mut notes,
-                self.resolved_version(),
-                self.sketches,
-                &mut Measuring {
-                    writer: &writer,
-                    model: &candidate,
-                    step,
-                    progress,
-                },
-                progress,
-                source_losses,
-            );
-            let Ok(history) = &mut mapping.result else {
-                continue;
-            };
-            if history.stop.is_some() || only_stored_geometry(&mapping.features) {
-                continue;
-            }
-            if history::base::restate(history, model).is_err() {
-                continue;
-            }
-            // Pending edge proofs are not candidates for this bounded retry.
-            if !history.blends.is_empty() {
-                continue;
-            }
-            let written = writer
-                .history_design(model, history, step, Live::History, false)
-                .ok()?;
-            writer.timeout = budget.saturating_sub(started.elapsed());
-            if writer.timeout.is_zero() {
-                return None;
-            }
-            let measured = writer
-                .check(model, history, step, &written, progress, &mut notes)
-                .ok()?;
-            measured_count = measured_count.checked_add(1)?;
-            match measured {
-                verify::Outcome::Matches => {
-                    if found.is_some() {
-                        return None;
-                    }
-                    notes.push_coded(
-                        Severity::Degraded,
-                        subject,
-                        "history/profile-selection-confirmed",
-                        "The complete source shape confirmed the retained sketch profile selection",
-                    );
-                    found = Some((mapping, notes, source_id));
-                }
-                verify::Outcome::Differs(_) => {}
-                verify::Outcome::Unverified(_) => return None,
-            }
-        }
-        if started.elapsed() >= budget {
-            return None;
-        }
-        let (mut mapping, notes, source_id) = found?;
-        let outcome = mapping
-            .features
-            .iter_mut()
-            .find(|feature| feature.source_id.as_deref() == Some(source_id.as_str()))?;
-        outcome.inferred = Some(dutchman_core::Inferred {
-            selection: dutchman_core::InferredSelection::ProfileRegion,
-            candidates: measured_count,
-            matches: 1,
-            against: dutchman_core::InferredAgainst::OriginalShape,
-            deviation_nm: None,
-        });
-        Some((mapping, notes))
+        // The retained loop subsets of a decoded face are not stated in the design layer, so
+        // there is no candidate to retry.
+        None
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1977,12 +1879,12 @@ fn unrebuilt(model: &Model, reason: String) -> Check {
     }
 }
 
-/// Whether `model` holds its feature history only in its design layer (CADIR v11), which
-/// Dutchman does not map yet: the same test `history::map_into` refuses on.
+/// Whether `model` states a feature history in its design layer that the projection into
+/// the mappers' rows declines as a whole: the same test `history::map_into` refuses on.
 pub(crate) fn design_only_history(model: &Model) -> bool {
-    model.ir.model.features.is_empty()
-        && !model.ir.design.features.is_empty()
+    !model.ir.design.features.is_empty()
         && !dutchman_core::design_history::without_design_history(&model.ir)
+        && dutchman_core::design_history::project(&model.ir, &mut Report::default()).is_none()
 }
 
 /// Whether a design-only history (see [`design_only_history`]) holds anything to rebuild. A
@@ -2036,9 +1938,9 @@ fn no_decoded_history(features: &[FeatureOutcome]) -> Option<String> {
 /// as a design of parameters alone.
 fn parameters_only(model: &Model) -> bool {
     model.assembly.is_none()
-        && model.ir.model.sketches.is_empty()
-        && !model.ir.model.parameters.is_empty()
-        && model.ir.model.features.is_empty()
+        && model.ir.design.sketches.is_empty()
+        && !model.ir.design.parameters.is_empty()
+        && model.ir.design.features.is_empty()
         && matches!(step::restatable(model), Err(Error::NoGeometry(_)))
 }
 
@@ -2046,20 +1948,40 @@ fn parameters_only(model: &Model) -> bool {
 /// Use the STEP planner: stored sketch geometry can include a sheet whose faces have no
 /// writable bounds, as well as wire bodies. Neither supplies an imported body.
 fn sketches_only(model: &Model) -> bool {
-    use cadmpeg_ir::features::FeatureOperation;
+    let Ok(features) = serde_json::to_value(&model.ir.design.features) else {
+        return false;
+    };
+    let onshape_sketches = onshape_rows::rows(model, "sketches");
+    let onshape_features = onshape_rows::rows(model, "features");
     model.assembly.is_none()
         && model.source_step.is_none()
-        && !model.ir.model.sketches.is_empty()
-        && model.ir.model.features.iter().all(|feature| {
-            feature.suppressed == Some(true)
+        && (!model.ir.design.sketches.is_empty() || !onshape_sketches.is_empty())
+        && features.as_array().into_iter().flatten().all(|feature| {
+            feature
+                .pointer("/suppressed/value")
+                .and_then(Value::as_bool)
+                == Some(true)
                 || matches!(
-                    feature.evaluation.definition().operation(),
-                    FeatureOperation::Sketch { .. }
-                        | FeatureOperation::TreeNode { .. }
-                        | FeatureOperation::DatumPrincipalPlane { .. }
-                        | FeatureOperation::DatumPlane { .. }
-                        | FeatureOperation::DatumOffsetPlane { .. }
-                        | FeatureOperation::Native { .. }
+                    feature
+                        .pointer("/definition/operation/kind")
+                        .and_then(Value::as_str),
+                    Some("sketch" | "spatial_sketch" | "spreadsheet" | "datum" | "native")
+                )
+        })
+        && onshape_features.iter().all(|feature| {
+            feature.get("suppressed").and_then(Value::as_bool) == Some(true)
+                || matches!(
+                    feature
+                        .pointer("/definition/value/kind")
+                        .and_then(Value::as_str),
+                    Some(
+                        "sketch"
+                            | "tree_node"
+                            | "datum_principal_plane"
+                            | "datum_plane"
+                            | "datum_offset_plane"
+                            | "native"
+                    )
                 )
         })
         && matches!(step::geometry_restatable(model), Err(Error::NoGeometry(_)))
@@ -2130,7 +2052,7 @@ fn parameters_outcome(model: &Model) -> Outcome {
         mode: Mode::Import,
         check: Check::NotApplicable(format!(
             "the design holds {} and no geometry",
-            count(model.ir.model.parameters.len(), "parameter", "parameters")
+            count(model.ir.design.parameters.len(), "parameter", "parameters")
         )),
         features: Vec::new(),
     }
@@ -2362,7 +2284,7 @@ impl Writer for SolidCraftWriter {
             if let Some(p) = progress {
                 // Keep the root design outstanding through final checks and output writing.
                 if result.is_ok() {
-                    p.finish_work((model.ir.model.features.len() as u64).max(1));
+                    p.finish_work((model.ir.design.features.len() as u64).max(1));
                 }
                 p.end_assembly();
             }

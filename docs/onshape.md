@@ -1,5 +1,11 @@
 # Onshape bundles
 
+Part Studio bundles are decoded by cadmpeg and their editable history follows the shared
+design-layer projection. If the codec refuses a dialect or capability, Dutchman tries its
+legacy Part Studio reader and reports `onshape/in-tree-reader` with the codec’s reason.
+Malformed containers and resource limits do not trigger that fallback. Unsupported individual
+features remain named native operations; they do not switch the entire bundle to the legacy reader.
+
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
 body, face, and edge selections need a unique earlier producer proved by rollback
 transitions; unresolved or ambiguous producers retain `onshape/history.not-supported`.
@@ -75,6 +81,11 @@ again to capture the missing placement. Legacy explicit feature planes and built
 plane behavior remain supported.
 
 ## Editable history
+
+Design-layer history follows the timeline even when final parts cannot be matched to
+producing features. `design-history/parts-unbound` names the missing bindings: rows
+remain, but part identities and colors cannot be attached to those rows. Resolved
+body bindings are retained. Unsupported operations still carry their own named refusal.
 
 | Source construction | Reader mapping | Limits and named losses |
 |---|---|---|

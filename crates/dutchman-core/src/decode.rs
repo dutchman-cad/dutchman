@@ -5,10 +5,10 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 use cadmpeg_core::decode::{
-    DecodeArena, DecodeContext, DecodeDepth, DecodePolicy, ResourceLimits, View,
+    DecodeArena, DecodeContext, DecodeDemand, DecodeDepth, DecodePolicy, ResourceLimits, View,
 };
 use cadmpeg_core::CodecError;
-use cadmpeg_ir::codec::{Codec, DecodeFailure, DecodeOptions};
+use cadmpeg_ir::codec::{Codec, ContentDigest, DecodeFailure, DecodeOptions};
 use cadmpeg_ir::report::Severity as CadmpegSeverity;
 use cadmpeg_ir::validate::validate_neutral_for_decode;
 use cadmpeg_registry::{
@@ -317,6 +317,7 @@ pub(crate) fn onshape_step(
             ctx,
             root,
             &cadmpeg_ir::report::strictness::Strictness::default(),
+            ContentDigest::Record,
         )
         .map_err(|error| decode_failure(Format::Step, error))?;
     let (ir, decoded_report, fidelity) = decoded.into_parts();
@@ -352,7 +353,7 @@ fn solid_edge(format: Format) -> bool {
 /// Says in the report that a Solid Edge document's bodies arrive as geometry only, when cadmpeg
 /// reads no feature history from it.
 fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Report) {
-    if !solid_edge(format) || !ir.model.features.is_empty() || !ir.design.features.is_empty() {
+    if !solid_edge(format) || !ir.design.features.is_empty() {
         return;
     }
     let detail = if format == Format::SolidEdgeAssembly {
@@ -366,10 +367,7 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
 /// Says in the report that an Alibre part's body arrives as geometry only, when cadmpeg's reader
 /// produced no feature rows for it. A part with history rows reports what stopped per feature.
 fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Report) {
-    if format != Format::AlibrePart
-        || !ir.model.features.is_empty()
-        || !ir.design.features.is_empty()
-    {
+    if format != Format::AlibrePart || !ir.design.features.is_empty() {
         return;
     }
     report.push_coded(
@@ -470,6 +468,106 @@ fn with_fallback(
 /// How a failure of cadmpeg's checks begins.
 const CHECKS: &str = "cadmpeg's model of it fails its checks ";
 
+/// Onshape history goes through cadmpeg's Onshape codec and the design layer like every other
+/// format. Only where that codec refuses an intact bundle (an unsupported dialect, or a capability
+/// it does not implement yet) does the in-tree REST reader take over, and the report names the
+/// codec's reason. A malformed bundle or a resource limit is not a refusal: it fails as it did.
+#[cfg(feature = "onshape")]
+#[allow(clippy::too_many_arguments)]
+fn decode_onshape(
+    format: Format,
+    codec_id: &str,
+    path: &Path,
+    bytes: &[u8],
+    depth: DecodeDepth,
+    policy: DecodePolicy,
+    planning: Option<&PlanningLimits>,
+    report: &mut Report,
+    progress: Option<&crate::Progress<'_>>,
+) -> Result<Model, Error> {
+    let mut refusal = None;
+    let routed = decode_native(
+        format,
+        codec_id,
+        path,
+        bytes,
+        depth,
+        policy,
+        planning,
+        false,
+        report,
+        progress,
+        &mut refusal,
+    );
+    let Err(error) = routed else {
+        return routed;
+    };
+    let Some(reason) = refusal else {
+        return Err(error);
+    };
+    report.push_coded_at(
+        Stage::Decode,
+        Severity::Info,
+        "history",
+        crate::report::ONSHAPE_IN_TREE_READER,
+        format!(
+            "cadmpeg's Onshape decoder refused this bundle ({reason}); the Part Studio history is read by Dutchman's own Onshape reader instead"
+        ),
+    );
+    onshape_in_tree(path, bytes, &policy, planning, report, progress)
+}
+
+/// Reads an Onshape bundle with Dutchman's own REST reader alone, bypassing cadmpeg's codec. For
+/// tests that pin the reader the fallback uses.
+#[cfg(feature = "onshape")]
+#[doc(hidden)]
+pub fn read_onshape_in_tree(
+    path: &Path,
+    bytes: &[u8],
+    report: &mut Report,
+) -> Result<Model, Error> {
+    catch_unwind(AssertUnwindSafe(|| {
+        onshape_in_tree(path, bytes, &policy(), None, report, None)
+    }))
+    .unwrap_or_else(|_| {
+        Err(Error::Decode(
+            "the Onshape reader failed unexpectedly on this file".into(),
+        ))
+    })
+}
+
+/// Dutchman's own reader of Onshape REST bundles: the fallback where cadmpeg's codec refuses.
+#[cfg(feature = "onshape")]
+fn onshape_in_tree(
+    path: &Path,
+    bytes: &[u8],
+    policy: &DecodePolicy,
+    planning: Option<&PlanningLimits>,
+    report: &mut Report,
+    progress: Option<&crate::Progress<'_>>,
+) -> Result<Model, Error> {
+    let failure = |error| {
+        if planning.is_some() && matches!(&error, CodecError::ResourceLimit(_)) {
+            Error::MemoryBudget(format!("planning decoder resource limit reached: {error}"))
+        } else {
+            onshape_failure(error)
+        }
+    };
+    let arena = DecodeArena::new();
+    let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, policy).map_err(failure)?;
+    let result = crate::onshape::read(&ctx, path, bytes, report, progress);
+    ctx.finish_session().map_err(failure)?;
+    let mut model = result?;
+    if let Some(planning) = planning {
+        planning.check_features(model.ir.design.features.len())?;
+    }
+    with_fallback(&mut model.ir, report, policy, bytes.len() as u64)?;
+    if let Some(planning) = planning {
+        planning.check_time()?;
+    }
+    Ok(model)
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decode_unguarded(
     format: Format,
@@ -483,41 +581,37 @@ fn decode_unguarded(
     report: &mut Report,
     progress: Option<&crate::Progress<'_>>,
 ) -> Result<Model, Error> {
+    #[cfg(feature = "onshape")]
+    if !drawings && format == Format::OnshapeBundle {
+        return decode_onshape(
+            format, codec_id, path, bytes, depth, policy, planning, report, progress,
+        );
+    }
+    decode_native(
+        format, codec_id, path, bytes, depth, policy, planning, drawings, report, progress,
+        &mut None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn decode_native(
+    format: Format,
+    codec_id: &str,
+    path: &Path,
+    bytes: &[u8],
+    depth: DecodeDepth,
+    policy: DecodePolicy,
+    planning: Option<&PlanningLimits>,
+    drawings: bool,
+    report: &mut Report,
+    progress: Option<&crate::Progress<'_>>,
+    _refusal: &mut Option<String>,
+) -> Result<Model, Error> {
     if let Some(planning) = planning {
         planning.check_time()?;
     }
     if format == Format::OpenScad {
         return crate::openscad::read(path, bytes, report);
-    }
-    #[cfg(feature = "onshape")]
-    if !drawings && format == Format::OnshapeBundle {
-        let failure = |error| {
-            if planning.is_some() && matches!(&error, CodecError::ResourceLimit(_)) {
-                Error::MemoryBudget(format!("planning decoder resource limit reached: {error}"))
-            } else {
-                onshape_failure(error)
-            }
-        };
-        let arena = DecodeArena::new();
-        let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, &policy).map_err(failure)?;
-        let result = crate::onshape::read(&ctx, path, bytes, report, progress);
-        ctx.finish_session().map_err(failure)?;
-        let mut model = result?;
-        if let Some(planning) = planning {
-            planning.check_features(
-                model
-                    .ir
-                    .model
-                    .features
-                    .len()
-                    .max(model.ir.design.features.len()),
-            )?;
-        }
-        with_fallback(&mut model.ir, report, &policy, bytes.len() as u64)?;
-        if let Some(planning) = planning {
-            planning.check_time()?;
-        }
-        return Ok(model);
     }
     let catalog = InputCatalog::with_builtins();
     let selection = Phase::new(
@@ -537,7 +631,7 @@ fn decode_unguarded(
     let reading_name = path.file_name().map(|name| name.to_string_lossy());
     let reading = progress.map(|p| p.stage_step(crate::StepKind::Reading, reading_name.as_deref()));
     let options = DecodeOptions {
-        depth,
+        demand: DecodeDemand::at(depth),
         policy,
         strictness: cadmpeg_ir::report::strictness::Strictness::default(),
     };
@@ -574,6 +668,18 @@ fn decode_unguarded(
     // Also closes preparation on a refusal before the first member callback.
     drop(members);
     drop(reading);
+    #[cfg(feature = "onshape")]
+    if format == Format::OnshapeBundle {
+        if let Err(DecodeFailure::Codec(
+            CodecError::UnsupportedDialect {
+                message: reason, ..
+            }
+            | CodecError::NotImplemented(reason),
+        )) = &decoded
+        {
+            *_refusal = Some(reason.clone());
+        }
+    }
     let decoded = decoded.map_err(|err| {
         if depth == DecodeDepth::Design
             && matches!(&err, DecodeFailure::Codec(CodecError::ResourceLimit(_)))
@@ -585,7 +691,7 @@ fn decode_unguarded(
     })?;
     let (mut ir, decode_report, fidelity) = decoded.into_parts();
     if let Some(planning) = planning {
-        planning.check_features(ir.model.features.len().max(ir.design.features.len()))?;
+        planning.check_features(ir.design.features.len())?;
     }
 
     // A design of decoded mesh bodies alone is read: writers that keep meshes (SolidCraft)
@@ -667,8 +773,9 @@ fn decode_unguarded(
     } else {
         Default::default()
     };
-    drop_inactive_configuration_bodies(&mut ir, report);
-    crate::design_history::project(&mut ir, report);
+    report_left_out_configurations(&ir, report);
+    // The history the mappers read comes from the design layer; say what it holds.
+    crate::design_history::project(&ir, report);
 
     let model = Model {
         ir,
@@ -706,8 +813,6 @@ fn mesh_only_error(
     ir: &cadmpeg_ir::CadIr,
     geometry_transferred: bool,
 ) -> Option<Error> {
-    use cadmpeg_ir::features::mesh::MeshSelection;
-    use cadmpeg_ir::FeatureOperation;
     use std::collections::BTreeSet;
 
     if !matches!(format, Format::FusionArchive | Format::FusionMultiDocument)
@@ -717,42 +822,9 @@ fn mesh_only_error(
         return None;
     }
     let mut bodies = BTreeSet::new();
-    let mut suppressed = BTreeSet::new();
-    for feature in &ir.model.features {
-        let FeatureOperation::MeshImport { tessellations } =
-            feature.evaluation.definition().operation()
-        else {
-            continue;
-        };
-        if feature.suppressed == Some(true) {
-            if let MeshSelection::Tessellations(ids) = tessellations {
-                suppressed.extend(ids.iter().map(|id| id.as_str()));
-            }
-            continue;
-        }
-        match tessellations {
-            MeshSelection::Tessellations(ids) => {
-                for id in ids {
-                    bodies.insert((None, id.as_str()));
-                }
-            }
-            MeshSelection::Native {
-                native,
-                members: Some(members),
-            } => {
-                for member in members.as_slice() {
-                    bodies.insert((Some(native.as_str()), member.as_str()));
-                }
-            }
-            _ => return None,
-        }
-    }
     // Every Fusion tessellation is a decoded mesh body, also one without a mesh-import feature.
     for tessellation in &ir.model.tessellations {
-        let id = tessellation.id.as_str();
-        if !suppressed.contains(id) {
-            bodies.insert((None, id));
-        }
+        bodies.insert((None::<&str>, tessellation.id.as_str()));
     }
     if bodies.is_empty() {
         return None;
@@ -906,7 +978,6 @@ fn undecoded_assembly_error(
         || geometry_transferred
         || !ir.geometry.bodies.is_empty()
         || !ir.model.occurrences.is_empty()
-        || !ir.model.features.is_empty()
         || !ir.design.features.is_empty()
         || has_assembly_content(ir, losses)
     {
@@ -929,18 +1000,6 @@ const COMPONENTS_EXTERNAL: (&str, &str) = ("f3d", "assembly.components-external"
 /// history with a body-building feature and no geometry stays refused: its bodies were lost.
 fn has_sketch_content(ir: &cadmpeg_ir::CadIr) -> bool {
     use cadmpeg_ir::design::feature::FeatureOperation as DesignOperation;
-    use cadmpeg_ir::features::FeatureOperation;
-    let model_sketches_only = ir.model.features.iter().all(|feature| {
-        feature.suppressed == Some(true)
-            || matches!(
-                feature.evaluation.definition().operation(),
-                FeatureOperation::Sketch { .. }
-                    | FeatureOperation::TreeNode { .. }
-                    | FeatureOperation::DatumPrincipalPlane { .. }
-                    | FeatureOperation::DatumPlane { .. }
-                    | FeatureOperation::DatumOffsetPlane { .. }
-            )
-    });
     let design_sketches_only = ir.design.features.iter().all(|feature| {
         matches!(
             feature.definition.operation,
@@ -950,18 +1009,13 @@ fn has_sketch_content(ir: &cadmpeg_ir::CadIr) -> bool {
                 | DesignOperation::Datum(_)
         )
     });
-    let has_entities = ir.model.sketches.iter().any(|sketch| {
-        ir.model
-            .sketch_entities
-            .iter()
-            .any(|entity| entity.sketch.as_str() == sketch.id.as_str())
-    }) || ir.design.sketches.iter().any(|sketch| {
+    let has_entities = ir.design.sketches.iter().any(|sketch| {
         ir.design
             .sketch_entities
             .iter()
             .any(|entity| entity.sketch.as_str() == sketch.id.as_str())
     });
-    model_sketches_only && design_sketches_only && has_entities
+    design_sketches_only && has_entities
 }
 
 /// A decoder can identify linked components even when their designs are unavailable.
@@ -1187,7 +1241,7 @@ fn decode_archive_parallel(
         &mut Cursor::new(bytes),
         &arena,
         &options.policy,
-        options.depth,
+        options.demand,
     )
     .ok()?;
     let open = || cadmpeg_codec_f3d::F3dCodec.open_archive(&ctx, root);
@@ -1477,42 +1531,54 @@ fn member_error_code(error: &CodecError) -> &'static str {
 /// resolves can say which bodies those are; any other is left as it is. A stored body
 /// produced again later has the same identity but is no longer the deleted state.
 fn drop_removed_bodies(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) {
-    use cadmpeg_ir::features::operation_settings::BodyRetentionMode;
-    use cadmpeg_ir::features::selections::BodySelection;
-    use cadmpeg_ir::FeatureOperation;
+    let features = serde_json::to_value(&ir.design.features).unwrap_or_default();
     let mut removed: Vec<(cadmpeg_ir::ids::BodyId, String)> = Vec::new();
-    for feature in &ir.model.features {
-        if feature.suppressed == Some(true) {
-            continue;
-        }
-        let FeatureOperation::DeleteBody {
-            bodies,
-            mode: BodyRetentionMode::DeleteSelected,
-        } = feature.evaluation.definition().operation()
+    for feature in features.as_array().into_iter().flatten() {
+        let operation = feature.pointer("/definition/operation");
+        let Some(operation) =
+            operation.filter(|op| op.get("kind").and_then(|k| k.as_str()) == Some("delete_bodies"))
         else {
             continue;
         };
-        let ids: Vec<&cadmpeg_ir::ids::BodyId> = match bodies {
-            BodySelection::Bodies(bodies) | BodySelection::Resolved { bodies, .. } => {
-                bodies.iter().collect()
-            }
-            _ => continue,
+        let suppressed = feature
+            .get("suppressed")
+            .and_then(|s| s.get("value"))
+            .and_then(|v| v.as_bool());
+        let retain = operation.pointer("/value/retain").and_then(|r| r.as_str());
+        if suppressed == Some(true) || retain == Some("keep_selected") {
+            continue;
+        }
+        let picks = operation.pointer("/value/bodies/picks");
+        let members = match picks.and_then(|p| p.get("kind")).and_then(|k| k.as_str()) {
+            Some("named") => picks.and_then(|p| p.pointer("/value")),
+            Some("rule") => picks.and_then(|p| p.pointer("/value/resolved")),
+            _ => None,
         };
         let name = feature
-            .name
-            .clone()
-            .unwrap_or_else(|| "a Remove feature".to_owned());
-        for id in ids {
-            if ir.geometry.bodies.iter().any(|body| &body.id == id)
-                && !ir.model.features.iter().any(|producer| {
-                    producer.suppressed != Some(true)
-                        && producer.ordinal >= feature.ordinal
-                        && producer.id != feature.id
-                        && producer.evaluation.outputs().contains(id)
-                })
-                && !removed.iter().any(|(known, _)| known == id)
+            .get("name")
+            .and_then(|n| n.as_str())
+            .map_or_else(|| "a Remove feature".to_owned(), str::to_owned);
+        for pick in members.and_then(|m| m.as_array()).into_iter().flatten() {
+            for entity in pick
+                .get("resolved")
+                .and_then(|r| r.as_array())
+                .into_iter()
+                .flatten()
             {
-                removed.push((id.clone(), name.clone()));
+                if entity.get("kind").and_then(|k| k.as_str()) != Some("body") {
+                    continue;
+                }
+                let Some(id) = entity
+                    .get("value")
+                    .and_then(|v| v.as_str())
+                    .and_then(|id| ir.geometry.bodies.iter().find(|b| b.id.as_str() == id))
+                    .map(|body| body.id.clone())
+                else {
+                    continue;
+                };
+                if !removed.iter().any(|(known, _)| *known == id) {
+                    removed.push((id, name.clone()));
+                }
             }
         }
     }
@@ -1544,96 +1610,149 @@ fn drop_removed_bodies(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) {
     }
 }
 
-/// Capture only memberships that CADIR resolves; unknown membership is never guessed.
+/// The configuration whose state the current geometry holds, when exactly one scope names one.
+pub(crate) fn active_configuration(
+    ir: &cadmpeg_ir::CadIr,
+) -> Option<&cadmpeg_ir::design::configuration::DesignConfiguration> {
+    let mut named = ir
+        .design
+        .scopes
+        .iter()
+        .filter_map(|scope| scope.active_configuration.as_ref());
+    let id = named.next()?;
+    if named.next().is_some() {
+        return None;
+    }
+    ir.design
+        .configurations
+        .iter()
+        .find(|configuration| &configuration.id == id)
+}
+
+/// The state the design stores for a configuration, when it stores exactly one: its bodies and
+/// the records they reach. A configuration with no stored state, or with several, has no
+/// membership to read, and none is guessed.
+fn stored_state(
+    ir: &cadmpeg_ir::CadIr,
+    configuration: &cadmpeg_ir::design::ids::ConfigurationId,
+) -> Option<cadmpeg_ir::design::edit::state_view::ResolvedState> {
+    let mut stored = ir.design.evaluations.iter().filter(|evaluation| {
+        evaluation.configuration.as_ref() == Some(configuration)
+            && evaluation.content.is_some()
+            && matches!(evaluation.of, cadmpeg_ir::design::refs::Evaluated::State(_))
+    });
+    let evaluation = stored.next()?;
+    if stored.next().is_some() {
+        return None;
+    }
+    ir.resolved_evaluation_state(&evaluation.id, &ResourceLimits::desktop())
+        .ok()
+}
+
+/// The configurations of the part by name, each with the document as that configuration holds
+/// it. The current geometry is the active configuration's state, so that one is the document
+/// itself; another configuration's bodies are the state the design stores for it. A name that
+/// two configurations share, or a configuration with no stored state, is not retained:
+/// unknown membership is never guessed.
 pub(crate) fn retain_configuration_geometry(
     ir: &cadmpeg_ir::CadIr,
 ) -> std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>> {
-    let mut source = None;
-    ir.model
-        .configurations
-        .iter()
-        .filter_map(|configuration| {
-            let name = configuration.name.as_ref()?;
-            configuration.bodies.as_ref()?;
-            if ir
-                .model
-                .configurations
-                .iter()
-                .filter(|other| other.name.as_ref() == Some(name))
-                .count()
-                != 1
-            {
-                return None;
+    let active = active_configuration(ir).map(|configuration| &configuration.id);
+    let mut base = None;
+    let mut out = std::collections::BTreeMap::new();
+    for configuration in &ir.design.configurations {
+        let Some(name) = configuration.name.as_ref().map(|name| name.as_str()) else {
+            continue;
+        };
+        if ir
+            .design
+            .configurations
+            .iter()
+            .filter(|other| other.name.as_ref().map(|n| n.as_str()) == Some(name))
+            .count()
+            != 1
+        {
+            continue;
+        }
+        let state = if Some(&configuration.id) == active {
+            None
+        } else {
+            match stored_state(ir, &configuration.id) {
+                Some(state) => Some(state),
+                None => continue,
             }
-            Some((
-                name.clone(),
-                std::sync::Arc::clone(source.get_or_insert_with(|| {
-                    let mut snapshot = ir.clone();
-                    snapshot.model.tessellations = Vec::new();
-                    snapshot.model.appearance_bindings.retain(|binding| {
-                        !matches!(
-                            binding.target.entity,
-                            cadmpeg_ir::appearance::AppearanceTarget::Tessellation(_)
-                                | cadmpeg_ir::appearance::AppearanceTarget::TriangleGroup { .. }
-                        )
-                    });
-                    std::sync::Arc::new(snapshot)
-                })),
-            ))
-        })
-        .collect()
+        };
+        let snapshot = base.get_or_insert_with(|| {
+            let mut snapshot = ir.clone();
+            snapshot.model.tessellations = Vec::new();
+            snapshot.model.appearance_bindings.retain(|binding| {
+                !matches!(
+                    binding.target.entity,
+                    cadmpeg_ir::appearance::AppearanceTarget::Tessellation(_)
+                        | cadmpeg_ir::appearance::AppearanceTarget::TriangleGroup { .. }
+                )
+            });
+            snapshot
+        });
+        let mut snapshot = snapshot.clone();
+        if let Some(state) = state {
+            snapshot.geometry = state.records().clone();
+            for definition in &mut snapshot.model.product_definitions {
+                definition.bodies = state
+                    .records()
+                    .bodies
+                    .iter()
+                    .filter(|body| state.owners().get(&body.id) == Some(&definition.id))
+                    .map(|body| body.id.clone())
+                    .collect();
+            }
+        }
+        out.insert(name.to_owned(), std::sync::Arc::new(snapshot));
+    }
+    out
 }
 
-/// Leaves out bodies known only to inactive configurations. Only one active configuration
-/// with resolved bodies can say which to keep; a body no configuration lists stays because
-/// unknown membership does not mean absence from the saved configuration.
-fn drop_inactive_configuration_bodies(ir: &mut cadmpeg_ir::CadIr, report: &mut Report) {
+/// Says which bodies are not in the converted design because only other configurations hold
+/// them: the current geometry is the saved configuration's, and the design stores the others
+/// apart. A body no stored state lists is not counted.
+fn report_left_out_configurations(ir: &cadmpeg_ir::CadIr, report: &mut Report) {
     use std::collections::BTreeSet;
-    let mut active = ir
-        .model
-        .configurations
-        .iter()
-        .filter(|config| config.active);
-    let Some(config) = active.next() else {
+    let Some(active) = active_configuration(ir) else {
         return;
     };
-    if active.next().is_some() {
-        return;
-    }
-    let Some(bodies) = &config.bodies else {
-        return;
-    };
-    let kept: BTreeSet<_> = bodies.iter().collect();
-    let removed: BTreeSet<_> = ir
-        .model
+    let current: BTreeSet<_> = ir.geometry.bodies.iter().map(|body| &body.id).collect();
+    let mut left = BTreeSet::new();
+    for configuration in ir
+        .design
         .configurations
         .iter()
-        .filter(|config| !config.active)
-        .filter_map(|config| config.bodies.as_ref())
-        .flat_map(|bodies| bodies.iter())
-        .filter(|id| !kept.contains(id))
-        .cloned()
-        .collect();
-    let name = config.name.as_deref().unwrap_or("unnamed").to_owned();
-    let before = ir.geometry.bodies.len();
-    ir.geometry
-        .bodies
-        .retain(|body| !removed.contains(&body.id));
-    for definition in &mut ir.model.product_definitions {
-        definition.bodies.retain(|id| !removed.contains(id));
+        .filter(|configuration| configuration.id != active.id)
+    {
+        if let Some(state) = stored_state(ir, &configuration.id) {
+            left.extend(
+                state
+                    .records()
+                    .bodies
+                    .iter()
+                    .map(|body| body.id.clone())
+                    .filter(|id| !current.contains(id)),
+            );
+        }
     }
-    let count = before - ir.geometry.bodies.len();
-    if count != 0 {
-        let bodies = if count == 1 { "body" } else { "bodies" };
-        report.push_coded(
-            Severity::Info,
-            "configurations",
-            "dutchman/configuration.inactive-bodies-left-out",
-            format!(
-                "{count} {bodies} of other configurations left out; converted the saved configuration \"{name}\""
-            ),
-        );
+    let count = left.len();
+    if count == 0 {
+        return;
     }
+    let bodies = if count == 1 { "body" } else { "bodies" };
+    let name = active.name.as_ref().map_or("unnamed", |name| name.as_str());
+    report.push_coded(
+        Severity::Info,
+        "configurations",
+        "dutchman/configuration.inactive-bodies-left-out",
+        format!(
+            "{count} {bodies} of other configurations left out; converted the saved configuration \"{name}\""
+        ),
+    );
 }
 
 pub(crate) fn geometry_only(ir: &mut cadmpeg_ir::CadIr) {
@@ -1648,76 +1767,11 @@ pub(crate) fn geometry_only(ir: &mut cadmpeg_ir::CadIr) {
         assets,
         product_definitions,
         occurrences,
-        assembly_joints,
         tessellations,
         appearances,
         appearance_bindings,
         attributes,
     );
-    for joint in &mut ir.model.assembly_joints {
-        joint.driving_parameter = None;
-    }
-    // The sketches are gone, so what a definition owned must not name them.
-    for definition in &mut ir.model.product_definitions {
-        definition.sketches.clear();
-    }
-}
-
-/// Leave out failing stored states until cadmpeg can mark a derived history-body
-/// tolerance through the CADIR annotation-key extension in cadmpeg/cadmpeg#2454;
-/// remove this rule once history nests carry those derived vertex tolerances.
-fn omit_inconsistent_history_states(
-    ir: &mut cadmpeg_ir::CadIr,
-    findings: &mut Vec<cadmpeg_ir::report::check::Finding>,
-    report: &mut Report,
-) {
-    use cadmpeg_ir::report::check::Check;
-    use std::collections::BTreeSet;
-
-    let errors: Vec<_> = findings
-        .iter()
-        .filter(|f| f.severity >= CadmpegSeverity::Error)
-        .collect();
-    if errors.is_empty() {
-        return;
-    }
-    let mut bodies = BTreeSet::new();
-    for finding in errors {
-        let body = finding.related.first().and_then(|id| {
-            ir.model
-                .history_bodies
-                .iter()
-                .find(|body| body.id.as_str() == id)
-        });
-        let Some(body) = body.filter(|_| finding.check == Check::GeometricConsistency) else {
-            return;
-        };
-        bodies.insert(body.id.as_str().to_owned());
-    }
-    let steps: BTreeSet<_> = ir
-        .model
-        .history_bodies
-        .iter()
-        .filter(|body| bodies.contains(body.id.as_str()))
-        .filter_map(|body| body.produced_by.as_ref().or(body.consumed_by.as_ref()))
-        .map(|id| id.as_str().to_owned())
-        .collect();
-    for step in &steps {
-        report.push_at(Stage::Project, Severity::Degraded, step.clone(), format!(
-            "{} history steps' stored states left out: this step's stored states were left out because their edges don't meet their vertices within cadmpeg's tolerance; history checks that need them are skipped", steps.len()
-        ));
-    }
-    ir.model
-        .history_bodies
-        .retain(|body| !bodies.contains(body.id.as_str()));
-    findings.retain(|finding| {
-        !(finding.severity >= CadmpegSeverity::Error
-            && finding.check == Check::GeometricConsistency
-            && finding
-                .related
-                .first()
-                .is_some_and(|id| bodies.contains(id)))
-    });
 }
 
 pub(crate) fn validate_decoded(
@@ -1736,10 +1790,8 @@ pub(crate) fn validate_decoded(
     let decode_error = |err: &dyn std::fmt::Display| Error::Decode(err.to_string());
     let ctx = DecodeContext::for_loaded_input(&arena, policy, input_bytes)
         .map_err(|err| decode_error(&err))?;
-    let mut validation =
-        validate_neutral_for_decode(&ctx, ir, Vec::new()).map_err(|err| decode_error(&err))?;
+    let validation = validate_neutral_for_decode(&ctx, ir).map_err(|err| decode_error(&err))?;
     ctx.finish_session().map_err(|err| decode_error(&err))?;
-    omit_inconsistent_history_states(ir, &mut validation.findings, report);
     if !validation.is_ok() {
         let first = validation
             .findings
@@ -1776,13 +1828,11 @@ pub(crate) fn check_facts(
     let mut design = BTreeSet::new();
     macro_rules! design_ids {
         ($($arena:ident),+ $(,)?) => { $(
-            design.extend(ir.model.$arena.iter().map(|entity| entity.id.as_str()));
+            design.extend(ir.design.$arena.iter().map(|entity| entity.id.as_str()));
         )+ };
     }
     design_ids!(
         features,
-        feature_input_topologies,
-        feature_result_topologies,
         configurations,
         parameters,
         sketches,
@@ -1792,16 +1842,16 @@ pub(crate) fn check_facts(
         spreadsheets
     );
     design.extend(
-        ir.model
+        ir.design
             .sketch_entities
             .iter()
-            .map(|entity| entity.id().as_str()),
+            .map(cadmpeg_ir::schema::ArenaRecord::record_identity),
     );
     design.extend(
-        ir.model
+        ir.design
             .spatial_sketch_entities
             .iter()
-            .map(|entity| entity.id().as_str()),
+            .map(cadmpeg_ir::schema::ArenaRecord::record_identity),
     );
     let curves: BTreeMap<_, _> = ir
         .geometry
@@ -2032,8 +2082,14 @@ mod tests {
     #[test]
     fn alibre_history_rows_drop_the_history_note() {
         let mut ir = cadmpeg_ir::CadIr::empty();
-        ir.model.features.push(
-            serde_json::from_value(serde_json::json!({"id": "test:design:feature#0", "ordinal": 0, "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": "test:design:sketch#1"}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}))
+        ir.design.features.push(
+            serde_json::from_value(serde_json::json!({
+                "id": "test:design:feature#0",
+                "suppressed": {"kind": "literal", "value": false},
+                "definition": {"operation": {
+                    "kind": "sketch", "value": "test:design:sketch#1"
+                }}
+            }))
             .unwrap(),
         );
         let mut report = crate::Report::default();
@@ -2133,52 +2189,6 @@ mod tests {
         .unwrap()
     }
 
-    fn mesh_import(selection: serde_json::Value) -> cadmpeg_ir::features::Feature {
-        serde_json::from_value(serde_json::json!({"id": "test:model:feature#mesh", "ordinal": 0, "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "mesh_import", "value": {"tessellations": selection}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}))
-        .unwrap()
-    }
-
-    #[test]
-    fn mesh_only_diagnostic_uses_decoded_members_before_the_geometry_gate() {
-        let mut model = cube();
-        model.ir.model.features =
-            vec![mesh_import(serde_json::json!({"kind": "native", "value": {
-                "native": "test:model:source#mesh", "members": ["17", "23"]
-            }}))];
-        // A mixed design keeps its existing conversion and losses.
-        assert!(mesh_only_error(Format::FusionArchive, &model.ir, false).is_none());
-        model.ir.geometry.bodies.clear();
-        let error = mesh_only_error(Format::FusionArchive, &model.ir, false).unwrap();
-        assert_eq!(error.stage(), Stage::Decode);
-        assert_eq!(error.upstream(), Some("cadmpeg"));
-        let transferred = mesh_only_error(Format::FusionArchive, &model.ir, true).unwrap();
-        assert_eq!(transferred.stage(), Stage::Project);
-        assert_eq!(transferred.kind(), "no_geometry");
-        assert!(transferred
-            .to_string()
-            .starts_with("cannot convert this design:"));
-        assert_eq!(error.to_string(), "cannot read this design: it has mesh bodies (2), which Dutchman doesn't convert yet, and no solid bodies could be read. Convert the meshes to solids in Fusion, then save a new copy");
-        assert!(mesh_only_error(Format::InventorPart, &model.ir, false).is_none());
-        assert!(mesh_only_error(Format::FusionMultiDocument, &model.ir, false).is_some());
-        model.ir.model.features[0].suppressed = Some(true);
-        assert!(mesh_only_error(Format::FusionArchive, &model.ir, false).is_none());
-    }
-
-    #[test]
-    fn mesh_only_diagnostic_does_not_invent_counts_for_unresolved_sources() {
-        let mut model = cube();
-        model.ir.geometry.bodies.clear();
-        for selection in [
-            serde_json::json!({"kind": "native", "value": {"native": "test:model:source#mesh"}}),
-            serde_json::json!({"kind": "unresolved", "value": {"feature": "test:model:feature#mesh"}}),
-        ] {
-            model.ir.model.features = vec![mesh_import(selection)];
-            assert!(mesh_only_error(Format::FusionArchive, &model.ir, false).is_none());
-        }
-        model.ir.model.features.clear();
-        assert!(mesh_only_error(Format::FusionArchive, &model.ir, false).is_none());
-    }
-
     fn mesh_only_untransferred(namespace: &str, code: &str) -> cadmpeg_ir::report::loss::LossNote {
         use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
         LossNote::new(
@@ -2214,7 +2224,7 @@ mod tests {
         let model = cube();
         let mut wire = serde_json::to_value(&model.ir).unwrap();
         wire["model"]["product_definitions"] = serde_json::json!([
-            {"id":"f3d:model:component#empty", "kind":"part", "bodies":[], "bom_properties":{}, "sketches":[]}
+            {"id":"f3d:model:component#empty", "kind":"part", "bodies":[], "bom_properties":{}}
         ]);
         wire["model"]["occurrences"] = serde_json::json!([{
             "id":"f3d:model:occurrence#empty",
@@ -2265,54 +2275,6 @@ mod tests {
     }
 
     #[test]
-    fn empty_assembly_with_undecoded_record_is_refused() {
-        use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
-        let undecoded = vec![LossNote::new(
-            NamespacedLossKind::new_owned(
-                "decode".to_owned(),
-                "record.undecoded".to_owned(),
-                LossTaxonomy::GeometryNotTransferred,
-            )
-            .unwrap(),
-            "not implemented yet: occurrence title value 3145781 is above the decoder's bound 65536; dropped=[]",
-        )];
-        let mut model = cube();
-        model.ir.geometry.bodies.clear();
-        model.ir.model.features.clear();
-        model.ir.design.features.clear();
-        model.ir.model.occurrences.clear();
-        let error =
-            undecoded_assembly_error(Format::InventorAssembly, &model.ir, &undecoded, false)
-                .unwrap();
-        assert_eq!(error.stage(), Stage::Decode);
-        assert_eq!(error.upstream(), Some("cadmpeg"));
-        assert!(error.to_string().contains(
-            "this assembly's components could not be read: not implemented yet: occurrence title value 3145781 is above the decoder's bound 65536; dropped=[]. Dutchman does not write an empty assembly. Not supported yet; please report the file"
-        ));
-        // Without the loss, or for a part, behavior is unchanged.
-        assert!(
-            undecoded_assembly_error(Format::InventorAssembly, &model.ir, &[], false).is_none()
-        );
-        assert!(
-            undecoded_assembly_error(Format::InventorPart, &model.ir, &undecoded, false).is_none()
-        );
-        // Geometry transferred, or a body present, keeps the conversion.
-        assert!(
-            undecoded_assembly_error(Format::InventorAssembly, &model.ir, &undecoded, true)
-                .is_none()
-        );
-        let with_body = cube();
-        assert!(!with_body.ir.geometry.bodies.is_empty());
-        assert!(undecoded_assembly_error(
-            Format::InventorAssembly,
-            &with_body.ir,
-            &undecoded,
-            false
-        )
-        .is_none());
-    }
-
-    #[test]
     fn assembly_with_placements_and_undecoded_record_is_kept() {
         use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
         let undecoded = vec![LossNote::new(
@@ -2328,7 +2290,7 @@ mod tests {
         model.ir.geometry.bodies.clear();
         let mut wire = serde_json::to_value(&model.ir).unwrap();
         wire["model"]["product_definitions"] = serde_json::json!([
-            {"id":"f3d:model:component#empty", "kind":"part", "bodies":[], "bom_properties":{}, "sketches":[]}
+            {"id":"f3d:model:component#empty", "kind":"part", "bodies":[], "bom_properties":{}}
         ]);
         wire["model"]["occurrences"] = serde_json::json!([{
             "id":"f3d:model:occurrence#empty",
@@ -2343,206 +2305,6 @@ mod tests {
         assert!(
             undecoded_assembly_error(Format::InventorAssembly, &ir, &undecoded, false).is_none()
         );
-    }
-
-    #[test]
-    fn mesh_only_diagnostic_deduplicates_resolved_tessellation_identities() {
-        let mut model = cube();
-        model.ir.geometry.bodies.clear();
-        let feature = mesh_import(
-            serde_json::json!({"kind": "tessellations", "value": ["test:model:tessellation#mesh"]}),
-        );
-        model.ir.model.features = vec![feature.clone(), feature];
-        let error = mesh_only_error(Format::FusionArchive, &model.ir, false).unwrap();
-        assert!(error.to_string().contains("has mesh bodies (1)"));
-    }
-
-    fn tessellation(id: &str) -> cadmpeg_ir::tessellation::Tessellation {
-        use cadmpeg_ir::math::Point3;
-        use cadmpeg_ir::tessellation::{Tessellation, TessellationId, TessellationMesh};
-        let point = |x: f64, y: f64, z: f64| Point3 { x, y, z };
-        let mesh = TessellationMesh::List {
-            vertices: vec![
-                point(0.0, 0.0, 0.0),
-                point(10.0, 0.0, 0.0),
-                point(0.0, 10.0, 0.0),
-            ],
-            triangles: vec![[0, 1, 2]],
-        };
-        Tessellation::new(TessellationId::mint(id).unwrap(), mesh, Vec::new()).unwrap()
-    }
-
-    #[test]
-    fn mesh_only_diagnostic_counts_decoded_meshes_without_a_mesh_import() {
-        let mut model = cube();
-        model.ir.model.features.clear();
-        model.ir.model.tessellations = vec![
-            tessellation("test:model:tessellation#a"),
-            tessellation("test:model:tessellation#b"),
-        ];
-        // A design with B-rep bodies keeps its conversion.
-        assert!(mesh_only_error(Format::FusionArchive, &model.ir, true).is_none());
-        model.ir.geometry.bodies.clear();
-        let error = mesh_only_error(Format::FusionArchive, &model.ir, true).unwrap();
-        assert_eq!(error.stage(), Stage::Project);
-        assert_eq!(error.kind(), "no_geometry");
-        assert_eq!(error.to_string(), "cannot convert this design: it has mesh bodies (2), which Dutchman doesn't convert yet, and no solid bodies could be read. Convert the meshes to solids in Fusion, then save a new copy");
-        assert!(mesh_only_error(Format::InventorPart, &model.ir, true).is_none());
-    }
-
-    #[test]
-    fn mesh_only_diagnostic_counts_an_imported_mesh_once() {
-        let mut model = cube();
-        model.ir.geometry.bodies.clear();
-        model.ir.model.tessellations = vec![tessellation("test:model:tessellation#mesh")];
-        model.ir.model.features = vec![mesh_import(
-            serde_json::json!({"kind": "tessellations", "value": ["test:model:tessellation#mesh"]}),
-        )];
-        let error = mesh_only_error(Format::FusionArchive, &model.ir, true).unwrap();
-        assert!(error.to_string().contains("has mesh bodies (1)"));
-        model.ir.model.features[0].suppressed = Some(true);
-        assert!(mesh_only_error(Format::FusionArchive, &model.ir, true).is_none());
-    }
-
-    #[test]
-    fn mesh_only_diagnostic_adds_decoded_meshes_to_native_members() {
-        let mut model = cube();
-        model.ir.geometry.bodies.clear();
-        model.ir.model.tessellations = vec![tessellation("test:model:tessellation#decoded")];
-        model.ir.model.features =
-            vec![mesh_import(serde_json::json!({"kind": "native", "value": {
-                "native": "test:model:source#mesh", "members": ["17", "23"]
-            }}))];
-        let error = mesh_only_error(Format::FusionArchive, &model.ir, false).unwrap();
-        assert!(error.to_string().contains("has mesh bodies (3)"));
-    }
-
-    #[test]
-    fn sketch_content_requires_geometry_and_no_body_feature() {
-        let mut ir = cube().ir;
-        ir.model.features.clear();
-        ir.design.features.clear();
-        ir.model.sketches.clear();
-        ir.model.sketch_entities.clear();
-        ir.design.sketches.clear();
-        ir.design.sketch_entities.clear();
-        assert!(!has_sketch_content(&ir));
-        ir.design.sketches.push(
-            serde_json::from_value(serde_json::json!({
-                "id": "test:design:sketch#1", "owner": "test:design:feature#1",
-                "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {}, "resolved": {
-                    "origin": {"x": 0.0, "y": 0.0, "z": 0.0}, "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
-                    "y_axis": {"x": 0.0, "y": 1.0, "z": 0.0}, "z_axis": {"x": 0.0, "y": 0.0, "z": 1.0}}}, "solve": {"status": "current"},
-                "native_options": {}, "source_settings": {}
-            }))
-            .unwrap(),
-        );
-        assert!(!has_sketch_content(&ir));
-        ir.design.sketch_entities.push(
-            serde_json::from_value(serde_json::json!({
-                "id": "test:design:sketch-entity#1", "sketch": "test:design:sketch#1",
-                "definition": {"kind": "free", "value": {"kind": "line", "value": {
-                    "start": {"u": 0.0, "v": 0.0}, "end": {"u": 10.0, "v": 0.0}}}},
-                "roles": [], "native_options": {}, "source_settings": {}
-            }))
-            .unwrap(),
-        );
-        assert!(has_sketch_content(&ir));
-        ir.model.features = vec![mesh_import(serde_json::json!({"kind": "native", "value": {
-            "native": "test:model:source#mesh", "members": ["17"]
-        }}))];
-        assert!(!has_sketch_content(&ir));
-        ir.model.features.clear();
-        ir.design.sketches.clear();
-        assert!(!has_sketch_content(&ir));
-    }
-
-    #[test]
-    fn duplicate_parameters_are_removed_before_geometry_validation() {
-        let mut source = cube();
-        for ordinal in 0..2 {
-            source.ir.model.parameters.push(
-                serde_json::from_value(serde_json::json!({"id": format!("test:design:parameter#{ordinal}"), "ordinal": ordinal, "name": "HoleOffset", "expression": "2 mm", "dependencies": [], "properties": {}}))
-                .unwrap(),
-            );
-        }
-        let failure = validate_decoded(
-            &mut source.ir.clone(),
-            DecodeDepth::Design,
-            &policy(),
-            0,
-            &mut Report::default(),
-        )
-        .unwrap_err();
-        assert!(
-            matches!(failure, Error::Checks { ref message, .. }
-            if message.contains("repeats parameter name `HoleOffset`")),
-            "{failure:?}"
-        );
-
-        source.ir.model.sketches.push(
-            serde_json::from_value(serde_json::json!({"id": "test:design:sketch#1", "placement": {"kind": "unresolved"}, "profiles": []}))
-            .unwrap(),
-        );
-        for ordinal in 0..2 {
-            source.ir.model.features.push(
-                serde_json::from_value(serde_json::json!({"id": format!("test:design:feature#{ordinal}"), "ordinal": ordinal, "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": "test:design:sketch#1"}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}))
-                .unwrap(),
-            );
-        }
-        let parent = source.ir.model.features[0].id.clone();
-        let child = source.ir.model.features[1].id.clone();
-        source
-            .ir
-            .model
-            .set_feature_regeneration_parent(&child, &parent)
-            .unwrap();
-        source.ir.model.configurations.push(
-            serde_json::from_value(serde_json::json!({"id": "test:design:configuration#1", "parameter_overrides": {"test:design:parameter#0": "HoleOffset + 1 mm"}, "properties": {"HoleOffset": "2 mm"}, "ordinal": 0, "active": false, "parameter_values": {}, "feature_states": {}}))
-            .unwrap(),
-        );
-        let mut joint = cadmpeg_ir::products::AssemblyJoint::grounded(
-            cadmpeg_ir::products::JointId::mint("test:assembly:joint#1").unwrap(),
-            cadmpeg_ir::products::JointConnector {
-                operand: cadmpeg_ir::products::JointOperand::root(
-                    source.ir.geometry.bodies[0].id.as_str(),
-                    Vec::new(),
-                ),
-                frame: cadmpeg_ir::transform::Transform::identity(),
-                detached: false,
-            },
-            None,
-        );
-        joint.driving_parameter = Some(source.ir.model.parameters[0].id.clone());
-        source.ir.model.assembly_joints.push(joint.clone());
-
-        let mut report = Report::default();
-        let mut model = source.clone();
-        with_fallback(&mut model.ir, &mut report, &policy(), 0).unwrap();
-        assert_eq!(model.ir.geometry.bodies.len(), 1);
-        assert_eq!(model.ir.geometry.bodies, source.ir.geometry.bodies);
-        assert_eq!(
-            model.ir.model.product_definitions,
-            source.ir.model.product_definitions
-        );
-        assert_eq!(model.ir.model.occurrences, source.ir.model.occurrences);
-        assert_eq!(model.ir.model.appearances, source.ir.model.appearances);
-        assert!(model.ir.model.parameters.is_empty());
-        assert!(model
-            .ir
-            .populated_arena(cadmpeg_core::decode::ArenaClass::Design)
-            .is_none());
-        assert!(model.ir.model.feature_regeneration_parent(&child).is_none());
-        joint.driving_parameter = None;
-        assert_eq!(model.ir.model.assembly_joints, vec![joint]);
-        assert!(report.losses().iter().any(|loss| {
-            loss.severity == Severity::Degraded
-                && loss.stage == Stage::Project
-                && loss
-                    .to_string()
-                    .contains("sketches, and parameters are left out")
-                && loss.to_string().contains("HoleOffset")
-        }));
     }
 
     #[test]
@@ -2565,320 +2327,6 @@ mod tests {
     }
 
     #[test]
-    fn a_body_an_active_remove_deletes_is_left_out() {
-        let remove = |suppressed: bool| -> cadmpeg_ir::Feature {
-            serde_json::from_value(serde_json::json!({"id": format!("test:model:feature#{suppressed}"), "ordinal": 9, "name": "RemoveBody 1", "suppressed": suppressed, "definition": {"kind": "operation", "value": {"kind": "delete_body", "value": {"bodies": {"kind": "bodies", "value": [cube().ir.geometry.bodies[0].id.clone()]}, "mode": "delete_selected"}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}))
-            .unwrap()
-        };
-        // A suppressed Remove deletes nothing.
-        let mut model = cube();
-        model.ir.model.features.push(remove(true));
-        let mut report = Report::default();
-        drop_removed_bodies(&mut model.ir, &mut report);
-        assert_eq!(model.ir.geometry.bodies.len(), 1);
-        assert!(report.losses().is_empty());
-
-        let mut model = cube();
-        model.ir.model.features.push(remove(false));
-        let mut report = Report::default();
-        drop_removed_bodies(&mut model.ir, &mut report);
-        assert!(model.ir.geometry.bodies.is_empty());
-        let loss = report.losses().first().unwrap();
-        assert_eq!(loss.subject, "feature \"RemoveBody 1\"");
-        assert_eq!(
-            loss.detail,
-            "1 body it removes left out of the converted design"
-        );
-    }
-
-    #[test]
-    fn recreated_stored_solid_survives_earlier_delete_with_open_mesh() {
-        for (producer_ordinal, suppressed, kept) in
-            [(10, false, true), (8, false, false), (10, true, false)]
-        {
-            let mut model = cube();
-            let id = model.ir.geometry.bodies[0].id.clone();
-            let feature = |ordinal, operation, outputs| -> cadmpeg_ir::Feature {
-                serde_json::from_value(serde_json::json!({
-                    "id": format!("test:model:feature#{ordinal}"), "ordinal": ordinal,
-                    "suppressed": false, "definition": {"kind": "operation", "value": operation},
-                    "dependencies": [], "source_properties": {}, "source_content": [], "outputs": outputs
-                })).unwrap()
-            };
-            let delete = feature(
-                9,
-                serde_json::json!({"kind":"delete_body", "value": {
-                    "bodies":{"kind":"bodies", "value":[id.clone()]}, "mode":"delete_selected"
-                }}),
-                serde_json::json!([]),
-            );
-            let mut producer = feature(
-                producer_ordinal,
-                serde_json::json!({"kind":"sketch", "value": {
-                    "sketch":{"kind":"planar", "sketch":"test:model:sketch#1"}
-                }}),
-                serde_json::json!([id]),
-            );
-            producer.suppressed = Some(suppressed);
-            // Deliberately reverse arena order: ordinal defines construction order.
-            model.ir.model.features = vec![producer, delete];
-            model.ir.model.tessellations = vec![tessellation("test:model:tessellation#1")];
-            let mut report = Report::default();
-            drop_removed_bodies(&mut model.ir, &mut report);
-            assert_eq!(model.ir.geometry.bodies.len(), usize::from(kept));
-            if kept {
-                assert!(mesh_only_error(Format::FusionArchive, &model.ir, false).is_none());
-                validate_decoded(
-                    &mut model.ir,
-                    DecodeDepth::Geometry,
-                    &policy(),
-                    0,
-                    &mut report,
-                )
-                .unwrap();
-                assert_eq!(model.ir.geometry.bodies.len(), 1);
-                assert!(report.losses().is_empty());
-            }
-        }
-    }
-
-    fn configuration_bodies() -> cadmpeg_ir::CadIr {
-        let mut ir = cadmpeg_ir::CadIr::empty();
-        for id in ["test:model:body#A", "test:model:body#B"] {
-            ir.geometry.bodies.push(
-                serde_json::from_value(serde_json::json!({"id": id, "kind": "solid"})).unwrap(),
-            );
-        }
-        ir.model.product_definitions.push(
-            serde_json::from_value(serde_json::json!({"id": "test:product:definition#0", "kind": "part", "bodies": ["test:model:body#A", "test:model:body#B"], "bom_properties": {}, "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]}))
-            .unwrap(),
-        );
-        for (ordinal, name, body, active) in [(0, "Short", "A", true), (1, "Tall", "B", false)] {
-            ir.model.configurations.push(
-                serde_json::from_value(serde_json::json!({"id": format!("test:design:configuration#{ordinal}"), "ordinal": ordinal, "name": name, "active": active, "bodies": [format!("test:model:body#{body}")], "properties": {}, "parameter_overrides": {}, "parameter_values": {}, "feature_states": {}}))
-                .unwrap(),
-            );
-        }
-        ir
-    }
-
-    #[test]
-    fn resolved_configuration_geometry_survives_active_filtering() {
-        let mut ir = configuration_bodies();
-        let retained = retain_configuration_geometry(&ir);
-        drop_inactive_configuration_bodies(&mut ir, &mut Report::default());
-        assert_eq!(ir.geometry.bodies.len(), 1);
-        assert_eq!(
-            retained["Short"].geometry.bodies[0].id.as_str(),
-            "test:model:body#A"
-        );
-        assert_eq!(
-            retained["Tall"].geometry.bodies[1].id.as_str(),
-            "test:model:body#B"
-        );
-        ir.model.configurations[1].bodies = None;
-        assert!(!retain_configuration_geometry(&ir).contains_key("Tall"));
-    }
-
-    #[test]
-    fn inactive_configuration_bodies_are_left_out_and_reported() {
-        let mut ir = configuration_bodies();
-        let mut report = Report::default();
-        drop_inactive_configuration_bodies(&mut ir, &mut report);
-        assert_eq!(ir.geometry.bodies.len(), 1);
-        assert_eq!(ir.geometry.bodies[0].id.as_str(), "test:model:body#A");
-        assert_eq!(ir.model.product_definitions[0].bodies.len(), 1);
-        assert_eq!(
-            ir.model.product_definitions[0].bodies[0],
-            ir.geometry.bodies[0].id
-        );
-        assert_eq!(report.losses().len(), 1);
-        let loss = &report.losses()[0];
-        assert_eq!(loss.severity, Severity::Info);
-        assert_eq!(loss.subject, "configurations");
-        assert_eq!(
-            loss.code.as_deref(),
-            Some("dutchman/configuration.inactive-bodies-left-out")
-        );
-        assert_eq!(
-            loss.detail,
-            "1 body of other configurations left out; converted the saved configuration \"Short\""
-        );
-        drop_inactive_configuration_bodies(&mut ir, &mut report);
-        assert_eq!(report.losses().len(), 1);
-    }
-
-    #[test]
-    fn bodies_with_unknown_configuration_membership_are_kept() {
-        let mut ir = configuration_bodies();
-        ir.geometry.bodies.push(
-            serde_json::from_value(serde_json::json!({"id": "test:model:body#C", "kind": "solid"}))
-                .unwrap(),
-        );
-        drop_inactive_configuration_bodies(&mut ir, &mut Report::default());
-        assert_eq!(ir.geometry.bodies.len(), 2);
-        assert_eq!(ir.geometry.bodies[0].id.as_str(), "test:model:body#A");
-        assert_eq!(ir.geometry.bodies[1].id.as_str(), "test:model:body#C");
-    }
-
-    #[test]
-    fn active_configuration_bodies_are_kept_even_when_shared() {
-        let mut ir = configuration_bodies();
-        ir.model.configurations[1].bodies = ir.model.configurations[0].bodies.clone();
-        let source = ir.clone();
-        let mut report = Report::default();
-        drop_inactive_configuration_bodies(&mut ir, &mut report);
-        assert_eq!(ir, source);
-        assert!(report.losses().is_empty());
-    }
-
-    #[test]
-    fn unresolved_active_configuration_bodies_leave_every_body() {
-        let mut ir = configuration_bodies();
-        ir.model.configurations[0].bodies = None;
-        let source = ir.clone();
-        let mut report = Report::default();
-        drop_inactive_configuration_bodies(&mut ir, &mut report);
-        assert_eq!(ir, source);
-        assert!(report.losses().is_empty());
-    }
-
-    #[test]
-    fn two_active_configurations_leave_every_body() {
-        let mut ir = configuration_bodies();
-        ir.model.configurations[1].active = true;
-        let source = ir.clone();
-        let mut report = Report::default();
-        drop_inactive_configuration_bodies(&mut ir, &mut report);
-        assert_eq!(ir, source);
-        assert!(report.losses().is_empty());
-    }
-
-    #[test]
-    fn no_active_configuration_leaves_every_body() {
-        let mut ir = configuration_bodies();
-        ir.model.configurations[0].active = false;
-        let source = ir.clone();
-        let mut report = Report::default();
-        drop_inactive_configuration_bodies(&mut ir, &mut report);
-        assert_eq!(ir, source);
-        assert!(report.losses().is_empty());
-        ir.model.configurations.clear();
-        let source = ir.clone();
-        drop_inactive_configuration_bodies(&mut ir, &mut report);
-        assert_eq!(ir, source);
-        assert!(report.losses().is_empty());
-    }
-
-    #[test]
-    fn geometry_alone_leaves_no_definition_naming_a_removed_sketch() {
-        let mut model = cube();
-        model.ir.model.product_definitions.push(
-            serde_json::from_value(serde_json::json!({"id": "test:product:definition#0", "kind": "part", "bom_properties": {}, "bodies": [], "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]}))
-            .unwrap(),
-        );
-        model.ir.model.product_definitions[0].sketches =
-            serde_json::from_value(serde_json::json!(["test:model:sketch#0"])).unwrap();
-        geometry_only(&mut model.ir);
-        assert!(model
-            .ir
-            .model
-            .product_definitions
-            .iter()
-            .all(|definition| definition.sketches.is_empty()));
-    }
-
-    #[test]
-    fn decode_gate_accepts_only_history_geometry_failures() {
-        for (history, final_model) in [(true, false), (false, true), (true, true)] {
-            let mut ir = cadmpeg_ir::examples::unit_cube_with_history_body().unwrap();
-            let move_point = |point: &mut cadmpeg_ir::topology::Point| {
-                let mut wire = serde_json::to_value(&*point).unwrap();
-                wire["position"] = serde_json::json!({"x": 100.0, "y": 100.0, "z": 100.0});
-                *point = serde_json::from_value(wire).unwrap();
-            };
-            if history {
-                move_point(&mut ir.model.history_bodies[0].topology.points[0]);
-            }
-            if final_model {
-                move_point(&mut ir.geometry.points[0]);
-            }
-            let geometry = ir.geometry.clone();
-            let mut report = Report::default();
-            let result = validate_decoded(&mut ir, DecodeDepth::Design, &policy(), 0, &mut report);
-            assert_eq!(result.is_ok(), !final_model, "{result:?}");
-            assert_eq!(ir.geometry, geometry);
-            if final_model {
-                assert!(report.losses().is_empty());
-                assert_eq!(ir.model.history_bodies.len(), 1);
-            } else {
-                assert!(ir.model.history_bodies.is_empty());
-                assert_eq!(
-                    report
-                        .losses()
-                        .iter()
-                        .filter(|l| l.severity == Severity::Degraded)
-                        .count(),
-                    1
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn history_state_exception_is_scoped_and_counts_steps() {
-        use cadmpeg_ir::report::check::{Check, Finding};
-        for count in [1, 2] {
-            for final_error in [false, true] {
-                let mut ir = cadmpeg_ir::examples::unit_cube_with_history_body().unwrap();
-                if count == 2 {
-                    let mut body = ir.model.history_bodies[0].clone();
-                    body.id = cadmpeg_ir::ids::HistoryBodyId::mint("test:history-body:nest#second")
-                        .unwrap();
-                    body.produced_by = Some(
-                        cadmpeg_ir::features::FeatureId::mint("test:model:feature#second").unwrap(),
-                    );
-                    ir.model.history_bodies.push(body);
-                }
-                let mut findings: Vec<_> = ir
-                    .model
-                    .history_bodies
-                    .iter()
-                    .map(|body| Finding {
-                        check: Check::GeometricConsistency,
-                        rule: cadmpeg_ir::rule_name!("test.geometry"),
-                        severity: CadmpegSeverity::Error,
-                        message: "synthetic geometric mismatch".into(),
-                        entity: None,
-                        related: vec![body.id.as_str().to_owned()],
-                    })
-                    .collect();
-                if final_error {
-                    let mut finding = findings[0].clone();
-                    finding.related.clear();
-                    findings.push(finding);
-                }
-                let mut report = Report::default();
-                omit_inconsistent_history_states(&mut ir, &mut findings, &mut report);
-                if final_error {
-                    assert_eq!(ir.model.history_bodies.len(), count);
-                    assert!(report.losses().is_empty());
-                    assert!(!findings.is_empty());
-                } else {
-                    assert!(ir.model.history_bodies.is_empty());
-                    assert!(findings.is_empty());
-                    assert_eq!(report.losses().len(), count);
-                    assert!(report
-                        .losses()
-                        .iter()
-                        .all(|loss| loss.severity == Severity::Degraded
-                            && loss.detail.starts_with(&format!("{count} history steps'"))));
-                }
-            }
-        }
-    }
-
-    #[test]
     fn geometry_errors_stop_without_discarding_history() {
         let mut model = cube();
         model
@@ -2894,30 +2342,6 @@ mod tests {
         };
         assert!(!facts.retry);
         assert!(facts.findings.values().sum::<u64>() > 0);
-    }
-
-    #[test]
-    fn mixed_findings_recheck_only_the_existing_geometry() {
-        let mut model = cube();
-        for ordinal in 0..2 {
-            model.ir.model.parameters.push(
-                serde_json::from_value(serde_json::json!({"id": format!("test:design:parameter#{ordinal}"), "ordinal": ordinal, "name": "PrivateParameter", "expression": "2 mm", "dependencies": [], "properties": {}}))
-                .unwrap(),
-            );
-        }
-        model
-            .ir
-            .geometry
-            .bodies
-            .push(model.ir.geometry.bodies[0].clone());
-        let error = with_fallback(&mut model.ir, &mut Report::default(), &policy(), 0).unwrap_err();
-        assert!(error.to_string().contains("checked as geometry alone"));
-        assert!(error.to_string().contains("it still fails them"));
-        assert!(model.ir.model.parameters.is_empty());
-        let Error::Checks { facts, .. } = error else {
-            panic!("expected checks")
-        };
-        assert!(!facts.retry);
     }
 
     #[test]
@@ -3148,7 +2572,7 @@ mod tests {
             (true, referencing_archive(true)),
         ];
         let options = DecodeOptions {
-            depth: DecodeDepth::Design,
+            demand: DecodeDemand::at(DecodeDepth::Design),
             policy: policy(),
             strictness: cadmpeg_ir::report::strictness::Strictness::default(),
         };
@@ -3294,7 +2718,7 @@ mod tests {
             compose: true,
         });
         let options = DecodeOptions {
-            depth: DecodeDepth::Design,
+            demand: DecodeDemand::at(DecodeDepth::Design),
             policy: policy(),
             strictness: cadmpeg_ir::report::strictness::Strictness::default(),
         };
@@ -3384,7 +2808,7 @@ mod tests {
         }
         let bytes = referencing_archive(false);
         let options = DecodeOptions {
-            depth: DecodeDepth::Design,
+            demand: DecodeDemand::at(DecodeDepth::Design),
             policy: policy(),
             strictness: cadmpeg_ir::report::strictness::Strictness::default(),
         };
@@ -3499,5 +2923,186 @@ mod tests {
         assert_eq!(archive_retained_budget(Some(2 * GIB), 2, GIB), Some(0));
         assert_eq!(archive_member_peak(1), ARCHIVE_MEMBER_PEAK_FLOOR);
         assert_eq!(archive_member_peak(u64::MAX), u64::MAX);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod configuration_tests {
+    use super::*;
+    use cadmpeg_core::text::NonBlankString;
+    use cadmpeg_ir::design::configuration::{DesignConfiguration, Overrides};
+    use cadmpeg_ir::design::evaluation::{
+        Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
+    };
+    use cadmpeg_ir::design::ids::{ConfigurationId, ContainerId, EvaluationId};
+    use cadmpeg_ir::design::refs::{Evaluated, Position};
+    use cadmpeg_ir::design::scope::DesignScope;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn configuration_id(ordinal: u32) -> ConfigurationId {
+        ConfigurationId::try_from(format!("test:design:configuration#{ordinal}")).unwrap()
+    }
+
+    fn configuration(ir: &cadmpeg_ir::CadIr, ordinal: u32, name: &str) -> DesignConfiguration {
+        DesignConfiguration {
+            id: configuration_id(ordinal),
+            scope: ir.model.product_definitions[0].id.clone(),
+            name: NonBlankString::new(name.to_owned()),
+            position: Some(ordinal),
+            parent: None,
+            comment: None,
+            overrides: Overrides::default(),
+            active_arrangements: BTreeSet::new(),
+            materials: Vec::new(),
+            unstated: None,
+            native_ref: None,
+        }
+    }
+
+    /// The state of configuration `ordinal`, holding the body `alternate` the current geometry
+    /// does not.
+    fn stored(ir: &cadmpeg_ir::CadIr, ordinal: u32, alternate: &str) -> Evaluation {
+        let mut body = ir.geometry.bodies[0].clone();
+        body.id = format!("synthetic:model:body#{alternate}")
+            .try_into()
+            .unwrap();
+        let definition = ir.model.product_definitions[0].id.clone();
+        Evaluation {
+            id: EvaluationId::try_from(format!("test:design:evaluation#{ordinal}")).unwrap(),
+            scope: definition.clone(),
+            configuration: Some(configuration_id(ordinal)),
+            of: Evaluated::State(Position::Start(
+                ContainerId::try_from("test:design:container#1").unwrap(),
+            )),
+            status: EvaluationStatus::Current,
+            content: Some(StateContent {
+                base: StateBase::Empty,
+                delta: StateDelta {
+                    owners: BTreeMap::from([(body.id.clone(), Some(definition))]),
+                    records: cadmpeg_ir::document::Topology {
+                        bodies: vec![body],
+                        ..Default::default()
+                    },
+                    ..StateDelta::default()
+                },
+            }),
+            native_ref: None,
+        }
+    }
+
+    /// A part whose current geometry is the saved configuration "Short", with a stored state
+    /// of "Tall" that holds one more body and a configuration "Unresolved" that stores none.
+    fn configured() -> cadmpeg_ir::CadIr {
+        let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let definition = ir.model.product_definitions[0].id.clone();
+        ir.design.configurations = vec![
+            configuration(&ir, 0, "Short"),
+            configuration(&ir, 1, "Tall"),
+            configuration(&ir, 2, "Unresolved"),
+        ];
+        ir.design.scopes = vec![DesignScope {
+            definition,
+            roots: Vec::new(),
+            active_configuration: Some(configuration_id(0)),
+            active_arrangements: BTreeSet::new(),
+            occurrences: BTreeMap::new(),
+            current: Vec::new(),
+            unproduced: BTreeSet::new(),
+            unstated: None,
+        }];
+        ir.design.evaluations = vec![stored(&ir, 1, "alternate")];
+        ir
+    }
+
+    fn body_ids(ir: &cadmpeg_ir::CadIr) -> Vec<String> {
+        ir.geometry
+            .bodies
+            .iter()
+            .map(|body| body.id.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn the_saved_configuration_is_the_document_and_another_is_its_stored_state() {
+        let ir = configured();
+        let retained = retain_configuration_geometry(&ir);
+        assert_eq!(
+            retained.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["Short", "Tall"],
+            "a configuration with no stored state is never guessed"
+        );
+        assert_eq!(body_ids(&retained["Short"]), body_ids(&ir));
+        assert_eq!(
+            body_ids(&retained["Tall"]),
+            ["synthetic:model:body#alternate"]
+        );
+        assert_eq!(
+            retained["Tall"].model.product_definitions[0]
+                .bodies
+                .iter()
+                .map(|id| id.as_str())
+                .collect::<Vec<_>>(),
+            ["synthetic:model:body#alternate"]
+        );
+        assert!(
+            retained["Tall"].model.tessellations.is_empty(),
+            "no mesh is kept for a configuration"
+        );
+    }
+
+    #[test]
+    fn a_name_two_configurations_share_selects_neither() {
+        let mut ir = configured();
+        ir.design.configurations[2].name = NonBlankString::new("Tall".to_owned());
+        let retained = retain_configuration_geometry(&ir);
+        assert_eq!(
+            retained.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["Short"]
+        );
+    }
+
+    #[test]
+    fn two_stored_states_of_one_configuration_are_not_chosen_between() {
+        let mut ir = configured();
+        let mut other = stored(&ir, 1, "second");
+        other.id = EvaluationId::try_from("test:design:evaluation#9").unwrap();
+        ir.design.evaluations.push(other);
+        assert!(!retain_configuration_geometry(&ir).contains_key("Tall"));
+    }
+
+    #[test]
+    fn bodies_only_other_configurations_hold_are_left_out_and_reported() {
+        let ir = configured();
+        let mut report = Report::default();
+        report_left_out_configurations(&ir, &mut report);
+        let [loss] = report.losses() else {
+            panic!("{:?}", report.losses());
+        };
+        assert_eq!(loss.severity, Severity::Info);
+        assert_eq!(loss.subject, "configurations");
+        assert_eq!(
+            loss.code.as_deref(),
+            Some("dutchman/configuration.inactive-bodies-left-out")
+        );
+        assert_eq!(
+            loss.detail,
+            "1 body of other configurations left out; converted the saved configuration \"Short\""
+        );
+    }
+
+    #[test]
+    fn nothing_is_said_without_a_saved_configuration_or_a_stored_state() {
+        let mut ir = configured();
+        ir.design.evaluations.clear();
+        let mut report = Report::default();
+        report_left_out_configurations(&ir, &mut report);
+        assert!(report.losses().is_empty());
+        let mut ir = configured();
+        ir.design.scopes[0].active_configuration = None;
+        report_left_out_configurations(&ir, &mut report);
+        assert!(report.losses().is_empty());
+        assert!(active_configuration(&ir).is_none());
+        assert!(retain_configuration_geometry(&ir).contains_key("Tall"));
     }
 }

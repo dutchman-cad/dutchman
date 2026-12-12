@@ -826,6 +826,11 @@ changes affect what Dutchman writes, so writer settings and version gates stay
 unchanged. Designs saved by 0.60 rebuild features whose kernel results changed
 once on first open in 0.61, which can make that first open slower.
 
+Design sketch-region projection keeps outer and hole loops separate, including their
+boundary direction. Retained sketches without a feature that references them do not
+become sketches owned by an unrelated primitive. Native sketch-selection candidates
+with a stated sketch carrier still require the existing region and source-body checks.
+
 SolidCraft 0.62.0 saves design format 89 and drawings format 24. Dutchman
 still writes design format 23; SolidCraft writes drawings through its own drawing
 commands. The default target remains 0.52. Joint origins use explicit coordinate

@@ -1490,7 +1490,14 @@ fn sketch_only_fetch_skips_step_and_converts_without_a_body() {
         dutchman_core::read(dutchman_core::Format::OnshapeBundle, &bundle, &mut report).unwrap();
     assert!(model.source_step.is_none());
     assert!(model.ir.geometry.bodies.is_empty());
-    assert_eq!(model.ir.model.sketches.len(), 1);
+    assert_eq!(
+        dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"]
+            .as_array()
+            .map_or(0, Vec::len),
+        1,
+        "{:?}",
+        report.losses()
+    );
     let error = dutchman_solidcraft::restate_step(&model, &mut report).unwrap_err();
     assert_eq!(error.kind(), "no_geometry");
     assert_eq!(
@@ -2189,7 +2196,11 @@ fn a_fetched_face_sketch_with_a_malformed_matrix_keeps_the_final_shape() {
 
 fn assert_face_sketch_refused(model: &dutchman_core::Model, report: &dutchman_core::Report) {
     let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    assert!(model.ir.model.sketches.is_empty());
+    assert!(
+        dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
     assert_eq!(
         wire["model"]["features"][0]["definition"]["value"]["kind"],
         "native"
@@ -3372,7 +3383,11 @@ fn old_layout_bundle_without_featurescript_remains_readable() {
     let mut report = dutchman_core::Report::default();
     let model =
         dutchman_core::read(dutchman_core::Format::OnshapeBundle, &path, &mut report).unwrap();
-    assert!(!model.ir.model.sketches.is_empty());
+    assert!(
+        !dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"]
+            .as_array()
+            .is_none_or(Vec::is_empty)
+    );
 }
 
 #[test]
