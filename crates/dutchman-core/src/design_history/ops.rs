@@ -435,7 +435,7 @@ fn native_profile(selection: &Value) -> Option<Value> {
     Some(json!({"kind":"native","value":text}))
 }
 
-fn swept_profile(
+pub(super) fn swept_profile(
     selection: Option<&Value>,
     feature: &str,
     plan: &Plan,

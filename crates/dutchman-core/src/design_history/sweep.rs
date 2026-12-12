@@ -43,7 +43,21 @@ pub(super) fn project(
             return Err(format!("sweep {field} are not supported yet"));
         }
     }
-    let row = normalize(operation, &selections)?;
+    // Use the same profile projection as extrude and revolve: a section can name
+    // regions (including trimmed boundaries), not only a whole sketch.
+    let mut normalized = operation.clone();
+    let section = if operation.get("section").and_then(kind) == Some("profile") {
+        let (selected, _) =
+            super::ops::swept_profile(operation.get("section"), feature, plan, _sketches)?;
+        normalized["section"] = json!({"kind":"generated"});
+        Some(json!({"kind":"profile","value":{"kind":"planar","value":selected}}))
+    } else {
+        None
+    };
+    let mut row = normalize(&normalized, &selections)?;
+    if let Some(section) = section {
+        row["shape"]["section"] = section;
+    }
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((
         json!({"kind":"sweep","value":row.get("kind").map_or_else(|| row.clone(), |_| { let mut r = row.clone(); if let Some(o) = r.as_object_mut() { o.remove("kind"); } r })}),

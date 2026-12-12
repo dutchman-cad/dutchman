@@ -1694,3 +1694,7 @@ ambiguous edge resolutions retain a named refusal.
 Design history retains whole-loop profile selections, native picks of nested circles, and
 through-next extrusion limits. Through-next still requires stored input face geometry,
 a supported target release, and successful result replay before it is kept editable.
+
+Sweep sections selected from sketch regions retain their selected boundaries when
+read through the design layer. Resolved coordinate frames remain construction
+helpers; datum construction dependencies remain available to helper checks.

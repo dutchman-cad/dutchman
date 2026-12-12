@@ -585,7 +585,20 @@ impl Plan {
         let built = match refusal {
             Some(reason) => Err(reason),
             None if kind(operation) == Some("datum") => {
-                datum::project(feature).map(|operation| (operation, Vec::new()))
+                datum::project(feature).map(|projected| {
+                    // Resolved constructions still depend on their picked helpers. Keep
+                    // those uses so an unresolved consumer cannot silently discard them.
+                    let mut references = Vec::new();
+                    crate::assembly::strings(operation, &mut references);
+                    let dependencies: BTreeSet<String> = references
+                        .into_iter()
+                        .filter(|reference| {
+                            *reference != id && self.features.contains_key(*reference)
+                        })
+                        .map(str::to_owned)
+                        .collect();
+                    (projected, dependencies.into_iter().collect())
+                })
             }
             None => ops::project(operation, id, self, sketches, binder),
         };
