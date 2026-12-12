@@ -1,3 +1,3 @@
 ### History
 
-- Preserve inner loops in design-layer loft sections, resolve input-face sections through their checkpoints, and consider complete loop boundaries during profile inference. See docs/fusion.md.
+- Fusion lofts keep the holes in their sections, and more extrude profiles with holes are recognized instead of stopping history.
