@@ -1,4 +1,5 @@
 {
+  "doctor.occurrences": "Vorkommen: {count} ({codes})",
   "onshape.min_interval": {
     "source": "Minimum seconds between API calls (queued links too)",
     "text": "Mindestabstand zwischen API-Aufrufen in Sekunden (auch für Links in der Warteschlange)"
