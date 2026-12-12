@@ -1,6 +1,6 @@
 name: Profile RailCore map stage
 
-# Temporary: a symbolized profile of one public file, for the draft PR that carries it.
+# Temporary: a symbolized profile and timing of one public file, for the draft PR that carries it.
 on:
   pull_request:
     paths:
