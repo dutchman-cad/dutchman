@@ -237,8 +237,7 @@ SolidCraft also limits each STEP import to 512 MB (536,870,912 bytes), before co
 Dutchman stops a STEP restatement as soon as a write would exceed that limit, rather than
 building the whole oversized STEP. Convert parts separately with
 `dutchman convert FILE --part N`; `dutchman diagnose FILE` lists part numbers.
-For a single oversized part, export fewer bodies or components from the source application
-and convert again.
+If one part alone is too large, simplify it in the source application and convert again.
 
 ## Install
 
