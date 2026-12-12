@@ -84,6 +84,7 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
         states::translate(&mut wire, inputs.clone());
     }
     sweeps::spatial_arenas(&mut wire);
+    outputs::bind_names(&mut wire, &legacy);
     let scope = wire
         .pointer("/design/scopes/0/definition")
         .and_then(Value::as_str)

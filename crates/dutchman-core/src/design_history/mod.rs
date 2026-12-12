@@ -305,7 +305,34 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
         .members
         .iter()
         .filter(|id| plan.reads_input_topology(id))
-        .filter_map(|id| outputs_index.input_topology(id))
+        .filter_map(|id| {
+            if plan
+                .features
+                .get(id)
+                .and_then(|f| f.pointer("/definition/operation/kind"))
+                .and_then(Value::as_str)
+                == Some("pattern")
+            {
+                outputs_index.input_bodies(id)
+            } else {
+                outputs_index.input_topology(id)
+            }
+        })
+        .collect();
+    plan.result_topologies = ir
+        .design
+        .evaluations
+        .iter()
+        .filter_map(|evaluation| {
+            let cadmpeg_ir::design::refs::Evaluated::Tool(feature) = &evaluation.of else {
+                return None;
+            };
+            let records = outputs_index.records(evaluation.id.as_str())?;
+            Some(
+                json!({"id":evaluation.id,"output_of":feature,"members":records.bodies.iter()
+            .map(|body| json!({"kind":"body","id":body.id})).collect::<Vec<_>>()}),
+            )
+        })
         .collect();
     let mut out = Rows::default();
     let sketches = sketch::Sketches::new(&design);
@@ -320,7 +347,16 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
             let mut outputs = outputs_index.final_outputs(id);
             if outputs.is_empty() {
                 outputs = outputs_index.named_outputs(id);
-                outputs.retain(|body| !bound.contains(body));
+                if plan
+                    .features
+                    .get(id)
+                    .and_then(|f| f.pointer("/definition/operation/kind"))
+                    .and_then(Value::as_str)
+                    != Some("transform_bodies")
+                {
+                    outputs
+                        .retain(|id| ir.geometry.bodies.iter().any(|body| body.id.as_str() == id));
+                }
             }
             if !outputs.is_empty() {
                 bound.extend(outputs.iter().cloned());
@@ -349,6 +385,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 struct Plan {
     design: Value,
     input_topologies: Vec<Value>,
+    result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
     features: BTreeMap<String, Value>,
@@ -424,6 +461,7 @@ impl Plan {
         Ok(Self {
             design: design.clone(),
             input_topologies: Vec::new(),
+            result_topologies: Vec::new(),
             positions,
             order,
             features,
@@ -454,6 +492,7 @@ impl Plan {
                         | "move_faces"
                         | "delete_faces"
                         | "split"
+                        | "pattern"
                 )
             })
     }
@@ -962,6 +1001,7 @@ impl Rows {
         let rows = json!({
             "sketch_constraints": constraints,
             "feature_input_topologies": plan.input_topologies,
+            "feature_result_topologies": plan.result_topologies,
             "features": self.features,
             "sketches": self.sketches,
             "sketch_entities": self.entities,

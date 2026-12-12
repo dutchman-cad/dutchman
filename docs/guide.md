@@ -1665,3 +1665,7 @@ history conversion. Sections that mix sketches, or regions with holes, are not s
 Inferred partial-history profiles are checked against face counts in the stored design
 evaluation after their feature, when a unique stored body matches the source body id.
 A different face count keeps the original geometry with a named refusal reason.
+
+Generated body operands retain their producing feature during design-history projection.
+A pinned selection must refer to an earlier producer; ambiguous result inventories remain
+unsupported. Body patterns can also use the sole body of their stored input state.

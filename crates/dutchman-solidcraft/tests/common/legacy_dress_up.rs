@@ -68,7 +68,13 @@ pub(super) fn selection(value: &Value, kind: &str) -> Option<Value> {
         name if name == plural => value.get("value")?.as_array()?,
         _ => return None,
     };
-    Some(picks(ids, kind))
+    let mut selected = picks(ids, kind);
+    if kind == "body" && value["kind"] == "historical" {
+        for pick in selected["picks"]["value"].as_array_mut()? {
+            pick["target"] = json!({"kind":"feature_result","value":super::super::feature_id(1)});
+        }
+    }
+    Some(selected)
 }
 
 pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {

@@ -106,12 +106,6 @@ impl<'a> OutputIndex<'a> {
                 });
             }
         }
-        let bodies: BTreeSet<&str> = ir
-            .geometry
-            .bodies
-            .iter()
-            .map(|body| body.id.as_str())
-            .collect();
         let mut named: BTreeMap<&str, Vec<String>> = BTreeMap::new();
         for (entity, entry) in ir.design.names.entries() {
             if let (
@@ -124,12 +118,10 @@ impl<'a> OutputIndex<'a> {
                 }),
             ) = (entity, &entry.name)
             {
-                if bodies.contains(body.as_str()) {
-                    named
-                        .entry(feature.as_str())
-                        .or_default()
-                        .push(body.as_str().to_owned());
-                }
+                named
+                    .entry(feature.as_str())
+                    .or_default()
+                    .push(body.as_str().to_owned());
             }
         }
         Self { places, named }
@@ -184,11 +176,7 @@ impl<'a> StateIndex<'a> {
                     names: state
                         .names()
                         .iter()
-                        .filter(|_| {
-                            state.records().bodies.len() == 1
-                                && state.records().faces.len() <= SAMPLED_EDGES
-                                && state.names().len() <= SAMPLED_EDGES
-                        })
+                        .filter(|_| state.names().len() <= SAMPLED_EDGES)
                         .filter_map(|(entity, entry)| {
                             Some(json!({"entity": entity, "name": entry.name.as_ref()?}))
                         })
@@ -200,7 +188,55 @@ impl<'a> StateIndex<'a> {
 
     /// Bodies made by a feature, using the shared state resolutions.
     pub fn made_by(&self, feature: &str) -> Vec<StateBody> {
-        made_by_in(self, feature)
+        let found = made_by_in(self, feature);
+        if !found.is_empty() {
+            return found;
+        }
+        // A feature's unmerged tool can retain its full result after a later
+        // input checkpoint replaces the model state at the same position.
+        let Some(place) = self.outputs.places.get(feature) else {
+            return found;
+        };
+        self.ir
+            .design
+            .evaluations
+            .iter()
+            .filter(|evaluation| {
+                matches!(&evaluation.of, Evaluated::Tool(id) if id.as_str() == feature)
+                    && evaluation.scope == place.scope.definition
+                    && evaluation.configuration == place.scope.active_configuration
+            })
+            .filter_map(|evaluation| Some((evaluation, self.resolve(evaluation)?)))
+            .flat_map(|(evaluation, state)| {
+                state
+                    .records
+                    .bodies
+                    .iter()
+                    .filter_map(|body| {
+                        let id = body.id.as_str();
+                        let held_faces = faces(&state.records, id);
+                        if held_faces.is_empty() {
+                            return None;
+                        }
+                        let final_body = self
+                            .ir
+                            .geometry
+                            .bodies
+                            .iter()
+                            .any(|body| body.id.as_str() == id);
+                        if final_body && held_faces == faces(&self.ir.geometry, id) {
+                            return None;
+                        }
+                        Some(StateBody {
+                            id: id.to_owned(),
+                            name: body.name.clone(),
+                            evaluation: evaluation.id.as_str().to_owned(),
+                            state_of: final_body.then(|| id.to_owned()),
+                        })
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
     }
     /// Bodies consumed by a feature, using the shared state resolutions.
     pub fn consumed_by(&self, feature: &str) -> Vec<StateBody> {
@@ -230,7 +266,53 @@ impl<'a> StateIndex<'a> {
         final_outputs_at(self, self.outputs.places.get(feature))
     }
     pub(super) fn named_outputs(&self, feature: &str) -> Vec<String> {
-        self.outputs.named_outputs(feature)
+        let local = self
+            .outputs
+            .places
+            .get(feature)
+            .and_then(|place| evaluation(self.ir, place.scope, &place.after))
+            .and_then(|evaluation| self.resolve(evaluation))
+            .map(|state| {
+                state
+                    .names
+                    .iter()
+                    .filter_map(|entry| {
+                        (entry.pointer("/entity/kind").and_then(Value::as_str) == Some("body")
+                            && entry.pointer("/name/value/feature").and_then(Value::as_str)
+                                == Some(feature))
+                        .then(|| {
+                            entry
+                                .pointer("/entity/value")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned)
+                        })
+                        .flatten()
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        if local.is_empty() {
+            self.outputs.named_outputs(feature)
+        } else {
+            local
+        }
+    }
+    /// Counts of the stored model bodies immediately before and after a feature.
+    pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, before, _) = bodies(self, place.scope, &place.before)?;
+        let (_, after, _) = bodies(self, place.scope, &place.after)?;
+        Some((before.len(), after.len()))
+    }
+    /// Body inventory for a pattern, including states with several bodies so the
+    /// mapper can report the ambiguity rather than falling back to final identities.
+    pub(super) fn input_bodies(&self, feature: &str) -> Option<Value> {
+        let place = self.outputs.places.get(feature)?;
+        let (id, held, _) = bodies(self, place.scope, &place.before)?;
+        Some(
+            json!({"id":id,"input_of":feature,"bodies":held.into_keys().collect::<Vec<_>>(),
+            "faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_owners":[],"face_geometry":[],"body_writers":[]}),
+        )
     }
     pub(super) fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature)
