@@ -599,6 +599,18 @@ mod face_operand_tests {
             .as_array_mut()
             .unwrap()
             .pop();
+        // Historical selections state one resolved identity per pick.
+        let second = selection["picks"]["value"][0]["resolved"]
+            .as_array_mut()
+            .unwrap()
+            .pop()
+            .unwrap();
+        let mut pick = selection["picks"]["value"][0].clone();
+        pick["resolved"] = json!([second]);
+        selection["picks"]["value"]
+            .as_array_mut()
+            .unwrap()
+            .push(pick);
         selection["at"] = json!({"kind":"input"});
         assert!(faces(Some(&selection), "consumer", &plan)
             .unwrap_err()

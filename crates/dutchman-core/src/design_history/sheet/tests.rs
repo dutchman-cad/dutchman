@@ -224,3 +224,35 @@ fn negative_contour_travel_reverses_the_axis_and_keeps_the_distance() {
         12.0
     );
 }
+
+#[test]
+fn referenced_rule_keeps_neutral_factor_and_checks_conflicts() {
+    let mut d = design();
+    d["sheet_metal_rules"] = json!([{
+        "id":"test:design:sheet-metal-rule#1", "scope":"part",
+        "thickness":{"kind":"literal","value":2.0},
+        "bend":{"radius":{"kind":"literal","value":2.0},"radius_side":"inside"},
+        "allowance":{"kind":"k_factor","value":{"kind":"literal","value":0.4}},
+        "native_options":{},"source_settings":{}
+    }]);
+    let plan = Plan::new(&d).unwrap();
+    let data = json!({"rule":"test:design:sheet-metal-rule#1"});
+    let mut operands = json!({"thickness":2.0,"bend_radius":2.0});
+    rule(&data, &mut operands, &plan).unwrap();
+    assert_eq!(operands["neutral_factor"], 0.4);
+    operands["thickness"] = json!(3.0);
+    assert!(rule(&data, &mut operands, &plan)
+        .unwrap_err()
+        .contains("conflicts"));
+    assert!(rule(
+        &json!({"rule":"test:design:sheet-metal-rule#missing"}),
+        &mut json!({}),
+        &plan
+    )
+    .unwrap_err()
+    .contains("not resolved"));
+    d["sheet_metal_rules"][0]["allowance"]["kind"] = json!("bend_table");
+    assert!(rule(&data, &mut json!({}), &Plan::new(&d).unwrap())
+        .unwrap_err()
+        .contains("not supported yet"));
+}

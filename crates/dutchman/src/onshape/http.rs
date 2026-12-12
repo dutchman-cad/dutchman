@@ -428,14 +428,19 @@ mod bearer_tests {
         }
     }
 
+    /// The peer closed first. macOS then answers shutdown, setsockopt or write with EINVAL
+    /// (and others with ENOTCONN).
+    fn gone(error: &std::io::Error) -> bool {
+        use std::io::ErrorKind as Io;
+        matches!(error.kind(), Io::InvalidInput | Io::NotConnected)
+    }
+
     /// Close after the client has read the reply. Windows resets a socket that is dropped while
     /// the peer still has data in flight, and the client then sees the reset instead of the reply.
     fn close_after_reply(mut stream: TcpStream) -> std::io::Result<()> {
         use std::io::ErrorKind as Io;
-        // The client may already have closed its side. macOS then answers shutdown or setsockopt
-        // with EINVAL (and others with ENOTCONN): the reply was sent, so there is nothing to drain.
-        let gone =
-            |error: &std::io::Error| matches!(error.kind(), Io::InvalidInput | Io::NotConnected);
+        // The client may already have closed its side: the reply was sent, so there is nothing
+        // to drain.
         match stream.shutdown(Shutdown::Write) {
             Err(error) if gone(&error) => return Ok(()),
             other => other?,
@@ -473,11 +478,16 @@ mod bearer_tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let handle = thread::spawn(move || {
             for (status, body) in replies {
-                let deadline = Instant::now() + Duration::from_secs(10);
+                // Generous: a loaded CI runner can take many seconds to start the client.
+                let deadline = Instant::now() + Duration::from_secs(60);
                 let mut stream = crate::test_support::accept_blocking(&listener, deadline).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
+                // macOS answers EINVAL when the peer already closed its side. The request is
+                // then still buffered and the reads below end at EOF instead of blocking, so
+                // the missing timeout is harmless there.
+                match stream.set_read_timeout(Some(Duration::from_secs(30))) {
+                    Err(error) if gone(&error) => {}
+                    other => other.unwrap(),
+                }
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut authorization = None;
                 loop {
@@ -496,7 +506,17 @@ mod bearer_tests {
                     authorization.as_deref(),
                     Some(format!("Bearer {TOKEN}").as_str())
                 );
-                write!(stream, "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Echo: {TOKEN}\r\n\r\n{body}", body.len()).unwrap();
+                // A client that already gave up has nothing left to receive; its own assertions
+                // report that.
+                let sent = write!(stream, "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Echo: {TOKEN}\r\n\r\n{body}", body.len());
+                match sent {
+                    Err(error)
+                        if gone(&error) || error.kind() == std::io::ErrorKind::BrokenPipe =>
+                    {
+                        continue
+                    }
+                    other => other.unwrap(),
+                }
                 close_after_reply(stream).unwrap();
             }
         });

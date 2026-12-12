@@ -203,7 +203,17 @@ pub fn without_design_history(ir: &CadIr) -> bool {
     let [container] = containers.as_slice() else {
         return false;
     };
-    kind(container) == Some("unordered")
+    // Sketch owners in a root group still describe editable sketch history. Only
+    // snapshot features (or no features at all) identify a history-free design.
+    let snapshot = ir.design.features.is_empty()
+        || json::rows(&design, "features").any(|feature| {
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("stored")
+        });
+    snapshot
+        && kind(container) == Some("unordered")
         && text(payload(container), "kind") == Some("group")
         && json::rows(&design, "features").all(|feature| {
             matches!(
@@ -553,6 +563,23 @@ impl Plan {
             header.bound = bound;
         }
         out.operation_feature(header, operation, built, report);
+        if let Some(properties) = out
+            .features
+            .last_mut()
+            .and_then(|row| row.get_mut("source_properties"))
+            .and_then(Value::as_object_mut)
+        {
+            for key in ["historical_face_sketch", "historical_face_profiles"] {
+                if let Some(text) = operation
+                    .pointer(&format!(
+                        "/value/source_settings/dutchman:{key}/value/value"
+                    ))
+                    .and_then(Value::as_str)
+                {
+                    properties.insert(key.to_owned(), json!(text));
+                }
+            }
+        }
     }
 }
 
