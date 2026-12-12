@@ -20,3 +20,8 @@ converted geometry can be edited in SolidCraft.
 If the file cannot be read or has no usable ACIS body, export STEP from Alibre
 Design and convert that export instead. Alibre assemblies (`.AD_ASM`) are not
 supported yet.
+
+Generated-face selections for curvature-continuous fillets must resolve uniquely on the
+replayed input body. Their edges must be straight, with planar adjacent and end faces;
+otherwise history stops with a geometry-specific reason. Source face indexes and
+unmapped generators still require proven correspondence before they can be replayed.

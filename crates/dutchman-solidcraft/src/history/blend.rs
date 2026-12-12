@@ -740,7 +740,7 @@ fn group(
     let angle_chamfer = setbacks.is_none()
         && group.pointer("/spec/kind").and_then(Value::as_str) == Some("distance_angle");
     let named_edges = if selection.get("kind").and_then(Value::as_str) == Some("faces_edge") {
-        if curvature || angle_chamfer || setbacks.is_some() {
+        if angle_chamfer || setbacks.is_some() {
             return Err(
                 "generated-face edge picks for this blend treatment are not supported yet"
                     .to_owned(),
@@ -1439,7 +1439,33 @@ pub(crate) fn prove(
     faces: &[Vec<ReplayedFace>],
 ) -> Result<Vec<Selection>, String> {
     if !pending.named_edges.is_empty() {
-        return prove_named(&pending.named_edges, bodies, faces);
+        let selections = prove_named(&pending.named_edges, bodies, faces)?;
+        if pending.curvature {
+            for selection in &selections {
+                let (_, edges) = bodies
+                    .iter()
+                    .find(|(body, _)| *body == selection.body)
+                    .ok_or(INPUT)?;
+                let body_index = bodies
+                    .iter()
+                    .position(|(body, _)| *body == selection.body)
+                    .ok_or(INPUT)?;
+                for point in &selection.points {
+                    let edge = edges
+                        .iter()
+                        .find(|edge| near(edge.mid, *point))
+                        .ok_or(INPUT)?;
+                    if !curvature_geometry(
+                        edge,
+                        edges,
+                        faces.get(body_index).map_or(&[], Vec::as_slice),
+                    ) {
+                        return Err(G2_GEOMETRY.to_owned());
+                    }
+                }
+            }
+        }
+        return Ok(selections);
     }
     let mut chosen: Vec<(usize, usize)> = Vec::new();
     let mut picks = Vec::new();
@@ -4026,6 +4052,62 @@ mod tests {
         curved.length += 1.0;
         assert!(!super::curvature_geometry(&curved, &edges, &faces));
         assert!(!super::curvature_geometry(&picked, &edges, &[]));
+    }
+
+    #[test]
+    fn named_curvature_edges_require_planar_sides_and_ends() {
+        use crate::verify::{ReplayedEdge, ReplayedFace};
+        let edge = |name: &str, start, end| ReplayedEdge {
+            name: name.to_owned(),
+            start,
+            end,
+            mid: super::scale(super::add(start, end), 0.5),
+            length: super::distance(start, end),
+            index: None,
+            circle: None,
+        };
+        let picked = edge("a|b", [0.0; 3], [10.0, 0.0, 0.0]);
+        let edges = vec![
+            picked.clone(),
+            edge("a|start", [0.0; 3], [0.0, 1.0, 0.0]),
+            edge("a|end", [10.0, 0.0, 0.0], [10.0, 1.0, 0.0]),
+        ];
+        let mut faces: Vec<_> = ["a", "b", "start", "end"]
+            .iter()
+            .map(|name| ReplayedFace {
+                name: (*name).to_owned(),
+                area: 10.0,
+                normal: Some([0.0, 0.0, 1.0]),
+                point: [0.0; 3],
+                cylinder: None,
+            })
+            .collect();
+        let mut pending = proof(Vec::new());
+        pending.curvature = true;
+        pending.named_edges.push(super::NamedEdge {
+            faces: ["a", "b"].map(|name| super::NamedFace {
+                name: name.to_owned(),
+                family: false,
+            }),
+            ends: Vec::new(),
+            indexed: false,
+        });
+        let bodies = vec![("Body".to_owned(), edges)];
+        assert!(super::prove(&pending, &bodies, &[faces.clone()]).is_ok());
+        for index in 0..faces.len() {
+            faces[index].normal = None;
+            assert_eq!(
+                super::prove(&pending, &bodies, &[faces.clone()]).unwrap_err(),
+                super::G2_GEOMETRY
+            );
+            faces[index].normal = Some([0.0, 0.0, 1.0]);
+        }
+        let mut curved = bodies.clone();
+        curved[0].1[0].length += 1.0;
+        assert_eq!(
+            super::prove(&pending, &curved, &[faces]).unwrap_err(),
+            super::G2_GEOMETRY
+        );
     }
 
     #[test]

@@ -6,3 +6,6 @@ __pycache__/
 
 # Lane scratch and remote build outputs
 .lane/
+
+# Private lane job scripts and measurement snapshots
+lanejob/
