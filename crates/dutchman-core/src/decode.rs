@@ -5,7 +5,8 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 use cadmpeg_core::decode::{
-    DecodeArena, DecodeContext, DecodeDemand, DecodeDepth, DecodePolicy, ResourceLimits, View,
+    DecodeArena, DecodeContext, DecodeDemand, DecodeDepth, DecodePolicy, ResourceDimension,
+    ResourceFailure, ResourceLimits, View,
 };
 use cadmpeg_core::CodecError;
 use cadmpeg_ir::codec::{Codec, ContentDigest, DecodeFailure, DecodeOptions};
@@ -46,14 +47,74 @@ pub(crate) fn detect_part(path: &Path) -> Option<Format> {
 
 /// cadmpeg's desktop ceilings. With the default strictness, which refuses nothing, a successful
 /// decode keeps going past a loss and reports it, rather than refusing the whole file. The input
-/// cap is Dutchman's own.
+/// cap is Dutchman's own, and the retained-memory ceiling follows free memory
+/// (see [`retained_budget`]).
 pub(crate) fn policy() -> DecodePolicy {
     DecodePolicy {
         limits: ResourceLimits {
             max_input_bytes: MAX_INPUT_BYTES,
+            max_retained_bytes: retained_budget(crate::available_memory()),
             ..ResourceLimits::desktop()
         },
     }
+}
+
+/// The least the decoder may retain for one file: cadmpeg's own desktop ceiling.
+const RETAINED_FLOOR: u64 = ResourceLimits::desktop().max_retained_bytes;
+
+/// The most the decoder may retain for one file, however much memory is free.
+const RETAINED_CAP: u64 = 32 << 30;
+
+/// The memory the decoder may retain for one file: half of what is free, from
+/// [`RETAINED_FLOOR`] to [`RETAINED_CAP`]. The floor when free memory is unknown.
+fn retained_budget(available: Option<u64>) -> u64 {
+    available.map_or(RETAINED_FLOOR, |bytes| {
+        (bytes / 2).clamp(RETAINED_FLOOR, RETAINED_CAP)
+    })
+}
+
+/// Why a conversion stopped at the decoder's retained-memory limit, and what to do about it.
+fn retained_stop_message(
+    format: Format,
+    limit: u64,
+    used: u64,
+    allocation_failed: bool,
+    available: Option<u64>,
+) -> String {
+    let gib = |bytes: u64| format!("{:.1} GiB", bytes as f64 / f64::from(1_u32 << 30));
+    let free = available.map_or_else(
+        || "the amount of free memory is unknown".to_owned(),
+        |bytes| format!("this computer had {} of memory free", gib(bytes)),
+    );
+    let what = if allocation_failed {
+        format!(
+            "the computer ran out of memory while the design was being read, with {} held for it; {free}",
+            gib(used)
+        )
+    } else {
+        format!(
+            "this design is too large to read within the decoder's memory limit: it reached {} of the {} allowed; {free}",
+            gib(used),
+            gib(limit)
+        )
+    };
+    let raise = if allocation_failed {
+        "Close other programs, or convert it on a computer with more memory."
+    } else if limit >= RETAINED_CAP || limit < RETAINED_FLOOR {
+        "More free memory will not raise this limit."
+    } else {
+        "The limit is half of free memory, at least 4 GiB and at most 32 GiB, so closing other programs or using a computer with more memory can raise it."
+    };
+    let smaller = match format {
+        Format::FusionMultiDocument => {
+            "You can also export the designs in the .f3z from Fusion as separate .f3d files and convert each one."
+        }
+        Format::FusionArchive => {
+            "You can also export the design's components from Fusion as separate .f3d files and convert each one."
+        }
+        _ => "You can also export the design in smaller pieces and convert each one.",
+    };
+    format!("{what}. {raise} {smaller}")
 }
 
 /// Decodes `bytes`, the contents of the `format` file at `path`, into the neutral model.
@@ -636,6 +697,8 @@ fn decode_native(
         strictness: cadmpeg_ir::report::strictness::Strictness::default(),
     };
     let decode = || codec.decode(&mut Cursor::new(bytes), &options);
+    // Measured before the read, as the limit was: what it holds would count against it later.
+    let available = crate::available_memory();
     let members = progress.and_then(|p| p.members.clone()).map(|sink| {
         std::rc::Rc::new(Members {
             phase: std::cell::RefCell::new(Some(Phase::new(
@@ -680,14 +743,22 @@ fn decode_native(
             *_refusal = Some(reason.clone());
         }
     }
-    let decoded = decoded.map_err(|err| {
-        if depth == DecodeDepth::Design
-            && matches!(&err, DecodeFailure::Codec(CodecError::ResourceLimit(_)))
+    let decoded = decoded.map_err(|err| match &err {
+        DecodeFailure::Codec(CodecError::ResourceLimit(resource))
+            if planning.is_none() && resource.dimension == ResourceDimension::RetainedBytes =>
         {
-            Error::MemoryBudget(format!("planning decoder resource limit reached: {err}"))
-        } else {
-            decode_failure(format, err)
+            Error::MemoryBudget(retained_stop_message(
+                format,
+                resource.limit,
+                resource.used,
+                resource.reason == ResourceFailure::AllocationFailed,
+                available,
+            ))
         }
+        DecodeFailure::Codec(CodecError::ResourceLimit(_)) if depth == DecodeDepth::Design => {
+            Error::MemoryBudget(format!("planning decoder resource limit reached: {err}"))
+        }
+        _ => decode_failure(format, err),
     })?;
     let (mut ir, decode_report, fidelity) = decoded.into_parts();
     if let Some(planning) = planning {
@@ -2909,6 +2980,47 @@ mod tests {
             zip::CompressionMethod::Stored,
         );
         assert!(used(&lone));
+    }
+
+    #[test]
+    fn retained_budget_follows_free_memory_between_floor_and_cap() {
+        const GIB: u64 = 1 << 30;
+        assert_eq!(retained_budget(None), 4 * GIB);
+        assert_eq!(retained_budget(Some(0)), 4 * GIB);
+        assert_eq!(retained_budget(Some(8 * GIB)), 4 * GIB);
+        assert_eq!(retained_budget(Some(24 * GIB)), 12 * GIB);
+        assert_eq!(retained_budget(Some(64 * GIB)), 32 * GIB);
+        assert_eq!(retained_budget(Some(u64::MAX)), 32 * GIB);
+    }
+
+    #[test]
+    fn retained_stop_names_the_limit_free_memory_and_next_step() {
+        const GIB: u64 = 1 << 30;
+        let message = retained_stop_message(
+            Format::FusionMultiDocument,
+            6 * GIB,
+            5 * GIB,
+            false,
+            Some(12 * GIB),
+        );
+        assert!(
+            message.contains("5.0 GiB of the 6.0 GiB allowed"),
+            "{message}"
+        );
+        assert!(message.contains("12.0 GiB of memory free"), "{message}");
+        assert!(message.contains("can raise it"), "{message}");
+        assert!(message.contains("separate .f3d files"), "{message}");
+        let capped = retained_stop_message(
+            Format::FusionArchive,
+            32 * GIB,
+            32 * GIB,
+            false,
+            Some(128 * GIB),
+        );
+        assert!(capped.contains("will not raise this limit"), "{capped}");
+        let full = retained_stop_message(Format::FusionArchive, 4 * GIB, GIB, true, None);
+        assert!(full.contains("ran out of memory"), "{full}");
+        assert!(full.contains("free memory is unknown"), "{full}");
     }
 
     #[test]
