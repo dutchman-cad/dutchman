@@ -2113,6 +2113,11 @@ The plugin assembly details add `unplaced_parts` (rows with `part` and `placemen
 and nullable `placement_summary` for unreadable archive positions. Its result is
 `Incomplete` when any position is unreadable.
 
+Visible items prioritize geometry/body losses within each severity, then features/history,
+then parameters. Unrewritten degraded or informational reader notes share one technical-note
+item after dropped losses; Details keeps every original loss. Truncation counts that group
+as one visible row.
+
 See [the plugin report](plugin.md#loss-report) for field shapes and truncation bounds.
 Internal archive paths are omitted from this host-facing report and failure notices.
 CLI and MCP `dutchman.convert/1` schemas are unchanged. The plugin checks its memory and
