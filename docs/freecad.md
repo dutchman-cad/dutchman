@@ -130,7 +130,7 @@ prove blend edges. Final-body edge numbers are never substituted for base-featur
 Sweep paths selected as connected open chains of topological edges map for SolidCraft 0.44 and newer
 when every edge belongs to one earlier stored dependency result. A wire owned by an
 earlier sketch resolves to that sketch only when every selected edge matches an entire
-mapped curve, including an arc's midpoint, tangent and length. Other paths must match
+mapped curve, including an arc's midpoint, tangent, and length. Other paths must match
 the input geometry on replay, in source order on one rebuilt body. Topological
 guide rails, closed paths without a proven start and traversal direction, paths without
 an earlier stored result, and unsupported curves remain named
@@ -177,7 +177,7 @@ sketch-profile coils when the target is SolidCraft 0.25 patch 1 or newer. Choose
 `--solidcraft-version x.y.z` on `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The default is the found CLI's version, even with `--no-verify`, else the default (currently 0.52,
 because 0.53's evaluation is slow). The rolling 14-day window is currently
-0.43–0.61. Targets before 0.25 patch 1 block the helix with
+0.43–0.62. Targets before 0.25 patch 1 block the helix with
 `needs SolidCraft 0.25 patch 1 or newer` and the target version, preserving the original
 geometry. Resolved feature parameter
 bindings drive the coil dimensions; dimensions without bindings keep their values.
@@ -249,7 +249,7 @@ hidden partial rebuild.
 Assembly output also follows the public [Assembly workbench](https://wiki.freecad.org/Assembly_Workbench),
 [joint properties](https://wiki.freecad.org/Assembly_CreateJointFixed), and
 [grounding properties](https://wiki.freecad.org/Assembly_ToggleGrounded) documentation.
-The Assembly object, the `JointObject.Joint` and `JointObject.GroundedJoint` constructors, and
+The Assembly object, the `JointObject.Joint`, and `JointObject.GroundedJoint` constructors, and
 `solve()` were exercised through the installed FreeCAD 1.1.4 runtime on synthetic parts.
 Only runtime calls, properties, and signatures were inspected; no FreeCAD source was read.
 The unit tests include joint data assertions and a hinge golden. Set `FREECAD_CMD` to a
@@ -266,7 +266,7 @@ and [FreeCAD scripting basics](https://wiki.freecad.org/FreeCAD_Scripting_Basics
 
 Converting a document with TechDraw pages to `.sc` also writes its pages into the design as a
 SolidCraft drawing (SolidCraft 0.47 or newer): each page becomes a sheet with its paper size,
-and each view is drawn from the converted model with its direction, scale and place. A view
+and each view is drawn from the converted model with its direction, scale, and place. A view
 that is not in a projection group keeps its rotation on the page: it is written turned by the
 same angle.
 
@@ -277,10 +277,10 @@ scale unless it has one of its own, which is set on it. A view lined up with the
 lined up; one placed elsewhere keeps its place. Moving or rescaling the front view in SolidCraft
 then carries its projected views with it.
 
-A group view is written as a base view of its own, keeping its direction, place and scale,
+A group view is written as a base view of its own, keeping its direction, place, and scale,
 with an Info note `drawing.view.written_as_base` saying why, when:
 
-- it does not look at the model from the left, right, top or bottom of the front view, or is
+- it does not look at the model from the left, right, top, or bottom of the front view, or is
   turned on the paper from the way the front view projects it,
 - it is not on the side of the front view that the projection angle puts it, or neither the
   page nor the views' places say which angle the group uses,
@@ -293,7 +293,7 @@ A rotated group view is projected without its rotation, with `drawing.view.rotat
 A free text annotation (`DrawViewAnnotation`) is written as a note on its sheet, centered on
 its place on the page, one line per line of its `Text`. Its text size becomes the note's
 capital letter height (0.7 of the text size, kept between 0.5 and 100 millimeters); its font,
-color, line spacing and style are not carried, and SolidCraft's drawing font is used, which
+color, line spacing, and style are not carried, and SolidCraft's drawing font is used, which
 one Info `drawing.note.style_not_carried` says. A rotated note is written level, with
 `drawing.note.rotation_dropped`. A note whose text or place was not read, that has no text,
 or that is longer than 10000 characters is left out with `drawing.note.not_written`, and a
@@ -335,7 +335,7 @@ page returns a clear error. Pages without a 3D body can be exported.
 | View curves | Exact lines, circles, and arcs, scaled and rotated about the view origin. Each view has a layer; hidden curves use a HIDDEN line type, and center lines use CENTER. Cosmetic curves have separate layers. |
 | Dimension measurement, kind, replacement text, tolerances, and reference anchors | Labels on DIMENSIONS, with verified measurements in mm or degrees. Linear and radial anchor pairs generate conventional lines and open arrows; these are not the saved source layout. Angular dimensions and missing anchors keep text only, with a loss; dimensions are not associative DXF DIMENSION entities. |
 | Template primitives and resolved text | FRAME geometry and TITLE_BLOCK text, directly in page coordinates. Unpositioned editable fields are reported. |
-| Annotation text, position, and text style | One TEXT or MTEXT entity per nonempty line on ANNOTATIONS; blank line spacing is preserved. Neutral physical height is kept, with 2.5 mm as fallback and line spacing at 1.4 times height. Font family, alignment and rich styling are reported as losses. |
+| Annotation text, position, and text style | One TEXT or MTEXT entity per nonempty line on ANNOTATIONS; blank line spacing is preserved. Neutral physical height is kept, with 2.5 mm as fallback and line spacing at 1.4 times height. Font family, alignment, and rich styling are reported as losses. |
 | Drawing visibility, with agreed `ViewPresentation.visible` as fallback | Hidden objects are left out with Info notes; conflicting flags are Degraded; page UI visibility does not filter selected pages. Curve display visibility is separate from its hidden-line class. |
 | Unsupported objects, resources, parameters, and relationships | Specific losses; unassigned drawing objects are reported at conversion level when exporting every page. |
 
@@ -371,7 +371,7 @@ This output works independently of the `freecad` feature used to read `.FCStd` i
 
 The macro makes a Body for each placed part, preserving nested assembly placements. It
 uses Dutchman's existing history mapping and timeline order to rebuild planar sketches
-(lines, circles, arcs, ellipses, and supported B-splines), constraints, pads and pockets,
+(lines, circles, arcs, ellipses, and supported B-splines), constraints, pads, and pockets,
 full-turn or symmetric revolves, unguided lofts, sweeps, simple holes, linear and circular
 feature patterns, spheres, tori, and coils. Numeric feature values are retained; a dimension
 driven by a parameter is built with that parameter's solved value. A parameter object keeps

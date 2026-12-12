@@ -30,7 +30,7 @@ pub(super) fn normalize(
 fn aggregate(source: Eval) -> Result<Eval, Outcome> {
     let unavailable = || {
         Outcome::Unverified(
-            "comparing a multi-region body requires positive volume, area and bounds for every imported region"
+            "comparing a multi-region body requires positive volume, area, and bounds for every imported region"
                 .to_owned(),
         )
     };
