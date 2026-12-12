@@ -328,7 +328,7 @@ fn manifest_tells_people_where_to_open_files() {
     assert!(manifest["description"].as_str().unwrap().chars().count() <= 240);
     assert_eq!(
         manifest["description"],
-        "Open Fusion, Inventor, SolidWorks, Solid Edge and FreeCAD files, and designs exported from Onshape with the Dutchman app or CAD Lifeboat, with File > Open. In active development, provided as is: keep a copy of your designs."
+        "Open Fusion, Inventor, SolidWorks, Solid Edge, and FreeCAD files and designs exported from Onshape with the Dutchman app or CAD Lifeboat, with File > Open. In active development, provided as is: keep a copy of your designs."
     );
 }
 
@@ -1094,7 +1094,7 @@ fn files_the_plugin_does_not_open_say_what_the_app_opens() {
             Error::NotSupportedYet {
                 format: dutchman_core::Format::Step,
             },
-            "opens only Fusion, Inventor, SolidWorks and FreeCAD files and downloaded Onshape files, one file at a time",
+            "opens only Fusion, Inventor, SolidWorks, and FreeCAD files and downloaded Onshape files, one file at a time",
         ),
         (
             "design.url",
@@ -1115,7 +1115,7 @@ fn files_the_plugin_does_not_open_say_what_the_app_opens() {
             Error::UnknownFormat {
                 path: "folder.zip".into(),
             },
-            "whole folders and batches",
+            "whole folders, and batches",
         ),
     ] {
         let text = crate::notice::failure_in(name, &error);
@@ -1123,7 +1123,7 @@ fn files_the_plugin_does_not_open_say_what_the_app_opens() {
         assert!(text.contains(expect), "{name}: {text}");
         seen.push(text);
     }
-    assert!(seen[1].contains("Onshape, Fusion and Google Drive links"));
+    assert!(seen[1].contains("Onshape, Fusion, and Google Drive links"));
     assert!(seen[2].contains("electronics boards"));
 }
 

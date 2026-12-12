@@ -782,7 +782,7 @@ fn parts_by_reason<'a>(parts: impl Iterator<Item = (&'a String, &'a String)>) ->
     }
     let more = |count: usize| {
         if count > LISTED {
-            format!(" and {} more", count - LISTED)
+            format!(", and {} more", count - LISTED)
         } else {
             String::new()
         }
@@ -2655,7 +2655,7 @@ mod outcome_tests {
         let Check::Unverified(why) = outcome(&histories, Vec::new()).check else {
             panic!("not unverified")
         };
-        assert!(why.contains("P0, P1, P2 and 497 more: timed out"), "{why}");
+        assert!(why.contains("P0, P1, P2, and 497 more: timed out"), "{why}");
         assert!(why.contains("Q: no SolidCraft"), "{why}");
         assert!(why.len() < 200, "{why}");
     }
