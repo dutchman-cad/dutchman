@@ -188,8 +188,8 @@
     "text": "{count} Konstruktionen benötigen {memory} Arbeitsspeicher in der Spitze; die Dauer der SolidCraft-Prüfung steht in der Schätzung zur jeweiligen Datei."
   },
   "check.unknown": {
-    "source": "{memory}, conversion {time}; SolidCraft check duration cannot be estimated",
-    "text": "{memory}, Konvertierung {time}; die Dauer der SolidCraft-Prüfung kann nicht geschätzt werden"
+    "source": "{name} needs {memory} of memory; converting takes {time}. We can't estimate how long the SolidCraft check takes.",
+    "text": "{name} benötigt {memory} Arbeitsspeicher; die Konvertierung dauert {time}. Die Dauer der SolidCraft-Prüfung lässt sich nicht schätzen."
   },
   "check.included": {
     "source": "{memory}, about {minutes} minutes, including the SolidCraft check",
@@ -218,5 +218,25 @@
   "check.kept": {
     "source": "the history is kept unverified",
     "text": "der Verlauf bleibt ungeprüft erhalten"
+  },
+  "check.summary_one": {
+    "source": "1 design needs {memory} of memory at peak; see each file’s estimate for the SolidCraft check duration.",
+    "text": "1 Konstruktion benötigt {memory} Arbeitsspeicher in der Spitze; die Dauer der SolidCraft-Prüfung steht in der Schätzung zur jeweiligen Datei."
+  },
+  "estimate.under_minute": {
+    "source": "under a minute",
+    "text": "unter einer Minute"
+  },
+  "estimate.about": {
+    "source": "about {value}",
+    "text": "etwa {value}"
+  },
+  "estimate.under": {
+    "source": "under {value}",
+    "text": "unter {value}"
+  },
+  "estimate.roughly": {
+    "source": "roughly {value}",
+    "text": "ungefähr {value}"
   }
 }

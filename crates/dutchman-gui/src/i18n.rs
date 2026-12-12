@@ -47,8 +47,13 @@ macro_rules! texts {
 }
 
 texts! {
+    EstimateUnderMinute => "estimate.under_minute",
+    EstimateAbout => "estimate.about" [value],
+    EstimateUnder => "estimate.under" [value],
+    EstimateRoughly => "estimate.roughly" [value],
+    CheckSummaryOne => "check.summary_one" [memory],
     CheckSummary => "check.summary" [count, memory],
-    CheckUnknown => "check.unknown" [memory, time],
+    CheckUnknown => "check.unknown" [name, memory, time],
     CheckIncluded => "check.included" [memory, minutes],
     CheckFile => "check.file" [name, details],
     CheckRunning => "check.running" [target, elapsed],
@@ -1050,10 +1055,22 @@ pub(crate) fn check_text(source: &str) -> String {
 }
 
 fn check_text_in(locale: Locale, source: &str) -> String {
+    if source.contains('\n') {
+        return source
+            .lines()
+            .map(|line| check_text_in(locale, line))
+            .collect::<Vec<_>>()
+            .join("\n");
+    }
     if locale == Locale::En {
         return source.to_owned();
     }
     for id in [
+        Text::EstimateUnderMinute,
+        Text::EstimateAbout,
+        Text::EstimateUnder,
+        Text::EstimateRoughly,
+        Text::CheckSummaryOne,
         Text::CheckSummary,
         Text::CheckUnknown,
         Text::CheckIncluded,
@@ -1098,6 +1115,11 @@ fn check_text_in(locale: Locale, source: &str) -> String {
                     " Arbeitsspeicher und ",
                     1,
                 )
+            } else if key == "memory" || key == "time" {
+                check_text_in(locale, value)
+            } else if key == "value" {
+                // Only numeric estimate fragments reach this placeholder, never file names.
+                value.replace('.', ",")
             } else if matches!(key, "target" | "outcome") {
                 check_text_in(locale, value)
             } else {
@@ -1165,10 +1187,21 @@ mod tests {
         assert!(translated.contains("Still checking (rekonstruierter Verlauf)"));
         assert!(translated.starts_with("Prüfung von"));
         assert_eq!(super::check_text_in(super::Locale::En, source), source);
-        let file = "Bracket.ipt needs 100 MB of memory and conversion 2 min; SolidCraft check duration cannot be estimated to convert.";
+        let file = "Bracket.ipt needs about 0.9 GB (±100 %) of memory; converting takes under a minute. We can't estimate how long the SolidCraft check takes.";
         let translated = super::check_text_in(super::Locale::De, file);
-        assert!(translated.starts_with("Bracket.ipt benötigt"));
-        assert!(translated.contains("kann nicht geschätzt werden"));
+        assert_eq!(translated, "Bracket.ipt benötigt etwa 0,9 GB (±100 %) Arbeitsspeicher; die Konvertierung dauert unter einer Minute. Die Dauer der SolidCraft-Prüfung lässt sich nicht schätzen.");
+        assert_eq!(super::check_text_in(super::Locale::En, file), file);
+        for (source, expected) in [
+            ("about 3 min (±50 %)", "etwa 3 min (±50 %)"),
+            ("under 0.1 GB", "unter 0,1 GB"),
+            ("under 3 min", "unter 3 min"),
+            ("roughly 2 min", "ungefähr 2 min"),
+        ] {
+            assert_eq!(super::check_text_in(super::Locale::De, source), expected);
+        }
+        assert_eq!(super::check_text_in(super::Locale::De,
+            "2 designs need about 0.9 GB of memory at peak; see each file’s estimate for the SolidCraft check duration."),
+            "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze; die Dauer der SolidCraft-Prüfung steht in der Schätzung zur jeweiligen Datei.");
         assert!(super::check_text_in(
             super::Locale::De,
             "100 MB, about 3 minutes, including the SolidCraft check"
