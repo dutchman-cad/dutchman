@@ -8,6 +8,13 @@ fn pick(value: &Value) -> Option<Value> {
     } else {
         value
     };
+    // A face section keeps its picks, for the projector to prove at the loft's input.
+    if value["kind"] == "historical_faces" {
+        return super::body::selection(
+            &json!({"kind":"faces","value":value["value"]["faces"]}),
+            "face",
+        );
+    }
     // Region boundaries are installed by sketches::translate once all entities exist.
     if matches!(
         value["kind"].as_str(),
@@ -232,6 +239,12 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             );
         }
         "sheet_metal_edge_flange" => {
+            // Plain `edges` name the final body, so they are not picks at the input.
+            let at = if v.get("edges")?.get("kind")?.as_str()? == "edges" {
+                "current"
+            } else {
+                "input"
+            };
             let edges = v.get("edges")?.get("value")?;
             let edges = edges
                 .as_array()
@@ -240,7 +253,7 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 .iter()
                 .map(|id| json!({"target":{"kind":"feature_result","value":super::super::feature_id(1)},"resolved":[{"kind":"edge","value":id}]}))
                 .collect();
-            let mut data = json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
+            let mut data = json!({"edges":{"at":{"kind":at},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
             if let Some(r) = v.get("bend_radius") {
                 data["bend"]["radius"] = lit(r.clone());
             }
