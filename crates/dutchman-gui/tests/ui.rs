@@ -5182,7 +5182,7 @@ fn the_guide_link_names_this_builds_version() {
 }
 
 #[cfg(feature = "test-support")]
-fn check_screenshot_language(test: &str) -> Option<String> {
+fn check_screenshot_language(test: &str, prefix: &str) -> Option<String> {
     if let Ok(language) = std::env::var("DUTCHMAN_CHECK_SHOT_LANGUAGE") {
         return Some(language);
     }
@@ -5219,14 +5219,47 @@ fn check_screenshot_language(test: &str) -> Option<String> {
         command.env("DUTCHMAN_SYNC_STATE", state.path().join("sync-state.json"));
         assert!(command.status().unwrap().success());
     }
+    // Each half stays at the app's normal landscape size. Keep the originals as well,
+    // so reviewers can inspect text at 1:1 rather than scaling a wide comparison down.
+    let mut index = String::from("# SolidCraft check: English (left), German (right)\n\n");
+    let mut english: Vec<_> = std::fs::read_dir(&directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| {
+            let name = path.file_name().unwrap().to_string_lossy();
+            name.starts_with(prefix) && name.contains("-en-") && name.ends_with(".png")
+        })
+        .collect();
+    english.sort();
+    assert!(
+        !english.is_empty(),
+        "{test} rendered no English screenshots"
+    );
+    for path in english {
+        let name = path.file_name().unwrap().to_str().unwrap();
+        let german = directory.join(name.replace("-en-", "-de-"));
+        let left = image::open(&path).unwrap().to_rgba8();
+        let right = image::open(german).unwrap().to_rgba8();
+        assert_eq!(left.dimensions(), (1280, 800));
+        assert_eq!(right.dimensions(), (1280, 800));
+        let mut pair = image::RgbaImage::new(2560, 800);
+        image::imageops::replace(&mut pair, &left, 0, 0);
+        image::imageops::replace(&mut pair, &right, 1280, 0);
+        let paired = name.replace("-en-", "-bilingual-");
+        pair.save(directory.join(&paired)).unwrap();
+        index.push_str(&format!("- [{paired}]({paired})\n"));
+    }
+    std::fs::write(directory.join(format!("{prefix}bilingual.md")), index).unwrap();
     None
 }
 
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders check-estimate GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
-fn check_estimate_screenshots() {
-    let Some(language) = check_screenshot_language("check_estimate_screenshots") else {
+fn check_estimate_bilingual_screenshots() {
+    let Some(language) =
+        check_screenshot_language("check_estimate_bilingual_screenshots", "check-estimate-")
+    else {
         return;
     };
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
@@ -5269,7 +5302,12 @@ fn check_estimate_screenshots() {
             } else {
                 "see each file’s estimate"
             };
-            h.get_by_label_contains(expected);
+            let estimate = h.get_by_label_contains(expected).rect();
+            assert!(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))
+                    .contains_rect(estimate),
+                "{language} estimate extends beyond the window: {estimate:?}"
+            );
             let image = h.render().unwrap();
             assert_eq!(image.dimensions(), (1280, 800));
             image
@@ -5282,8 +5320,10 @@ fn check_estimate_screenshots() {
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders running-step GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
-fn running_step_screenshots() {
-    let Some(language) = check_screenshot_language("running_step_screenshots") else {
+fn running_step_bilingual_screenshots() {
+    let Some(language) =
+        check_screenshot_language("running_step_bilingual_screenshots", "running-")
+    else {
         return;
     };
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
@@ -5337,15 +5377,22 @@ fn running_step_screenshots() {
                 .as_ref()
                 .unwrap()
                 .running_line();
-            if language == "en" {
-                assert!(harness.query_by_label(&caption).is_some());
+            let line = if language == "en" {
+                harness.get_by_label(&caption).rect()
             } else {
-                harness.get_by_label_contains(if seconds >= 120 {
-                    "Zeitlimit"
-                } else {
-                    "Prüfung"
-                });
-            }
+                harness
+                    .get_by_label_contains(if seconds >= 120 {
+                        "Zeitlimit"
+                    } else {
+                        "Prüfung"
+                    })
+                    .rect()
+            };
+            assert!(
+                egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))
+                    .contains_rect(line),
+                "{language} running check extends beyond the window: {line:?}"
+            );
             assert!(harness.query_by_label("261 of 264 designs read").is_some());
             assert!(harness.query_by_label("Stop").is_some());
             harness

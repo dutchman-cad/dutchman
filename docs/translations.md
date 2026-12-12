@@ -163,5 +163,9 @@ The drop zone’s “Circuit boards: {programs}” line and its list conjunction
 Program names come from the Electronics module and are not translated.
 
 SolidCraft check estimates and running-check messages use German catalog templates at the
-desktop boundary. Design names remain unchanged. The ignored `check_estimate_screenshots`
-and `running_step_screenshots` UI tests render English and German in both themes at 1280×800.
+desktop boundary. Design names remain unchanged. The ignored `check_estimate_bilingual_screenshots`
+and `running_step_bilingual_screenshots` UI tests render English and German in both themes at 1280×800.
+
+These tests also save English-left/German-right comparisons (2560×800), with each
+app window at 1280×800, and Markdown indexes in the CI screenshot artifact. They
+assert that the estimate and running-check labels stay within the window.
