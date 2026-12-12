@@ -79,13 +79,11 @@ impl FreeCadWriter {
             .map_err(|error| Error::Encode(error.to_string()))?;
         if let Some(parameters) = wire
             .pointer("/model/parameters")
-            .and_then(serde_json::Value::as_array)
+            .filter(|value| value.as_array().is_some_and(|rows| !rows.is_empty()))
         {
-            if !parameters.is_empty() {
-                script.push_str("parameter_table(");
-                script.push_str(&generate::data(parameters)?);
-                script.push_str(")\n");
-            }
+            script.push_str("parameter_table(");
+            script.push_str(&generate::data(parameters)?);
+            script.push_str(")\n");
         }
         let multi = model.ir.geometry.bodies.len() > 1;
         let generated = if self.import_only {

@@ -504,7 +504,7 @@ fn export_joint(
             }
         }
         "distance" | "angle" => {
-            legacy[family] = json!(optional_number(value, family)?);
+            *slot(&mut legacy, family)? = json!(optional_number(value, family)?);
             if let Some(range) = value.get("limits") {
                 bounds.push((
                     if family == "distance" {
@@ -516,12 +516,12 @@ fn export_joint(
                 ));
             }
         }
-        "concentric" => legacy["kind"] = json!("axis_coincidence"),
-        "coincident" => legacy["kind"] = json!("plane_coincidence"),
-        "insert" => legacy["offset"] = json!(optional_number(value, "offset")?),
+        "concentric" => *slot(&mut legacy, "kind")? = json!("axis_coincidence"),
+        "coincident" => *slot(&mut legacy, "kind")? = json!("plane_coincidence"),
+        "insert" => *slot(&mut legacy, "offset")? = json!(optional_number(value, "offset")?),
         "coupling" => {
             let coupling = text(field(value, "coupling")?, "kind")?;
-            legacy["kind"] = json!(if coupling == "gear" {
+            *slot(&mut legacy, "kind")? = json!(if coupling == "gear" {
                 "gears"
             } else {
                 coupling
@@ -529,12 +529,14 @@ fn export_joint(
         }
         "native" => {
             if value.as_str() == Some("tangent") {
-                legacy["kind"] = json!("tangent");
+                *slot(&mut legacy, "kind")? = json!("tangent");
             } else {
-                legacy["name"] = value.clone();
+                *slot(&mut legacy, "name")? = value.clone();
             }
         }
-        "point_on_axis" => legacy["distance"] = json!(optional_number(value, "distance")?),
+        "point_on_axis" => {
+            *slot(&mut legacy, "distance")? = json!(optional_number(value, "distance")?)
+        }
         "parallel" | "perpendicular" | "tangent" => {}
         _ => return Err("joint relation is not supported yet".into()),
     }
@@ -542,23 +544,23 @@ fn export_joint(
         if let Some(parameters) = value.pointer("/coupling/value") {
             for key in ["ratio", "pitch", "pitch_radius"] {
                 if let Some(number) = parameters.get(key) {
-                    legacy[key] = json!(literal(number)?);
+                    *slot(&mut legacy, key)? = json!(literal(number)?);
                 }
             }
         }
     }
     if let Some(contact) = native.and_then(|options| options.get("dutchman:legacy_tangent_contact"))
     {
-        legacy["contact"] = field(field(contact, "value")?, "value")?.clone();
+        *slot(&mut legacy, "contact")? = field(field(contact, "value")?, "value")?.clone();
     }
     for (key, range) in bounds {
         let mut out = json!({});
         for (design, legacy) in [("min", "minimum"), ("max", "maximum")] {
             if let Some(number) = range.get(design) {
-                out[legacy] = json!(literal(number)?);
+                *slot(&mut out, legacy)? = json!(literal(number)?);
             }
         }
-        legacy[key] = out;
+        *slot(&mut legacy, key)? = out;
     }
     if let Some(settings) = joint.get("source_settings").and_then(Value::as_object) {
         for (key, value) in settings {
@@ -574,9 +576,9 @@ fn export_joint(
                 return Err("joint source setting is not supported yet".into());
             }
             if legacy.get(range).is_none() {
-                legacy[range] = json!({});
+                *slot(&mut legacy, range)? = json!({});
             }
-            legacy[range][bound] = json!(literal(field(value, "value")?)?);
+            *slot(slot(&mut legacy, range)?, bound)? = json!(literal(field(value, "value")?)?);
         }
     }
     let alignment = joint
@@ -584,10 +586,18 @@ fn export_joint(
         .and_then(Value::as_str)
         .unwrap_or("opposed");
     if family == "insert" {
-        legacy["sense"] = json!(alignment);
+        *slot(&mut legacy, "sense")? = json!(alignment);
     }
     Ok(
         json!({"id":id,"name":name,"suppressed":suppressed,"operands":{"kind":"pair",
         "value":{"connectors":connectors,"kind":legacy,"frame_sense":alignment}}}),
     )
+}
+
+/// The value under `key` in a JSON object, inserted as null when absent.
+fn slot<'a>(value: &'a mut Value, key: &str) -> Result<&'a mut Value, String> {
+    value
+        .as_object_mut()
+        .map(|object| object.entry(key.to_owned()).or_insert(Value::Null))
+        .ok_or_else(|| "joint record is not an object".to_owned())
 }
