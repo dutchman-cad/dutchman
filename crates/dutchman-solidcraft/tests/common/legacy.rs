@@ -77,10 +77,12 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     let legacy = wire.clone();
     to_design(&mut wire);
     outputs::translate(&mut wire, &legacy);
+    sketches::translate(&legacy, &mut wire);
+    // Explicit input snapshots describe the state immediately before their consumer.
+    // Install them after generated output snapshots so the latter cannot replace them.
     if let Some(inputs) = legacy.pointer("/model/feature_input_topologies") {
         states::translate(&mut wire, inputs.clone());
     }
-    sketches::translate(&legacy, &mut wire);
     sweeps::spatial_arenas(&mut wire);
     let scope = wire
         .pointer("/design/scopes/0/definition")
@@ -892,7 +894,7 @@ fn side_end(side: &Value) -> Option<Value> {
         }
         Some("to_face") => Some(json!({"kind":"to_geometry","value":{
             "target":extent_faces(&termination["face"])?,
-            "offset":{"kind":"translated","value":lit(termination["offset"].clone())}
+            "offset":{"kind":"translated","value":lit(termination.get("offset").cloned().unwrap_or_else(|| json!(0.0)))}
         }})),
         Some("to_shape") => Some(json!({"kind":"to_geometry","value":{
             "target":extent_faces(&termination["target"])?

@@ -31,6 +31,16 @@ fn xyz(a: [f64; 3]) -> Value {
 
 /// Recover the line or circular carrier from the three synthetic samples.
 fn carrier(s: &Value) -> (Value, [f64; 2]) {
+    if let Some(curve) = s.pointer("/carrier/curve") {
+        if let Some(range) = s.pointer("/carrier/range").and_then(Value::as_array) {
+            if let (Some(a), Some(b)) = (
+                range.first().and_then(Value::as_f64),
+                range.get(1).and_then(Value::as_f64),
+            ) {
+                return (curve.clone(), [a, b]);
+            }
+        }
+    }
     let a = point(&s["start"]);
     let b = point(&s["end"]);
     let m = point(&s["interior"]);

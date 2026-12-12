@@ -2555,7 +2555,7 @@ fn a_measured_difference_keeps_the_source_base_before_the_failed_edit() {
             }}
         }),
     );
-    let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+    let nests = based_cube_changed_later_fixture(true).1;
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#0");
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -9586,6 +9586,10 @@ fn pasted_copies_are_imported_where_the_paste_stands_in_the_timeline() {
 /// The based cube with a later shell of its body, which changes it, and, when `nested`, the
 /// base feature's own body as the source keeps it: a history body with a nest of its own.
 fn based_cube_changed_later(nested: bool) -> Model {
+    based_cube_changed_later_fixture(nested).0
+}
+
+fn based_cube_changed_later_fixture(nested: bool) -> (Model, Value) {
     let mut model = based_cube();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let body = wire["geometry"]["bodies"][0]["id"].clone();
@@ -9615,7 +9619,7 @@ fn based_cube_changed_later(nested: bool) -> Model {
         }]);
     }
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    (model, wire)
 }
 
 #[test]
@@ -9688,7 +9692,7 @@ fn fallback_cube(stored: bool, later: bool, op: &str) -> Model {
             .retain(|f| f["ordinal"].as_u64() < Some(2));
     }
     if stored {
-        let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+        let nests = based_cube_changed_later_fixture(true).1;
         wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
         wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
     }
@@ -9898,7 +9902,7 @@ fn an_ordinary_loft_refusal_keeps_its_reason_with_a_stored_result() {
         .find(|row| row["definition"]["value"]["kind"] == "loft")
         .unwrap()["id"]
         .clone();
-    let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+    let nests = based_cube_changed_later_fixture(true).1;
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = producer;
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -9920,7 +9924,7 @@ fn an_ordinary_loft_refusal_keeps_its_reason_with_a_stored_result() {
 fn measured_inference_precedes_an_eligible_stored_result() {
     let mut model = unresolved_square_selection(&[]);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+    let nests = based_cube_changed_later_fixture(true).1;
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = wire["model"]["features"][1]["id"].clone();
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -12560,7 +12564,7 @@ fn curved_end_with_stored_result(op: &str, symmetric: bool) -> Model {
         ended["definition"]["value"]["value"]["extent"]["kind"] = json!("symmetric");
     }
     features.push(later);
-    let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+    let nests = based_cube_changed_later_fixture(true).1;
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#3");
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -14813,6 +14817,10 @@ fn split_history_cli() -> Option<PathBuf> {
 /// history body consumed by the Split with a nest of its own. `kept`: whether the source
 /// keeps that history body.
 fn split_of_a_consumed_cube(kept: bool) -> Model {
+    split_of_a_consumed_cube_fixture(kept).0
+}
+
+fn split_of_a_consumed_cube_fixture(kept: bool) -> (Model, Value) {
     let base = split_cube(0.0, false, None);
     let middle = cube_right(&base) - 5.0;
     let mut wire = dutchman_core::ir_wire::to_value(&split_cube(middle, false, None).ir).unwrap();
@@ -14843,10 +14851,13 @@ fn split_of_a_consumed_cube(kept: bool) -> Model {
             "topology": topology,
         }]);
     }
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        ..base
-    }
+    (
+        Model {
+            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ..base
+        },
+        wire,
+    )
 }
 
 #[test]
@@ -14889,8 +14900,11 @@ fn a_split_of_a_body_that_exists_only_earlier_imports_it_first() {
 /// The consumed cube made by a Base Feature: one history body, produced by the Base Feature and
 /// consumed by the Split, which works on the body the Base Feature's import already named.
 fn split_of_a_based_cube() -> Model {
-    let model = split_of_a_consumed_cube(true);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    split_of_a_based_cube_fixture().0
+}
+
+fn split_of_a_based_cube_fixture() -> (Model, Value) {
+    let (model, mut wire) = split_of_a_consumed_cube_fixture(true);
     wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#1");
     wire["model"]["features"].as_array_mut().unwrap().insert(
         0,
@@ -14899,18 +14913,20 @@ fn split_of_a_based_cube() -> Model {
             "definition": {"kind": "operation", "value": {"kind": "base_feature", "value": {"bodies": {"kind": "unresolved"}}}},
             "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}),
     );
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        ..model
-    }
+    (
+        Model {
+            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ..model
+        },
+        wire,
+    )
 }
 
 /// The same, but the Split's target is native: the source does not resolve which body it
 /// splits, and the history body it consumed says so instead.
 #[test]
 fn a_split_with_a_native_target_splits_the_body_it_consumed() {
-    let model = split_of_a_based_cube();
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let (model, mut wire) = split_of_a_based_cube_fixture();
     let split = wire["model"]["features"]
         .as_array_mut()
         .unwrap()
@@ -14952,8 +14968,7 @@ fn a_split_of_a_base_features_body_does_not_import_it_twice() {
 /// history already names (the Base Feature's final body): the Split works on that body.
 #[test]
 fn a_consumed_body_without_a_producer_reuses_the_body_it_is_a_state_of() {
-    let consumed = split_of_a_consumed_cube(true);
-    let nests = dutchman_core::ir_wire::to_value(&consumed.ir).unwrap();
+    let (_, nests) = split_of_a_consumed_cube_fixture(true);
     let middle = cube_right(&split_cube(0.0, false, None)) - 5.0;
     let model = split_cube(middle, false, None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -15029,8 +15044,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for HalfAfterSplit {
 /// the checkpoint must not compare the import helper (a whole body) with the stored half.
 #[test]
 fn a_split_checkpoint_is_not_taken_at_the_import_helper_before_it() {
-    let model = split_of_a_consumed_cube(true);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let (model, mut wire) = split_of_a_consumed_cube_fixture(true);
     let split = feature_row(&mut wire, "f3d:model:feature#4");
     split["source_properties"] = json!({"body_centers": "1:2.5,5,5", "body_centers_exact": "1"});
     let model = Model {
@@ -15052,8 +15066,7 @@ fn a_split_checkpoint_is_not_taken_at_the_import_helper_before_it() {
 
 #[test]
 fn a_split_reuses_a_base_import_selected_by_the_final_body_identity() {
-    let model = split_of_a_based_cube();
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let (model, mut wire) = split_of_a_based_cube_fixture();
     wire["model"]["features"][0]["definition"]["value"]["value"]["bodies"] = json!({"kind": "resolved", "value": {"bodies": ["synthetic:cube:body#0"], "native": "synthetic selection"}});
     let model = Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
@@ -15072,8 +15085,7 @@ fn a_split_reuses_a_base_import_selected_by_the_final_body_identity() {
 
 #[test]
 fn a_split_with_several_consumed_history_bodies_is_refused_by_name() {
-    let model = split_of_a_consumed_cube(true);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let (model, mut wire) = split_of_a_consumed_cube_fixture(true);
     let mut other = wire["model"]["history_bodies"][0].clone();
     other["id"] = json!("synthetic:history-body:other#h1");
     wire["model"]["history_bodies"]
@@ -19519,7 +19531,7 @@ fn face_extrudes_on_imported_history_bases_require_matching_results() {
                 "bodies": [body], "native": "synthetic:base#1"
             }}}
         }});
-        let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+        let nests = based_cube_changed_later_fixture(true).1;
         wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
         wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -19962,7 +19974,7 @@ fn offset_faces_count_live_bodies_instead_of_source_aliases() {
         }});
         // The historical base import binds both the final source ID and its
         // historical ID to the same written body name through the real mapper.
-        let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+        let nests = based_cube_changed_later_fixture(true).1;
         wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
         wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
         if second_body {
