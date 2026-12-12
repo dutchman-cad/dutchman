@@ -1704,3 +1704,52 @@ fn unbound_final_parts_keep_the_timeline_and_name_the_loss() {
     assert!(codes(&report).contains(&super::CODE_UNBOUND_PARTS.to_owned()));
     assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
 }
+
+#[test]
+fn assembly_operations_do_not_become_part_history_blockers() {
+    let ir = block(Some(blind(3.0)));
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    let features = design["features"].as_array_mut().unwrap();
+    features.extend([
+        feature(2, "Joint", json!({"kind":"joint","value":{}})),
+        feature(3, "Rigid group", json!({"kind":"rigid_group","value":{}})),
+        feature(4, "Later body", extrude(1, Some(blind(5.0)), new_body())),
+    ]);
+    design["containers"][0]["value"]["members"] = json!((1..=4)
+        .map(|n| json!({"kind":"feature","value":feature_id(n)}))
+        .collect::<Vec<_>>());
+    let plan = super::Plan::new(&design).unwrap();
+    let sketches = super::sketch::Sketches::new(&design);
+    let binder = super::parameters::Binder::new(&design);
+    let mut rows = super::Rows::default();
+    let mut report = Report::default();
+    for id in &plan.order.members {
+        plan.feature(id, &sketches, &binder, &mut rows, &mut report);
+    }
+    let operations: Vec<_> = rows
+        .features
+        .iter()
+        .filter_map(|row| {
+            row.pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+        })
+        .collect();
+    assert_eq!(
+        operations,
+        [
+            "sketch",
+            "extrude",
+            "assembly_joint",
+            "assembly_joint",
+            "extrude"
+        ]
+    );
+    assert_eq!(
+        rows.features[2]["definition"]["value"]["value"]["joint"],
+        feature_id(2)
+    );
+    assert_eq!(
+        rows.features[3]["definition"]["value"]["value"]["joint"],
+        feature_id(3)
+    );
+}

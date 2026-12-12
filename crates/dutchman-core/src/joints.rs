@@ -61,10 +61,32 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                 return Err("joint timeline rollback resolution is not supported yet".to_owned());
             }
             for id in timeline.members {
+                if out.len() >= MAX_ROWS {
+                    return Err("too many joint rows".to_owned());
+                }
                 let feature = features
                     .get(id.as_str())
                     .ok_or("a joint feature is absent")?;
                 let definition = field(feature, "definition")?;
+                let operation = field(definition, "operation")?;
+                let operation_kind = text(operation, "kind")?;
+                // Export reads mixed part/assembly timelines. Body operations have no
+                // joints; their envelopes are checked by the history projection instead.
+                if export && matches!(operation_kind,
+                    "sketch" | "spatial_sketch" | "stored" | "native" | "unresolved"
+                    | "extrude" | "revolve" | "sweep" | "loft" | "helical_sweep" | "hole" | "thread"
+                    | "fillet" | "chamfer" | "shell" | "draft" | "offset" | "datum"
+                    | "primitive" | "split" | "combine" | "pattern" | "mirror"
+                    | "sheet_metal" | "move_faces" | "delete_faces" | "replace_faces"
+                    | "transform_bodies" | "delete_bodies" | "organize") {
+                    continue;
+                }
+                if export && operation_kind == "rigid_group" {
+                    out.push(json!({"id":id,"name":feature.get("name"),
+                        "frame_projection_error":"rigid group member frames are not supported yet"}));
+                    continue;
+                }
+
                 for name in ["unstated", "bindings"] {
                     if definition.get(name).is_some_and(nonempty) {
                         return Err(format!("joint feature {id} has unread {name}"));
@@ -224,7 +246,7 @@ fn project_or_leave_out(
     export: bool,
 ) -> Result<Value, String> {
     match project(id, name, suppressed, joint, occurrences, export) {
-        Err(reason) if reason.starts_with(LEFT_OUT) => Ok(json!({"id":id,"name":name,
+        Err(reason) if export || reason.starts_with(LEFT_OUT) => Ok(json!({"id":id,"name":name,
             "suppressed":suppressed,
             "frame_projection_error":reason.trim_start_matches(LEFT_OUT)})),
         other => other,

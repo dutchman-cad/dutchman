@@ -309,3 +309,30 @@ fn export_keeps_independent_bounds_and_relation_values() {
     assert_eq!(kind["linear_limits"], json!({"maximum":8.0}));
     assert_eq!(result.rows[1]["operands"]["value"]["kind"]["distance"], 3.0);
 }
+
+#[test]
+fn export_reads_joints_in_a_mixed_body_timeline_and_reports_rigid_group_refusal() {
+    let mut body = feature("body", joint(json!({"kind":"rigid"})));
+    body["definition"]["operation"] = json!({"kind":"stored","value":{}});
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{}});
+    let wire = document(vec![
+        body.clone(),
+        feature("joint", joint(json!({"kind":"rigid"}))),
+        group,
+        body,
+    ]);
+    // Use a distinct identity for the later body feature.
+    let mut wire = wire;
+    wire["design"]["features"][3]["id"] = json!("later-body");
+    wire["design"]["containers"][0]["value"]["members"][3]["value"] = json!("later-body");
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 2);
+    assert_eq!(result.rows[0], expected("joint", "fixed"));
+    assert_eq!(result.rows[1]["id"], "group");
+    assert!(result.rows[1]["frame_projection_error"]
+        .as_str()
+        .unwrap()
+        .contains("not supported yet"));
+}

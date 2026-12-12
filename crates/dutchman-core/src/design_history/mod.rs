@@ -510,6 +510,17 @@ impl Plan {
             bound: Vec::new(),
             owner: self.owners.get(id).cloned().flatten(),
         };
+        // Assembly features do not change the part's body state. Their outcomes come
+        // from the assembly mapper, including refusals, rather than stopping this history.
+        if matches!(kind(operation), Some("joint" | "rigid_group")) {
+            let mut row = out.row(&header);
+            set_operation(
+                &mut row,
+                json!({"kind": "assembly_joint", "value": {"joint": id}}),
+            );
+            out.features.push(row);
+            return;
+        }
         if kind(operation) == Some("spatial_sketch") {
             let built = refusal.map_or_else(
                 || {
