@@ -9450,19 +9450,27 @@ fn batch_review_screenshots(private_review: bool) {
                 "Synthetic private batch review at the top: heading, consent and first file; nothing sent.");
             // The summaries come before the controls, so reveal the bottom of the
             // results panel before checking and capturing the action buttons.
-            // ScrollIntoView does not move this ScrollArea, so scroll it down in 100 px steps.
+            // AccessKit scroll requests do not move this ScrollArea, so wheel it down with the
+            // pointer over the results panel, as a person would.
+            let over_results = harness.get_by_label(consent).rect().center();
             for _ in 0..40 {
                 if window.contains_rect(harness.get_by_label(controls[1]).rect()) {
                     break;
                 }
-                harness.get_by_label(consent).scroll_down();
+                harness.hover_at(over_results);
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -120.0),
+                    modifiers: egui::Modifiers::NONE,
+                });
                 harness.run_steps(2);
             }
             harness.run_steps(4);
             for label in controls {
+                let rect = harness.get_by_label(label).rect();
                 assert!(
-                    window.contains_rect(harness.get_by_label(label).rect()),
-                    "{locale}: {label} clipped"
+                    window.contains_rect(rect),
+                    "{locale}: {label} clipped at {rect:?}"
                 );
             }
             "batch-review-bottom"
