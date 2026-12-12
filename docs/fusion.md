@@ -1122,3 +1122,7 @@ missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
+
+Dimension parameter lookup preserves scope and feature-owner qualifiers when resolving
+source names. Stable parameter identities take precedence; ambiguous or absent references
+keep the original geometry and name the unresolved reference in the report.

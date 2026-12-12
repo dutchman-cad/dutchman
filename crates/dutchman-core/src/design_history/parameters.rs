@@ -505,6 +505,45 @@ pub(super) struct Bound {
     pub value: f64,
 }
 
+/// Match a source spelling without discarding its scope or owner qualifier.
+/// Identities always take precedence over display names.
+fn named_reference(design: &Value, row: &Value, reference: &str) -> bool {
+    let Some(name) = text(row, "name") else {
+        return false;
+    };
+    if reference == name {
+        return true;
+    }
+    let Some(qualifier) = reference
+        .strip_suffix(name)
+        .and_then(|s| s.strip_suffix(':'))
+    else {
+        return false;
+    };
+    let scope = text(row, "scope");
+    if scope == Some(qualifier) {
+        return true;
+    }
+    let Some(owner) = row.get("owner") else {
+        return false;
+    };
+    let arena = match kind(owner) {
+        Some("feature") => "features",
+        Some("container") => "containers",
+        _ => return false,
+    };
+    super::json::rows(design, arena).any(|owner_row| {
+        let owner_row = if arena == "containers" {
+            payload(owner_row)
+        } else {
+            owner_row
+        };
+        text(owner_row, "id") == payload(owner).as_str()
+            && (text(owner_row, "id") == Some(qualifier)
+                || text(owner_row, "name") == Some(qualifier))
+    })
+}
+
 /// The parameter a dimension binds, by identity, with the value the design resolved it to.
 /// `None` for a literal. A parameter that does not state a resolved number is an `Err` that
 /// names it, so the feature is declined with a reason the user can act on.
@@ -518,8 +557,15 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
     let id = payload(dimension)
         .as_str()
         .ok_or("a dimension has no parameter id")?;
-    let mut matches =
-        super::json::rows(design, "parameters").filter(|row| text(row, "id") == Some(id));
+    let by_identity =
+        super::json::rows(design, "parameters").any(|row| text(row, "id") == Some(id));
+    let mut matches = super::json::rows(design, "parameters").filter(|row| {
+        if by_identity {
+            text(row, "id") == Some(id)
+        } else {
+            named_reference(design, row, id)
+        }
+    });
     let row = matches
         .next()
         .ok_or_else(|| format!("dimension parameter {id} is missing"))?;
