@@ -11068,7 +11068,6 @@ fn attached_plate_on(near: f64, radius: f64, extra: bool, attached: usize) -> Mo
 }
 
 #[test]
-#[ignore = "cadmpeg's design layer does not state an attached plate and its bend yet"]
 fn an_attached_plate_and_its_bend_become_one_edge_flange() {
     let (document, report) = convert(
         &attached_plate(3.0, 2.0, false),
@@ -11095,7 +11094,6 @@ fn an_attached_plate_and_its_bend_become_one_edge_flange() {
 }
 
 #[test]
-#[ignore = "cadmpeg's design layer does not state an attached plate and its bend yet"]
 fn a_plate_attached_along_two_edges_is_one_flange_on_both() {
     let (document, report) = convert(
         &attached_plate_on(3.0, 2.0, false, 2),
@@ -11144,7 +11142,6 @@ fn a_plate_starting_at_the_outer_face_is_the_same_edge_flange() {
 }
 
 #[test]
-#[ignore = "cadmpeg's design layer does not state an attached plate and its bend yet"]
 fn an_attached_plate_that_is_not_a_plain_edge_flange_is_refused() {
     for (model, reason) in [
         (attached_plate(3.0, 2.0, true), "not one rectangle"),

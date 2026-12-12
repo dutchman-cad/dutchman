@@ -16,7 +16,7 @@ pub(super) fn project(
     let row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
         flange(sheet, feature, plan)?
     } else {
-        operation(sheet, sketches, binder, plan)?
+        operation(sheet, feature, sketches, binder, plan)?
     };
     let mut dependencies = Vec::new();
     if let Some(sketch) = row
@@ -124,6 +124,7 @@ fn rule(data: &Value, row: &mut Value, plan: &Plan) -> Result<(), String> {
 
 fn operation(
     sheet: &Value,
+    feature: &str,
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
     plan: &Plan,
@@ -207,15 +208,41 @@ fn operation(
             if let (Some(factor), Some(fields)) = (operands.get("neutral_factor"), construction.as_object_mut()) { fields.insert("neutral_factor".into(), factor.clone()); }
             Ok(json!({"kind":"sheet_metal_contour_flange","value":{"construction":construction}}))
         }
-        // Preserve geometry until the design layer can prove the attachment and
-        // preceding-feature correspondence of these typed IR operations.
-        Some("attached_plate") => Err("attached-plate attachment edges, thickness side, and paired bend correspondence are not supported yet in the design layer".into()),
-        Some("attached_bend") => Err("attached-plate bend plate identity, attachment edges, relief, and transition correspondence are not supported yet in the design layer".into()),
+        Some("attached_plate") => {
+            super::ops::refuse_stated(data, &["profile", "thickness", "side", "attachment"], &[])?;
+            let profile = profile(data.get("profile").ok_or("its attached-plate profile is missing")?)?;
+            let side = match text(data, "side") {
+                Some("along") => "forward", Some("against") => "reverse", Some("symmetric") => "symmetric",
+                _ => return Err("its attached-plate thickness side is missing or not supported yet".into()),
+            };
+            let attachment = attachment(data, feature, plan)?;
+            Ok(json!({"kind":"sheet_metal_attached_plate","value":{
+                "profile":profile,"thickness":number(data.get("thickness").ok_or("its attached-plate thickness is missing")?)?,
+                "side":side,"attachment":attachment}}))
+        }
+        Some("bend") | Some("attached_bend") => {
+            super::ops::refuse_stated(data, &["plate", "attachment", "inside_radius", "relief", "transition"], &[])?;
+            let plate = text(data, "plate").ok_or("its attached bend plate reference is missing")?;
+            let attachment = attachment(data, feature, plan)?;
+            let mut row = json!({"plate":plate,"attachment":attachment,
+                "inside_radius":number(data.get("inside_radius").ok_or("its attached bend inside_radius is missing")?)?});
+            for key in ["relief", "transition"] {
+                if let Some(value) = data.get(key) {
+                    let mut value = value.clone();
+                    let allowed: &[&str] = if key == "relief" { &["form", "width", "depth", "minimum_remnant", "seam_gap"] } else { &["form", "radius"] };
+                    super::ops::refuse_stated(&value, allowed, &[])?;
+                    if let Some(fields) = value.as_object_mut() {
+                        for (name, operand) in fields.iter_mut() {
+                            if name != "form" { *operand = json!(number(operand)?); }
+                        }
+                    }
+                    if let Some(fields) = row.as_object_mut() { fields.insert(key.into(), value); }
+                }
+            }
+            Ok(json!({"kind":"sheet_metal_bend","value":row}))
+        }
         Some("unchanged_corner") => Err("its unchanged corner's preceding bend correspondence is not supported yet in the design layer".into()),
         Some("flange") => Err("its edge flange needs complete historical input edge geometry".into()),
-        // The old attached-plate bend is not the neutral line-bend operation.
-        // Refuse this feature until their operand correspondence exists.
-        Some("bend") => Err("its legacy attached plate, attachment, relief, and transition correspondence is not supported yet".into()),
         Some("flat_pattern") => {
             super::ops::refuse_stated(data, &[], &[])?;
             Ok(json!({"kind":"native", "value":{"kind":"FlatPattern","parameters":{}}}))
@@ -223,6 +250,19 @@ fn operation(
         Some(other) => Err(format!("sheet-metal {other} operands are not supported yet")),
         None => Err("a sheet-metal kind is missing".into()),
     }
+}
+
+// Use the same complete named selection and input-state membership proof as a flange.
+fn attachment(data: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
+    let edges = data
+        .get("attachment")
+        .ok_or("its attached sheet attachment selection is missing")?;
+    let sheet = json!({"kind":{"kind":"flange","value":{"edges":edges,"bend":{"radius_side":"inside"}}},
+        "native_options":{},"source_settings":{}});
+    let row = flange(&sheet, feature, plan)?;
+    row.pointer("/value/edges")
+        .cloned()
+        .ok_or_else(|| "its attachment edges are missing".into())
 }
 
 fn profile(value: &Value) -> Result<Value, String> {

@@ -905,9 +905,9 @@ impl Rows {
         };
         let reason = match (kind(operation), payload(operation).get("kind").and_then(Value::as_str)) {
             (Some("native"), Some(name)) if name.ends_with(":sheet_metal_attached_plate") =>
-                "attached plates are not supported yet: the design layer has no attached-plate profile, thickness side, attachment selection, or paired bend reference".to_owned(),
+                "attached plates are not supported yet: this native feature does not state profile, side, attachment, or a paired bend reference".to_owned(),
             (Some("native"), Some(name)) if name.ends_with(":sheet_metal_bend") =>
-                "attached-plate bends are not supported yet: the design layer has no bend-to-plate reference, paired attachment selection, relief, or transition correspondence".to_owned(),
+                "attached-plate bends are not supported yet: this native feature does not state a bend-to-plate reference (plate), attachment, relief, or transition".to_owned(),
             _ => reason,
         };
         let native = match kind(operation) {

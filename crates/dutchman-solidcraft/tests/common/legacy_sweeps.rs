@@ -231,6 +231,40 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             }},"native_options":{},"source_settings":{}}}),
             );
         }
+        "sheet_metal_attached_plate" | "sheet_metal_bend" => {
+            let edges = v.pointer("/attachment/value/edges")?.as_array()?;
+            let picks: Vec<_> = edges
+                .iter()
+                .map(|edge| json!({"target":{"kind":"edge","value":edge}}))
+                .collect();
+            let mut data = json!({"attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}});
+            if kind == "sheet_metal_attached_plate" {
+                data["profile"] = pick(v.get("profile")?)?;
+                data["thickness"] = lit(v.get("thickness")?.clone());
+                data["side"] = json!(match v.get("side")?.as_str()? {
+                    "forward" => "along",
+                    "reverse" => "against",
+                    s => s,
+                });
+            } else {
+                data["plate"] = v.get("plate")?.clone();
+                data["inside_radius"] = lit(v.get("inside_radius")?.clone());
+                for key in ["relief", "transition"] {
+                    if let Some(value) = v.get(key) {
+                        let mut value = value.clone();
+                        for (name, operand) in value.as_object_mut()?.iter_mut() {
+                            if name != "form" {
+                                *operand = lit(operand.clone());
+                            }
+                        }
+                        data[key] = value;
+                    }
+                }
+            }
+            return Some(
+                json!({"kind":"sheet_metal","value":{"kind":{"kind":if kind == "sheet_metal_attached_plate" { "attached_plate" } else { "bend" },"value":data},"native_options":{},"source_settings":{}}}),
+            );
+        }
         "sheet_metal_edge_flange" => {
             let edges = v.get("edges")?.get("value")?;
             let edges = edges
