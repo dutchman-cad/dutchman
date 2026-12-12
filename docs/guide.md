@@ -1665,3 +1665,9 @@ history conversion. Sections that mix sketches, or regions with holes, are not s
 Inferred partial-history profiles are checked against face counts in the stored design
 evaluation after their feature, when a unique stored body matches the source body id.
 A different face count keeps the original geometry with a named refusal reason.
+
+When cadmpeg's model checks identify failing bodies, Dutchman leaves out those bodies
+and converts the rest only if the retained design passes the checks again. Each omitted
+body is named in a loss with the failed check. Failures without a body attribution, or
+failures affecting every body, still stop conversion. Designs that pass the checks are
+unchanged. A decoder failure before a model is available still stops conversion.

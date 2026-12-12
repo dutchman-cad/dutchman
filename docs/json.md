@@ -2552,3 +2552,9 @@ its native option keys. This uses the existing loss fields.
 Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
 the bundle dialect or capability, and the legacy Part Studio reader was attempted.
 The detail includes the codec’s refusal reason, even if the fallback also fails.
+
+The loss code `body.check-failed` has stage `project` and severity `dropped`.
+Its subject names the omitted body (its CADIR identity if unnamed); its detail says
+`left out: <check> failed; not supported yet`. It is emitted once per omitted body,
+only after the retained model passes cadmpeg's checks. Multiple failed checks for one
+body are listed together. No report fields are added.
