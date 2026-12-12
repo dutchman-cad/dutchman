@@ -544,6 +544,47 @@ fn named_reference(design: &Value, row: &Value, reference: &str) -> bool {
     })
 }
 
+/// Compare cadmpeg's length-prefixed Fusion stream keys, retaining the member.
+/// A merged member can qualify the namespace or the native stream used to derive it.
+fn fusion_parameter_key(id: &str) -> Option<(String, String, u32)> {
+    let (namespace, tail) = id.strip_prefix("f3d:")?.split_once(":parameter#")?;
+    let member = namespace.strip_suffix("@model");
+    if namespace != "model" && member.is_none() {
+        return None;
+    }
+    let (length, tail) = tail.split_once(':')?;
+    let length = length.parse::<usize>().ok()?;
+    let stream = tail.get(..length)?;
+    let record = tail.get(length..)?.parse::<u32>().ok()?;
+    // Decode the stream only, after consuming its encoded byte length. Never decode
+    // the whole identity: delimiters inside a stream must remain stream content.
+    let mut bytes = Vec::with_capacity(stream.len());
+    let mut input = stream.bytes();
+    while let Some(byte) = input.next() {
+        if byte == b'%' {
+            let high = char::from(input.next()?).to_digit(16)?;
+            let low = char::from(input.next()?).to_digit(16)?;
+            bytes.push(u8::try_from(high * 16 + low).ok()?);
+        } else {
+            bytes.push(byte);
+        }
+    }
+    let stream = String::from_utf8(bytes).ok()?;
+    let local = stream.strip_prefix("f3d:")?;
+    let (embedded, local) = match local.split_once('@') {
+        Some((member, local)) => (Some(member), local),
+        None => (None, local),
+    };
+    if member.zip(embedded).is_some_and(|(a, b)| a != b) {
+        return None;
+    }
+    Some((
+        member.or(embedded).unwrap_or("").to_owned(),
+        local.to_owned(),
+        record,
+    ))
+}
+
 /// The parameter a dimension binds, by identity, with the value the design resolved it to.
 /// `None` for a literal. A parameter that does not state a resolved number is an `Err` that
 /// names it, so the feature is declined with a reason the user can act on.
@@ -557,11 +598,21 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
     let id = payload(dimension)
         .as_str()
         .ok_or("a dimension has no parameter id")?;
-    let by_identity =
-        super::json::rows(design, "parameters").any(|row| text(row, "id") == Some(id));
+    let exact = super::json::rows(design, "parameters").any(|row| text(row, "id") == Some(id));
+    let key = fusion_parameter_key(id);
+    let identity_matches = |row: &Value| {
+        text(row, "id").is_some_and(|candidate| {
+            candidate == id
+                || (!exact
+                    && key
+                        .as_ref()
+                        .is_some_and(|key| fusion_parameter_key(candidate).as_ref() == Some(key)))
+        })
+    };
+    let by_identity = super::json::rows(design, "parameters").any(identity_matches);
     let mut matches = super::json::rows(design, "parameters").filter(|row| {
         if by_identity {
-            text(row, "id") == Some(id)
+            identity_matches(row)
         } else {
             named_reference(design, row, id)
         }

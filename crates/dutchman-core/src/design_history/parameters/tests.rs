@@ -300,3 +300,55 @@ fn a_reference_the_design_does_not_state_declines_the_scope() {
     );
     assert_eq!(result.source, Source::Declined);
 }
+
+#[test]
+fn fusion_member_stream_keys_resolve_without_crossing_members() {
+    let stream = "FusionAssetName[Active]/Design1/BulkStream.dat";
+    let members = [
+        ("11111111-1111-4111-8111-111111111111.f3d", 4.0),
+        ("22222222-2222-4222-8222-222222222222.f3d", 8.0),
+    ];
+    let id = |member: &str, embedded: bool, encoded: bool, record: u32| {
+        let namespace = if embedded {
+            "model".to_owned()
+        } else {
+            format!("{member}@model")
+        };
+        let colon = if encoded { "%3A" } else { ":" };
+        let stream = if embedded {
+            format!("f3d{colon}{member}@{stream}")
+        } else {
+            format!("f3d{colon}{stream}")
+        };
+        format!(
+            "f3d:{namespace}:parameter#{}:{stream}{record}",
+            stream.len()
+        )
+    };
+    for table_embedded in [false, true] {
+        let rows: Vec<_> = members
+            .iter()
+            .map(|(member, value)| {
+                let mut row = parameter(&id(member, table_embedded, false, 242), 0, None);
+                row["value"]["value"] = json!(value);
+                row
+            })
+            .collect();
+        let design = json!({"parameters": rows});
+        for (member, value) in members {
+            let reference = id(member, !table_embedded, true, 242);
+            let dimension = json!({"kind":"parameter", "value":reference});
+            assert_eq!(bound(&design, &dimension).unwrap().unwrap().value, value);
+            let missing = id(member, !table_embedded, true, 336);
+            assert_eq!(
+                bound(&design, &json!({"kind":"parameter","value":missing})),
+                Err(format!("dimension parameter {missing} is missing"))
+            );
+        }
+        let missing = id("absent.f3d", false, true, 242);
+        assert_eq!(
+            bound(&design, &json!({"kind":"parameter","value":missing})),
+            Err(format!("dimension parameter {missing} is missing"))
+        );
+    }
+}
