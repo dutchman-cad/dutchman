@@ -180,6 +180,7 @@ fn solidcraft_accepts_the_package_and_registers_one_file_first_importer() {
     assert_eq!(
         extensions,
         [
+            "asm",
             "f3d",
             "f3z",
             "fcstd",
@@ -187,6 +188,8 @@ fn solidcraft_accepts_the_package_and_registers_one_file_first_importer() {
             "ipt",
             "onshape-bundle",
             "onshapebundle",
+            "par",
+            "psm",
             "sldasm",
             "sldprt"
         ]

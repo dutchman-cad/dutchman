@@ -549,6 +549,7 @@ mod tests {
     #[test]
     fn a_rerun_replaces_only_inside_its_own_folder() {
         let job = |output: &str| batch::Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input: PathBuf::from("a.f3d"),

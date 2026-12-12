@@ -1,6 +1,7 @@
 //! Bounded, injectable HTTP transport. Redirects never forward credentials.
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use super::{auth::Auth, Error, ErrorKind, Result, MAX_RESPONSE};
@@ -24,6 +25,8 @@ pub struct Response {
 /// Implementations must bound response allocation and must not log request headers.
 pub trait HttpClient {
     fn send(&mut self, request: &Request) -> Result<Response>;
+    /// Wait before creating request timestamps and signatures.
+    fn before_request(&mut self) {}
     fn now(&self) -> SystemTime {
         SystemTime::now()
     }
@@ -39,6 +42,87 @@ pub trait HttpClient {
     }
     fn sleep(&mut self, duration: Duration) {
         std::thread::sleep(duration);
+    }
+}
+
+/// The longest pace a fetch accepts between calls, in seconds.
+pub const MAX_MIN_INTERVAL: f64 = 600.0;
+
+/// Checks a `--min-interval` / `min_interval` value and turns it into a [`Duration`].
+pub fn parse_min_interval(seconds: f64) -> Result<Duration> {
+    if !seconds.is_finite() || !(0.0..=MAX_MIN_INTERVAL).contains(&seconds) {
+        return Err(Error::new(
+            ErrorKind::Url,
+            "The minimum interval must be a number of seconds from 0 to 600.",
+        ));
+    }
+    Ok(Duration::from_secs_f64(seconds))
+}
+
+/// The previous call's finish time and next allowed send time, shared between fetches.
+pub type LastCall = Arc<Mutex<Option<(SystemTime, SystemTime)>>>;
+
+/// The process-wide record of the last Onshape call, so fetches one after another in the same
+/// process (a series of links, the estimate and its fetch) keep the pace between them.
+pub fn process_last_call() -> LastCall {
+    static LAST: std::sync::OnceLock<LastCall> = std::sync::OnceLock::new();
+    LAST.get_or_init(LastCall::default).clone()
+}
+
+/// Spaces calls at least `interval` apart, measured from the end of one call to the start of
+/// the next, using the inner client's own clock and sleep so tests need no real waiting.
+/// A 429 still waits `Retry-After`; this only adds the gap before the next call.
+pub struct Paced<'a, C> {
+    inner: &'a mut C,
+    interval: Duration,
+    last: LastCall,
+}
+
+impl<'a, C: HttpClient> Paced<'a, C> {
+    pub fn new(inner: &'a mut C, interval: Duration, last: LastCall) -> Self {
+        Self {
+            inner,
+            interval,
+            last,
+        }
+    }
+}
+
+impl<C: HttpClient> HttpClient for Paced<'_, C> {
+    fn before_request(&mut self) {
+        let last = self.last.lock().ok().and_then(|last| *last);
+        if let Some((finished, previous_deadline)) = last {
+            let deadline = finished
+                .checked_add(self.interval)
+                .unwrap_or(previous_deadline)
+                .max(previous_deadline);
+            if let Ok(wait) = deadline.duration_since(self.inner.now()) {
+                if !wait.is_zero() {
+                    self.inner.sleep(wait);
+                }
+            }
+        }
+        self.inner.before_request();
+    }
+    fn send(&mut self, request: &Request) -> Result<Response> {
+        let result = self.inner.send(request);
+        let finished = self.inner.now();
+        if let Ok(mut last) = self.last.lock() {
+            *last = Some((
+                finished,
+                finished.checked_add(self.interval).unwrap_or(finished),
+            ));
+        }
+        result
+    }
+    fn now(&self) -> SystemTime {
+        self.inner.now()
+    }
+    fn nonce(&self) -> Result<String> {
+        self.inner.nonce()
+    }
+    fn sleep(&mut self, duration: Duration) {
+        self.inner.sleep(duration);
     }
 }
 
@@ -196,6 +280,7 @@ impl<C: HttpClient> Session<'_, C> {
                     return Err(self.error(ErrorKind::Stopped, "Fetch stopped. What it fetched is kept; fetch the same link again to continue with only the missing calls."));
                 }
             }
+            self.client.before_request();
             let date = httpdate::fmt_http_date(self.client.now());
             let nonce = self.client.nonce()?;
             let authorization = self
@@ -343,12 +428,27 @@ mod bearer_tests {
         }
     }
 
+    /// The peer closed first. macOS then answers shutdown, setsockopt or write with EINVAL
+    /// (and others with ENOTCONN).
+    fn gone(error: &std::io::Error) -> bool {
+        use std::io::ErrorKind as Io;
+        matches!(error.kind(), Io::InvalidInput | Io::NotConnected)
+    }
+
     /// Close after the client has read the reply. Windows resets a socket that is dropped while
     /// the peer still has data in flight, and the client then sees the reset instead of the reply.
     fn close_after_reply(mut stream: TcpStream) -> std::io::Result<()> {
         use std::io::ErrorKind as Io;
-        stream.shutdown(Shutdown::Write)?;
-        stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+        // The client may already have closed its side: the reply was sent, so there is nothing
+        // to drain.
+        match stream.shutdown(Shutdown::Write) {
+            Err(error) if gone(&error) => return Ok(()),
+            other => other?,
+        }
+        match stream.set_read_timeout(Some(Duration::from_secs(5))) {
+            Err(error) if gone(&error) => return Ok(()),
+            other => other?,
+        }
         let mut sink = [0; 1024];
         loop {
             match stream.read(&mut sink) {
@@ -378,11 +478,16 @@ mod bearer_tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let handle = thread::spawn(move || {
             for (status, body) in replies {
-                let deadline = Instant::now() + Duration::from_secs(10);
+                // Generous: a loaded CI runner can take many seconds to start the client.
+                let deadline = Instant::now() + Duration::from_secs(60);
                 let mut stream = crate::test_support::accept_blocking(&listener, deadline).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
+                // macOS answers EINVAL when the peer already closed its side. The request is
+                // then still buffered and the reads below end at EOF instead of blocking, so
+                // the missing timeout is harmless there.
+                match stream.set_read_timeout(Some(Duration::from_secs(30))) {
+                    Err(error) if gone(&error) => {}
+                    other => other.unwrap(),
+                }
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut authorization = None;
                 loop {
@@ -401,7 +506,17 @@ mod bearer_tests {
                     authorization.as_deref(),
                     Some(format!("Bearer {TOKEN}").as_str())
                 );
-                write!(stream, "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Echo: {TOKEN}\r\n\r\n{body}", body.len()).unwrap();
+                // A client that already gave up has nothing left to receive; its own assertions
+                // report that.
+                let sent = write!(stream, "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Echo: {TOKEN}\r\n\r\n{body}", body.len());
+                match sent {
+                    Err(error)
+                        if gone(&error) || error.kind() == std::io::ErrorKind::BrokenPipe =>
+                    {
+                        continue
+                    }
+                    other => other.unwrap(),
+                }
                 close_after_reply(stream).unwrap();
             }
         });

@@ -18,17 +18,17 @@ The implementation lives in these places:
 |---|---|
 | Companion executable discovery and direct `dutchman electronics ...` dispatch | `dutchman-launcher` (`find_tool`, `module_candidates`, `exec`) |
 | Electronics selection, cached info, detection, bounded subprocess reads and option negotiation | `dutchman-core/src/module.rs` |
-| STEP models, placements, overlays and package limits | `dutchman-core/src/package.rs`, then the existing SolidCraft writer |
+| STEP models, placements, overlays, and package limits | `dutchman-core/src/package.rs`, then the existing SolidCraft writer |
 | Conversion and format listings | `dutchman` and `dutchman-core` format/tool-library paths |
 | Per-user module updates | `dutchman-gui/src/module_update.rs` and `updates/sources/electronics.rs` |
 | Bundled release pin | `packaging/electronics.lock` and `scripts/fetch-electronics.sh` |
 
 This is an Electronics client, not a general plug-in registry. Dutchman does not run
 `info` on every `dutchman-*` program: companion tools such as Print are not modules.
-Adding another module still requires explicit discovery, routing and listing work.
+Adding another module still requires explicit discovery, routing, and listing work.
 The launcher has no shared `run_capture` contract; the bounded module runner is currently
 private to the core. Generalising it remains a separate step, with cross-platform timeout,
-output-cap, stdin and exit-status tests before migrating callers.
+output-cap, stdin, and exit-status tests before migrating callers.
 
 The small compatibility step here checks explicit `info` schema and name fields before
 caching a reply. `schema` must be `dutchman.module-info/1` and `name` must be
@@ -70,7 +70,7 @@ Desktop Settings can update the electronics module from its release manifest. Up
 Dutchman talks to a module with three commands, each with `--json`:
 
 1. `info --json` (`dutchman.module-info/1`) names the module, its version, its interface
-   number and every extension it reads. Dutchman remembers the answer per module file (path, modification time and size), so an
+   number and every extension it reads. Dutchman remembers the answer per module file (path, modification time, and size), so an
    upgraded module is asked again and a failed `info` is retried. It refuses a module whose
    `interface` is not 1, saying which versions to match.
 2. `detect <file> --json` (`dutchman.module-detect/1`) answers `yes`, `maybe_by_name` or `no`
@@ -128,7 +128,7 @@ of linked models follow `--no-downloads` (`DUTCHMAN_NO_DOWNLOADS`) like any boar
 
 Re-import: the module's `manifest.json` carries `circuit_json_source` (`mode`, `path`) and
 `source_inputs` (project-relative paths with SHA-256): the saved `circuit.json` in follow-build
-mode, or the entry, its local imports and the package, tsconfig and lock files in build mode.
+mode, or the entry, its local imports and the package, tsconfig, and lock files in build mode.
 Dutchman keeps that list in the design's [link record](command-line.md#link-records) as
 `source.inputs`, so [keeping a design up to date](keep-up-to-date.md#boards-built-from-more-than-one-file)
 notices an edit to any of those files, not only the one you chose. A module that reports no
@@ -146,7 +146,7 @@ The manifest is JSON with `"schema": "dutchman.parts/1"`. Fields Dutchman does n
 | Field | Meaning |
 |---|---|
 | `name` | The design's display name. |
-| `units` | `mm` (default), `cm`, `m` or `in`: the unit of translations in `transform` and of every overlay coordinate. The STEP files carry their own units. |
+| `units` | `mm` (default), `cm`, `m`, or `in`: the unit of translations in `transform` and of every overlay coordinate. The STEP files carry their own units. |
 | `models` | Each geometry file once: `{"id", "file", "name"?, "format"?}`. `format` defaults to `step`; `sldprt` and `sat` are also supported. `file` is a model file named relative to the package folder, with `/` separators. |
 | `parts` | Placed instances: `{"name", "model", "transform", "notes"}`. `model` is a model `id`. `transform` is 3 rows of 4 numbers, the rotation in the first three columns and the translation in the last: `x' = R x + t`. It defaults to the identity. |
 | `overlays` | Flat graphics on a part, see below. |
@@ -183,8 +183,8 @@ geometry and hands over finished areas.
 }
 ```
 
-- `kind` is `copper`, `silkscreen`, `mask` or `laminate`. `finish` (`masked` or `bare`) tells the two kinds of copper apart and
-  appears only on copper. `side` (`top`, `bottom` or `inner`) says which way a thick overlay grows (down for `bottom`, up otherwise). An
+- `kind` is `copper`, `silkscreen`, `mask`, or `laminate`. `finish` (`masked` or `bare`) tells the two kinds of copper apart and
+  appears only on copper. `side` (`top`, `bottom`, or `inner`) says which way a thick overlay grows (down for `bottom`, up otherwise). An
   overlay with any other `side` is left out, with a `Degraded` note, and the rest converts. An `inner` overlay is
   inner copper (a board's `read --copper all`): it also carries `layer`, the board's name for that layer such as
   `In1.Cu`, and its body is named `<name> (<layer>)`, for example `Inner copper (In1.Cu)`. It is placed by its `z`
@@ -250,7 +250,7 @@ schema, more than 1,000 models, 100,000 parts or 64 overlays, or any model `file
 leaves the folder through a link. A STEP file that is missing, over 1 GiB, or that does not decode is a `Dropped`
 note naming the model, and every part that uses it is left out; the rest converts.
 
-Dutchman explicitly sends `--bodies standard|file|none` (default `file`) on each board read so results do not depend on the module version. File preserves the board models and fills only missing models with stand-ins per part. Standard selects Dutchman packages. Module 0.1.0/0.1.1 accept these values but default to file; 0.1.2 defaults to standard. Optional top-level `read_options` advertises options as objects with `values` arrays and optional `default` values. Dutchman consults known bodies, copper and accept_overlay values and ignores unknown options. When absent, the original bodies, copper and laminate values are accepted. A rejection of `--bodies` retries without that flag and records a note.
+Dutchman explicitly sends `--bodies standard|file|none` (default `file`) on each board read so results do not depend on the module version. File preserves the board models and fills only missing models with stand-ins per part. Standard selects Dutchman packages. Module 0.1.0/0.1.1 accept these values but default to file; 0.1.2 defaults to standard. Optional top-level `read_options` advertises options as objects with `values` arrays and optional `default` values. Dutchman consults known bodies, copper, and accept_overlay values and ignores unknown options. When absent, the original bodies, copper, and laminate values are accepted. A rejection of `--bodies` retries without that flag and records a note.
 
 Circuit board mask and variants: `--board-mask conformal|flat` (MCP `board_mask`) selects a solder mask that follows copper (default), or a flat sheet. Advanced › Circuit boards offers Solder mask when the module advertises it. Older modules use their default if the option is rejected.
 
@@ -278,7 +278,7 @@ only for values advertised in `info --json` under
 `read_options.accept_model.values`. Modules without that option receive no extra
 arguments. IGES and standalone Parasolid text have no usable Dutchman reader and
 are not requested. SAT remains supported by the package reader but is not offered:
-the electronics module does not send it yet. Models use the same guarded decode, byte limits and placements
+the electronics module does not send it yet. Models use the same guarded decode, byte limits, and placements
 as STEP; an unknown format or unreadable model produces named losses for its parts
 while the rest of the board remains readable.
 

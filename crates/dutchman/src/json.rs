@@ -45,6 +45,13 @@ pub const REPRO: &str = "dutchman.repro/1";
 /// The schema of `dutchman investigate`'s result.
 pub const INVESTIGATE: &str = "dutchman.investigate/1";
 
+/// Machine-readable build and capability discovery.
+pub fn version() -> Value {
+    json!({"version": crate::BUILD_VERSION, "commit": crate::identity::commit(),
+        "report_schemas": [CONVERT, INSPECT, CONTENTS, PREFLIGHT, DIAGNOSE, NARROW, SAME_FAILURE, MADE_REPORT, PART_TRIAL, REPORT_SEND, REPRO, INVESTIGATE, crate::formats::SCHEMA, crate::batch::SCHEMA, crate::onshape::SCHEMA, "dutchman.progress/1"],
+        "formats": crate::formats::json().get("formats").cloned().unwrap_or(Value::Null)})
+}
+
 /// Shareable reproduction facts; callers supply only allowlisted failure facts and fixed
 /// anonymous narrowing categories, never a model, private key or raw conversion report.
 pub(crate) fn repro_anonymous(
@@ -684,6 +691,9 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             .is_none_or(|counts| counts.unplaced_count() == 0)),
     );
     out.insert("input".to_owned(), input);
+    if let Some(note) = report.result_note() {
+        out.insert("note".to_owned(), json!(note));
+    }
     if let Some(details) = &report.board_model_details {
         out.extend(details.clone());
     }
@@ -773,7 +783,7 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     if let Some((count, message)) = report.missing_links() {
         out.insert(
             "missing_linked_components".to_owned(),
-            json!({"count": count, "message": message}),
+            json!({"count": count, "message": message, "names": report.missing_link_names()}),
         );
     }
     if let Some(message) = report
@@ -1849,7 +1859,11 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.58.0"), "newer", Some("SolidCraft 0.58 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.58.")),
+            (Some("0.63.0"), "newer", Some("SolidCraft 0.63 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.63.")),
+            (Some("0.59.0"), "current", None),
+            (Some("0.60.0"), "current", None),
+            (Some("0.61.0"), "current", None),
+            (Some("0.62.0"), "current", None),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.18.1"), "current", None),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
@@ -1859,6 +1873,7 @@ mod tests {
             (Some("0.55.0"), "current", None),
             (Some("0.56.0"), "current", None),
             (Some("0.57.0"), "current", None),
+            (Some("0.58.0"), "current", None),
             (Some("0.24.0"), "older_loses_history", Some("Designs are written for SolidCraft 0.24, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.25.1"), "older_loses_history", Some("Designs are written for SolidCraft 0.25, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.26.0"), "older_loses_history", Some("Designs are written for SolidCraft 0.26, the version you have. A newer SolidCraft keeps more of their history.")),
@@ -1869,7 +1884,7 @@ mod tests {
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.57");
+            assert_eq!(report["solidcraft"]["known_newest"], "0.62");
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
@@ -1904,7 +1919,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.57", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.62", "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -1930,7 +1945,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.57", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.62", "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
@@ -2210,7 +2225,7 @@ mod tests {
         assert!(report.get("completeness").is_none());
         assert_eq!(
             report["missing_linked_components"],
-            json!({"count": 2, "message": sentence})
+            json!({"count": 2, "message": sentence, "names": ["Pin", "Bracket"]})
         );
         assert_eq!(missing_links_message(&report).as_deref(), Some(sentence));
         assert_eq!(completeness_lines(&report), [sentence]);
@@ -3158,5 +3173,45 @@ mod hierarchy_progress_tests {
         let old = parse_progress(&value).unwrap();
         assert!(old.job.is_none());
         assert!(old.assembly.is_none());
+    }
+}
+
+#[cfg(test)]
+mod integration_contract_tests {
+    #[test]
+    fn convert_v1_base_shape() {
+        let report = super::success(
+            super::CONVERT,
+            serde_json::json!({"path": "synthetic.step"}),
+            &dutchman_core::Report::default(),
+        );
+        let actual: std::collections::BTreeMap<_, _> = report
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.as_str(),
+                    match value {
+                        serde_json::Value::Null => "null",
+                        serde_json::Value::Bool(_) => "boolean",
+                        serde_json::Value::String(_) => "string",
+                        serde_json::Value::Array(_) => "array",
+                        serde_json::Value::Object(_) => "object",
+                        serde_json::Value::Number(_) => "number",
+                    },
+                )
+            })
+            .collect();
+        let expected = std::collections::BTreeMap::from([
+            ("version", "string"),
+            ("commit", "string"),
+            ("solidcraft_target", "null"),
+            ("os", "string"),
+            ("arch", "string"),
+            ("schema", "string"),
+            ("ok", "boolean"),
+            ("input", "object"),
+            ("losses", "array"),
+        ]);
+        assert_eq!(actual, expected);
     }
 }

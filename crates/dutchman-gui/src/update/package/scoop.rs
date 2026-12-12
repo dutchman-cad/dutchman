@@ -43,13 +43,19 @@ pub(super) fn spawn(install: &Install, tag: &str) -> Result<(), String> {
     };
     let scoop = find_scoop(shims)?;
     let folder = dutchman::diagnostics::default_folder()?;
-    std::fs::create_dir_all(&folder)
-        .map_err(|e| format!("Could not create the update log folder: {e}"))?;
+    std::fs::create_dir_all(&folder).map_err(|e| {
+        format!(
+            "Could not create the update log folder: {e}. Copy the command to retry in PowerShell."
+        )
+    })?;
     std::fs::write(folder.join("scoop-update.ps1"), SCRIPT)
-        .map_err(|e| format!("Could not write the Scoop update helper: {e}"))?;
+        .map_err(|e| format!("Could not write the Scoop update helper: {e}. Copy the command to retry in PowerShell."))?;
     // Initialize before launch so an interrupted helper is reported on the next start too.
-    std::fs::write(folder.join(LOG), "Scoop update is starting.\n")
-        .map_err(|e| format!("Could not create the Scoop update log: {e}"))?;
+    std::fs::write(folder.join(LOG), "Scoop update is starting.\n").map_err(|e| {
+        format!(
+            "Could not create the Scoop update log: {e}. Copy the command to retry in PowerShell."
+        )
+    })?;
     let result = dutchman_core::activity::launch(
         &mut handoff(std::process::id(), &scoop, shims, &folder, tag).command(),
         "start the Scoop update helper",

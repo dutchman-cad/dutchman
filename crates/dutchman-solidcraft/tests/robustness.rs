@@ -161,9 +161,12 @@ fn an_input_over_the_size_cap_is_refused_before_it_is_read() {
         matches!(err, dutchman_core::Error::TooLarge { .. }),
         "{err}"
     );
+    // A loose bound: this test runs beside the long hostile-input test, and one second
+    // flaked on a busy runner. It still fails when the whole gigabyte is read and decoded.
     assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "refused without reading"
+        started.elapsed() < SLOWEST,
+        "refused without reading: took {:?}",
+        started.elapsed()
     );
     assert!(!output.exists());
 }

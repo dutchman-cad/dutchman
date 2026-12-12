@@ -296,6 +296,8 @@ pub struct App {
     /// The files already in the output folder that Dutchman did not make from the files being
     /// converted, while the window asks whether to replace them.
     replace_confirm: Option<Vec<dutchman::batch::Collision>>,
+    collision_rows: Vec<usize>,
+    collision_retries: Vec<(Job, usize)>,
     /// The answer to that question for the run about to start.
     replace_choice: Option<Vec<dutchman::batch::Collision>>,
     /// The language of that window's own text; each file's reason stays English for now.
@@ -690,7 +692,7 @@ impl App {
             sent_report_bundle: None,
             design_inbox: None,
             sent_design: None,
-            onshape_locale: crate::i18n::Locale::default(),
+            onshape_locale: crate::i18n::current_locale(),
             onshape_note: None,
             board_mask_capability: None,
             layer_dialog: false,
@@ -752,6 +754,8 @@ impl App {
             solidcraft_open: false,
             written: std::collections::BTreeMap::new(),
             replace_confirm: None,
+            collision_rows: Vec::new(),
+            collision_retries: Vec::new(),
             replace_choice: None,
             replace_locale: crate::i18n::Locale::default(),
             solidcraft_preview: false,
@@ -963,6 +967,32 @@ impl App {
         self.onshape.preview(user);
     }
 
+    /// Holds synthetic Onshape pacing or batch approval state without fetching (UI screenshots).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_onshape_pacing_for_test(&mut self, batch: bool) {
+        let locale = crate::i18n::current_locale();
+        self.sync_state_path = None;
+        self.preview_onshape(Some("Synthetic designer"));
+        self.onshape_locale = locale;
+        self.onshape.locale = locale;
+        self.onshape.min_interval = 2.5;
+        self.onshape.link.clear();
+        self.onshape.open = !batch;
+        if batch {
+            self.intake.active = true; // Hold the queue; never fetch synthetic links.
+            self.intake.min_interval = 2.5;
+            self.intake
+                .queue
+                .push_back(crate::paste::Source::Onshape("Synthetic plate".into()));
+            self.intake.approval = Some(crate::paste::Approval {
+                link: "Synthetic bracket".into(),
+                estimate: Some(24),
+                resume: false,
+            });
+        }
+    }
+
     /// Shows Enterprise link and API key states without using saved credentials.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
@@ -1028,14 +1058,14 @@ impl App {
         self.intake.fetch = fetch;
         self.intake.continue_fetch = fetch;
         // No estimate, so no question: the fetch runs as before.
-        self.intake.estimate = |_, _| Ok(0);
+        self.intake.estimate = |_, _, _| Ok(0);
     }
 
     /// Replaces the call estimate for headless UI tests.
     #[doc(hidden)]
     pub fn set_estimate_for_test(
         &mut self,
-        estimate: fn(String, Option<PathBuf>) -> Result<u32, String>,
+        estimate: fn(String, Option<PathBuf>, f64) -> Result<u32, String>,
     ) {
         self.intake.estimate = estimate;
     }
@@ -1132,6 +1162,7 @@ impl App {
 
     fn open_source(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
         self.intake.assembly_step = self.onshape.assembly_step;
+        self.intake.min_interval = self.onshape.min_interval;
         if self.out_dir.is_none() {
             // Local inputs already supply their normal default. Online inputs have no
             // source folder, so use the existing output picker before starting work.
@@ -1306,27 +1337,68 @@ impl App {
         };
         let mut go = false;
         let mut cancel = false;
+        use crate::i18n::{self, Text};
+        let locale = self.onshape_locale;
+        let batch = !approval.resume && !self.intake.queue.is_empty();
         // Centred on the app window and fixed there, like a dialog.
-        egui::Window::new("Onshape API calls")
+        egui::Window::new(i18n::text(locale, Text::OnshapeBatchTitle))
+            .default_width(580.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
             .movable(false)
             .show(ctx, |ui| {
-                let (before, number, after) =
-                    crate::onshape::approval_parts(approval.estimate, approval.resume);
-                let mut text = egui::text::LayoutJob::default();
-                let plain = egui::TextStyle::Body.resolve(ui.style());
-                let bold =
-                    egui::FontId::new(plain.size, egui::FontFamily::Name(theme::SEMIBOLD.into()));
-                let colour = ui.visuals().text_color();
-                for (part, font) in [(before, &plain), (number, &bold), (after, &plain)] {
-                    text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), colour));
+                if let Some(calls) = approval.estimate.filter(|_| batch) {
+                    let links = self
+                        .intake
+                        .queue
+                        .iter()
+                        .filter(|source| matches!(source, crate::paste::Source::Onshape(_)))
+                        .count()
+                        .saturating_add(1);
+                    let calls_text = dutchman::onshape::calls_text(calls);
+                    let calls_text = if locale == i18n::Locale::De {
+                        calls_text.replace(',', ".")
+                    } else {
+                        calls_text
+                    };
+                    ui.label(i18n::format(
+                        locale,
+                        Text::OnshapeBatchQuestion,
+                        &[
+                            ("links", &links.to_string()),
+                            ("calls", &calls_text),
+                            (
+                                "time",
+                                &i18n::pacing_time(
+                                    locale,
+                                    f64::from(calls.saturating_sub(1)) * self.intake.min_interval,
+                                ),
+                            ),
+                        ],
+                    ));
+                } else {
+                    let (before, number, after) =
+                        crate::onshape::approval_parts(approval.estimate, approval.resume);
+                    let mut text = egui::text::LayoutJob::default();
+                    let plain = egui::TextStyle::Body.resolve(ui.style());
+                    let bold = egui::FontId::new(
+                        plain.size,
+                        egui::FontFamily::Name(theme::SEMIBOLD.into()),
+                    );
+                    let colour = ui.visuals().text_color();
+                    for (part, font) in [(before, &plain), (number, &bold), (after, &plain)] {
+                        text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), colour));
+                    }
+                    ui.label(text);
                 }
-                ui.label(text);
                 ui.horizontal(|ui| {
-                    go = ui.button("Continue").clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    go = ui
+                        .button(i18n::text(locale, Text::OnshapeBatchContinue))
+                        .clicked();
+                    cancel = ui
+                        .button(i18n::text(locale, Text::OnshapeBatchCancel))
+                        .clicked();
                 });
             });
         if cancel {
@@ -1593,8 +1665,11 @@ impl App {
         if job.output.try_exists().unwrap_or(true) {
             if file_stamp(&job.output)
                 .is_some_and(|now| self.written.get(&job.output) == Some(&now))
+                || dutchman::mark::made_from(&job.output, &job.input)
             {
-                job.replace = true;
+                job.checked_output =
+                    dutchman_core::safe_output::CheckedOutput::capture(&job.output);
+                job.replace = job.checked_output.is_some();
             } else {
                 job.output = dutchman_core::safe_output::free_slot(&job.output);
             }
@@ -1668,7 +1743,7 @@ impl App {
             &id,
         );
         let signature = if converted {
-            dutchman::report_send::CONVERTED_PROBLEM_SIGNATURE.to_owned()
+            dutchman::report_send::converted_problem_signature(report)
         } else {
             signature.hash
         };
@@ -1970,6 +2045,9 @@ impl App {
                 self.report_done = None;
                 self.private_send = None;
                 self.consent.card = None;
+                // Queued retries refer to the rows of the previous batch.
+                self.collision_retries.clear();
+                self.collision_rows.clear();
                 self.rows.clear();
                 self.offset = 0;
                 Run::start_choices(
@@ -2347,6 +2425,40 @@ impl App {
                     }
                 }
                 Message::Progress(Event::Finished(index, report)) => {
+                    if present::error_code(&report) == Some("output_exists") {
+                        if let Some(row) = self.rows.get_mut(self.offset + index) {
+                            row.status = Status::NotStarted;
+                            row.report = None;
+                            if self.diagnostic_stopped {
+                                continue;
+                            }
+                            if let Some(job) = &row.job {
+                                let own = file_stamp(&job.output).is_some_and(|stamp| {
+                                    self.written.get(&job.output) == Some(&stamp)
+                                }) || dutchman::mark::made_from(&job.output, &job.input);
+                                if own {
+                                    let mut retry = job.clone();
+                                    retry.replace = true;
+                                    retry.checked_output =
+                                        dutchman_core::safe_output::CheckedOutput::capture(
+                                            &job.output,
+                                        );
+                                    retry.replace = retry.checked_output.is_some();
+                                    self.collision_retries.push((retry, index));
+                                    continue;
+                                }
+                                self.collision_rows.push(index);
+                                self.replace_confirm.get_or_insert_with(Vec::new).push(
+                                    dutchman::batch::Collision {
+                                        output: job.output.clone(),
+                                        reason: "created while conversion was running",
+                                        replace: false,
+                                    },
+                                );
+                            }
+                        }
+                        continue;
+                    }
                     if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
                         self.notice = Some(notice);
                     }
@@ -2608,6 +2720,9 @@ impl App {
             if let Some(run) = &self.run {
                 run.stop();
                 self.diagnostic_stopped = true;
+                self.collision_retries.clear();
+                self.collision_rows.clear();
+                self.replace_confirm = None;
             }
         }
         self.updater.activity =
@@ -3179,6 +3294,7 @@ impl App {
     }
 
     fn replace_window(&mut self, ctx: &egui::Context) {
+        self.start_collision_retry(ctx);
         let Some(files) = self.replace_confirm.as_mut() else {
             return;
         };
@@ -3188,7 +3304,13 @@ impl App {
         egui::Modal::new(egui::Id::new("existing-outputs")).show(ctx, |ui| {
             ui.set_width(560.0_f32.min(ctx.content_rect().width() - 48.0));
             ui.heading(t(crate::i18n::Text::ReplaceWindowHeading));
-            ui.label(t(crate::i18n::Text::ReplaceWindowExplain));
+            ui.label(t(if self.collision_rows.is_empty() {
+                crate::i18n::Text::ReplaceWindowExplain
+            } else if files.len() == 1 {
+                crate::i18n::Text::ReplaceWindowLateExplain
+            } else {
+                crate::i18n::Text::ReplaceWindowLateExplainMany
+            }));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
                 if ui
@@ -3244,8 +3366,12 @@ impl App {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if ui
                     .add(
-                        egui::Button::new(t(crate::i18n::Text::ReplaceWindowStart))
-                            .fill(ui.visuals().selection.bg_fill),
+                        egui::Button::new(t(if self.collision_rows.is_empty() {
+                            crate::i18n::Text::ReplaceWindowStart
+                        } else {
+                            crate::i18n::Text::ReplaceWindowContinue
+                        }))
+                        .fill(ui.visuals().selection.bg_fill),
                     )
                     .clicked()
                 {
@@ -3261,10 +3387,73 @@ impl App {
         });
         if let Some(start) = answer {
             let choices = self.replace_confirm.take();
-            if start {
+            if !self.collision_rows.is_empty() {
+                let indices = std::mem::take(&mut self.collision_rows);
+                if start {
+                    for index in indices.into_iter().rev() {
+                        if let Some(mut job) = self
+                            .rows
+                            .get(self.offset + index)
+                            .and_then(|r| r.job.clone())
+                        {
+                            if let Some(choice) = choices
+                                .as_ref()
+                                .and_then(|cs| cs.iter().find(|c| c.output == job.output))
+                            {
+                                job.replace = choice.replace;
+                                if !choice.replace {
+                                    let original = job.output.clone();
+                                    job.output = self.collision_output(&original, index);
+                                    job.requested = Some(original);
+                                }
+                            }
+                            self.collision_retries.push((job, index));
+                        }
+                    }
+                    self.start_collision_retry(ctx);
+                }
+            } else if start {
                 self.replace_choice = choices;
                 self.start(ctx);
             }
+        }
+    }
+
+    fn collision_output(&self, original: &Path, index: usize) -> PathBuf {
+        let key = dutchman_core::safe_output::portable_path_key;
+        dutchman_core::safe_output::next_free(original, &|path| {
+            dutchman_core::safe_output::slot_taken(path)
+                || self.rows.iter().enumerate().any(|(other, row)| {
+                    other != self.offset + index
+                        && row
+                            .job
+                            .as_ref()
+                            .is_some_and(|job| key(&job.output) == key(path))
+                })
+                || self
+                    .collision_retries
+                    .iter()
+                    .any(|(job, _)| key(&job.output) == key(path))
+        })
+    }
+
+    fn start_collision_retry(&mut self, ctx: &egui::Context) {
+        if self.run.is_some() || self.updater.blocks_conversions() {
+            return;
+        }
+        if let Some((job, index)) = self.collision_retries.pop() {
+            if let Some(row) = self.rows.get_mut(self.offset + index) {
+                row.output = Some(job.output.clone());
+                row.job = Some(job.clone());
+            }
+            self.pending = Some(PendingRun {
+                options: self.options.clone(),
+                kind: RunKind::Retry {
+                    job: Box::new(job),
+                    index,
+                },
+            });
+            self.start_checked(ctx);
         }
     }
 
@@ -3382,7 +3571,7 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.add_space(theme::SPACE_4);
                     ui.label(
-                        RichText::new("Drop design files, folders, ZIPs or link shortcuts here")
+                        RichText::new("Drop design files, folders, ZIPs, or link shortcuts here")
                             .heading(),
                     );
                     ui.label(
@@ -3390,6 +3579,16 @@ impl App {
                             .small()
                             .color(p.tide),
                     );
+                    if let Some(programs) = crate::file_filters::board_programs(ui.ctx()) {
+                        ui.label(
+                            RichText::new(crate::file_filters::board_line(
+                                crate::i18n::current_locale(),
+                                &programs,
+                            ))
+                            .small()
+                            .color(p.tide),
+                        );
+                    }
                     ui.add_space(theme::SPACE_4);
                 });
             } else {
@@ -3550,7 +3749,7 @@ impl App {
                     .add_enabled(
                         enabled,
                         egui::TextEdit::singleline(&mut self.share_link)
-                            .hint_text("Onshape, public Fusion or Google Drive file link")
+                            .hint_text("Onshape, public Fusion, or Google Drive file link")
                             .char_limit(8192)
                             .desired_width((ui.available_width() - button_room).clamp(120.0, 360.0))
                             .min_size(egui::vec2(0.0, height))
@@ -4690,6 +4889,9 @@ impl App {
                     if let Some(run) = &self.run {
                         run.stop();
                         self.diagnostic_stopped = true;
+                self.collision_retries.clear();
+                self.collision_rows.clear();
+                self.replace_confirm = None;
                     } else if fetching {
                         // The fetch ends before its next call and keeps what it fetched.
                         self.intake.stop.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -4765,6 +4967,7 @@ impl App {
                 self.fusion_export.toggle();
             }
         });
+        self.format_expectation_ui(ui);
         if self.running() && self.diagnostic_stopped {
             ui.label(RichText::new(report_panel::STOPPING).color(p.lantern_text));
         } else if self.running() && self.rows.len() > 1 {
@@ -5386,6 +5589,10 @@ impl eframe::App for App {
         let mut settings = saved_choices(&self.options, self.custom);
         if let Some(object) = settings.as_object_mut() {
             object.insert(
+                "onshape_min_interval".into(),
+                serde_json::json!(self.onshape.min_interval),
+            );
+            object.insert(
                 "onshape_assembly_step".into(),
                 serde_json::json!(self.onshape.assembly_step),
             );
@@ -5606,6 +5813,13 @@ fn row_ui(
         ui.add(egui::Label::new(RichText::new(&view.name).heading()).wrap())
             .on_hover_text(display(&row.input));
     });
+    if let Some(headline) = row
+        .report
+        .as_ref()
+        .and_then(present::linked_components_headline)
+    {
+        ui.label(RichText::new(headline).strong().color(p.ink));
+    }
     let stopped = row.status == Status::Stopped;
     let tool_library = row
         .report
@@ -5894,7 +6108,14 @@ fn row_ui(
             )
             .on_hover_text(output);
         }
-        let (outcome, history) = outcome_and_history(&view.outcome, row.report.as_ref());
+        let outcome_text = row
+            .report
+            .as_ref()
+            .filter(|r| present::linked_components_headline(r).is_some())
+            .and_then(dutchman::json::missing_links_message)
+            .map(|message| view.outcome.replace(&message, ""))
+            .unwrap_or_else(|| view.outcome.clone());
+        let (outcome, history) = outcome_and_history(&outcome_text, row.report.as_ref());
         if let Some(outcome) = row
             .report
             .as_ref()
@@ -6495,13 +6716,13 @@ fn display_home(path: &Path) -> String {
 fn preset_description(preset: Preset) -> &'static str {
     match preset {
         Preset::Fast => {
-            "Shape only; no feature history, sketches, parameters or joints. Least memory."
+            "Shape only; no feature history, sketches, parameters, or joints. Least memory."
         }
         Preset::Standard => {
-            "Feature history, sketches, parameters and joints that map; leaves history out if it would not fit in free memory."
+            "Feature history, sketches, parameters, and joints that map; leaves history out if it would not fit in free memory."
         }
         Preset::Full => {
-            "Feature history, sketches, parameters and joints that map. Most memory; keeps history regardless of free memory."
+            "Feature history, sketches, parameters, and joints that map. Most memory; keeps history regardless of free memory."
         }
     }
 }
@@ -6781,6 +7002,7 @@ mod tests {
         assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(false));
         // Saved keys: the marker is on, and the next start shows connected without a read.
         harness.state_mut().preview_onshape(Some("Test designer"));
+        harness.state_mut().onshape.min_interval = 1.25;
         let mut storage = Storage::default();
         eframe::App::save(harness.state_mut(), &mut storage);
         let stored: Value =
@@ -6789,6 +7011,7 @@ mod tests {
         assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(true));
         let restored = crate::onshape::Panel::new(&harness.ctx).restore_settings(Some(&stored));
         assert!(restored.connected());
+        assert_eq!(restored.min_interval, 1.25);
         assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 
@@ -6897,11 +7120,204 @@ mod tests {
         }
     }
 
+    fn output_collision_report(path: &Path) -> Value {
+        dutchman::json::error(
+            dutchman::json::CONVERT,
+            serde_json::json!({}),
+            &dutchman_core::Error::OutputExists {
+                path: path.to_path_buf(),
+            },
+        )
+    }
+
+    #[test]
+    fn collision_keep_both_reserves_other_rows_and_queued_retries() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("synthetic.sc");
+        std::fs::write(&output, b"user output").unwrap();
+        let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        let app = h.state_mut();
+        let job = Job {
+            input: dir.path().join("synthetic.f3z"),
+            output: dir.path().join("synthetic (2).sc"),
+            replace: false,
+            requested: None,
+            fallback: None,
+            checked_output: None,
+            project_files: None,
+            search: Default::default(),
+        };
+        app.rows = vec![Row {
+            input: job.input.clone(),
+            output: Some(job.output.clone()),
+            status: Status::Waiting,
+            progress: None,
+            size: None,
+            report: None,
+            job: Some(job.clone()),
+        }];
+        assert_eq!(
+            app.collision_output(&output, 1),
+            dir.path().join("synthetic (3).sc")
+        );
+        let mut queued = job;
+        queued.output = dir.path().join("synthetic (3).sc");
+        app.collision_retries.push((queued, 2));
+        assert_eq!(
+            app.collision_output(&output, 1),
+            dir.path().join("synthetic (4).sc")
+        );
+    }
+
+    #[test]
+    fn retries_replace_only_the_unchanged_session_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("synthetic.sc");
+        std::fs::write(&output, b"session output").unwrap();
+        let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        let app = h.state_mut();
+        app.written
+            .insert(output.clone(), file_stamp(&output).unwrap());
+        let job = Job {
+            input: dir.path().join("synthetic.f3z"),
+            output: output.clone(),
+            replace: false,
+            requested: None,
+            fallback: None,
+            checked_output: None,
+            project_files: None,
+            search: Default::default(),
+        };
+        let own = app.retry_job(job.clone());
+        assert!(own.replace);
+        assert_eq!(own.output, output);
+        std::fs::write(&output, b"user edited the session output").unwrap();
+        let edited = app.retry_job(job);
+        assert!(!edited.replace);
+        assert_eq!(edited.output, dir.path().join("synthetic (2).sc"));
+        assert_eq!(
+            std::fs::read(output).unwrap(),
+            b"user edited the session output"
+        );
+    }
+
+    #[test]
+    fn late_collision_with_unchanged_session_output_retries_without_asking() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("synthetic.sc");
+        std::fs::write(&output, b"session output").unwrap();
+        let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        let app = h.state_mut();
+        app.written
+            .insert(output.clone(), file_stamp(&output).unwrap());
+        let input = dir.path().join("synthetic.f3z");
+        app.rows = vec![Row {
+            input: input.clone(),
+            output: Some(output.clone()),
+            status: Status::Converting,
+            progress: None,
+            size: None,
+            report: None,
+            job: Some(Job {
+                input,
+                output: output.clone(),
+                replace: false,
+                requested: None,
+                fallback: None,
+                checked_output: None,
+                project_files: None,
+                search: Default::default(),
+            }),
+        }];
+        app.sender
+            .send(Message::Progress(Event::Finished(
+                0,
+                output_collision_report(&output),
+            )))
+            .unwrap();
+        app.receive(&egui::Context::default());
+        assert!(app.replace_confirm.is_none());
+        assert_eq!(app.collision_retries.len(), 1);
+        assert!(app.collision_retries[0].0.replace);
+        assert_eq!(app.collision_retries[0].0.output, output);
+        assert_eq!(app.rows[0].status, Status::NotStarted);
+        let retry = &app.collision_retries[0].0;
+        let checked = retry.checked_output.as_ref().unwrap();
+        for swap in [false, true] {
+            if swap {
+                let foreign = dir.path().join("foreign.sc");
+                std::fs::write(&foreign, b"foreign").unwrap();
+                std::fs::rename(foreign, &output).unwrap();
+            } else {
+                std::fs::write(&output, b"edited").unwrap();
+            }
+            let before = std::fs::read(&output).unwrap();
+            let result = dutchman_core::safe_output::with_checked(&output, Some(checked), || {
+                dutchman_core::safe_output::write(&output, b"retry", true)
+            });
+            assert_eq!(
+                result.unwrap_err().kind(),
+                std::io::ErrorKind::AlreadyExists
+            );
+            assert_eq!(std::fs::read(&output).unwrap(), before);
+        }
+    }
+
+    #[test]
+    fn late_output_collision_asks_instead_of_showing_a_failure() {
+        let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
+        let app = h.state_mut();
+        let input = PathBuf::from("synthetic.f3z");
+        let output = PathBuf::from("synthetic.sc");
+        app.rows = vec![Row {
+            input: input.clone(),
+            output: Some(output.clone()),
+            status: Status::Converting,
+            progress: None,
+            size: None,
+            report: None,
+            job: Some(Job {
+                input,
+                output: output.clone(),
+                replace: false,
+                requested: None,
+                fallback: None,
+                checked_output: None,
+                project_files: None,
+                search: Default::default(),
+            }),
+        }];
+        app.sender
+            .send(Message::Progress(Event::Finished(
+                0,
+                output_collision_report(&output),
+            )))
+            .unwrap();
+        app.receive(&egui::Context::default());
+        assert_eq!(app.rows[0].status, Status::NotStarted);
+        assert!(app.rows[0].report.is_none());
+        assert_eq!(app.replace_confirm.as_ref().unwrap()[0].output, output);
+        assert_eq!(app.collision_rows, vec![0]);
+        app.diagnostic_stopped = true;
+        app.replace_confirm = None;
+        app.collision_rows.clear();
+        app.sender
+            .send(Message::Progress(Event::Finished(
+                0,
+                output_collision_report(&output),
+            )))
+            .unwrap();
+        app.receive(&egui::Context::default());
+        assert!(app.replace_confirm.is_none());
+        assert!(app.collision_retries.is_empty());
+    }
+
     #[test]
     fn models_folder_retries_only_the_selected_board() {
         let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
         let input = PathBuf::from("/tmp/demo/board.kicad_pcb");
         let job = Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input: input.clone(),
@@ -8595,7 +9011,7 @@ mod tests {
                 .build_eframe(|cc| {
                     let mut app = App::new(cc);
                     app.onshape_locale = locale;
-                    app.preview_solidcraft(Some("0.52.0"));
+                    app.preview_solidcraft(Some("0.57.0"));
                     app.checker = Ok(PathBuf::from("/tmp/demo/solidcraft-cli"));
                     app.out_dir = Some(PathBuf::from("/tmp/demo"));
                     app.rows.push(Row {
@@ -8675,31 +9091,39 @@ mod tests {
     #[test]
     fn the_replace_window_draws_its_text_from_the_catalog() {
         use egui_kittest::kittest::Queryable;
-        for locale in [crate::i18n::Locale::En, crate::i18n::Locale::De] {
-            let mut h = egui_kittest::Harness::builder()
-                .with_size(egui::vec2(1280.0, 800.0))
-                .build_eframe(move |cc| {
-                    let mut app = App::new(cc);
-                    app.sync_state_path = None;
-                    app.replace_locale = locale;
-                    app.replace_confirm = Some(vec![dutchman::batch::Collision {
-                        output: PathBuf::from("/tmp/demo/Converted/bracket.sc"),
-                        reason: "not made by Dutchman",
-                        replace: false,
-                    }]);
-                    app
-                });
-            h.run_steps(4);
-            for (text, _) in REPLACE_WINDOW_PLAIN {
-                assert!(
-                    h.query_all_by_label(crate::i18n::text(locale, *text))
-                        .next()
-                        .is_some(),
-                    "{text:?}"
-                );
+        for (locale, one, many, continue_label) in [
+            (crate::i18n::Locale::En, "A design appeared while converting. Replace it, or keep both?", "These designs appeared while converting. Replace them, or keep both?", "Continue"),
+            (crate::i18n::Locale::De, "Während der Konvertierung ist eine Konstruktion hinzugekommen. Ersetzen oder beide behalten?", "Während der Konvertierung sind diese Konstruktionen hinzugekommen. Ersetzen oder beide behalten?", "Weiter"),
+        ] {
+            for late in [false, true] {
+                for count in [1, 3] {
+                    let mut h = egui_kittest::Harness::builder()
+                        .with_size(egui::vec2(1280.0, 800.0))
+                        .build_eframe(move |cc| {
+                            let mut app = App::new(cc);
+                            app.sync_state_path = None;
+                            app.replace_locale = locale;
+                            app.replace_confirm = Some((0..count).map(|n| dutchman::batch::Collision {
+                                output: PathBuf::from(format!("/tmp/demo/Converted/part-{n}.sc")),
+                                reason: "not made by Dutchman",
+                                replace: false,
+                            }).collect());
+                            if late { app.collision_rows.push(0); }
+                            app
+                        });
+                    h.run_steps(4);
+                    if late {
+                        h.get_by_label(if count == 1 { one } else { many });
+                        h.get_by_label(continue_label);
+                        assert!(h.query_all_by_label("Start").next().is_none());
+                    } else {
+                        for (text, _) in REPLACE_WINDOW_PLAIN {
+                            assert!(h.query_all_by_label(crate::i18n::text(locale, *text)).next().is_some(), "{text:?}");
+                        }
+                        assert!(h.query_all_by_label(continue_label).next().is_none());
+                    }
+                }
             }
-            // The reason comes from the core crate and stays English.
-            h.get_by_label("not made by Dutchman");
         }
     }
 }
@@ -8799,7 +9223,7 @@ mod replace_screenshots {
                 .join(directory)
         };
         std::fs::create_dir_all(&directory).unwrap();
-        for case in 0..3 {
+        for case in 0..4 {
             let finished = case == 1;
             let mut harness = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(1280.0, 800.0))
@@ -8808,7 +9232,7 @@ mod replace_screenshots {
                     crate::set_diagnostics_folder(PathBuf::from("/tmp/demo/diagnostics"));
                     let mut app = App::new(cc);
                     app.sync_state_path = None;
-                    app.preview_solidcraft(Some("0.52.0"));
+                    app.preview_solidcraft(Some("0.57.0"));
                     app.checker = Ok(PathBuf::from("/tmp/demo/solidcraft-cli"));
                     app.inputs = ["bracket", "plate", "pin"].map(|name| PathBuf::from(format!("/tmp/demo/{name}.step"))).to_vec();
                     app.size_inputs = Some(app.inputs.clone());
@@ -8821,7 +9245,7 @@ mod replace_screenshots {
                             input: input.clone(), output: Some(output.clone()), status: Status::Converted,
                             progress: None, size: Some(4096),
                             report: Some(serde_json::json!({"ok":true,"mode":"import","losses":[],"input":{"path":"/tmp/demo/bracket.step","format":"step"}})),
-                            job: Some(Job { project_files: None, fallback: None, input, output, replace: false,
+                            job: Some(Job { checked_output: None, project_files: None, fallback: None, input, output, replace: false,
                                 requested: Some(PathBuf::from("/tmp/demo/Converted/bracket.sc")), search: Default::default() }),
                         }];
                     } else {
@@ -8833,6 +9257,7 @@ mod replace_screenshots {
                             output: PathBuf::from(format!("/tmp/demo/Converted/{name}.sc")), reason, replace,
                         }).to_vec());
                     }
+                    if case == 3 { app.collision_rows.push(0); }
                     if case == 2 {
                         app.replace_confirm = Some((1..=12).map(|n| dutchman::batch::Collision {
                             output: PathBuf::from(format!("/tmp/demo/Converted/part-{n:02}.sc")),
@@ -8848,6 +9273,8 @@ mod replace_screenshots {
             image
                 .save(directory.join(if finished {
                     "result.png"
+                } else if case == 3 {
+                    "late-collision.png"
                 } else if case == 2 {
                     "many.png"
                 } else {
@@ -8857,3 +9284,5 @@ mod replace_screenshots {
         }
     }
 }
+
+mod format_expectations;

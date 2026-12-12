@@ -118,5 +118,6 @@ pub(crate) fn read(wire: &Value) -> cadmpeg_ir::CadIr {
     }
     model["product_definitions"] = json!(definitions);
     model["occurrences"] = json!(rows);
-    crate::ir_wire::from_str(&wire.to_string()).unwrap()
+    crate::ir_wire::from_str(&wire.to_string())
+        .unwrap_or_else(|error| panic!("fixture IR: {error}"))
 }

@@ -2,10 +2,24 @@
 
 `crates/dutchman-plugin` is a streaming WebAssembly component front end to Dutchman's
 normal CADIR → SolidCraft conversion pipeline. It reads Fusion `.f3d` and `.f3z`,
-Inventor `.ipt` and `.iam`, SolidWorks `.sldprt` and `.sldasm`, Solid Edge `.par`, `.psm`, and `.asm`, FreeCAD `.FCStd`, and
+Inventor `.ipt` and `.iam`, SolidWorks `.sldprt` and `.sldasm`, FreeCAD `.FCStd`, and
 downloaded Onshape `.onshape-bundle` files. The Onshape reader takes the bundle's bytes only
 and has no network client, so the plugin still asks for no network access.
 The result contains ordinary SolidCraft features and geometry and works without the plugin.
+
+## Open a file straight into SolidCraft
+
+With Dutchman installed and enabled in SolidCraft 0.60 or later, double-click a
+supported file associated with SolidCraft, choose **Open With > SolidCraft**, or
+launch SolidCraft with the file, for example `solidcraft bracket.ipt`. This also
+works when SolidCraft is already running. The Dutchman options form appears
+first; choose your options and open the file, or cancel to leave it unopened.
+
+Use `solidcraft --read-only bracket.ipt` to open the result read-only. The same
+options form appears first. SolidCraft handles read-only mode; Dutchman only
+reads the source file.
+
+Alibre and standalone Parasolid files are not supported yet by this plugin build. Use the Dutchman app for formats it supports beyond the plugin.
 
 It implements SolidCraft's importer interface: the `craft:plugin@0.2.0` package, in the world
 `dutchman-importer` (`wit/dutchman.wit`), which is SolidCraft's `importer-dialog-plugin` plus
@@ -17,7 +31,7 @@ design; the plugin never modifies the active design. `wit/craft-plugin.wit` is a
 SolidCraft's `crates/craft-plugin/wit/plugin.wit` (change it there first). No host checkout is
 needed to build or test this component, or to run its unit tests.
 
-Released SolidCraft refuses this package at install: a component's WIT imports are static, so
+SolidCraft releases older than the package's minimum refuse it at install: a component's WIT imports are static, so
 `folders` and `user-storage` cannot be optional, and a release without them (and without the
 `min_host_version` and `file_first` manifest fields) reports the capability or field it lacks.
 The legacy package's `min_host_version` is the oldest release that serves all of them, 0.52.0: 0.50.0 is the first release
@@ -35,7 +49,7 @@ manifest with minimum host 0.52.0 and only the `onshapebundle` alias. Install th
 package on 0.52–0.54 and rename the download to `.onshapebundle`. The main package
 requires 0.55.0; no runtime capability changes.
 
-Open Fusion, Inventor, SolidWorks, Solid Edge or FreeCAD files, or designs exported from Onshape, with
+Open Fusion, Inventor, SolidWorks, or FreeCAD files, or designs exported from Onshape, with
 **File > Open**. Before reading
 native geometry, the plugin checks bounded archive indexes and the desktop app's measured
 memory/time estimate. The ceilings come from the host: at the start of each import the plugin reads
@@ -46,7 +60,7 @@ capped there whatever a host reports). A host with no fuel or time limit reports
 estimate exceeds, so those two gates never fire; the memory gate always does. Where the host's
 answer is unavailable (the unit tests), the manifest's own figures apply: 1,700 MB, five minutes
 and 100 billion fuel (`preflight::PLUGIN_BUDGET`). A refusal
-is one line that names the limit that fired, what the design needs and what the plugin has
+is one line that names the limit that fired, what the design needs, and what the plugin has
 (`preflight::too_large`), then points to the [Dutchman app download](https://dutchmancad.xyz/download).
 Every place the plugin is the limit ends its message with `notice::needs_app`: one plain line saying what the plugin can't do here, then "Use the Dutchman app" and the download link. Sizes and work use `preflight::too_large`; an opened Onshape download, and an "Incomplete" import (linked or missing parts), add a first report item with the code `dutchman.app` (`report::host`); files the plugin does not open, sizes past its input and output limits, and folder refusals carry the line in the message (`notice::failure`, `notice::folder_access`). A timeout or memory trap raised by SolidCraft itself cannot be reworded by the guest, so the estimate refuses before work for what it can predict. Each line has a unit test.
 
@@ -164,7 +178,7 @@ FreeCAD shapes and consumed Fusion bodies. Stand up adds a +90° X rotation (+Y 
 to a wrapper occurrence only after mapping and checks, preserving editable local features.
 These two opt-in controls are plugin options; they do not add CLI flags.
 
-There is no plugin UI code. The host draws the form, loss report, Open and Cancel controls
+There is no plugin UI code. The host draws the form, loss report, Open, and Cancel controls
 and asks for read access to the selected input's folder (`input_folder`) for assembly
 parts.
 
@@ -175,10 +189,10 @@ Two ways to give the plugin an assembly's parts:
   shows a folder field with **Browse...** in the form. The person picks the folder that holds
   the parts, such as a Fusion export folder, and SolidCraft grants read access to it for that
   one import. The grant is the property key, so the guest reads parts with
-  `folders.read("parts_folder", path, ...)`, `folders.size` and `folders.resolve`, relative to the
+  `folders.read("parts_folder", path, ...)`, `folders.size`, and `folders.resolve`, relative to the
   picked folder; the main file is still read through `source`. The value in the options is only
   a switch: the plugin never opens that path. A default or saved value grants nothing, and a
-  script, `solidcraft-cli` or MCP call that names a folder gets no grant either: SolidCraft
+  script, `solidcraft-cli`, or MCP call that names a folder gets no grant either: SolidCraft
   allows a non-empty folder value there only when an install approval already covers it, and an
   importer manifest cannot declare one (`runtime.permissions.files` is refused for importers).
   So scripts keep using `input_folder`.
@@ -197,20 +211,20 @@ Per-user settings (`user-storage@0.1`) keep the three dialog options. After an i
 (`settings::encode`); SolidCraft publishes it only when it accepts the design, so a failed or
 canceled import saves nothing. The dialog hook (`dialog@0.1`, `dialog-provider.update-fields`) reads
 that key when a file is chosen and replies with a `default` for each option the stored value
-holds validly (`settings::field_defaults`); nothing stored, a damaged value or a value the form
+holds validly (`settings::field_defaults`); nothing stored, a damaged value, or a value the form
 does not offer leaves the manifest's defaults. The parts folder is never stored. The hook reads
 only its own settings, runs no conversion and gets no folder grant. Scripts and MCP pass options
 directly and never run the hook, but an accepted scripted import still saves the options it
 used. There is no network or clock permission and no write grant. The plugin resolves relative part paths and relocates stored absolute paths by their
 longest safe suffix (a suffix through a hidden name such as `.shortcut-targets-by-id` is skipped, because SolidCraft refuses hidden names in a folder read), trying folders nearest the referring assembly first, within the
 granted input folder. SolidWorks and FreeCAD prefer a copy beside the referring assembly.
-It never searches outside the granted folder, Inventor project libraries or the saving
+It never searches outside the granted folder, Inventor project libraries, or the saving
 machine's absolute paths. The host must enforce the folder capability and symlink rules;
 unresolved parts are reported by the normal assembly reader. For `.iam` and `.sldasm` the
 adapter first calls `source.resolve` on the opened file's own name; a permission refusal there
 stops the import before any read, with a message naming the `input_folder` grant and what it is
 for (`notice::folder_access`). A refusal on a later part read gets the same message. The plugin reads
-its fuel, time and memory ceilings from the host (`craft:host/limits`) but cannot change them; a fuel trap is
+its fuel, time, and memory ceilings from the host (`craft:host/limits`) but cannot change them; a fuel trap is
 raised by the host and cannot be reworded by the guest. A missing-part message
 asks you to keep the part in the input folder with its expected name and relative path.
 
@@ -263,7 +277,7 @@ getrandom's `unsupported` backend instead does not compile with getrandom 0.4.3 
 feature (rust-random/getrandom#875 fixes it); after a release with that fix, the backend
 choice replaces the stubs. Buildq uses a worktree-specific target directory under
 `~/builds/buildq-target/dutchman/` (or `~/.cache/buildq/target/dutchman/` without the build
-drive). `.cargo/config.toml` applies `opt-level=z`, fat LTO, stripping and one codegen unit
+drive). `.cargo/config.toml` applies `opt-level=z`, fat LTO, stripping, and one codegen unit
 to this target and its dependencies; native release settings stay unchanged.
 
 On this target `std::time::Instant::now()` panics and threads cannot start. Dutchman reads
@@ -342,7 +356,7 @@ options. Member lookups consider at most 64 path components and 4096-byte relati
 Oversize output or report fails before any output is sent. Native decoding still
 materializes each input file and the writer builds the whole ZIP in memory; streaming
 bounds host-call size, not total conversion memory. The host must independently enforce
-its budgets, cancellation and fresh-instance behavior after traps.
+its budgets, cancellation, and fresh-instance behavior after traps.
 
 ## Verification in the host
 
@@ -363,7 +377,7 @@ written as the visible model; one the host can't check (an older SolidCraft with
 reason and stays hidden beside the visible original, as before. It never labels an
 unchecked history verified. A command that fails in the host is an answer
 (`{"error": ...}`) the writer compares like the CLI's; only a transport failure is `Err`.
-Parsing, tolerances and source-coordinate comparisons stay in the writer, and stand-up
+Parsing, tolerances, and source-coordinate comparisons stay in the writer, and stand-up
 is applied after the checks.
 
 The Wasmtime harness refuses evaluation for ordinary fixture comparisons, keeping them
@@ -382,7 +396,7 @@ Sandbox audit:
 - `wit-bindgen` emits unsafe canonical ABI exports (pointer marshalling and linker names).
   The plugin crate uses `deny(unsafe_code)` instead of the workspace's `forbid`, with
   one `allow` around the generated `export!` invocation in `adapter.rs`. There is no
-  handwritten unsafe code. Core, writer and the rest of the workspace keep their lints.
+  handwritten unsafe code. Core, writer, and the rest of the workspace keep their lints.
 - External assembly resolution natively uses `std::fs`: the default-on `source-reader`
   core feature adds a caller-owned reader/resolver seam in `source.rs` and `locate.rs`.
   The reader receives the per-file byte cap and must refuse larger files before producing
@@ -390,10 +404,10 @@ Sandbox audit:
   passes `PartPositions::Smart` and uses one worker.
 - Core scoped workers run serially on wasm (`parallel.rs`). The plugin constructs no
   progress observer, so no heartbeat thread starts.
-- SolidCraft CLI discovery, subprocesses, replay and temporary files are unavailable in
+- SolidCraft CLI discovery, subprocesses, replay, and temporary files are unavailable in
   the sandbox; checks run through the host's `evaluate` import instead (see above).
 - The component imports nothing but `craft:plugin` interfaces: no clock, random,
-  filesystem, environment or network. Time reads use the frozen clock described above.
+  filesystem, environment, or network. Time reads use the frozen clock described above.
 
 ## Loss report
 

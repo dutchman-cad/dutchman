@@ -15,6 +15,31 @@ pub(crate) fn roll_commands(id: u64) -> [Value; 2] {
     ]
 }
 
+/// The command SolidCraft was given for the stored feature `feature` that it refused with
+/// `why`: `solid.<type>` with the feature's fields as its parameters (its edges already
+/// resolved), and a `note` naming the refusal, which `solidcraft-cli run` ignores.
+pub(crate) fn refused_command(feature: &Value, why: &str) -> Value {
+    let kind = feature
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("feature");
+    let params: serde_json::Map<String, Value> = feature
+        .as_object()
+        .map(|fields| {
+            fields
+                .iter()
+                .filter(|(key, _)| !matches!(key.as_str(), "id" | "name" | "type" | "suppressed"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .collect()
+        })
+        .unwrap_or_default();
+    json!({
+        "command": format!("solid.{kind}"),
+        "params": params,
+        "note": format!("refused by SolidCraft: {}", dutchman_core::clean_refusal(why)),
+    })
+}
+
 /// The script Dutchman gives `solidcraft-cli run` to rebuild the history of the design in
 /// `design` (a `.sc` archive): for every feature, roll the timeline to just after it and
 /// inspect the bodies. Run it with `solidcraft-cli run <script> --in <design>`.
@@ -62,6 +87,24 @@ mod tests {
         assert_eq!(script.len(), 4);
         assert_eq!(script[2]["params"]["feature"], 7);
         assert_eq!(script[3]["command"], "document.inspect");
+    }
+
+    #[test]
+    fn a_refused_feature_becomes_a_command_with_a_note() {
+        let feature = json!({"id": 5, "name": "Fillet1", "type": "fillet", "suppressed": false,
+            "radius": "1 mm", "edges": [[5.0, 0.0, 10.0]], "body": "Body1"});
+        let command = refused_command(
+            &feature,
+            "feature \"Fillet1\" failed: the blend is larger than the neighboring faces",
+        );
+        assert_eq!(command["command"], "solid.fillet");
+        assert_eq!(command["params"]["radius"], "1 mm");
+        assert_eq!(command["params"]["edges"], json!([[5.0, 0.0, 10.0]]));
+        assert!(command["params"].get("id").is_none());
+        assert_eq!(
+            command["note"],
+            "refused by SolidCraft: SolidCraft refused feature \"Fillet1\": the blend is larger than the neighboring faces"
+        );
     }
 
     #[test]
