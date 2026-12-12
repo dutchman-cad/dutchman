@@ -1694,3 +1694,50 @@ fn unbound_final_parts_keep_the_timeline_and_name_the_loss() {
     assert!(codes(&report).contains(&super::CODE_UNBOUND_PARTS.to_owned()));
     assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
 }
+
+#[test]
+fn named_body_producers_bind_final_parts_without_stored_states() {
+    use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+    use cadmpeg_ir::design::refs::EntityRef;
+    let mut ir = design_only(
+        vec![
+            feature(1, "First", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Second", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let producer = ir.design.features[0].id.clone();
+    let bodies: Vec<_> = ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.clone())
+        .collect();
+    assert!(!bodies.is_empty());
+    let mut entries = ir.design.names.entries().clone();
+    for body in &bodies {
+        entries.insert(
+            EntityRef::Body(body.clone()),
+            NameEntry {
+                name: Some(TopoName::Generated {
+                    kind: NameKind::Body,
+                    feature: producer.clone(),
+                    role: Some(GenerationRole::Body),
+                    generator: None,
+                    index: None,
+                }),
+                native: None,
+            },
+        );
+    }
+    ir.design.names = entries.into();
+    let mut report = Report::default();
+    let (projected, _) = super::project(&ir, &mut report).unwrap();
+    let rows = projected["features"].as_array().unwrap();
+    let expected: Vec<_> = bodies.iter().map(|body| body.as_str().to_owned()).collect();
+    assert_eq!(rows[1]["id"], feature_id(1));
+    assert_eq!(rows[1]["outputs"], json!(expected));
+    assert_eq!(rows[2]["outputs"], json!([]));
+    assert!(!codes(&report).contains(&super::CODE_UNBOUND_PARTS.to_owned()));
+}
