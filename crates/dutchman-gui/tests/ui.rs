@@ -9453,8 +9453,10 @@ fn batch_review_screenshots(private_review: bool) {
             // AccessKit scroll requests do not move this ScrollArea, so wheel it down with the
             // pointer over the results panel, as a person would.
             let over_results = harness.get_by_label(consent).rect().center();
+            let footer_top = harness.get_by_label("Convert").rect().top();
             for _ in 0..40 {
-                if window.contains_rect(harness.get_by_label(controls[1]).rect()) {
+                let last_control = harness.get_by_label(controls[1]).rect();
+                if window.contains_rect(last_control) && last_control.bottom() <= footer_top {
                     break;
                 }
                 harness.hover_at(over_results);
@@ -9471,6 +9473,10 @@ fn batch_review_screenshots(private_review: bool) {
                 assert!(
                     window.contains_rect(rect),
                     "{locale}: {label} clipped at {rect:?}"
+                );
+                assert!(
+                    rect.bottom() <= footer_top,
+                    "{locale}: {label} covered by bottom bar at {rect:?}"
                 );
             }
             "batch-review-bottom"

@@ -1,7 +1,9 @@
 # The desktop app
 
 The window opens wider than tall (1280 by 800 points, or 90% of a smaller monitor) and
-never smaller than 520 by 420.
+never smaller than 520 by 420. In a wide window, the choices and results columns scroll
+separately above the Convert bar. The results scrollbar includes the batch summary and
+private upload review, so its Send and Cancel buttons can be brought fully into view.
 
 ## Fusion tool libraries
 

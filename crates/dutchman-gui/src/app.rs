@@ -3037,6 +3037,7 @@ impl App {
                 });
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(right));
             self.unfinished_notice(ui);
             self.results(ui, view, true);
         });
@@ -5151,6 +5152,23 @@ impl App {
     }
 
     fn results(&mut self, ui: &mut egui::Ui, view: &present::RunView, own_scroll: bool) {
+        if own_scroll {
+            // Scroll the summary and private review along with the cards. Leaving them
+            // above the scroll area can push Send/Cancel below the conversion bar.
+            let mut area = ScrollArea::vertical()
+                .id_salt("main-results")
+                .max_height(ui.available_height())
+                .auto_shrink([false, false]);
+            if self.reveal == Some(Reveal::Results) {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show(ui, |ui| self.results_content(ui, view, true));
+        } else {
+            self.results_content(ui, view, false);
+        }
+    }
+
+    fn results_content(&mut self, ui: &mut egui::Ui, view: &present::RunView, own_scroll: bool) {
         let p = *theme::palette(ui);
         let heading = section_label(ui, &p, "Results");
         let reveal = self.reveal.take();
@@ -5246,17 +5264,7 @@ impl App {
                 ui.add_space(theme::SPACE_2);
             }
         };
-        if own_scroll && !self.rows.is_empty() {
-            let mut area = ScrollArea::vertical()
-                .id_salt("main-results")
-                .auto_shrink([false, false]);
-            if reveal == Some(Reveal::Results) {
-                area = area.vertical_scroll_offset(0.0);
-            }
-            area.show(ui, |ui| cards(ui));
-        } else {
-            cards(ui);
-        }
+        cards(ui);
         if let Some(action) = action {
             self.notice = None;
             if let Err(err) = self.act(action, ui.ctx()) {
