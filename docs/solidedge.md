@@ -27,7 +27,7 @@ The steps below track detection, geometry, and the remaining history and assembl
 
 | Step | What it brings | Issue |
 |---|---|---|
-| Detect `.par`, `.psm` and `.asm` | The files are recognized and handed to cadmpeg's codec, with a plain report when the codec can't read one. | [#841](https://github.com/dutchman-cad/dutchman/issues/841) |
+| Detect `.par`, `.psm`, and `.asm` | The files are recognized and handed to cadmpeg's codec, with a plain report when the codec can't read one. | [#841](https://github.com/dutchman-cad/dutchman/issues/841) |
 | Part bodies | Parts convert as geometry, with a report that the history isn't read yet. | [#842](https://github.com/dutchman-cad/dutchman/issues/842) |
 | Units and template settings | The part's units carried into SolidCraft. | [#843](https://github.com/dutchman-cad/dutchman/issues/843) |
 | Synchronous-mode parts | A plain report for parts with no ordered history to replay. | [#844](https://github.com/dutchman-cad/dutchman/issues/844) |
@@ -80,7 +80,7 @@ resolved bore and entry dimensions are kept; blind drill-point depths are measur
 to the cylindrical shoulder in SolidCraft. Existing SolidCraft version gates still
 apply, including those for entry-recess drill points and thread details.
 
-An unresolved entry form, counterbore dimensions or countersink dimensions leaves
+An unresolved entry form, counterbore dimensions, or countersink dimensions leaves
 the source geometry in place with a specific reason. A missing extent is refused
 rather than guessed to mean through all, and the bore diameter must be positive.
 Native hole tables are not interpreted by Dutchman. Design-only hole operations
@@ -97,7 +97,7 @@ final-body edges are never substituted for missing input geometry.
 
 Vertex setbacks are not supported yet and receive a named refusal, keeping the stored
 geometry. Variable rounds require a proven chain direction and are refused without it.
-Missing input topology, parameter-bound dimensions and native selections retain explicit
+Missing input topology, parameter-bound dimensions, and native selections retain explicit
 refusal reasons. This projection does not add a native Solid Edge decoder.
 
 Solid Edge assemblies read referenced `.par`, `.psm`, and nested `.asm` files from disk.

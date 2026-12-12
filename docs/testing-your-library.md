@@ -3,7 +3,7 @@
 This guide is for anyone willing to run Dutchman over their own CAD library and tell us what
 broke. You convert everything on your own machine and choose what, if anything, reaches us:
 an **anonymous report**, which says what converted and what did not, by cause, with no file
-names, paths, part names or geometry in it, or a report you review and send from the app.
+names, paths, part names, or geometry in it, or a report you review and send from the app.
 
 If you have a report-anon.json from an older release, re-run with the newest release before sharing it.
 
@@ -96,7 +96,7 @@ dutchman convert-all ~/CAD \
   done, and only the rest are converted.
 - Inventor assemblies find their part files as Inventor does: at the paths they store, else
   in the project the nearest Inventor project file (`.ipj`) above them describes, with its
-  workspace, library and imported-components folders. A shared library kept elsewhere is
+  workspace, library, and imported-components folders. A shared library kept elsewhere is
   searched too with `--search DIR` (give it more than once for several). See
   [Finding the part files](inventor.md#finding-the-part-files).
 - As it runs, Dutchman prints each file's result, with what it lost grouped by component for
@@ -117,7 +117,7 @@ dutchman doctor ~/CAD --out ~/dutchman-test/checked --jobs 4 --memory-mb 16000
 
 `--memory-mb` is the total for all the designs converting at once. Run the same command again
 to resume. Keep the output folder outside your library. Only the top-level `report.json` in it is
-anonymous; the converted designs, `local-key.json` and `private-checkpoints/` stay private.
+anonymous; the converted designs, `local-key.json`, and `private-checkpoints/` stay private.
 Findings are advisory, and [Doctor calibration](doctor-calibration.md) gives their limits.
 
 ## 3. Read the report
@@ -131,7 +131,7 @@ Findings are advisory, and [Doctor calibration](doctor-calibration.md) gives the
   and `write` are Dutchman, `solidcraft` is SolidCraft checking the result, `input` is the file
   itself (missing parts beside an assembly, say).
 - `errors`: every distinct reason a file failed, most files first.
-- `losses`, `blocked_features` and `verification`: what converted files lost, which features
+- `losses`, `blocked_features`, and `verification`: what converted files lost, which features
   kept a history from being written, and why histories were not checked.
 - `timing` and `slowest`: how long files took.
 
@@ -142,7 +142,7 @@ see which of your files it is. [The report's fields](report-anon.md) are all des
 
 | File | Share? |
 |---|---|
-| `report-anon.json` | **Yes**, after reading it. It holds no names, paths or geometry. If you find a name in it, leave that part out and tell us: it is a bug. |
+| `report-anon.json` | **Yes**, after reading it. It holds no names, paths, or geometry. If you find a name in it, leave that part out and tell us: it is a bug. |
 | Parts of it (one cause, a few ids) | Yes. |
 | `report-key.json`, the salt | **No.** They turn ids back into your file paths. |
 | The journal, `dutchman.log`, `--json` output, the printed results | No. They hold your file paths and names. |
@@ -173,9 +173,9 @@ not there: we work out where the fix belongs and take it upstream, then tell you
 the issue when a Dutchman release fixes it. To help with a fix yourself, follow the
 [optional contribution tiers](#want-to-go-further) after reporting here.
 
-- **One issue per distinct cause**: one entry of `errors`, `losses` or `blocked_features`.
+- **One issue per distinct cause**: one entry of `errors`, `losses`, or `blocked_features`.
   Ten files failing for one reason are one issue.
-- In each: the format, source program and version, the cause as the report gives it
+- In each: the format, source program, and version, the cause as the report gives it
   (message or code, stage, upstream), the counts, a few file ids, and the report's
   `versions` block copied verbatim. Include `dutchman --version` and
   `solidcraft-cli --version` output too, or "none" if no SolidCraft was installed.
@@ -360,10 +360,10 @@ report's versions block verbatim. Doctor's report.json has no versions block, so
 these command outputs separately. State the source program and version from metadata already
 reported by Dutchman; ask me once if missing. If exact builds are unknown, record the program,
 desktop or web, and the years the files are from.
-Do not read my design files, the converted designs, local-key.json or private-checkpoints/.
+Do not read my design files, the converted designs, local-key.json, or private-checkpoints/.
 Read only the anonymous report.json. List each distinct problem, most files first, and narrow the
 biggest ones with diagnose_narrow. For a report I might send, call report_preview and show me
-the choices, the part roles and the sizes. Offer only an anonymous summary from my own files,
+the choices, the part roles, and the sizes. Offer only an anonymous summary from my own files,
 never a bundle containing their geometry. Call report_submit only after I say yes to that report,
 that summary choice and the public-test box. Never send anything else, anywhere. For a GitHub issue,
 draft it for me to review and post, with those versions and anonymous facts only.
@@ -379,16 +379,16 @@ groups what went wrong and drafts the issues **for you to review**; it does not 
 
 ```text
 I am testing Dutchman (https://github.com/dutchman-cad/dutchman) on my CAD library. My files
-must never leave this machine: do not upload, paste or attach any design file or its contents
+must never leave this machine: do not upload, paste, or attach any design file or its contents
 anywhere, and do not post anything to GitHub or elsewhere yourself.
 
 Run dutchman --version and solidcraft-cli --version if installed, using its full path or
 SOLIDCRAFT_CLI when needed; record "none" if no SolidCraft was installed. State the source
 program and version from metadata already reported by Dutchman; ask me once if missing.
-If exact builds are unknown, give the program, desktop or web, and years the files are from.
+If exact builds are unknown, give the program, desktop, or web, and years the files are from.
 
 1. Run Dutchman's batch over my library at <LIBRARY FOLDER>, writing to <RESULTS FOLDER>
-   (outside the library), with a journal, an anonymous report and a key:
+   (outside the library), with a journal, an anonymous report, and a key:
    dutchman convert-all <LIBRARY FOLDER> --out-dir <RESULTS FOLDER>/designs
      --journal <RESULTS FOLDER>/journal.jsonl
      --report-anon <RESULTS FOLDER>/report-anon.json
@@ -404,7 +404,7 @@ If exact builds are unknown, give the program, desktop or web, and years the fil
    up to five file ids, and the report's versions block copied verbatim. Add the command
    outputs and source program/version collected above; keep nulls in the block unchanged.
    Use only report-anon.json for the other technical facts. Check
-   each draft for anything that looks like a file name, path, part or company name, and
+   each draft for anything that looks like a file name, path, part, or company name, and
    remove it.
 5. Save the drafts as Markdown files in <RESULTS FOLDER>/issues/ and list them for me. I will
    read them and post the ones I choose. End by showing the four tiers from this guide's
@@ -422,13 +422,13 @@ private names yourself and do not paste them into chat.
 
 ```text
 Help me make a minimum reproduction of a Dutchman conversion failure. My original CAD
-file and its contents must stay local. Do not upload, paste, attach or post any file,
-geometry, name, path, entity id or parameter value from it. Do not post an issue for me.
+file and its contents must stay local. Do not upload, paste, attach, or post any file,
+geometry, name, path, entity id, or parameter value from it. Do not post an issue for me.
 
 Run dutchman --version and solidcraft-cli --version if installed, using its full path or
 SOLIDCRAFT_CLI if needed; record "none" if no SolidCraft was installed. State the source
 program and version from metadata already reported by Dutchman; ask me once if missing.
-If exact builds are unknown, give the program, desktop or web, and years the files are from.
+If exact builds are unknown, give the program, desktop, or web, and years the files are from.
 
 1. If you can run local tools, run:
    dutchman repro <ORIGINAL FILE> --out <FRESH RESULTS FOLDER>
@@ -438,8 +438,8 @@ If exact builds are unknown, give the program, desktop or web, and years the fil
 2. Keep kit/local-key.json local. Read it only if you are running locally and keeping
    its contents local; otherwise ask me to look up the anonymous ordinal myself without
    pasting names or key contents. Do not enable MCP include_local_key for a remote chat.
-   Never read or upload the original design, ordinary logs or journals.
-3. Explain the failure stage, complete finding-code set and narrowing limits. Coach me,
+   Never read or upload the original design, ordinary logs, or journals.
+3. Explain the failure stage, complete finding-code set, and narrowing limits. Coach me,
    one step at a time, to build a small design in my CAD program using next-steps.md.
    Save and run repro on each candidate into a fresh folder. Keep a candidate only when
    the failure stage and complete code set match. Counts may decrease from 88 to 1.
@@ -449,7 +449,7 @@ If exact builds are unknown, give the program, desktop or web, and years the fil
    shape from scratch before proposing it for sharing.
 5. Draft an issue for dutchman-cad/dutchman for me to review and post. Use anonymous.json
    facts only: copy its versions block verbatim, plus format, stage, category, finding
-   codes/counts, kinds and anonymous ordinals. Add the command outputs and source program/version
+   codes/counts, kinds, and anonymous ordinals. Add the command outputs and source program/version
    collected above. If no rebuilt design reproduces, say so. Exclude private names, paths, ids,
    geometry and parameter values, including the MCP response envelope's local paths.
 6. Tell me to attach anonymous.json and the small rebuilt file only if it reproduces

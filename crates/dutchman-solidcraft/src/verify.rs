@@ -2410,7 +2410,7 @@ fn match_complete_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcom
     if replayed.is_empty() || expected.is_empty() || !replayed.iter().chain(expected).all(complete)
     {
         return Outcome::Unverified(
-            "inference requires finite volume, area, complete bounds and placement for every body"
+            "inference requires finite volume, area, complete bounds, and placement for every body"
                 .to_owned(),
         );
     }
@@ -2996,7 +2996,7 @@ fn step_bodies(inspect: &Value) -> Result<ReplayedBodies, String> {
 
 fn replayed_edge(row: &Value) -> Result<ReplayedEdge, String> {
     edge_fields(row).ok_or_else(|| {
-        format!("{CLI_NAME} result has an edge without its ends, midpoint or length")
+        format!("{CLI_NAME} result has an edge without its ends, midpoint, or length")
     })
 }
 
@@ -3035,7 +3035,7 @@ fn replayed_face(row: &Value) -> Result<ReplayedFace, String> {
             point: triple(row, "point")?,
         })
     })()
-    .ok_or_else(|| format!("{CLI_NAME} result has a face without its name, area or point"))
+    .ok_or_else(|| format!("{CLI_NAME} result has a face without its name, area, or point"))
 }
 
 fn edge_fields(row: &Value) -> Option<ReplayedEdge> {

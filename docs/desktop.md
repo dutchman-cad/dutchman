@@ -106,12 +106,12 @@ your Onshape API calls."; above 50 calls it asks you to continue first. See
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning
-and excluded from job, failure and skipped-file counts.
+and excluded from job, failure, and skipped-file counts.
 
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
 
-Drop a CAD file, a folder, or a project `.zip`. The card shows assembly, part and STEP
+Drop a CAD file, a folder, or a project `.zip`. The card shows assembly, part, and STEP
 counts before conversion. A new folder beside the input, named `Project (SolidCraft)`,
 is selected automatically; **Choose…** can select another output folder. Existing folders
 receive a numbered alternative.
@@ -143,7 +143,7 @@ Inventor and SolidWorks assembly references select the top-level roots, which co
 with their parts resolved inside the project; unused parts convert afterwards. A same-name STEP export beside
 a native file is kept as a fallback if the native conversion fails.
 
-The **Inventor project** row under **Advanced** (the folder, **Automatic** and **Choose…**) appears only for inputs containing Inventor files.
+The **Inventor project** row under **Advanced** (the folder, **Automatic**, and **Choose…**) appears only for inputs containing Inventor files.
 Available memory is labeled as memory and hidden when unknown. Automatic SolidCraft
 selection compares the versions found on PATH, beside Dutchman and in installed applications, choosing
 the newest; `SOLIDCRAFT_CLI` remains an explicit override.
@@ -190,10 +190,10 @@ The window has three numbered steps, one under another, then a row with **Conver
 **2. Choose where to save them** has **Save to**, the output folder (cut in the middle when
 it is long), and **Choose…**. **3. Pick how to convert them** holds the conversion options,
 each label before its control: **Preset**, **Advanced** (**Part positions**, **Up axis** and
-the **Keep** checkboxes), **Output format**, **Existing files** and **Checks**. Mechanical
+the **Keep** checkboxes), **Output format**, **Existing files**, and **Checks**. Mechanical
 designs and other designs use the same layout.
 
-Open `dutchman-gui`, add design files, folders or project ZIPs, and press
+Open `dutchman-gui`, add design files, folders, or project ZIPs, and press
 **Convert**. Convert stays visible while you scroll through settings or results. The
 **Preset** selector starts at **Standard**:
 
@@ -270,7 +270,7 @@ wraps at spaces.
 
 A converted design opens in SolidCraft from its card, in the SolidCraft the version pill shows
 when you chose a `solidcraft-cli`: on macOS the `.app` that `solidcraft-cli` sits in (`open -a`),
-on Linux the `solidcraft` app, AppImage or Flatpak of the same install, on Windows the
+on Linux the `solidcraft` app, AppImage, or Flatpak of the same install, on Windows the
 `SolidCraft.exe` beside it. If that install has only the command-line tool, the card says so and
 opens nothing. With no `solidcraft-cli` chosen it is the app that `SOLIDCRAFT_APP` names, else
 `solidcraft` on `PATH` or beside Dutchman, else the system's app for `.sc` files, and the status
@@ -291,7 +291,7 @@ the version or **not found**, shorten **Update**, and put theme choices in a men
 When space is limited, header controls sit on a second row below the title and version,
 so Settings, the SolidCraft status, themes, problem reports, and updates stay reachable.
 The logo stays level with the title at every window width.
-Settings, the SolidCraft status, **Update**, **Donate** and **Discord** share one button
+Settings, the SolidCraft status, **Update**, **Donate**, and **Discord** share one button
 shape and height, and the theme choices and **Report a problem** sit on the same line.
 The header has **Donate** (opens the donate page at dutchmancad.xyz) and **Discord** (opens
 the Discord invite) beside Settings; each only opens your browser. **Settings** has **Show the
@@ -418,9 +418,9 @@ Copy lets you save it elsewhere,
 using the same filename by default. Every card in a batch uses the same log; retries keep
 the other cards linked to their original run.
 
-Log names include UTC date and time, Dutchman version and result, for example
+Log names include UTC date and time, Dutchman version, and result, for example
 `2026-11-02_163710_dutchman-0.2.6_failed.jsonl`. A live or crashed run keeps `running`;
-completed runs use `converted`, `failed` or `stopped`. **Open diagnostics folder** opens the
+completed runs use `converted`, `failed`, or `stopped`. **Open diagnostics folder** opens the
 folder containing the newest 50 logs, including older time-only names.
 
 **Review and send report** names this run's log automatically and lets you show or copy it.
@@ -493,7 +493,7 @@ older than the newest supported release (0.61), the default is the recommended v
 SolidCraft on it, at any patch, shows **Up to date (0.52 is the recommended version)** in
 Settings and gets no update offer, and an older SolidCraft is offered 0.52, not 0.53. A
 SolidCraft already on the newest release is supported and shows **Up to date**. When the
-default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis and Fusion exports
+default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis, and Fusion exports
 finish. While installation runs, new conversions and exports wait. **Remind me later** waits three days; **Skip these versions** remembers each item and
 version separately. A newer version is eligible again.
 
@@ -593,7 +593,7 @@ Dutchman can be closed while a download is still running.
   release programs beside the Windows executable identify a portable folder. Dutchman
   downloads and verifies the ZIP, stages all three programs and bundled guidance on the
   install volume, renames each file the package lists (the three programs and the files under
-  `docs`, `skills` and `AGENTS.md`) to `<name>.dutchman-old`, and puts the new files beside
+  `docs`, `skills`, and `AGENTS.md`) to `<name>.dutchman-old`, and puts the new files beside
   them. Your own files, including other files inside `docs` or `skills`, are never moved.
   If replacement fails, it attempts to restore the originals and explains any recovery
   needed. The running app keeps working; **Restart now** becomes available once conversions
@@ -646,7 +646,7 @@ the included copy. Downloads are verified before replacement. Errors appear in S
 
 The first time the app starts it asks whether to send daily conversion counts: formats and
 outcomes with rough sizes and times. The question says that Dutchman never sends your files,
-file names, paths or design content. Sharing is off unless you choose **Send daily conversion
+file names, paths, or design content. Sharing is off unless you choose **Send daily conversion
 counts**; **No thanks** keeps it off for good, and **Settings** opens **Settings > Privacy**.
 Nothing is counted or sent before you say yes, and closing the question leaves it for the next
 start.

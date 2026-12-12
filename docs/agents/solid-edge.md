@@ -1,7 +1,7 @@
 # Working a Solid Edge issue with an AI agent
 
 For the Solid Edge sub-issues of [#840](https://github.com/dutchman-cad/dutchman/issues/840)
-(#841-#854). Read [AGENTS.md](../../AGENTS.md) first: it has the build, the checks and the
+(#841-#854). Read [AGENTS.md](../../AGENTS.md) first: it has the build, the checks, and the
 pull-request rules. This page adds what is specific to Solid Edge.
 
 ## Where the work splits
@@ -17,10 +17,10 @@ the pull request a draft. Never read Solid Edge bytes in Dutchman: that belongs 
 
 ## Steps
 
-1. **Read the issue.** Its **Known**, **Unknown** and **How to verify** sections are the brief.
+1. **Read the issue.** Its **Known**, **Unknown**, and **How to verify** sections are the brief.
    Read the cadmpeg issue it depends on, and the repro files and STEP exports attached there.
 2. **See what cadmpeg gives you.** Convert a repro with `--json` and read the `history.features`
-   rows: each has a `kind`, a `status` and a `reason`. A row refused for a reason Dutchman owns
+   rows: each has a `kind`, a `status`, and a `reason`. A row refused for a reason Dutchman owns
    is your target.
 3. **Find the mapping.** Format detection is in `crates/dutchman-core/src/format.rs`. Feature
    history mapping is in `crates/dutchman-solidcraft/src/history/`, one file per operation

@@ -226,7 +226,7 @@ platforms below. Each archive holds `dutchman` (the command), `dutchman-mcp` (th
 |---|---|
 | Linux, x86_64 | `dutchman-VERSION-x86_64-unknown-linux-gnu.tar.gz` |
 | Linux, ARM64 | `dutchman-VERSION-aarch64-unknown-linux-gnu.tar.gz` |
-| macOS, Apple silicon or Intel | `dutchman-VERSION-macos-universal.tar.gz` |
+| macOS, Apple silicon, or Intel | `dutchman-VERSION-macos-universal.tar.gz` |
 | macOS, Apple silicon (per-chip archive) | `dutchman-VERSION-aarch64-apple-darwin.tar.gz` |
 | macOS, Intel (per-chip archive) | `dutchman-VERSION-x86_64-apple-darwin.tar.gz` |
 | Windows, x86_64 | `dutchman-VERSION-x86_64-pc-windows-msvc.zip` |

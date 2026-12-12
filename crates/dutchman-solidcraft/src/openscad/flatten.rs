@@ -240,7 +240,7 @@ impl Flatten<'_> {
                     Severity::Degraded,
                     "openscad/parameter-expression",
                     format!(
-                        "`{}` in a rotate, scale, mirror or matrix transform depends on {names}: SolidCraft's moves take parameters only for a translation, so it is written as its value and editing {names} will not turn or stretch the solid",
+                        "`{}` in a rotate, scale, mirror, or matrix transform depends on {names}: SolidCraft's moves take parameters only for a translation, so it is written as its value and editing {names} will not turn or stretch the solid",
                         src.expr.trim()
                     ),
                 );
