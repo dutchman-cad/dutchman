@@ -2243,7 +2243,7 @@ impl App {
                     .and_then(|sizes| self.desktop_parts(sizes))
                     .is_some_and(|parts| parts.check.is_some())
             }) {
-                format!("{subject} {memory} of memory at peak; see each file’s estimate for the SolidCraft check duration.")
+                format!("{subject} {memory} of memory at peak.")
             } else {
                 format!("{subject} {memory} of memory at peak and {time} in total to convert.")
             }
@@ -4994,7 +4994,7 @@ impl App {
             ui.label(RichText::new(report_panel::STOPPING).color(p.lantern_text));
         } else if self.running() && self.rows.len() > 1 {
             if let Some(line) = running_file_line(&self.rows) {
-                ui.label(line);
+                ui.label(crate::i18n::check_text(&line));
             }
         }
         // What a copy button did is said on its own card in the report panel, not here.

@@ -5295,12 +5295,12 @@ fn check_estimate_bilingual_screenshots() {
                 if count == 1 {
                     "Die Dauer der SolidCraft-Prüfung lässt sich nicht schätzen."
                 } else {
-                    "die Dauer der SolidCraft-Prüfung steht"
+                    "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze."
                 }
             } else if count == 1 {
                 "We can't estimate how long the SolidCraft check takes."
             } else {
-                "see each file’s estimate"
+                "2 designs need about 0.9 GB of memory at peak."
             };
             let estimate = h.get_by_label_contains(expected).rect();
             assert!(
@@ -5355,9 +5355,9 @@ fn check_estimate_bilingual_screenshots() {
             });
         h.run_steps(8);
         let expected = if language == "de" {
-            "Prüfung läuft weiterhin für Bracket (rekonstruierter Verlauf) in SolidCraft: 1 min"
+            "Prüfung läuft weiterhin für Bracket (rekonstruierter Verlauf) in SolidCraft: 1 min 1 s. Deaktivieren Sie \"Check feature history in SolidCraft\", um diesen Schritt zu überspringen."
         } else {
-            "Still checking Bracket (rebuilt history) in SolidCraft: 1 min"
+            "Still checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off \"Check feature history in SolidCraft\" to skip this step."
         };
         let progress = h.get_by_label_contains(expected).rect();
         assert!(
@@ -5522,8 +5522,8 @@ fn folder_run_keeps_the_oldest_file_visible_below_the_counts() {
             .preview_folder_running_for_test(PathBuf::from("Project"), rows);
         harness.run_steps(8);
         assert!(harness.query_by_label("1261 of 1293 done").is_some());
-        assert!(harness.query_by_label("Assembly.iam: building history (2 other files running)\nStill checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s (--no-verify skips this step)").is_some());
-        let line = harness.get_by_label("Assembly.iam: building history (2 other files running)\nStill checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s (--no-verify skips this step)").rect();
+        assert!(harness.query_by_label("Assembly.iam: building history (2 other files running)\nStill checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off \"Check feature history in SolidCraft\" to skip this step.").is_some());
+        let line = harness.get_by_label("Assembly.iam: building history (2 other files running)\nStill checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off \"Check feature history in SolidCraft\" to skip this step.").rect();
         let count = harness.get_by_label("1261 of 1293 done").rect();
         assert!(line.top() >= count.bottom());
         assert!(

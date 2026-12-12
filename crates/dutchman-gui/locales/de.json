@@ -184,8 +184,8 @@
     "text": "1 Minute"
   },
   "check.summary": {
-    "source": "{count} designs need {memory} of memory at peak; see each file’s estimate for the SolidCraft check duration.",
-    "text": "{count} Konstruktionen benötigen {memory} Arbeitsspeicher in der Spitze; die Dauer der SolidCraft-Prüfung steht in der Schätzung zur jeweiligen Datei."
+    "source": "{count} designs need {memory} of memory at peak.",
+    "text": "{count} Konstruktionen benötigen {memory} Arbeitsspeicher in der Spitze."
   },
   "check.unknown": {
     "source": "{name} needs {memory} of memory; converting takes {time}. We can't estimate how long the SolidCraft check takes.",
@@ -200,12 +200,12 @@
     "text": "{name} benötigt {details} für die Konvertierung."
   },
   "check.running": {
-    "source": "Checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)",
-    "text": "Prüfung von {target} in SolidCraft: {elapsed} (--no-verify überspringt diesen Schritt)"
+    "source": "Checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "Prüfung von {target} in SolidCraft: {elapsed}. Deaktivieren Sie \"Check feature history in SolidCraft\", um diesen Schritt zu überspringen."
   },
   "check.still": {
-    "source": "Still checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)",
-    "text": "Prüfung läuft weiterhin für {target} in SolidCraft: {elapsed} (--no-verify überspringt diesen Schritt)"
+    "source": "Still checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
+    "text": "Prüfung läuft weiterhin für {target} in SolidCraft: {elapsed}. Deaktivieren Sie \"Check feature history in SolidCraft\", um diesen Schritt zu überspringen."
   },
   "check.history": {
     "source": "{name} (rebuilt history)",
@@ -220,8 +220,8 @@
     "text": "der Verlauf bleibt ungeprüft erhalten"
   },
   "check.summary_one": {
-    "source": "1 design needs {memory} of memory at peak; see each file’s estimate for the SolidCraft check duration.",
-    "text": "1 Konstruktion benötigt {memory} Arbeitsspeicher in der Spitze; die Dauer der SolidCraft-Prüfung steht in der Schätzung zur jeweiligen Datei."
+    "source": "1 design needs {memory} of memory at peak.",
+    "text": "1 Konstruktion benötigt {memory} Arbeitsspeicher in der Spitze."
   },
   "estimate.under_minute": {
     "source": "under a minute",

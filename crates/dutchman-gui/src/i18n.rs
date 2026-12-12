@@ -1062,9 +1062,6 @@ fn check_text_in(locale: Locale, source: &str) -> String {
             .collect::<Vec<_>>()
             .join("\n");
     }
-    if locale == Locale::En {
-        return source.to_owned();
-    }
     for id in [
         Text::EstimateUnderMinute,
         Text::EstimateAbout,
@@ -1081,7 +1078,17 @@ fn check_text_in(locale: Locale, source: &str) -> String {
         Text::CheckLimit,
         Text::CheckKept,
     ] {
-        let template = text(Locale::En, id);
+        // The core keeps CLI guidance; the app renders its own catalog wording.
+        let template = match id {
+            Text::CheckRunning => {
+                "Checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)"
+            }
+            Text::CheckStill => {
+                "Still checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)"
+            }
+            _ if locale == Locale::En => continue,
+            _ => text(Locale::En, id),
+        };
         let mut pattern = template;
         let mut rest = source;
         let mut values = Vec::new();
@@ -1185,8 +1192,8 @@ mod tests {
         let source = "Checking Still checking (rebuilt history) in SolidCraft: 1 min (--no-verify skips this step)";
         let translated = super::check_text_in(super::Locale::De, source);
         assert!(translated.contains("Still checking (rekonstruierter Verlauf)"));
-        assert!(translated.starts_with("Prüfung von"));
-        assert_eq!(super::check_text_in(super::Locale::En, source), source);
+        assert_eq!(translated, "Prüfung von Still checking (rekonstruierter Verlauf) in SolidCraft: 1 min. Deaktivieren Sie \"Check feature history in SolidCraft\", um diesen Schritt zu überspringen.");
+        assert_eq!(super::check_text_in(super::Locale::En, source), "Checking Still checking (rebuilt history) in SolidCraft: 1 min. Turn off \"Check feature history in SolidCraft\" to skip this step.");
         let file = "Bracket.ipt needs about 0.9 GB (±100 %) of memory; converting takes under a minute. We can't estimate how long the SolidCraft check takes.";
         let translated = super::check_text_in(super::Locale::De, file);
         assert_eq!(translated, "Bracket.ipt benötigt etwa 0,9 GB (±100 %) Arbeitsspeicher; die Konvertierung dauert unter einer Minute. Die Dauer der SolidCraft-Prüfung lässt sich nicht schätzen.");
@@ -1200,8 +1207,8 @@ mod tests {
             assert_eq!(super::check_text_in(super::Locale::De, source), expected);
         }
         assert_eq!(super::check_text_in(super::Locale::De,
-            "2 designs need about 0.9 GB of memory at peak; see each file’s estimate for the SolidCraft check duration."),
-            "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze; die Dauer der SolidCraft-Prüfung steht in der Schätzung zur jeweiligen Datei.");
+            "2 designs need about 0.9 GB of memory at peak."),
+            "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze.");
         assert!(super::check_text_in(
             super::Locale::De,
             "100 MB, about 3 minutes, including the SolidCraft check"
