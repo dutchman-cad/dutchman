@@ -1428,7 +1428,7 @@ fn screenshots() {
             "A newer release is available: the Update pill in the header.",
         );
         for (found, case, update, width) in [
-            (Some("0.50.9"), "current", false, 1120.0),
+            (Some("0.60.0"), "current", false, 1120.0),
             (Some("0.63.0"), "newer", false, 1120.0),
             (Some("0.63.0"), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
@@ -1478,7 +1478,7 @@ fn screenshots() {
                     "too-old" => "is too old to open Dutchman's designs",
                     "older-history" => "A newer SolidCraft keeps more of their history.",
                     "none-found" => "SolidCraft not found. Install SolidCraft",
-                    _ => "SolidCraft 0.50 is installed.",
+                    _ => "SolidCraft 0.60 is installed.",
                 })
                 .is_some());
             let file = format!("00-solidcraft-{case}-{name}.png");
@@ -5072,7 +5072,7 @@ fn solidcraft_window_screenshots() {
             "{window:?} outside {viewport:?}"
         );
         let texts: &[&str] = if found {
-            &["SolidCraft 0.50 is installed."]
+            &["Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history."]
         } else {
             &[
                 "SolidCraft not found.",

@@ -219,7 +219,9 @@ workflow posts nothing.
 `solidcraft_target_default_screenshots` captures the 0.60 target choices and installation
 warning at 1280×800 in both themes and English/German locale settings. Its
 `solidcraft-target.md` artifact compares the locales side by side; the SolidCraft controls
-currently use English text in both locales.
+currently use English text in both locales. The target selector exposes its full displayed
+label to accessibility queries. The general preview uses SolidCraft 0.60 for the current
+release case; the 0.50 window capture checks the warning about losing feature history.
 
 ### Flaky and known-failing tests
 

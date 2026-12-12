@@ -3514,14 +3514,15 @@ impl App {
     }
 
     fn solidcraft_picker(&mut self, ui: &mut egui::Ui) {
-        egui::ComboBox::from_id_salt("solidcraft_version")
-            .selected_text(format!(
-                "Target SolidCraft {}",
-                self.options
-                    .solidcraft_version
-                    .unwrap_or(self.detected_version)
-                    .minor()
-            ))
+        let label = format!(
+            "Target SolidCraft {}",
+            self.options
+                .solidcraft_version
+                .unwrap_or(self.detected_version)
+                .minor()
+        );
+        let response = egui::ComboBox::from_id_salt("solidcraft_version")
+            .selected_text(&label)
             .show_ui(ui, |ui| {
                 let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
                 let newest = dutchman_solidcraft::SolidCraftVersion::from_minor(major, minor);
@@ -3549,6 +3550,9 @@ impl App {
                     ui.selectable_value(&mut self.options.solidcraft_version, Some(version), label);
                 }
             });
+        response.response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), &label)
+        });
     }
 
     fn inputs_panel(&mut self, ui: &mut egui::Ui) {
