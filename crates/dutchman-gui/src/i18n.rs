@@ -1192,7 +1192,7 @@ mod tests {
         let source = "Checking Still checking (rebuilt history) in SolidCraft: 1 min (--no-verify skips this step)";
         let translated = super::check_text_in(super::Locale::De, source);
         assert!(translated.contains("Still checking (rekonstruierter Verlauf)"));
-        assert_eq!(translated, "Prüfung von Still checking (rekonstruierter Verlauf) in SolidCraft: 1 min. Deaktivieren Sie \"Check feature history in SolidCraft\", um diesen Schritt zu überspringen.");
+        assert_eq!(translated, "Prüfung von Still checking (rekonstruierter Verlauf) in SolidCraft: 1 min. Deaktivieren Sie „Check feature history in SolidCraft“, um diesen Schritt zu überspringen.");
         assert_eq!(super::check_text_in(super::Locale::En, source), "Checking Still checking (rebuilt history) in SolidCraft: 1 min. Turn off \"Check feature history in SolidCraft\" to skip this step.");
         let file = "Bracket.ipt needs about 0.9 GB (±100 %) of memory; converting takes under a minute. We can't estimate how long the SolidCraft check takes.";
         let translated = super::check_text_in(super::Locale::De, file);

@@ -201,11 +201,11 @@
   },
   "check.running": {
     "source": "Checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
-    "text": "Prüfung von {target} in SolidCraft: {elapsed}. Deaktivieren Sie \"Check feature history in SolidCraft\", um diesen Schritt zu überspringen."
+    "text": "Prüfung von {target} in SolidCraft: {elapsed}. Deaktivieren Sie „Check feature history in SolidCraft“, um diesen Schritt zu überspringen."
   },
   "check.still": {
     "source": "Still checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
-    "text": "Prüfung läuft weiterhin für {target} in SolidCraft: {elapsed}. Deaktivieren Sie \"Check feature history in SolidCraft\", um diesen Schritt zu überspringen."
+    "text": "Prüfung läuft weiterhin für {target} in SolidCraft: {elapsed}. Deaktivieren Sie „Check feature history in SolidCraft“, um diesen Schritt zu überspringen."
   },
   "check.history": {
     "source": "{name} (rebuilt history)",
