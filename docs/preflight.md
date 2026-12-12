@@ -14,9 +14,9 @@ collected within those budgets.
 
 There are two tiers:
 
-- `prefix` checks regular-file size, suffix policy and a bounded content prefix.
+- `prefix` checks regular-file size, suffix policy, and a bounded content prefix.
   It establishes definite refusals and format hints. Prefix recognition alone
-  cannot prove readability, source version, document contents or history.
+  cannot prove readability, source version, document contents, or history.
   Shared part suffixes accept only their existing reader families. A strong
   incompatible identity is refused as `format_mismatch`; an unresolved identity
   stays unknown.
@@ -30,7 +30,7 @@ active feature counts and the first blocking feature's kind and reason, solid
 only, or refused. Suppressed features are excluded from active counts; features
 that need no target row count as mapped. Leaves without exportable geometry
 contribute no timeline outcomes, matching conversion. Kind lists come from the mapper,
-rather than a duplicated support table. Version, topology, operands and selections can
+rather than a duplicated support table. Version, topology, operands, and selections can
 make two features of the same kind map differently. Missing facts stay null.
 A source-kind census stays unknown when the mapper covers only a subset of the
 decoded rows; per-target driving kinds still describe its own evidence.
@@ -46,7 +46,7 @@ history mapping cannot establish a macro's supported operations or drawing-page
 encoding. A failed design decode does not establish whether drawing-only output
 can be produced. Preflight does not probe target installations or run external
 replay. A forecast describes static mapping with ordinary output resources
-available; final replay, output encoding, free disk space and write permissions
+available; final replay, output encoding, free disk space, and write permissions
 remain conversion checks. It cannot promise successful geometry evaluation.
 
 Library callers use `dutchman_core::preflight::{scan, scan_bytes, prepare,
@@ -66,7 +66,7 @@ Time is checked before and after decoding, between assembly files, before and
 after planning, and between mapped history features and reference sketches.
 An elapsed budget sets
 `stop_reason: time_budget` and discards all forecasts. Calls into native readers,
-filesystem operations, model validation and individual mapping operations cannot
+filesystem operations, model validation, and individual mapping operations cannot
 be interrupted. The deadline is cooperative: a slow operation may overrun it.
 Hosts needing a hard deadline must isolate the call. Byte and feature exhaustion
 also return unknown forecasts with explicit stop reasons. Decoder resource
@@ -85,18 +85,18 @@ See [JSON reports](json.md#preflight) and the separate
 
 | Location | Existing behavior | Preflight use |
 | --- | --- | --- |
-| `dutchman-core/src/decode.rs` | Guarded detection, decode, validation and resource limits | Prefix detection and design-depth decode |
+| `dutchman-core/src/decode.rs` | Guarded detection, decode, validation, and resource limits | Prefix detection and design-depth decode |
 | `dutchman-core/src/format.rs` | Suffix policy and shared-suffix content resolution | Suffix table plus bounded detection |
 | `dutchman/src/choices.rs` | Measured size and memory estimates | Estimates alone do not establish history |
 | `dutchman/src/lib.rs` | Inspect reads the model and calls the writer planner | Same mapping path, with deadline checks |
-| `dutchman/src/batch.rs` | Inventory, assembly grouping and output planning | Existing conversion reports remain separate |
+| `dutchman/src/batch.rs` | Inventory, assembly grouping, and output planning | Existing conversion reports remain separate |
 | `dutchman/src/json.rs` | Shared CLI and MCP report serialization | Advisory preflight serialization |
 | `dutchman-web/src/report.rs` | Scrubs paths and adds downloads | Presentation after conversion |
 
 Cheap header evidence can establish physical size, a strong format identity and
 suffix conversion policy. Format-specific inspectors sometimes expose dialect
 and container entry metadata. No common bounded reader exposes ordered feature
-rows, source version or a trustworthy part/assembly classification. Those need
+rows, source version, or a trustworthy part/assembly classification. Those need
 more reading today. Readable geometry, resolved operands, assembly references and
 actual history mapping require design decoding; successful replay requires full
 conversion checks. Compressed size does not bound expanded content.

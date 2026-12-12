@@ -552,7 +552,7 @@ fn summary(
 ) -> Md {
     let mut md = Md::default();
     md.fixed("# Dutchman investigation\n\n");
-    md.fixed("Made by `dutchman investigate` from the conversion report. It holds no file, part or feature names, no paths and no sizes from the design.\n\n");
+    md.fixed("Made by `dutchman investigate` from the conversion report. It holds no file, part, or feature names, no paths and no sizes from the design.\n\n");
     md.fixed(&format!(
         "- Dutchman {} (cadmpeg {}), {} {}\n",
         crate::BUILD_VERSION,
