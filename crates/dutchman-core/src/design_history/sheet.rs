@@ -141,6 +141,18 @@ fn operation(
     let operation = sheet.get("kind").ok_or("a sheet-metal kind is missing")?;
     let data = payload(operation);
     match kind(operation) {
+        Some("hem") => {
+            let reason = if data.get("side").is_none() { "a hem with unresolved fold direction is not supported yet" } else {
+                match kind(data.get("form").unwrap_or(&Value::Null)) {
+                    Some("rolled") => "a rolled hem is not supported yet",
+                    Some("teardrop") => "a teardrop hem is not supported yet",
+                    Some("native") if data.pointer("/form/value").and_then(Value::as_str) == Some("gap_length") => "an unresolved flat-or-open hem is not supported yet",
+                    Some("native") if data.pointer("/form/value").and_then(Value::as_str).is_some_and(|v| matches!(v, "flat developed length" | "open developed length")) => "a hem specified by developed length is not supported yet; SolidCraft requires length to the outer face",
+                    _ => "this hem form is not supported yet",
+                }
+            };
+            Err(reason.into())
+        }
         Some("wall") => {
             super::ops::refuse_stated(data, &["profile", "thickness", "side", "rule"], &[])?;
             let profile = profile(data.get("profile").ok_or("its profile is missing")?)?;

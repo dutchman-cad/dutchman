@@ -1,5 +1,9 @@
 # Getting started
 
+When editable history stops at an unsupported hem, fillet dimension, unresolved thread,
+or opaque edge pick, the conversion report names the missing construction or geometry.
+The original geometry remains available when that history cannot be replayed.
+
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
 
 Component catalogs follow assembly nesting, including repeated insertions.

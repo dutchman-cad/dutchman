@@ -768,6 +768,26 @@ fn operation(op: &Value) -> Value {
         "revolve" => revolve(value),
         "sphere" | "torus" | "block" | "primitive" => primitives::operation(kind, value),
         "stored_geometry" | "insert_bodies" => Some(json!({"kind":"stored","value":{"bodies":[],"tessellations":[],"origin":{"kind":"base"},"native_options":{},"source_settings":{}}})),
+        "unresolved" if matches!(value["family"].as_str(), Some("thread" | "detailed_thread")) => Some(json!({"kind":"unresolved","value":{"family":"thread","native_options":{},"source_settings":{}}})),
+        "sheet_metal_hem" => {
+            let form = &value["form"];
+            let mut data = Map::new();
+            for key in ["length", "gap", "radius", "angle"] {
+                if let Some(v) = form.get(key) { data.insert(key.into(), lit(v.clone())); }
+            }
+            let form = match form["kind"].as_str()? {
+                "gap_length" => json!({"kind":"native","value":"gap_length"}),
+                "flat" | "open" => json!({"kind":"native","value":format!("{} developed length", form["kind"].as_str()?)}),
+                kind => json!({"kind":kind,"value":data}),
+            };
+            let mut hem = json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},"form":form});
+            match value["direction"].as_str() {
+                Some("forward") => hem["side"] = json!("selected_edge_face"),
+                Some("reverse") => hem["side"] = json!("opposite_face"),
+                _ => {}
+            }
+            Some(json!({"kind":"sheet_metal","value":{"kind":{"kind":"hem","value":hem},"native_options":{},"source_settings":{}}}))
+        },
         "hole" => hole(value),
         "cosmetic_thread" => cosmetic_thread(value),
         "sheet_metal_base_flange" => {
@@ -1333,7 +1353,7 @@ fn hole(value: &Value) -> Option<Value> {
         return None;
     }
     match value.get("placements").and_then(Value::as_array) {
-        Some(placements) if value.get("profile").is_none_or(Value::is_null) => {
+        Some(placements) => {
             let mut points = Vec::new();
             for placement in placements {
                 if placement["kind"] == "axis" {
@@ -1362,7 +1382,6 @@ fn hole(value: &Value) -> Option<Value> {
                 json!({"kind": "placed", "value": points}),
             );
         }
-        Some(_) => return None,
         None => {
             let profile = &value["profile"];
             let centers = match value["profile_filter"].as_str().unwrap_or("all") {

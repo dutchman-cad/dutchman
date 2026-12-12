@@ -97,6 +97,7 @@ pub(super) fn project(
             "move_faces" | "delete_faces" | "replace_faces" | "transform_bodies" | "split"
             | "combine",
         ) => super::body::project(operation, feature, plan, sketches, binder),
+        Some("unresolved") if text(payload(operation), "family") == Some("thread") => Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".into()),
         Some("unresolved") => Err("the source states only its family".to_owned()),
         // Readers retain tree structure as a native operation in design. It has no
         // geometry recipe; parameters are read independently from the design arena.
@@ -105,6 +106,12 @@ pub(super) fn project(
                 == Some("tree_node") =>
         {
             Ok((json!({"kind": "tree_node", "value": {}}), Vec::new()))
+        }
+        Some("native")
+            if text(payload(operation), "kind").and_then(|kind| kind.rsplit(':').next())
+                == Some("mirror_shape") =>
+        {
+            Err("replacing a source shape with its mirror is not supported yet; SolidCraft mirrors keep the original body".into())
         }
         Some("native") => Err("the source states only its own kind".to_owned()),
         Some(other) => Err(format!("a {other} is not projected yet")),
@@ -773,6 +780,9 @@ fn blend(kind: &str, operation: &Value, feature: &str, topologies: &[Value]) -> 
             };
             let dimension = match super::json::kind(size) {
                 Some("radius") => json!({"kind":"constant","radius":payload(size)}),
+                Some("offsets") => {
+                    return Err("fillets other than constant-radius are not supported yet".into())
+                }
                 Some("chord") => json!({"kind":"chordal","chord_length":payload(size)}),
                 Some("distance") => json!({"kind":"distance","distance":payload(size)}),
                 Some("distances") => {
@@ -898,6 +908,12 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         .and_then(Value::as_array)
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)
         .ok_or("its input edge selection is empty or exceeds the blend limit")?;
+    if picks
+        .iter()
+        .any(|pick| pick.pointer("/target/kind").and_then(Value::as_str) == Some("native"))
+    {
+        return Err("its generated edge identity has no resolved source geometry, which is not supported yet".into());
+    }
     if topologies.len() > 10_000 {
         return Err("its input topology exceeds the blend resolution limit".to_owned());
     }
