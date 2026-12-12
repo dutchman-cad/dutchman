@@ -1,3 +1,3 @@
 ### Formats
 
-- Fusion Base Features select their associated stored body when a producer retains several bodies; unchanged final bodies still import at their place in history. See docs/fusion.md.
+- Fusion Base Features import at their place in history when their feature keeps several stored bodies, instead of stopping history.
