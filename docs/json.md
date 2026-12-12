@@ -44,7 +44,7 @@ This adds no CLI flags, MCP tools, or report fields.
 Onshape assembly conversion uses the existing `completeness` and per-part `history`
 reports. Decoder losses retain cadmpeg's `onshape/assembly.*` and `onshape/external.*`
 codes. Adapter losses use `onshape/assembly.part-not-supported` at stage `map` when a
-studio, part binding or stored placement cannot be used; other instances continue.
+studio, part binding, or stored placement cannot be used; other instances continue.
 Decoded mates use `onshape/assembly.mates-not-supported` when the adapter retains
 their saved positions without transferring the joints. No report fields or schema
 versions change.
