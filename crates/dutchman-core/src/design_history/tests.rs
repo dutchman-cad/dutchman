@@ -158,6 +158,21 @@ pub(crate) fn design_with_parameters(
     crate::ir_wire::from_str(&wire.to_string()).unwrap()
 }
 
+/// State the synthetic cube as the final output of its single producing feature.
+fn with_final_cube(ir: CadIr) -> CadIr {
+    let geometry = serde_json::to_value(&ir.geometry).unwrap();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([{
+        "id": "test:design:evaluation#1", "scope": SCOPE, "status": "current",
+        "of": {"kind": "state", "value": {"kind": "after",
+            "value": {"kind": "feature", "value": feature_id(1)}}},
+        "content": {"base": {"kind": "empty"}, "delta": {"records": geometry,
+            "removed": [], "names": [], "owners": {}, "members": {},
+            "instance_bodies": [], "poses": []}}
+    }]);
+    crate::ir_wire::from_value(wire).unwrap()
+}
+
 /// A sketch, then an extrude of it, as the Solid Edge codec states them: the sketch is owned by
 /// the extrude and is no timeline member.
 pub(crate) fn block(span: Option<Value>) -> CadIr {
@@ -193,7 +208,7 @@ fn codes(report: &Report) -> Vec<String> {
 
 #[test]
 fn a_sketch_and_a_blind_extrude_become_two_rows_in_order() {
-    let mut ir = block(Some(blind(5.0)));
+    let mut ir = with_final_cube(block(Some(blind(5.0))));
     let mut report = Report::default();
     let written = project(&mut ir, &mut report).unwrap();
     assert_eq!(
@@ -610,7 +625,7 @@ fn a_sketch_that_states_construction_for_every_entity_is_not_reported() {
     for entity in &mut entities {
         entity["construction"] = json!(false);
     }
-    let mut ir = design_only(
+    let mut ir = with_final_cube(design_only(
         vec![feature(
             1,
             "Block",
@@ -618,7 +633,7 @@ fn a_sketch_that_states_construction_for_every_entity_is_not_reported() {
         )],
         vec![(sketch, entities)],
         None,
-    );
+    ));
     let mut report = Report::default();
     project(&mut ir, &mut report).unwrap();
     assert_eq!(codes(&report), [CODE_PROJECTED]);
@@ -1450,7 +1465,7 @@ fn refused_sheet_rule_keeps_its_reason_on_the_native_row() {
             json!({"kind":"sheet_metal","value":{
                 "kind":{"kind":"wall","value":{
                     "profile":whole_sketch(1),
-                    "rule":"synthetic:rule#unsupported_relief"
+                    "rule":"test:design:sheet-metal-rule#unsupported-relief"
                 }},"native_options":{},"source_settings":{}
             }}),
         )],
