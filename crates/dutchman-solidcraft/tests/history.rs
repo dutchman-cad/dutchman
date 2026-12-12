@@ -11675,7 +11675,7 @@ fn parameters_alone() -> Model {
         ],
     });
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: common::design_fixture(wire),
         fidelity: None,
         name: "Parameters".to_owned(),
         source_file: Some("Parameters.f3d".to_owned()),

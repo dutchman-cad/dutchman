@@ -216,3 +216,20 @@ pub fn with_design(
     let ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     Model { ir, ..model }
 }
+
+/// Complete a deliberately partial design fixture with empty arenas from the pinned IR.
+pub fn design_fixture(mut wire: Value) -> cadmpeg_ir::CadIr {
+    let example = serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap()).unwrap();
+    for (key, value) in example["design"].as_object().unwrap() {
+        if wire["design"].get(key).is_none() {
+            wire["design"][key] = if value.is_array() {
+                json!([])
+            } else if value.is_object() {
+                json!({})
+            } else {
+                value.clone()
+            };
+        }
+    }
+    dutchman_core::ir_wire::from_value(wire).unwrap()
+}
