@@ -1665,3 +1665,7 @@ history conversion. Sections that mix sketches, or regions with holes, are not s
 Inferred partial-history profiles are checked against face counts in the stored design
 evaluation after their feature, when a unique stored body matches the source body id.
 A different face count keeps the original geometry with a named refusal reason.
+
+Historical face profiles retain their stored state, face identities and native fallback
+names when projected from design records. When sketch recovery metadata is available,
+assembly part extraction includes the referenced sketch and keeps the face fallback.

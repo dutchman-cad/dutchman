@@ -406,7 +406,33 @@ fn native_profile(selection: &Value) -> Option<Value> {
     if kind(name) != Some("text") {
         return None;
     }
-    Some(json!({"kind":"native","value":payload(name).as_str()?}))
+    let text = payload(name).as_str()?;
+    // Some readers retain the complete historical operand in a native pick.
+    // Keep its stored state and fallback names rather than substituting input topology.
+    if text.len() <= 100_000 {
+        if let Ok(value) = serde_json::from_str::<Value>(text) {
+            if kind(&value) == Some("historical_faces")
+                && value.pointer("/value/state").is_some_and(Value::is_string)
+                && value
+                    .pointer("/value/faces")
+                    .and_then(Value::as_array)
+                    .is_some_and(|faces| {
+                        !faces.is_empty()
+                            && faces.len() <= 10_000
+                            && faces.iter().all(Value::is_string)
+                    })
+                && value
+                    .pointer("/value/native")
+                    .and_then(Value::as_array)
+                    .is_some_and(|names| {
+                        names.len() <= 10_000 && names.iter().all(Value::is_string)
+                    })
+            {
+                return Some(value);
+            }
+        }
+    }
+    Some(json!({"kind":"native","value":text}))
 }
 
 fn swept_profile(
@@ -1277,6 +1303,19 @@ mod face_extent_tests {
 #[cfg(test)]
 mod native_profile_tests {
     use super::*;
+    #[test]
+    fn historical_profile_native_record_keeps_the_complete_operand() {
+        let original = json!({"kind":"historical_faces","value":{
+            "state":"synthetic:model:state#input",
+            "faces":["synthetic:model:face#top"],"native":["synthetic cap"]}});
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{"codec":"synthetic","value":{
+                "kind":"text","value":original.to_string()}}}}]}});
+        assert_eq!(native_profile(&selection), Some(original));
+        selection["at"]["kind"] = json!("output");
+        assert!(native_profile(&selection).is_none());
+    }
+
     #[test]
     fn native_profiles_remain_refusal_operands_without_accepting_contexts() {
         let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
