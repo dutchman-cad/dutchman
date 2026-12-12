@@ -11,24 +11,6 @@
 use cadmpeg_ir::CadIr;
 use serde_json::Value;
 
-/// Each product definition's `sketches`, which the wire omits, stated on the rows of
-/// `product_definitions`.
-fn state_definition_sketches(ir: &CadIr, rows: &mut [Value]) -> Result<(), serde_json::Error> {
-    for row in rows {
-        let id = row.get("id").and_then(Value::as_str);
-        let sketches = ir
-            .model
-            .product_definitions
-            .iter()
-            .find(|definition| Some(definition.id.as_str()) == id)
-            .map_or(&[][..], |definition| definition.sketches.as_slice());
-        if let Some(row) = row.as_object_mut() {
-            row.insert("sketches".to_owned(), serde_json::to_value(sketches)?);
-        }
-    }
-    Ok(())
-}
-
 /// `ir` as a JSON document that also states what the CADIR wire omits: the omitted arenas under
 /// `model`, each feature's `regeneration_parent`, and each product definition's `sketches`.
 pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {

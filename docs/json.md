@@ -291,6 +291,9 @@ completed documents with an unknown total. A heartbeat says the worker is runnin
 claiming that the decoder completed more work. Final report schemas remain unchanged.
 MCP and the web app return their final reports without a progress stream.
 
+Sketch ownership is read from the design layer; the current CADIR product definition
+does not carry a legacy `sketches` field.
+
 A CADIR v11 history stated only in the design layer is projected into model history
 before the history is written: sketches and extrudes and revolves of whole sketches
 become history features, each marked with the source property `projected_from=design`.
