@@ -415,24 +415,43 @@ impl Sketches<'_> {
             .collect();
         if regions.is_empty() {
             json!({"kind": "sketch", "value": sketch})
-        } else if let Some(profiles) = regions
-            .iter()
-            .map(|region| {
-                (kind(region) == Some("loops")
-                    && region
-                        .get("holes")
-                        .and_then(Value::as_array)
-                        .is_some_and(Vec::is_empty))
-                .then(|| region.get("outer").and_then(Value::as_u64))
-                .flatten()
-            })
-            .collect::<Option<Vec<_>>>()
-        {
-            // Whole, hole-free loops retain the mapper's profile-index operand.
-            json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": profiles}})
         } else {
             json!({"kind": "sketch_regions", "value": {"sketch": sketch, "regions": regions}})
         }
+    }
+}
+
+/// A loft section that selects only whole, hole-free loops keeps the mapper's profile-index
+/// operand, which loft sections are written from; any other selection is returned unchanged.
+pub(super) fn whole_loops_as_profiles(selected: Value) -> Value {
+    let Some(sketch) = selected.pointer("/value/sketch").cloned() else {
+        return selected;
+    };
+    let profiles = selected
+        .pointer("/value/regions")
+        .and_then(Value::as_array)
+        .filter(|regions| !regions.is_empty())
+        .and_then(|regions| {
+            regions
+                .iter()
+                .map(|region| {
+                    (kind(region) == Some("loops")
+                        && region
+                            .get("holes")
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty))
+                    .then(|| region.get("outer").and_then(Value::as_u64))
+                    .flatten()
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+    match profiles {
+        Some(profiles)
+            if selected.get("kind").and_then(Value::as_str) == Some("sketch_regions") =>
+        {
+            json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": profiles}})
+        }
+        _ => selected,
     }
 }
 

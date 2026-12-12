@@ -212,6 +212,25 @@ pub fn from_value(mut value: Value) -> Result<CadIr, String> {
             model.remove(projected);
         }
     }
+    // Older documents omit empty design collections. Keep that input compatible
+    // with the current wire, which explicitly states these collections.
+    if let Some(design) = value.get_mut("design").and_then(Value::as_object_mut) {
+        design
+            .entry("sketches")
+            .or_insert_with(|| serde_json::json!([]));
+        if let Some(containers) = design.get_mut("containers").and_then(Value::as_array_mut) {
+            for container in containers {
+                if container.get("kind").and_then(Value::as_str) == Some("ordered") {
+                    if let Some(fields) = container.get_mut("value").and_then(Value::as_object_mut)
+                    {
+                        fields
+                            .entry("folders")
+                            .or_insert_with(|| serde_json::json!([]));
+                    }
+                }
+            }
+        }
+    }
     sort_arenas(&mut value);
     CadIr::from_json(&value.to_string()).map_err(|error| error.to_string())
 }

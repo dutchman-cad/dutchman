@@ -127,7 +127,9 @@ impl Selections<'_> {
                 }) {
                     return Err("a loft section crosses sketches or mixes selection kinds".into());
                 }
-                return Ok(self.projected.selected(selection, owner));
+                return Ok(super::sketch::whole_loops_as_profiles(
+                    self.projected.selected(selection, owner),
+                ));
             }
             let id = payload(target)
                 .as_str()
