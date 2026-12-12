@@ -74,6 +74,74 @@ fn walk(
     }
 }
 
+/// Timeline positions shared by all output lookups in one projection.
+pub(super) struct OutputIndex<'a> {
+    places: BTreeMap<String, Place<'a>>,
+    named: BTreeMap<&'a str, Vec<String>>,
+}
+
+impl<'a> OutputIndex<'a> {
+    pub(super) fn new(ir: &'a CadIr) -> Self {
+        let containers: BTreeMap<&str, &Container> = ir
+            .design
+            .containers
+            .iter()
+            .map(|container| (container.id().as_str(), container))
+            .collect();
+        let mut places = BTreeMap::new();
+        for scope in &ir.design.scopes {
+            let mut order = Vec::new();
+            let mut seen = BTreeSet::new();
+            for root in &scope.roots {
+                walk(&containers, root, &mut seen, &mut order);
+            }
+            for (id, before, after) in order {
+                // The scan returned the first occurrence, including across scopes.
+                places.entry(id.as_str().to_owned()).or_insert(Place {
+                    scope,
+                    before,
+                    after,
+                });
+            }
+        }
+        let bodies: BTreeSet<&str> = ir
+            .geometry
+            .bodies
+            .iter()
+            .map(|body| body.id.as_str())
+            .collect();
+        let mut named: BTreeMap<&str, Vec<String>> = BTreeMap::new();
+        for (entity, entry) in ir.design.names.entries() {
+            if let (
+                EntityRef::Body(body),
+                Some(TopoName::Generated {
+                    kind: NameKind::Body,
+                    feature,
+                    role: Some(GenerationRole::Body),
+                    ..
+                }),
+            ) = (entity, &entry.name)
+            {
+                if bodies.contains(body.as_str()) {
+                    named
+                        .entry(feature.as_str())
+                        .or_default()
+                        .push(body.as_str().to_owned());
+                }
+            }
+        }
+        Self { places, named }
+    }
+
+    pub(super) fn final_outputs(&self, ir: &CadIr, feature: &str) -> Vec<String> {
+        final_outputs_at(ir, self.places.get(feature))
+    }
+
+    pub(super) fn named_outputs(&self, feature: &str) -> Vec<String> {
+        self.named.get(feature).cloned().unwrap_or_default()
+    }
+}
+
 fn place<'a>(ir: &'a CadIr, feature: &str) -> Option<Place<'a>> {
     let containers: BTreeMap<&str, &Container> = ir
         .design
@@ -197,8 +265,13 @@ pub fn made_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {
 
 /// Final bodies first appearing in the stored state after this feature. These are
 /// ordinary output bindings, rather than historical bodies requiring an import.
+#[cfg(test)]
 pub(super) fn final_outputs(ir: &CadIr, feature: &str) -> Vec<String> {
-    let Some(place) = place(ir, feature) else {
+    final_outputs_at(ir, place(ir, feature).as_ref())
+}
+
+fn final_outputs_at(ir: &CadIr, place: Option<&Place<'_>>) -> Vec<String> {
+    let Some(place) = place else {
         return Vec::new();
     };
     let Some((_, after, records)) = bodies(ir, place.scope, &place.after) else {
@@ -219,6 +292,7 @@ pub(super) fn final_outputs(ir: &CadIr, feature: &str) -> Vec<String> {
 
 /// Final bodies the design layer's name table states `feature` generated as a body. A source
 /// with no stored states binds its parts through these names.
+#[cfg(test)]
 pub(super) fn named_outputs(ir: &CadIr, feature: &str) -> Vec<String> {
     ir.design
         .names
