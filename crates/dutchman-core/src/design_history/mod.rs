@@ -563,6 +563,23 @@ impl Plan {
             header.bound = bound;
         }
         out.operation_feature(header, operation, built, report);
+        if let Some(properties) = out
+            .features
+            .last_mut()
+            .and_then(|row| row.get_mut("source_properties"))
+            .and_then(Value::as_object_mut)
+        {
+            for key in ["historical_face_sketch", "historical_face_profiles"] {
+                if let Some(text) = operation
+                    .pointer(&format!(
+                        "/value/source_settings/dutchman:{key}/value/value"
+                    ))
+                    .and_then(Value::as_str)
+                {
+                    properties.insert(key.to_owned(), json!(text));
+                }
+            }
+        }
     }
 }
 

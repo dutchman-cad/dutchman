@@ -158,6 +158,50 @@ pub fn to_string(ir: &CadIr) -> Result<String, serde_json::Error> {
 
 /// The document `value` states, read as `CadIr::from_json` reads it.
 pub fn from_value(mut value: Value) -> Result<CadIr, String> {
+    // Preserve recovery annotations edited through the history view in the design record.
+    let recovery: Vec<_> = value
+        .pointer("/model/features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                row.get("id")?.as_str()?.to_owned(),
+                row.get("source_properties")?.clone(),
+            ))
+        })
+        .collect();
+    if let Some(features) = value
+        .pointer_mut("/design/features")
+        .and_then(Value::as_array_mut)
+    {
+        for feature in features {
+            let Some((_, properties)) = recovery
+                .iter()
+                .find(|(id, _)| feature.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            else {
+                continue;
+            };
+            let Some(settings) = feature
+                .pointer_mut("/definition/operation/value/source_settings")
+                .and_then(Value::as_object_mut)
+            else {
+                continue;
+            };
+            for key in ["historical_face_sketch", "historical_face_profiles"] {
+                if let Some(text) = properties
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.trim().is_empty() && text.len() <= 100_000)
+                {
+                    settings.insert(
+                        format!("dutchman:{key}"),
+                        serde_json::json!({"kind":"text","value":{"kind":"literal","value":text}}),
+                    );
+                }
+            }
+        }
+    }
     if let Some(model) = value.get_mut("model").and_then(Value::as_object_mut) {
         for projected in HISTORY_ARENAS.into_iter().chain([
             "assembly_joints",

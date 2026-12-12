@@ -119,7 +119,7 @@ fn design_joint(row: &Value) -> Value {
                     delta[row][column] = offset[row][column].as_f64().unwrap();
                 }
             }
-            let composed = crate::placement::compose(&frame, &delta);
+            let composed = compose(&frame, &delta);
             for (column, name) in ["x_axis", "y_axis", "z_axis", "origin"].iter().enumerate() {
                 for (row, axis) in ["x", "y", "z"].iter().enumerate() {
                     connector["resolved"][name][axis] = json!(composed[row][column]);
@@ -401,4 +401,17 @@ mod replacement_tests {
         legacy_joints_to_design(&mut wire, "scope", "timeline");
         assert_eq!(wire["design"], first);
     }
+}
+
+/// `outer` after `inner` for 3x4 placements. Kept local because this file is also compiled into
+/// other crates' tests, where `crate::placement` does not exist.
+fn compose(outer: &[[f64; 4]; 3], inner: &[[f64; 4]; 3]) -> [[f64; 4]; 3] {
+    let mut out = [[0.0; 4]; 3];
+    for row in 0..3 {
+        for col in 0..4 {
+            out[row][col] = (0..3).map(|k| outer[row][k] * inner[k][col]).sum::<f64>()
+                + if col == 3 { outer[row][3] } else { 0.0 };
+        }
+    }
+    out
 }
