@@ -577,7 +577,7 @@ mod tests {
     #[test]
     fn thin_rims_recover_exact_appearance_points_without_entering_holes() {
         let surfaces = [
-            json!({"kind":"plane","origin":{"x":0,"y":0,"z":0},"normal":{"x":0,"y":0,"z":1},"ref_direction":{"x":1,"y":0,"z":0}}),
+            json!({"kind":"plane","origin":{"x":0,"y":0,"z":0},"normal":{"x":0,"y":0,"z":1},"u_axis":{"x":1,"y":0,"z":0}}),
             json!({"kind":"cylinder","origin":{"x":0,"y":0,"z":0},"axis":{"x":0,"y":0,"z":1},"ref_direction":{"x":1,"y":0,"z":0},"radius":2}),
             json!({"kind":"cone","origin":{"x":0,"y":0,"z":0},"axis":{"x":0,"y":0,"z":1},"ref_direction":{"x":1,"y":0,"z":0},"radius":2,"ratio":1,"half_angle":0.5_f64.atan()}),
             json!({"kind":"torus","center":{"x":0,"y":0,"z":0},"axis":{"x":0,"y":0,"z":1},"ref_direction":{"x":1,"y":0,"z":0},"major_radius":3,"minor_radius":1}),
