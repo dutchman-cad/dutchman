@@ -375,7 +375,7 @@ default material: the decoded model does not establish that no source appearance
   },
   "losses": [
     {"level": "Info", "code": "step/native.source-record-omitted", "subject": "step/native.source-record-omitted",
-     "message": "45 source-native record(s) were not represented in STEP"}
+     "message": "45 source-native records were not represented in STEP"}
   ]
 }
 ```
@@ -1242,7 +1242,7 @@ they do not change the body comparison or the report's `mode` and verification s
 keeps sketches. Use `--no-sketches` as well, or `--preset fast`, for geometry alone.
 
 Assembly timeline folders are reported as Info losses with subject `timeline folders`,
-`code: null`, and message `"Name": N feature(s) grouped`, one per folder added. Assemblies
+`code: null`, and message `"Name": N features grouped`, one per folder added. Assemblies
 with multiple top-level designs group each design's features, including the root's own
 features when present; joints remain outside folders, and feature order is unchanged.
 Parts and assemblies with one top-level design have no folders and no such notes.
@@ -1405,14 +1405,14 @@ the reason identifies each affected part. Hidden bodies are included in SolidCra
 evaluation, so evaluating the whole saved design is not a visible-body comparison.
 
 Assembly visibility reports count source-hidden placements separately from retained
-editable history. An Info `visibility` note, `N editable-history component placement(s)
+editable history. An Info `visibility` note, `N editable-history component placements
 are placed hidden`, counts the latter across repeated and nested placements. Both use
 the same bounded hidden-occurrence paths; a Degraded note reports paths left shown
 past the 4096-path limit.
 
 Assembly placement validation uses the existing `losses` and `completeness` fields.
 No placement-specific schema fields are added. An Info loss with subject `placements`
-says `N occurrence(s) placed by a reflection were written with a mirrored copy of their
+says `N occurrences placed by a reflection were written with a mirrored copy of their
 component`; the count covers occurrence records in the written component definitions.
 Mirrored definitions share reflected geometry and keep imported geometry only; a Degraded
 `history` loss explains discarded history, and a Dropped `joints` loss explains joints
@@ -2541,3 +2541,6 @@ CLI partial outputs now use exit 3; their existing JSON shape is unchanged.
 SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk to curved
 boundaries and recommend checking the source. They retain cadmpeg's fit evidence. The loss
 code, severity, stage, and JSON fields are unchanged; this is not a surface-faceting diagnosis.
+
+Human report messages use singular or plural nouns according to their counts; JSON field
+names and structured counts are unchanged.

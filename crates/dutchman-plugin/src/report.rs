@@ -499,11 +499,11 @@ mod tests {
         for (code, message) in [
             (
                 "f3d/configuration.active-row-unbound",
-                "1 Design configuration root record(s) were retained without an admitted active row of a unique table document.",
+                "1 Design configuration root record was retained without an admitted active row of a unique table document.",
             ),
             (
                 "f3d/dimension.companion-untyped",
-                "2 payload-bearing Design dimension companion(s) were retained without a typed locus frame.",
+                "2 payload-bearing Design dimension companions were retained without a typed locus frame.",
             ),
         ] {
             report.push_coded(Severity::Degraded, code, code, message);
