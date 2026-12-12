@@ -4784,6 +4784,52 @@ mod checkpoint_tests {
     use super::*;
 
     #[test]
+    fn stored_states_reject_ambiguous_and_missing_content() {
+        use cadmpeg_ir::design::evaluation::{
+            Evaluation, EvaluationStatus, StateBase, StateContent, StateDelta,
+        };
+        use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+
+        let mut model = crate::testing::cube();
+        model.ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let feature = "f3d:model:feature#1";
+        let evaluation = Evaluation {
+            id: serde_json::from_value(json!("f3d:model:evaluation#1")).unwrap(),
+            scope: model.ir.model.product_definitions[0].id.clone(),
+            configuration: None,
+            of: Evaluated::State(Position::After(Member::Feature(
+                serde_json::from_value(json!(feature)).unwrap(),
+            ))),
+            status: EvaluationStatus::Current,
+            content: Some(StateContent {
+                base: StateBase::Empty,
+                delta: StateDelta {
+                    records: model.ir.geometry.clone(),
+                    ..Default::default()
+                },
+            }),
+            native_ref: None,
+        };
+        model.ir.design.evaluations = vec![evaluation.clone()];
+        assert!(stored_state(&model, feature).is_some());
+        assert!(stored_state(&model, "f3d:model:feature#2").is_none());
+
+        let mut second = evaluation.clone();
+        second.id = serde_json::from_value(json!("f3d:model:evaluation#2")).unwrap();
+        model.ir.design.evaluations.push(second);
+        assert!(stored_state(&model, feature).is_none());
+        // A stale alternative does not make the one current state ambiguous.
+        model.ir.design.evaluations[1].status = EvaluationStatus::Stale;
+        assert!(stored_state(&model, feature).is_some());
+
+        model.ir.design.evaluations = vec![Evaluation {
+            content: None,
+            ..evaluation
+        }];
+        assert!(stored_state(&model, feature).is_none());
+    }
+
+    #[test]
     fn intermediate_result_checks_use_only_the_checkpoint_prefix() {
         let mut history = History {
             features: vec![json!({"id": 1}), json!({"id": 2})],
