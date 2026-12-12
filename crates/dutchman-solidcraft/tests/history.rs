@@ -28955,3 +28955,76 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
+
+/// Exact input identities work even when several bodies are live; no slot inference is needed.
+#[test]
+fn combine_resolves_exact_bodies_in_its_multi_body_input_state() {
+    for operand in ["target", "tools"] {
+        for failure in ["none", "wrong owner", "not held", "duplicate"] {
+            let mut model = combined_spheres("cut", false);
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            let body = if operand == "target" {
+                "synthetic:cube:body#0"
+            } else {
+                "synthetic:tool:body#0"
+            };
+            wire["model"]["feature_input_topologies"] = json!([{
+                "id": "synthetic:combine:input#0",
+                "input_of": if failure == "wrong owner" { "f3d:model:feature#3" } else { "f3d:model:feature#4" },
+                "bodies": if failure == "not held" { json!(["other", "another"]) } else {
+                    json!(["synthetic:cube:body#0", "synthetic:tool:body#0"])
+                },
+                "faces": [], "face_owners": [], "face_geometry": [], "body_writers": [],
+                "edges": [], "vertices": [], "edge_geometry": []
+            }]);
+            wire["model"]["features"][2]["definition"]["value"]["value"]["operands"][operand] = json!({
+                "kind": "historical", "value": {"state": "synthetic:combine:input#0",
+                "bodies": if failure == "duplicate" { json!([body, body]) } else { json!([body]) },
+                "native": "synthetic input selection"}
+            });
+            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            let mapped = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["type"] == "combine");
+            assert_eq!(
+                mapped.is_some(),
+                failure == "none",
+                "{operand} {failure}: {report:?}"
+            );
+            if let Some(mapped) = mapped {
+                assert_eq!(mapped["tools"], json!(["Tool"]));
+                assert_eq!(mapped["keep_tools"], false);
+            }
+        }
+    }
+}
+
+#[test]
+fn combine_keeps_a_named_reason_for_opaque_native_operands() {
+    for operand in ["target", "tools"] {
+        let mut model = combined_spheres("cut", false);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][2]["definition"]["value"]["value"]["operands"][operand] =
+            json!({"kind": "native", "value": "synthetic opaque reference"});
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["type"] != "combine"));
+        assert!(
+            history_line(&report).contains("a native body reference is not supported yet"),
+            "{operand}: {report:?}"
+        );
+    }
+}

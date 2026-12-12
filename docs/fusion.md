@@ -57,7 +57,13 @@ or form Dutchman does not map stay blocked, with the final shape preserved.
 Fusion sheet-metal bends drawn on sketch lines, contour flanges, unfold and refold, mixed and
 partial chamfers, mesh removals, combinations and plane cuts, surface untrim settings, and
 timelines with empty slots also come through as neutral history. A Combine whose tools are
-generated in another component binds them to the feature that made them. Bodies a definition
+generated in another component binds them to the feature that made them. A Combine can also
+select exact, earlier-named body identities from its own historical input state, even when
+that state holds several bodies. The selected bodies must belong to that state and still be
+live. Generated references can name consumed tools absent from the final geometry when an
+earlier mapped producer supplies their identity and name. An opaque native reference without
+a resolved identity, or a cross-component reference without a mapped producer and placement,
+is not supported yet; Dutchman keeps the final geometry and reports the missing resolution. Bodies a definition
 holds without being placed (stored frames) are placed with the occurrence that inserts them,
 and an archive whose design metadata joins an asset identity to its version now reads.
 

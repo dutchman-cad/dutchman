@@ -215,6 +215,20 @@ fn input_state_body(
         .and_then(Value::as_array)
         .map(Vec::as_slice)
         .unwrap_or_default();
+    // Exact arena identities need no slot or single-body inference. Require every
+    // selected body to belong to this input state and still have a unique live name.
+    if let Some(selected) = selection.pointer("/value/bodies").and_then(Value::as_array) {
+        if !selected.is_empty() && selected.iter().all(|body| held_bodies.contains(body)) {
+            let exact = json!({"kind": "bodies", "value": selected});
+            if let Ok(resolved) = bodies(source, &exact, ctx) {
+                let mut seen = std::collections::BTreeSet::new();
+                if !resolved.iter().all(|(_, name)| seen.insert(name)) {
+                    return Err("it selects one body twice".to_owned());
+                }
+                return Ok(resolved);
+            }
+        }
+    }
     if held_bodies.len() > 1 {
         return slot_bodies(source, held_bodies, selection, ctx)
             .ok_or_else(|| UNSUPPORTED.to_owned());
