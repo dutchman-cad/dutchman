@@ -351,11 +351,7 @@ mod tests {
 
     #[test]
     fn timeline_folder_notes_are_left_out() {
-        let folder = view(
-            None,
-            "timeline folders",
-            "\"model-1\": 1 feature grouped",
-        );
+        let folder = view(None, "timeline folders", "\"model-1\": 1 feature grouped");
         assert!(folder.rewritten && !folder.shown);
         // A dropped note is never hidden, whatever its row says.
         let dropped = plain_view(

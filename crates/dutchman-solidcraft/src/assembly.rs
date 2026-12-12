@@ -169,7 +169,12 @@ pub(crate) fn write(
             format!(
                 "{} repeated {word_component} written once: each places the definition it repeats",
                 repeats.len(),
-                word_component = if repeats.len() == 1 { "component" } else { "components" }),
+                word_component = if repeats.len() == 1 {
+                    "component"
+                } else {
+                    "components"
+                }
+            ),
         );
     }
     if let Some(p) = progress {
@@ -1303,8 +1308,15 @@ impl Builder<'_> {
             self.report.push(
                 Severity::Info,
                 "timeline folders",
-                format!("\"{name}\": {} {word_feature} grouped", features.len(),
-                word_feature = if features.len() == 1 { "feature" } else { "features" }),
+                format!(
+                    "\"{name}\": {} {word_feature} grouped",
+                    features.len(),
+                    word_feature = if features.len() == 1 {
+                        "feature"
+                    } else {
+                        "features"
+                    }
+                ),
             );
             groups.push(json!({"id": id, "name": name, "features": features, "parent": null}));
         }
@@ -1378,7 +1390,8 @@ impl Builder<'_> {
                     "{} {word_joint} written as built ({}), holding their parts as placed",
                     out.len(),
                     kinds.join(", "),
-                word_joint = if out.len() == 1 { "joint" } else { "joints" }),
+                    word_joint = if out.len() == 1 { "joint" } else { "joints" }
+                ),
             );
         }
         out

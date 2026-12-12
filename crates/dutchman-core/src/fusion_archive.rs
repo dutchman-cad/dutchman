@@ -241,7 +241,8 @@ pub(crate) fn missing_geometry(bytes: &[u8]) -> Option<String> {
         (true, links) => format!(
             "the design's structure and references to {links} other design {word_file}, whose \
              contents it does not store",
-                word_file = if links == 1 { "file" } else { "files" }),
+            word_file = if links == 1 { "file" } else { "files" }
+        ),
         (false, _) => "only its manifest".to_owned(),
     };
     Some(format!(

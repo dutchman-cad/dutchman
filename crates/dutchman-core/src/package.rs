@@ -1540,7 +1540,8 @@ fn overlays(
                     "{bad_count} {word_area} left out ({}{})",
                     bad.join("; "),
                     if bad_count > bad.len() { "; ..." } else { "" },
-                word_area = if bad_count == 1 { "area" } else { "areas" }),
+                    word_area = if bad_count == 1 { "area" } else { "areas" }
+                ),
             );
         }
         if areas.is_empty() {
