@@ -8967,24 +8967,61 @@ fn helper_discovery_finds_the_packaged_macos_sibling() {
     assert!(dutchman_gui::app::sync_helper_installed(&app, None));
 }
 
-/// The installed helper exposes the folder switch at the default desktop size.
+/// The post-conversion offer in both actual catalog languages at the default desktop size.
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders GPU screenshot; set DUTCHMAN_GUI_SCREENSHOTS"]
-fn installed_sync_switch_screenshot() {
+fn sync_conversion_offer_screenshots() {
+    sync_explanation_shots("sync_conversion_offer_screenshots", true);
+}
+
+/// The Sync first screen and the app's About link, including the German explanation.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn sync_explanation_screenshots() {
+    sync_explanation_shots("sync_explanation_screenshots", false);
+}
+
+#[cfg(feature = "test-support")]
+fn sync_explanation_shots(test: &str, offer: bool) {
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
     if std::env::var_os("DUTCHMAN_SYNC_SHOTS_CHILD").is_none() {
         for language in ["en", "de"] {
             let state = screenshot_state::State::new();
+            let home = tempfile::tempdir().unwrap();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "--exact", "installed_sync_switch_screenshot"])
+                .args(["--ignored", "--exact", test])
                 .envs(state.env())
+                .env("HOME", home.path())
+                .env("USERPROFILE", home.path())
                 .env("DUTCHMAN_SYNC_SHOTS_CHILD", language)
                 .env("DUTCHMAN_LANGUAGE", language)
                 .status()
                 .unwrap();
             assert!(status.success());
+        }
+        // Keep the individual 1280x800 frames and a direct English/German comparison.
+        for theme in ["Day", "Night"] {
+            let prefix = if offer {
+                "sync-offer"
+            } else {
+                "sync-first-screen"
+            };
+            let en = image::open(dir.join(format!("{prefix}-en-{theme}.png")))
+                .unwrap()
+                .to_rgba8();
+            let de = image::open(dir.join(format!("{prefix}-de-{theme}.png")))
+                .unwrap()
+                .to_rgba8();
+            assert_eq!(en.dimensions(), (1280, 800));
+            assert_eq!(de.dimensions(), (1280, 800));
+            let mut pair = image::RgbaImage::new(2560, 800);
+            image::imageops::overlay(&mut pair, &en, 0, 0);
+            image::imageops::overlay(&mut pair, &de, 1280, 0);
+            pair.save(dir.join(format!("{prefix}-en-de-{theme}.png")))
+                .unwrap();
         }
         return;
     }
@@ -9019,21 +9056,38 @@ fn installed_sync_switch_screenshot() {
         h.state_mut().set_verify(false);
         convert(&mut h);
         assert_eq!(h.state().rows()[0].status, Status::Converted);
-        h.get_by_label(text("sync_offer.note"));
-        h.get_by_label(text("sync_offer.button"));
-        shot(
-            &mut h,
-            &dir,
-            &mut String::new(),
-            &format!("sync-offer-{language}"),
-            label,
-            "After converting one synthetic file: offer to keep it up to date.",
-        );
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        if offer {
+            let note = h.get_by_label(text("sync_offer.note")).rect();
+            let button = h.get_by_label(text("sync_offer.button")).rect();
+            assert!(
+                window.contains_rect(note),
+                "{language}: offer text outside window: {note:?}"
+            );
+            assert!(
+                window.contains_rect(button),
+                "{language}: offer button outside window: {button:?}"
+            );
+            assert!(
+                !note.intersects(button),
+                "{language}: offer text overlaps button"
+            );
+            shot(
+                &mut h,
+                &dir,
+                &mut String::new(),
+                &format!("sync-offer-{language}"),
+                label,
+                "After converting one synthetic file: offer to keep it up to date.",
+            );
+
+            continue;
+        }
 
         let state_file = demo.join(format!("sync-{shared}.json"));
         h.state_mut().show_keep_switch_for_test(state_file.clone());
         h.run_steps(8);
-        h.get_by_label(text("help_menu.about_sync"));
+        assert!(window.contains_rect(h.get_by_label(text("help_menu.about_sync")).rect()));
         let switch = h.get_by_label("Keep this folder up to date").rect();
         assert!(switch.bottom() < h.get_by_label("Convert").rect().top());
         shot(
@@ -9051,7 +9105,11 @@ fn installed_sync_switch_screenshot() {
             .with_size(egui::vec2(1280.0, 800.0))
             .build_eframe(|cc| dutchman_gui::sync_helper::window::for_screenshot(cc, state_file));
         helper.run_steps(8);
-        helper.get_by_label(text("sync_window.explain"));
+        let explanation = helper.get_by_label(text("sync_window.explain")).rect();
+        assert!(
+            window.contains_rect(explanation),
+            "{language}: explanation outside window: {explanation:?}"
+        );
         let image = helper.render().unwrap();
         assert_eq!(image.dimensions(), (1280, 800));
         image
