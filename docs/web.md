@@ -17,7 +17,7 @@ deleted after a while (an hour by default).
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning
-and excluded from job, failure and skipped-file counts.
+and excluded from job, failure, and skipped-file counts.
 
 Use **Choose a project folder** to upload a folder with its relative paths preserved.
 Folder uploads share the ZIP entry budget and upload byte limit. At most 10,000
@@ -57,7 +57,7 @@ It checks histories in SolidCraft when it finds `solidcraft-cli`, as the command
 its path, or put it on the server's `PATH`. The form's **Target SolidCraft version**
 accepts x.y.z, at least 0.18.2. Leave it empty to target the found CLI's version, else
 the default (currently 0.52, because 0.53's evaluation is slow). The rolling 14-day window is currently
-0.43–0.61; older targets get simplified features. FreeCAD helix history needs a target of 0.25 patch 1 or newer; older targets preserve
+0.43–0.62; older targets get simplified features. FreeCAD helix history needs a target of 0.25 patch 1 or newer; older targets preserve
 the original geometry and report the required version.
 
 ## Settings
@@ -209,7 +209,7 @@ Scripts can use the same server. Paths are relative to the server's address, und
 
 | Request | Returns |
 |---|---|
-| `POST /api/convert`, a `multipart/form-data` body: `files` (one or more), and optionally `to` (`solidcraft` or `freecad`) and `import_only` (`true`) | The [`dutchman.convert-all/1`](json.md#dutchmanconvert-all1) report, with `job` and `designs_zip` added, a `private_report` (`id`, `size_bytes`) added to each failed file, and a `download` path added to each converted file's `output` (with `--output-dir`, `saved` or `save_error`; with `--solidcraft`, `open` for SolidCraft designs). Paths in it are relative to the upload. A refused upload is `{"error": "…"}` with status 400, 403, 413 or 503 |
+| `POST /api/convert`, a `multipart/form-data` body: `files` (one or more) and optionally `to` (`solidcraft` or `freecad`) and `import_only` (`true`) | The [`dutchman.convert-all/1`](json.md#dutchmanconvert-all1) report, with `job` and `designs_zip` added, a `private_report` (`id`, `size_bytes`) added to each failed file, and a `download` path added to each converted file's `output` (with `--output-dir`, `saved`, or `save_error`; with `--solidcraft`, `open` for SolidCraft designs). Paths in it are relative to the upload. A refused upload is `{"error": "…"}` with status 400, 403, 413, or 503 |
 | `GET /jobs/<job>/report.json` | The same report again, while the job is kept |
 | `GET /jobs/<job>/files/<path>` | One design |
 | `GET /jobs/<job>/designs.zip` | Every design of the job, in one zip |

@@ -1885,6 +1885,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "dutchman-multicall"
+version = "0.5.2"
+dependencies = [
+ "dutchman",
+ "dutchman-gui",
+ "dutchman-web",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "dutchman-plugin"
 version = "0.5.2"
 dependencies = [
