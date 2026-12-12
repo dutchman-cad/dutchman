@@ -9585,6 +9585,92 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
         .is_some_and(|reason| reason.contains("stored only as the design ends")));
 }
 
+#[test]
+fn an_untouched_base_body_imports_the_final_geometry_without_reapplying_features() {
+    let mut model = based_cube();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|f| f["ordinal"] == 0);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(base.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(!base.reapplied);
+    assert_eq!(document["features"][0]["type"], "import");
+    assert!(document["features"][0]["step_blob"].as_str().is_some());
+}
+
+#[test]
+fn a_base_body_uses_its_associated_stored_state_among_other_producer_bodies() {
+    let mut model = based_cube_changed_later(true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    wire["model"]["history_bodies"][0]["state_of"] = body;
+    let mut other = wire["model"]["history_bodies"][0].clone();
+    other["id"] = json!("synthetic:history-body:other");
+    other["state_of"] = json!("synthetic:other:body#0");
+    wire["model"]["history_bodies"]
+        .as_array_mut()
+        .unwrap()
+        .push(other);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(
+        base.status,
+        dutchman_core::FeatureStatus::Mapped,
+        "{}",
+        history_line(&report)
+    );
+    assert!(!base.final_body && !base.reapplied);
+    assert_eq!(document["features"][0]["type"], "import");
+}
+
+#[test]
+fn a_base_body_cannot_use_a_stored_state_of_another_body() {
+    let mut model = based_cube_changed_later(true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["history_bodies"][0]["state_of"] = json!("synthetic:other:body#0");
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    let reason = base.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("stored only as the design ends"),
+        "{reason}"
+    );
+    assert!(reason.contains("Shell"), "{reason}");
+}
+
 /// A missing recipe with only synthetic cube topology, optionally retained at its producer.
 fn fallback_cube(stored: bool, later: bool, op: &str) -> Model {
     let mut model = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);

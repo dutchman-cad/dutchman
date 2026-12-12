@@ -336,16 +336,29 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
 /// The body a base feature of one body made, as it stood when the base feature ended: the
 /// history body the source keeps for it, nested with its own topology. cadmpeg keeps one
 /// only when a later feature changes the body. None for a base feature of several bodies,
-/// or when the source keeps none or more than one.
+/// or when the source keeps none or more than one matching state. An explicit `state_of`
+/// association excludes states of other bodies from the same producer.
 fn history_body<'a>(
     feature: &Value,
     ids: &[&str],
     ctx: &Context<'a>,
 ) -> Option<&'a cadmpeg_ir::history_body::HistoryBody> {
-    let [_] = ids else {
+    let [body] = ids else {
         return None;
     };
-    produced(feature, ctx)
+    let id = feature.get("id").and_then(Value::as_str)?;
+    let mut nests = ctx.source?.ir.model.history_bodies.iter().filter(|nest| {
+        nest.produced_by
+            .as_ref()
+            .is_some_and(|by| by.as_str() == id)
+            && nest.state_of.as_ref().is_none_or(|of| of.as_str() == *body)
+    });
+    // A producer can retain several bodies. The explicit state_of association excludes
+    // unrelated bodies, but two states of this body still cannot establish its result.
+    match (nests.next(), nests.next()) {
+        (Some(nest), None) => Some(nest),
+        _ => None,
+    }
 }
 
 fn produced<'a>(
