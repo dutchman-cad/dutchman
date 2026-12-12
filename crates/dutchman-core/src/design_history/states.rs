@@ -252,13 +252,12 @@ fn evaluation<'a>(
     })
 }
 
+/// A stored state's evaluation id, body names by body id, and records.
+type StateBodies = (String, BTreeMap<String, Option<String>>, Rc<Topology>);
+
 /// The bodies of the state of `scope` at `position`, with their names, when it is stored and
 /// resolves.
-fn bodies(
-    index: &StateIndex<'_>,
-    scope: &DesignScope,
-    position: &Position,
-) -> Option<(String, BTreeMap<String, Option<String>>, Rc<Topology>)> {
+fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> Option<StateBodies> {
     let evaluation = evaluation(index.ir, scope, position)?;
     let records = index.resolve(evaluation)?.records.clone();
     let named = records

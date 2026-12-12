@@ -6120,7 +6120,8 @@ mod tests {
             {"id":id("feature","extrude"),"component":"f3d:model:component#block", "definition":{"operation":operation}}
         ]);
         wire["design"]["sketches"] = json!([{"id":sketch,"owner":builder,
-            "plane":{"kind":"placed","resolved":{"origin":{"x":10.0,"y":0.0,"z":0.0},
+            "solve":{"status":"current"},"native_options":{},"source_settings":{},
+            "plane":{"kind":"placed","inputs":[],"after":[],"resolved_in":{},"resolved":{"origin":{"x":10.0,"y":0.0,"z":0.0},
                 "x_axis":{"x":0.0,"y":1.0,"z":0.0},"y_axis":{"x":0.0,"y":0.0,"z":1.0},
                 "z_axis":{"x":1.0,"y":0.0,"z":0.0}}}}]);
         wire["design"]["sketch_entities"] = json!(entities
@@ -6129,7 +6130,8 @@ mod tests {
                 let mut geometry = entity["geometry"].clone();
                 let kind = geometry.as_object_mut().unwrap().remove("kind").unwrap();
                 json!({"id":entity["id"],"sketch":sketch,"construction":false,
-                "definition":{"kind":"free","value":{"kind":kind,"value":geometry}}})
+                "definition":{"kind":"free","value":{"kind":kind,"value":geometry}},
+                "roles":[],"native_options":{},"source_settings":{}})
             })
             .collect::<Vec<_>>());
         wire["design"]["scopes"] = json!([{"definition":"synthetic:fixture:definition#file",
