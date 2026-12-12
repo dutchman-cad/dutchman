@@ -1,0 +1,595 @@
+//! Planar sketches: the placement frame and the free curves a sketch states.
+
+use std::collections::BTreeMap;
+
+use serde_json::{json, Value};
+
+use super::json::{kind, payload, rows, text, vector, xyz};
+
+/// The planar sketches of a design, projected on demand.
+pub(super) struct Sketches<'a> {
+    sketches: BTreeMap<&'a str, &'a Value>,
+    regions: BTreeMap<&'a str, Vec<&'a Value>>,
+    entities: BTreeMap<&'a str, Vec<&'a Value>>,
+}
+
+/// The sketch row, its entity rows, and whether the design left construction unstated for
+/// any entity.
+type Built = (Value, Vec<Value>, bool);
+
+impl<'a> Sketches<'a> {
+    pub(super) fn new(design: &'a Value) -> Self {
+        let sketches = rows(design, "sketches")
+            .filter_map(|sketch| Some((text(sketch, "id")?, sketch)))
+            .collect();
+        let mut entities: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+        for entity in rows(design, "sketch_entities") {
+            if let Some(sketch) = text(entity, "sketch") {
+                entities.entry(sketch).or_default().push(entity);
+            }
+        }
+        let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+        for feature in rows(design, "features") {
+            let operation = feature
+                .pointer("/definition/operation/value")
+                .unwrap_or(&Value::Null);
+            let selections = operation
+                .get("profile")
+                .into_iter()
+                .chain(rows(operation, "sections").filter_map(|section| section.get("form")));
+            for selection in selections {
+                for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
+                    let target = pick.get("target").unwrap_or(&Value::Null);
+                    if kind(target) == Some("sketch_region") {
+                        if let (Some(sketch), Some(region)) = (
+                            text(payload(target), "sketch"),
+                            payload(target).get("region"),
+                        ) {
+                            let list = regions.entry(sketch).or_default();
+                            if !list.contains(&region) {
+                                list.push(region);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            sketches,
+            entities,
+            regions,
+        }
+    }
+
+    /// The sketch a sketch entity belongs to.
+    pub(super) fn sketch_of(&self, entity: &str) -> Option<&'a str> {
+        self.entities.iter().find_map(|(sketch, rows)| {
+            rows.iter()
+                .any(|row| text(row, "id") == Some(entity))
+                .then_some(*sketch)
+        })
+    }
+
+    /// The name the design gives a sketch.
+    pub(super) fn name(&self, sketch: &str) -> Option<&'a str> {
+        text(self.sketches.get(sketch)?, "name")
+    }
+
+    /// The `model.sketches` row and `model.sketch_entities` rows of a sketch.
+    pub(super) fn build(&self, sketch: &str) -> Result<Built, String> {
+        let record = self
+            .sketches
+            .get(sketch)
+            .ok_or_else(|| format!("the sketch {sketch} is not stated"))?;
+        let mut rows = Vec::new();
+        let mut unstated = false;
+        for entity in self.entities.get(sketch).into_iter().flatten() {
+            unstated |= entity
+                .get("construction")
+                .and_then(Value::as_bool)
+                .is_none();
+            if let Some(row) = entity_row(entity, sketch)? {
+                rows.push(row);
+            }
+        }
+        let mut row = json!({"id": sketch, "placement": placement(record), "profiles": self.boundaries(sketch)});
+        if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
+            object.insert("name".to_owned(), json!(name));
+        }
+        Ok((row, rows, unstated))
+    }
+}
+
+/// The resolved frame of a placed sketch. A plane the design does not resolve stays
+/// unresolved, and the mapper refuses it with its own reason.
+fn placement(sketch: &Value) -> Value {
+    let unresolved = json!({"kind": "unresolved"});
+    let Some(plane) = sketch.get("plane").filter(|p| kind(p) == Some("placed")) else {
+        return unresolved;
+    };
+    let Some(frame) = plane.get("resolved") else {
+        return unresolved;
+    };
+    let axes = (
+        frame.get("origin").and_then(vector),
+        frame.get("x_axis").and_then(vector),
+        frame.get("z_axis").and_then(vector),
+    );
+    let (Some(origin), Some(u_axis), Some(normal)) = axes else {
+        return unresolved;
+    };
+    json!({"kind": "resolved", "frame": {
+        "origin": xyz(origin), "normal": xyz(normal), "u_axis": xyz(u_axis),
+    }})
+}
+
+/// What a defined entity's form is, for the reason it carries no row.
+fn form_name(definition: &Value) -> &str {
+    let form = payload(definition).get("form").unwrap_or(&Value::Null);
+    match kind(form) {
+        Some("native") => payload(form).as_str().unwrap_or("native"),
+        Some(other) => other,
+        None => "unstated",
+    }
+}
+
+/// Whether an entity is defined by a form that states no solved curve. Such an entity (a
+/// datum or saved entity of a native form, as the Creo decoder states them) carries no
+/// geometry a later feature could read: it has no model row, and the mappers see only what
+/// stays.
+fn unsolved(entity: &Value) -> bool {
+    let definition = entity.get("definition").unwrap_or(&Value::Null);
+    kind(definition) == Some("defined")
+        && payload(definition).get("solved").is_none_or(Value::is_null)
+}
+
+/// The entities of a sketch that carry no geometry, with the form that defines each.
+pub(super) fn unsolved_entities<'a>(sketches: &Sketches<'a>, sketch: &str) -> Vec<String> {
+    sketches
+        .entities
+        .get(sketch)
+        .into_iter()
+        .flatten()
+        .filter(|entity| unsolved(entity))
+        .filter_map(|entity| {
+            let definition = entity.get("definition")?;
+            Some(format!(
+                "{} ({})",
+                text(entity, "id")?,
+                form_name(definition)
+            ))
+        })
+        .collect()
+}
+
+fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
+    let id = text(entity, "id").ok_or("a sketch entity has no id")?;
+    let definition = entity.get("definition").unwrap_or(&Value::Null);
+    let geometry = match kind(definition) {
+        Some("free") => curve(payload(definition)),
+        Some("defined") => {
+            let body = payload(definition);
+            let form = body.get("form").unwrap_or(&Value::Null);
+            // Text and block instances put more than a curve on the sketch.
+            if matches!(kind(form), Some("text" | "block_instance")) {
+                return Err(format!(
+                    "the entity {id} is defined by a {}, which is not projected yet",
+                    kind(form).unwrap_or("form")
+                ));
+            }
+            // A defined entity without a solved curve carries no geometry.
+            if unsolved(entity) {
+                return Ok(None);
+            }
+            // The solved curve is already in the sketch's coordinates.
+            curve(body.get("solved").unwrap_or(&Value::Null))
+        }
+        _ => return Err(format!("the entity {id} has no definition")),
+    };
+    let mut row = json!({
+        "id": id,
+        "sketch": sketch,
+        "endpoint_refs": [],
+        "geometry": geometry.map_err(|reason| format!("the entity {id}: {reason}"))?,
+    });
+    // The model row cannot leave construction unstated; a design that does not state it
+    // states an ordinary entity.
+    let construction = entity
+        .get("construction")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if let Some(object) = row.as_object_mut() {
+        object.insert("construction".to_owned(), json!(construction));
+    }
+    Ok(Some(row))
+}
+
+fn point(value: &Value) -> Result<Value, String> {
+    let u = value.get("u").and_then(Value::as_f64);
+    let v = value.get("v").and_then(Value::as_f64);
+    match (u, v) {
+        (Some(u), Some(v)) => Ok(json!({"u": u, "v": v})),
+        _ => Err("a point is malformed".to_owned()),
+    }
+}
+
+fn pair(value: Option<&Value>) -> Option<[f64; 2]> {
+    let list = value?.as_array()?;
+    let [a, b] = list.as_slice() else {
+        return None;
+    };
+    Some([a.as_f64()?, b.as_f64()?])
+}
+
+fn field<'a>(value: &'a Value, key: &str) -> Result<&'a Value, String> {
+    value
+        .get(key)
+        .ok_or_else(|| format!("a curve has no {key}"))
+}
+
+fn scalar(value: &Value, key: &str) -> Result<f64, String> {
+    field(value, key)?
+        .as_f64()
+        .ok_or_else(|| format!("the curve's {key} is malformed"))
+}
+
+fn curve(curve: &Value) -> Result<Value, String> {
+    let body = payload(curve);
+    match kind(curve) {
+        Some("point") => Ok(json!({"kind": "point", "position": point(body)?})),
+        Some("line") => Ok(json!({
+            "kind": "line",
+            "start": point(field(body, "start")?)?,
+            "end": point(field(body, "end")?)?,
+        })),
+        Some("infinite_line") => {
+            let [u, v] = pair(body.get("direction")).ok_or("the line's direction is malformed")?;
+            Ok(json!({
+                "kind": "reference_line",
+                "origin": point(field(body, "through")?)?,
+                "direction": {"u": u, "v": v},
+            }))
+        }
+        Some("circle") => Ok(json!({
+            "kind": "circle",
+            "center": point(field(body, "center")?)?,
+            "radius": scalar(body, "radius")?,
+        })),
+        Some("arc") => Ok(json!({
+            "kind": "arc",
+            "center": point(field(body, "center")?)?,
+            "radius": scalar(body, "radius")?,
+            "start_angle": scalar(body, "start")?,
+            "end_angle": scalar(body, "end")?,
+        })),
+        Some("ellipse") => {
+            let [x, y] = pair(body.get("major")).ok_or("the ellipse's major axis is malformed")?;
+            let [major, minor] =
+                pair(body.get("radii")).ok_or("the ellipse's radii are malformed")?;
+            let mut row = json!({
+                "kind": "ellipse",
+                "center": point(field(body, "center")?)?,
+                "major_angle": y.atan2(x),
+                "major_radius": major,
+                "minor_radius": minor,
+            });
+            if let (Some(bounds), Some(object)) = (body.get("range"), row.as_object_mut()) {
+                let [start, end] = pair(Some(bounds)).ok_or("the ellipse's range is malformed")?;
+                object.insert("bounds".to_owned(), json!([start, end]));
+            }
+            Ok(row)
+        }
+        Some("parabola") => {
+            let [x, y] = pair(body.get("axis")).ok_or("the parabola's axis is malformed")?;
+            let [start, end] =
+                pair(body.get("range")).ok_or("the parabola's range is malformed")?;
+            Ok(
+                json!({"kind":"parabola", "vertex":point(field(body,"vertex")?)?,
+                "axis_angle":y.atan2(x), "focal_length":scalar(body,"focal")?,
+                "bounds":[start,end]}),
+            )
+        }
+        Some("hyperbola") => {
+            let [x, y] = pair(body.get("major")).ok_or("the hyperbola's axis is malformed")?;
+            let [major, minor] =
+                pair(body.get("radii")).ok_or("the hyperbola's radii are malformed")?;
+            let [start, end] =
+                pair(body.get("range")).ok_or("the hyperbola's range is malformed")?;
+            Ok(
+                json!({"kind":"hyperbola", "center":point(field(body,"center")?)?,
+                "major_angle":y.atan2(x), "major_radius":major, "minor_radius":minor,
+                "bounds":[start,end]}),
+            )
+        }
+        Some("nurbs") => {
+            let curve: cadmpeg_ir_design::geometry::pcurve::PcurveNurbs =
+                serde_json::from_value(body.clone())
+                    .map_err(|e| format!("the spline is not completely readable: {e}"))?;
+            let curve = serde_json::to_value(curve).map_err(|e| e.to_string())?;
+            Ok(json!({"kind":"nurbs","curve":curve}))
+        }
+        Some(other) => Err(format!("a {other} curve is not projected yet")),
+        None => Err("a curve is malformed".to_owned()),
+    }
+}
+
+impl Sketches<'_> {
+    fn boundaries(&self, sketch: &str) -> Vec<Value> {
+        let mut boundaries = Vec::new();
+        for region in self.regions.get(sketch).into_iter().flatten() {
+            for ring in region.get("outer").into_iter().chain(
+                region
+                    .get("holes")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten(),
+            ) {
+                let boundary = json!(ring
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|edge| json!({"entity":edge.get("entity"), "reversed":edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)}))
+                    .collect::<Vec<_>>());
+                if !boundaries.contains(&boundary) {
+                    boundaries.push(boundary);
+                }
+            }
+        }
+        boundaries
+    }
+
+    pub(super) fn selected(&self, selection: &Value, sketch: &str) -> Value {
+        let native: Vec<&str> = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|p| {
+                let target = p.get("target")?;
+                (kind(target) == Some("native"))
+                    .then(|| {
+                        payload(target)
+                            .pointer("/value/value")
+                            .and_then(Value::as_str)
+                    })
+                    .flatten()
+            })
+            .collect();
+        if !native.is_empty() {
+            return json!({"kind":"sketch_selection","value":{"sketch":sketch,"selections":native}});
+        }
+        let entities: Vec<&Value> = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|pick| {
+                let target = pick.get("target")?;
+                (kind(target) == Some("sketch_entity")).then(|| payload(target))
+            })
+            .collect();
+        if !entities.is_empty() {
+            return json!({"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}});
+        }
+        let regions: Vec<Value> = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|pick| pick.pointer("/target/value/region"))
+            .map(|region| {
+                // Keep each consumer's boundaries local to its selection. A different
+                // consumer may select a trimmed portion of the same sketch.
+                let ring = |boundary: &Value| {
+                    json!(boundary.as_array().into_iter().flatten().map(|edge| {
+                        let mut row = json!({"entity": edge.get("entity"),
+                            "reversed": edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)});
+                        if let Some(range) = edge.get("interval") {
+                            if let Some(fields) = row.as_object_mut() {
+                                fields.insert("parameter_range".into(), range.clone());
+                            }
+                        }
+                        row
+                    }).collect::<Vec<_>>())
+                };
+                let whole = region.get("outer").into_iter().chain(
+                    region.get("holes").and_then(Value::as_array).into_iter().flatten())
+                    .flat_map(|ring| ring.as_array().into_iter().flatten())
+                    .all(|edge| edge.get("interval").is_none());
+                if whole {
+                    let boundaries = self.boundaries(sketch);
+                    let index = |ring: &Value| {
+                        let value = json!(ring.as_array().into_iter().flatten().map(|edge|
+                            json!({"entity":edge.get("entity"),"reversed":false})).collect::<Vec<_>>());
+                        boundaries.iter().position(|candidate| *candidate == value)
+                    };
+                    return json!({"kind":"loops", "outer":region.get("outer").and_then(index),
+                        "holes":region.get("holes").and_then(Value::as_array).into_iter().flatten()
+                            .map(index).collect::<Vec<_>>()});
+                }
+                let outer = ring(region.get("outer").unwrap_or(&Value::Null));
+                let holes: Vec<Value> = region.get("holes").and_then(Value::as_array)
+                    .into_iter().flatten().map(ring).collect();
+                json!({"kind":"trimmed", "outer_boundary":outer, "hole_boundaries":holes})
+            })
+            .collect();
+        if regions.is_empty() {
+            json!({"kind": "sketch", "value": sketch})
+        } else {
+            json!({"kind": "sketch_regions", "value": {"sketch": sketch, "regions": regions}})
+        }
+    }
+}
+
+/// Profile consumers keep the mapper's profile indices for whole, hole-free loops.
+/// Shared selection projection retains regions, including holes and trimmed boundaries.
+pub(super) fn whole_loops_as_profiles(selected: Value) -> Value {
+    let Some(sketch) = selected.pointer("/value/sketch").cloned() else {
+        return selected;
+    };
+    let profiles = selected
+        .pointer("/value/regions")
+        .and_then(Value::as_array)
+        .filter(|regions| !regions.is_empty())
+        .and_then(|regions| {
+            regions
+                .iter()
+                .map(|region| {
+                    (kind(region) == Some("loops")
+                        && region
+                            .get("holes")
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty))
+                    .then(|| region.get("outer").and_then(Value::as_u64))
+                    .flatten()
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+    match profiles {
+        Some(profiles)
+            if selected.get("kind").and_then(Value::as_str) == Some("sketch_regions") =>
+        {
+            json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": profiles}})
+        }
+        _ => selected,
+    }
+}
+
+/// Relations whose operands have a direct counterpart in the mapper's planar rows.
+pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
+    rows(design, "sketch_constraints").filter_map(|row| {
+        let sketch = text(row, "sketch")?;
+        if !sketches.iter().any(|s| text(s, "id") == Some(sketch)) { return None; }
+        let relation = row.get("relation")?;
+        let v = payload(relation);
+        let entity = |key: &str| v.get(key).and_then(|o| payload(o).as_str());
+        let parameter = || v.pointer("/value/value").and_then(Value::as_str);
+        let definition = match kind(relation)? {
+            k @ ("horizontal" | "vertical") => json!({"kind": k, "entity": entity("a")?}),
+            k @ ("parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" | "curvature") =>
+                json!({"kind": k, "first": entity("a")?, "second": entity("b")?}),
+            "fixed" => json!({"kind": "fixed", "entity": entity("of")?}),
+            "equal" => {
+                let members = v.get("members")?.as_array()?;
+                let [a, b] = members.as_slice() else { return None };
+                json!({"kind": "equal", "first": payload(a), "second": payload(b)})
+            }
+            "distance" if v.get("doubled").and_then(Value::as_bool) != Some(true) => {
+                let axis = match v.get("along").and_then(kind) {
+                    None | Some("aligned") => "distance_loci",
+                    Some("horizontal") => "horizontal_distance",
+                    Some("vertical") => "vertical_distance",
+                    _ => return None,
+                };
+                let locus = |key: &str| {
+                    let operand = v.get(key)?;
+                    (kind(operand) == Some("entity"))
+                        .then(|| json!({"kind":"entity", "value":payload(operand)}))
+                };
+                json!({"kind":axis, "first":locus("a")?, "second":locus("b")?,
+                    "parameter":parameter()?})
+            }
+            "length" => json!({"kind": "distance", "entities": v.get("of")?, "parameter": parameter()?}),
+            "radial" => json!({"kind": text(v, "measure")?, "entity": v.get("of")?, "parameter": parameter()?}),
+            "angle" => {
+                let operands = v.pointer("/between/value")?.as_array()?;
+                let [a, b] = operands.as_slice() else { return None };
+                json!({"kind": "angle", "first": payload(a), "second": payload(b), "parameter": parameter()?})
+            }
+            _ => json!({"kind": "native", "native_kind": text(v, "kind").unwrap_or("design relation"),
+                "entities": [], "operands": [], "native_properties": {}}),
+        };
+        Some(json!({"id": row.get("id")?, "sketch": sketch, "definition": definition}))
+    }).collect()
+}
+
+#[cfg(test)]
+mod curve_tests {
+    use super::*;
+    #[test]
+    fn point_distances_keep_the_axis_and_parameter() {
+        for (axis, expected) in [
+            ("aligned", "distance_loci"),
+            ("horizontal", "horizontal_distance"),
+            ("vertical", "vertical_distance"),
+        ] {
+            let design = json!({"sketch_constraints":[{"id":"c", "sketch":"s",
+                "relation":{"kind":"distance", "value":{
+                    "a":{"kind":"entity","value":"p"},
+                    "b":{"kind":"entity","value":"q"},
+                    "along":{"kind":axis}, "value":{"kind":"parameter","value":"d"}}}}]});
+            let projected = constraints(&design, &[json!({"id":"s"})]);
+            assert_eq!(
+                projected,
+                vec![json!({"id":"c", "sketch":"s", "definition":{
+                "kind":expected, "first":{"kind":"entity","value":"p"},
+                "second":{"kind":"entity","value":"q"}, "parameter":"d"}})]
+            );
+        }
+    }
+
+    #[test]
+    fn spline_projection_validates_and_preserves_the_curve() {
+        let value = json!({"degree":2,"knots":[0.,0.,0.,1.,1.,1.],"poles":{"kind":"polynomial","points":[{"u":0.,"v":0.},{"u":1.,"v":2.},{"u":2.,"v":0.}]},"periodic":false});
+        assert_eq!(
+            curve(&json!({"kind":"nurbs","value":value})).unwrap()["curve"],
+            value
+        );
+        assert!(curve(&json!({"kind":"nurbs","value":{}})).is_err());
+    }
+    #[test]
+    fn bounded_conics_keep_their_axes_dimensions_and_parameter_ranges() {
+        let parabola = curve(&json!({"kind":"parabola","value":{
+            "vertex":{"u":1.,"v":2.},"axis":[0.,1.],"focal":3.,"range":[-2.,4.]}}))
+        .unwrap();
+        assert_eq!(parabola["axis_angle"], json!(std::f64::consts::FRAC_PI_2));
+        assert_eq!(parabola["focal_length"], 3.);
+        assert_eq!(parabola["bounds"], json!([-2., 4.]));
+        let hyperbola = curve(&json!({"kind":"hyperbola","value":{
+            "center":{"u":1.,"v":2.},"major":[1.,0.],"radii":[4.,2.],"range":[-0.5,0.5]}}))
+        .unwrap();
+        assert_eq!(hyperbola["major_radius"], 4.);
+        assert_eq!(hyperbola["minor_radius"], 2.);
+        assert_eq!(hyperbola["bounds"], json!([-0.5, 0.5]));
+        assert!(curve(&json!({"kind":"parabola","value":{}})).is_err());
+        assert!(curve(&json!({"kind":"hyperbola","value":{}})).is_err());
+    }
+}
+
+#[cfg(test)]
+mod selection_tests {
+    use super::*;
+
+    #[test]
+    fn selected_regions_keep_holes_and_consumer_identity() {
+        let region = json!({"outer":[{"entity":"outer"}],"holes":[[{"entity":"inner"}]]});
+        let other = json!({"outer":[{"entity":"other"}],"holes":[]});
+        let selection = |region: Value| {
+            json!({"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch_region","value":{"sketch":"s","region":region}}}]}})
+        };
+        let design = json!({"features":[
+            {"definition":{"operation":{"value":{"profile":selection(region.clone())}}}},
+            {"definition":{"operation":{"value":{"profile":selection(other.clone())}}}}
+        ]});
+        let sketches = Sketches::new(&design);
+        assert_eq!(
+            sketches.selected(&selection(region), "s"),
+            json!({"kind":"sketch_regions",
+            "value":{"sketch":"s","regions":[{"kind":"loops","outer":0,"holes":[1]}]}})
+        );
+        assert_eq!(
+            sketches.selected(&selection(other), "s")["value"]["regions"][0]["outer"],
+            2
+        );
+        assert_eq!(sketches.boundaries("s").len(), 3);
+        assert_eq!(
+            sketches.selected(
+                &json!({"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch","value":"s"}}]}}),
+                "s"
+            ),
+            json!({"kind":"sketch","value":"s"})
+        );
+    }
+}

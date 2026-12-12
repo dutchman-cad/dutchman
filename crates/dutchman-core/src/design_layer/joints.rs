@@ -1,0 +1,603 @@
+//! Internal joint port. No conversion entry point uses this reader.
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::{json, Value};
+
+use crate::design_layer::ir_read::{Fallback, ReadView, ScopeRead, Source};
+
+const MAX_ROWS: usize = 100_000;
+const MAX_PATH: usize = 64;
+/// Prefix of a connector refusal that leaves this one joint out, with the reason that follows,
+/// instead of declining the scope: the joint names a component the design does not place or one
+/// of another design.
+const LEFT_OUT: &str = "left out: ";
+const IDENTITY: [[f64; 4]; 3] = [
+    [1.0, 0.0, 0.0, 0.0],
+    [0.0, 1.0, 0.0, 0.0],
+    [0.0, 0.0, 1.0, 0.0],
+];
+
+/// Return the complete ordered legacy-shaped joint rows for one definition.
+/// The callback owns legacy scope selection; failed prefixes never escape.
+/// This internal rollout reader does not enable design reads in conversion.
+#[cfg(test)]
+pub fn read(view: &ReadView, definition: &str) -> ScopeRead<Value, String> {
+    read_impl(view, definition, false)
+}
+
+pub(crate) fn read_for_export(view: &ReadView, definition: &str) -> ScopeRead<Value, String> {
+    read_impl(view, definition, true)
+}
+
+fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value, String> {
+    view.read_design_first(definition, |scope, record| {
+        let order = crate::design_layer::design_history::timeline::scoped::read(view, definition);
+        if order.source != Source::Design && order.fallback != Some(Fallback::EmptyDesign) {
+            return Err(format!(
+                "joint timeline is incomplete: {:?}",
+                order.fallback
+            ));
+        }
+        let features = index(scope.design.rows("features"))?;
+        let occurrences = index(scope.model.rows("occurrences"))?;
+        let configurations: Vec<&Value> = scope.design.rows("configurations").iter().collect();
+        if let Some(reason) =
+            crate::design_layer::design_history::configuration::overridden(&configurations, record)
+        {
+            return Err(reason);
+        }
+        if record.get("active_arrangements").is_some_and(nonempty) {
+            return Err("joint scope active_arrangements resolution is not supported yet".into());
+        }
+        let mut out = Vec::new();
+        for timeline in order.rows {
+            if timeline.positions.iter().any(|position| {
+                !matches!(
+                    position.rollback,
+                    crate::design_layer::design_history::timeline::scoped::Rollback::Unstated
+                        | crate::design_layer::design_history::timeline::scoped::Rollback::End
+                )
+            }) {
+                return Err("joint timeline rollback resolution is not supported yet".to_owned());
+            }
+            for id in timeline.members {
+                let feature = features
+                    .get(id.as_str())
+                    .ok_or("a joint feature is absent")?;
+                let definition = field(feature, "definition")?;
+                for name in ["unstated", "bindings"] {
+                    if definition.get(name).is_some_and(nonempty) {
+                        return Err(format!("joint feature {id} has unread {name}"));
+                    }
+                }
+                let suppressed = match feature.get("suppressed") {
+                    Some(value) if value.get("kind").and_then(Value::as_str) == Some("literal") => {
+                        field(value, "value")?
+                            .as_bool()
+                            .ok_or("joint suppression is not a boolean")?
+                    }
+                    _ => return Err(format!("joint feature {id} suppression is not stated")),
+                };
+                let operation = field(definition, "operation")?;
+                match text(operation, "kind")? {
+                    "joint" => out.push(project_or_leave_out(
+                        &id,
+                        feature.get("name"),
+                        suppressed,
+                        field(operation, "value")?,
+                        &occurrences,
+                        export,
+                    )?),
+                    "place" => {
+                        let place = field(operation, "value")?;
+                        let occurrence = text(place, "occurrence")?;
+                        if !occurrences.contains_key(occurrence) {
+                            return Err("a placed occurrence is absent".to_owned());
+                        }
+                        if place.get("placement").is_some() || place.get("base").is_some() {
+                            return Err(
+                                "bound occurrence placement is not supported yet".to_owned()
+                            );
+                        }
+                        for (number, joint) in list(place, "constraints")?.iter().enumerate() {
+                            out.push(project_or_leave_out(
+                                &format!("{id}:constraint:{number}"),
+                                feature.get("name"),
+                                suppressed,
+                                joint,
+                                &occurrences,
+                                export,
+                            )?);
+                        }
+                    }
+                    // Other features may contain assembly semantics: never assume silence.
+                    other => {
+                        return Err(format!(
+                            "joint scope operation {other} is not supported yet"
+                        ))
+                    }
+                }
+                if out.len() > MAX_ROWS {
+                    return Err("too many joint rows".to_owned());
+                }
+            }
+        }
+        if let Some(states) = record.get("occurrences").and_then(Value::as_object) {
+            if states.len() > MAX_ROWS {
+                return Err("too many occurrence states".to_owned());
+            }
+            for (id, state) in states {
+                if !occurrences.contains_key(id.as_str()) {
+                    return Err("an occurrence state names an absent occurrence".to_owned());
+                }
+                for name in [
+                    "configuration",
+                    "arrangements",
+                    "parameters",
+                    "flexible",
+                    "placement",
+                ] {
+                    if state.get(name).is_some_and(nonempty) {
+                        return Err(format!("occurrence {name} resolution is not supported yet"));
+                    }
+                }
+                match state.get("grounded") {
+                    Some(Value::Bool(true)) => out.push(json!({"id":format!("{id}:ground"),
+                        "suppressed":false,"operands":{"kind":"grounded","value":{
+                            "connector":{"frame":IDENTITY,"operand":{"container":{
+                                "kind":"occurrence","occurrence":id},"subelements":[]}},
+                            "offset_frame":IDENTITY}}})),
+                    None | Some(Value::Bool(false)) => (),
+                    _ => return Err("occurrence grounding is not stated".to_owned()),
+                }
+            }
+        }
+        if out.len() > MAX_ROWS {
+            return Err("too many joint rows".to_owned());
+        }
+        Ok(out)
+    })
+}
+
+fn nonempty(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::Array(rows) => !rows.is_empty(),
+        Value::Object(rows) => !rows.is_empty(),
+        Value::Bool(value) => *value,
+        _ => true,
+    }
+}
+fn field<'a>(value: &'a Value, name: &str) -> Result<&'a Value, String> {
+    value
+        .get(name)
+        .ok_or_else(|| format!("joint {name} is not stated"))
+}
+fn text<'a>(value: &'a Value, name: &str) -> Result<&'a str, String> {
+    field(value, name)?
+        .as_str()
+        .ok_or_else(|| format!("joint {name} is not text"))
+}
+fn list<'a>(value: &'a Value, name: &str) -> Result<&'a [Value], String> {
+    let rows = field(value, name)?
+        .as_array()
+        .ok_or_else(|| format!("joint {name} is not a list"))?;
+    if rows.len() > MAX_ROWS {
+        return Err(format!("too many joint {name}"));
+    }
+    Ok(rows)
+}
+fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
+    if rows.len() > MAX_ROWS {
+        return Err("too many joint input records".to_owned());
+    }
+    let mut index = BTreeMap::new();
+    for row in rows {
+        let id = text(row, "id")?;
+        if index.insert(id, row).is_some() {
+            return Err(format!("joint input id {id} is repeated"));
+        }
+    }
+    Ok(index)
+}
+fn literal(value: &Value) -> Result<f64, String> {
+    if text(value, "kind")? != "literal" {
+        return Err("joint parameter binding is not supported yet".to_owned());
+    }
+    field(value, "value")?
+        .as_f64()
+        .filter(|n| n.is_finite())
+        .ok_or_else(|| "joint value is not finite".to_owned())
+}
+fn optional_number(value: &Value, name: &str) -> Result<f64, String> {
+    value.get(name).map_or(Ok(0.0), literal)
+}
+
+/// [`project`], except that a joint the design cannot place is kept as a row that states why,
+/// which the assembly leaves out alone.
+fn project_or_leave_out(
+    id: &str,
+    name: Option<&Value>,
+    suppressed: bool,
+    joint: &Value,
+    occurrences: &BTreeMap<&str, &Value>,
+    export: bool,
+) -> Result<Value, String> {
+    match project(id, name, suppressed, joint, occurrences, export) {
+        Err(reason) if reason.starts_with(LEFT_OUT) => Ok(json!({"id":id,"name":name,
+            "suppressed":suppressed,
+            "frame_projection_error":reason.trim_start_matches(LEFT_OUT)})),
+        other => other,
+    }
+}
+
+fn project(
+    id: &str,
+    name: Option<&Value>,
+    suppressed: bool,
+    joint: &Value,
+    occurrences: &BTreeMap<&str, &Value>,
+    export: bool,
+) -> Result<Value, String> {
+    if export {
+        return export_joint(id, name, suppressed, joint, occurrences);
+    }
+    for key in ["native_options", "source_settings"] {
+        if joint.get(key).is_some_and(nonempty) {
+            return Err(format!("joint {key} are not supported yet"));
+        }
+    }
+    let connectors = list(joint, "connectors")?;
+    let [a, b] = connectors else {
+        return Err("joint needs exactly two connectors".to_owned());
+    };
+    let connectors = [connector(a, occurrences)?, connector(b, occurrences)?];
+    let kind = field(joint, "kind")?;
+    if text(kind, "kind")? != "motion" {
+        return Err("joint relation is not supported yet".to_owned());
+    }
+    let motion = field(kind, "value")?;
+    if motion.get("axes").is_some() {
+        return Err("separate joint motion axes are not supported yet".to_owned());
+    }
+    if !list(motion, "drives")?.is_empty() {
+        return Err("joint drives are not supported yet".to_owned());
+    }
+    let freedom = field(motion, "motion")?;
+    let family = match text(freedom, "kind")? {
+        "rigid" => "fixed",
+        "ball" => "ball",
+        "revolute" | "slider" | "cylindrical" | "planar" => {
+            if text(field(freedom, "value")?, "axis")? != "z" {
+                return Err("joint motion axis is not supported yet".to_owned());
+            }
+            text(freedom, "kind")?
+        }
+        _ => return Err("joint motion is not supported yet".to_owned()),
+    };
+    let offset = field(motion, "offset")?;
+    let angle = optional_number(offset, "angle")?;
+    let x = optional_number(offset, "x")?;
+    let y = optional_number(offset, "y")?;
+    let z = optional_number(offset, "z")?;
+    if (family == "revolute" && [x, y, z].iter().any(|n| *n != 0.0))
+        || (family == "slider" && angle != 0.0)
+    {
+        return Err("joint offset cannot be represented completely yet".to_owned());
+    }
+    let translation_z = if family == "slider" { 0.0 } else { z };
+    let mut legacy_kind = json!({"kind":family,"angle":angle,
+        "distance":z,"translation_offset":[x,y,translation_z]});
+    let limits = list(motion, "limits")?;
+    if !limits.is_empty() {
+        let [limit] = limits else {
+            return Err("several joint limits are not supported yet".to_owned());
+        };
+        if family != "revolute"
+            || text(limit, "kind")? != "rotation"
+            || text(limit, "axis")? != "z"
+            || limit.get("rest").is_some()
+        {
+            return Err("joint limits are not supported yet".to_owned());
+        }
+        let bounds = field(limit, "limits")?;
+        let minimum = bounds.get("min").map(literal).transpose()?;
+        let maximum = bounds.get("max").map(literal).transpose()?;
+        if minimum.zip(maximum).is_some_and(|(min, max)| min > max) {
+            return Err("joint limits are reversed".to_owned());
+        }
+        legacy_kind
+            .as_object_mut()
+            .ok_or("joint kind is not an object")?
+            .insert(
+                "angular_limits".to_owned(),
+                json!({"kind": match (minimum, maximum) {
+                    (Some(_), Some(_)) => "range",
+                    (Some(_), None) => "minimum",
+                    (None, Some(_)) => "maximum",
+                    (None, None) => return Err("joint limit has no bounds".to_owned()),
+                }, "minimum":minimum,"maximum":maximum}),
+            );
+    }
+    let alignment = match joint
+        .get("alignment")
+        .and_then(|v| v.get("kind"))
+        .and_then(Value::as_str)
+    {
+        Some("aligned") => "aligned",
+        Some("opposed") => "opposed",
+        _ => return Err("joint alignment is not stated completely".to_owned()),
+    };
+    Ok(
+        json!({"id":id,"name":name,"suppressed":suppressed,"operands":{"kind":"pair",
+        "value":{"connectors":connectors,"kind":legacy_kind,"frame_sense":alignment}}}),
+    )
+}
+
+fn connector(value: &Value, occurrences: &BTreeMap<&str, &Value>) -> Result<Value, String> {
+    connector_impl(value, occurrences, false)
+}
+
+fn connector_impl(
+    value: &Value,
+    occurrences: &BTreeMap<&str, &Value>,
+    export: bool,
+) -> Result<Value, String> {
+    if text(value, "kind")? != "frame" {
+        return Err("joint connector kind is not supported yet".to_owned());
+    }
+    // Internally tagged Construction: fields live beside `kind`, not in `value`.
+    if value.get("after").is_some_and(nonempty) {
+        return Err("joint connector evaluation dependencies are not supported yet".to_owned());
+    }
+    let resolved = field(value, "resolved")?;
+    let mut matrix = [[0.0; 4]; 3];
+    for (column, name) in ["x_axis", "y_axis", "z_axis", "origin"].iter().enumerate() {
+        let vector = field(resolved, name)?;
+        for (row, coordinate) in matrix.iter_mut().zip(["x", "y", "z"]) {
+            let number = field(vector, coordinate)?
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .ok_or("joint frame is not finite")?;
+            *row.get_mut(column).ok_or("joint frame column is absent")? = number;
+        }
+    }
+    if value.get("resolved_in").is_some_and(nonempty) {
+        return Err("configured joint frames are not supported yet".to_owned());
+    }
+    let inputs = list(value, "inputs")?;
+    let [input] = inputs else {
+        return Err("joint connector ownership is not stated completely".to_owned());
+    };
+    let reference = field(input, "reference")?;
+    if text(reference, "kind")? != "picks" {
+        return Err("nested joint constructions are not supported yet".to_owned());
+    }
+    let selection = field(reference, "value")?;
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("current") {
+        return Err("joint connector requires a stored state not supported yet".to_owned());
+    }
+    let picks = field(selection, "picks")?;
+    if text(picks, "kind")? != "named" {
+        return Err("joint connector picks are unread".to_owned());
+    }
+    let [pick] = list(picks, "value")? else {
+        return Err("joint connector has several picks".to_owned());
+    };
+    // An unqualified pick is in the owning definition: its frame is a root frame.
+    let Some(context) = pick.get("context") else {
+        return Ok(
+            json!({"frame":matrix,"operand":{"container":{"kind":"root"},
+            "subelements":[]}}),
+        );
+    };
+    if text(context, "kind")? != "occurrence" {
+        return Err(format!("{LEFT_OUT}it joins a component of another design"));
+    }
+    let path = list(context, "value")?;
+    if path.is_empty() {
+        return Ok(json!({"frame": matrix, "operand": {
+            "container": {"kind": "root"}, "subelements": []}}));
+    }
+    if path.len() > MAX_PATH {
+        return Err("joint occurrence path exceeds its bounds".to_owned());
+    }
+    let mut ids = Vec::new();
+    let mut seen = BTreeSet::new();
+    for step in path {
+        if step.get("configuration").is_some() {
+            return Err("joint path configuration is not supported yet".to_owned());
+        }
+        let occurrence = field(step, "occurrence")?;
+        if text(occurrence, "kind")? != "occurrence" {
+            return Err(format!("{LEFT_OUT}it joins a component of another design"));
+        }
+        let id = text(occurrence, "value")?;
+        if !export && !occurrences.contains_key(id) {
+            return Err(format!(
+                "{LEFT_OUT}it joins a component the design does not place"
+            ));
+        }
+        if !seen.insert(id) {
+            return Err("joint path is cyclic".to_owned());
+        }
+        ids.push(id);
+    }
+    if !export && ids.len() > 1 {
+        return Err("nested joint connector frame composition is not supported yet".to_owned());
+    }
+    Ok(
+        json!({"frame":matrix,"operand":{"container":{"kind":"occurrence",
+        "occurrence":ids.first().ok_or("joint path is empty")?,
+        "occurrence_path":ids.iter().skip(1).collect::<Vec<_>>()},"subelements":[]}}),
+    )
+}
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+// Export keeps relation families and independent bounds which the assembly
+// solver's deliberately narrower rollout reader cannot consume.
+fn export_joint(
+    id: &str,
+    name: Option<&Value>,
+    suppressed: bool,
+    joint: &Value,
+    occurrences: &BTreeMap<&str, &Value>,
+) -> Result<Value, String> {
+    let native = joint.get("native_options").and_then(Value::as_object);
+    if native.is_some_and(|options| {
+        options
+            .keys()
+            .any(|key| key != "dutchman:legacy_tangent_contact")
+    }) {
+        return Err("joint native_options are not supported yet".into());
+    }
+    let [a, b] = list(joint, "connectors")? else {
+        return Err("joint needs exactly two connectors".into());
+    };
+    let connectors = [
+        connector_impl(a, occurrences, true)?,
+        connector_impl(b, occurrences, true)?,
+    ];
+    let kind = field(joint, "kind")?;
+    let family = text(kind, "kind")?;
+    let value = kind.get("value");
+    let empty = json!({});
+    let value = value.unwrap_or(&empty);
+    let mut legacy = json!({"kind": family});
+    let mut bounds = Vec::new();
+    match family {
+        "motion" => {
+            if value.get("axes").is_some() || !list(value, "drives")?.is_empty() {
+                return Err("joint axes or drives are not supported yet".into());
+            }
+            let motion = field(value, "motion")?;
+            let motion_kind = text(motion, "kind")?;
+            if !matches!(motion_kind, "rigid" | "ball")
+                && motion.pointer("/value/axis").and_then(Value::as_str) != Some("z")
+            {
+                return Err("joint motion axis is not supported yet".into());
+            }
+            let family = if motion_kind == "rigid" {
+                "fixed"
+            } else {
+                motion_kind
+            };
+            let offset = field(value, "offset")?;
+            let x = optional_number(offset, "x")?;
+            let y = optional_number(offset, "y")?;
+            let z = optional_number(offset, "z")?;
+            legacy = json!({"kind":family,"angle":optional_number(offset,"angle")?,
+                "distance":if matches!(family,"slider"|"cylindrical") {z} else {0.0},
+                "translation_offset":[x,y,if matches!(family,"slider"|"cylindrical") {0.0} else {z}]});
+            for limit in list(value, "limits")? {
+                if text(limit, "axis")? != "z" || limit.get("rest").is_some() {
+                    return Err("joint limit axis or rest is not supported yet".into());
+                }
+                let key = match text(limit, "kind")? {
+                    "rotation" => "angular_limits",
+                    "translation" => "linear_limits",
+                    _ => return Err("joint limit kind is not supported yet".into()),
+                };
+                bounds.push((key, field(limit, "limits")?));
+            }
+        }
+        "distance" | "angle" => {
+            *slot(&mut legacy, family)? = json!(optional_number(value, family)?);
+            if let Some(range) = value.get("limits") {
+                bounds.push((
+                    if family == "distance" {
+                        "linear_limits"
+                    } else {
+                        "angular_limits"
+                    },
+                    range,
+                ));
+            }
+        }
+        "concentric" => *slot(&mut legacy, "kind")? = json!("axis_coincidence"),
+        "coincident" => *slot(&mut legacy, "kind")? = json!("plane_coincidence"),
+        "insert" => *slot(&mut legacy, "offset")? = json!(optional_number(value, "offset")?),
+        "coupling" => {
+            let coupling = text(field(value, "coupling")?, "kind")?;
+            *slot(&mut legacy, "kind")? = json!(if coupling == "gear" {
+                "gears"
+            } else {
+                coupling
+            });
+        }
+        "native" => {
+            if value.as_str() == Some("tangent") {
+                *slot(&mut legacy, "kind")? = json!("tangent");
+            } else {
+                *slot(&mut legacy, "name")? = value.clone();
+            }
+        }
+        "point_on_axis" => {
+            *slot(&mut legacy, "distance")? = json!(optional_number(value, "distance")?)
+        }
+        "parallel" | "perpendicular" | "tangent" => {}
+        _ => return Err("joint relation is not supported yet".into()),
+    }
+    if family == "coupling" {
+        if let Some(parameters) = value.pointer("/coupling/value") {
+            for key in ["ratio", "pitch", "pitch_radius"] {
+                if let Some(number) = parameters.get(key) {
+                    *slot(&mut legacy, key)? = json!(literal(number)?);
+                }
+            }
+        }
+    }
+    if let Some(contact) = native.and_then(|options| options.get("dutchman:legacy_tangent_contact"))
+    {
+        *slot(&mut legacy, "contact")? = field(field(contact, "value")?, "value")?.clone();
+    }
+    for (key, range) in bounds {
+        let mut out = json!({});
+        for (design, legacy) in [("min", "minimum"), ("max", "maximum")] {
+            if let Some(number) = range.get(design) {
+                *slot(&mut out, legacy)? = json!(literal(number)?);
+            }
+        }
+        *slot(&mut legacy, key)? = out;
+    }
+    if let Some(settings) = joint.get("source_settings").and_then(Value::as_object) {
+        for (key, value) in settings {
+            let Some(suffix) = key.strip_prefix("dutchman:") else {
+                return Err("joint source_settings are not supported yet".into());
+            };
+            let Some((range, bound)) = suffix.rsplit_once('_') else {
+                return Err("joint source setting is not supported yet".into());
+            };
+            if !matches!(range, "angular_limits" | "linear_limits")
+                || !matches!(bound, "minimum" | "maximum")
+            {
+                return Err("joint source setting is not supported yet".into());
+            }
+            if legacy.get(range).is_none() {
+                *slot(&mut legacy, range)? = json!({});
+            }
+            *slot(slot(&mut legacy, range)?, bound)? = json!(literal(field(value, "value")?)?);
+        }
+    }
+    let alignment = joint
+        .pointer("/alignment/kind")
+        .and_then(Value::as_str)
+        .unwrap_or("opposed");
+    if family == "insert" {
+        *slot(&mut legacy, "sense")? = json!(alignment);
+    }
+    Ok(
+        json!({"id":id,"name":name,"suppressed":suppressed,"operands":{"kind":"pair",
+        "value":{"connectors":connectors,"kind":legacy,"frame_sense":alignment}}}),
+    )
+}
+
+/// The value under `key` in a JSON object, inserted as null when absent.
+fn slot<'a>(value: &'a mut Value, key: &str) -> Result<&'a mut Value, String> {
+    value
+        .as_object_mut()
+        .map(|object| object.entry(key.to_owned()).or_insert(Value::Null))
+        .ok_or_else(|| "joint record is not an object".to_owned())
+}
