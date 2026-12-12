@@ -16,6 +16,7 @@ const VERSION: &str = "solidcraft-container/1";
 pub(crate) struct Container {
     zip: ZipWriter<Cursor<Vec<u8>>>,
     step_blob: String,
+    split_steps: Vec<(String, usize)>,
     /// Blob paths already written, so an identical payload is stored once.
     blobs: Vec<String>,
 }
@@ -28,11 +29,37 @@ impl Container {
         Ok(container)
     }
 
+    /// Store large restatements as bounded whole-body imports.
+    pub(crate) fn for_model(model: &dutchman_core::Model, step: &str) -> Result<Self, Error> {
+        Self::for_model_with_limit(model, step, crate::step::MAX_STEP_BYTES)
+    }
+
+    fn for_model_with_limit(
+        model: &dutchman_core::Model,
+        step: &str,
+        limit: usize,
+    ) -> Result<Self, Error> {
+        if step.len() <= limit {
+            return Self::new(step.as_bytes());
+        }
+        let mut container = Self::empty();
+        // This reference is replaced in finish; the oversized payload is never stored.
+        container.step_blob = "split-original-step".to_owned();
+        for text in crate::step::imports(model, step, limit)? {
+            let path = container.add_step(text.as_bytes())?;
+            container
+                .split_steps
+                .push((path, crate::history::faces::shape_count(&text)));
+        }
+        Ok(container)
+    }
+
     /// Starts a container with no payloads yet.
     pub(crate) fn empty() -> Self {
         Container {
             zip: ZipWriter::new(Cursor::new(Vec::new())),
             step_blob: String::new(),
+            split_steps: Vec::new(),
             blobs: Vec::new(),
         }
     }
@@ -74,13 +101,68 @@ impl Container {
 
     /// Adds `document` and the container stamp, and returns the finished container.
     pub(crate) fn finish(mut self, document: &Value) -> Result<Vec<u8>, Error> {
-        validate_numbers(document, "document", "")?;
-        let document = serde_json::to_vec(document).map_err(encode)?;
+        let mut document = document.clone();
+        self.expand_imports(&mut document)?;
+        validate_numbers(&document, "document", "")?;
+        let document = serde_json::to_vec(&document).map_err(encode)?;
         self.part("document.json", &document, CompressionMethod::Deflated)?;
         let stamp =
             serde_json::to_vec(&serde_json::json!({ "format": VERSION })).map_err(encode)?;
         self.part("container.json", &stamp, CompressionMethod::Stored)?;
         Ok(self.zip.finish().map_err(encode)?.into_inner())
+    }
+
+    fn expand_imports(&self, document: &mut Value) -> Result<(), Error> {
+        if self.split_steps.is_empty() {
+            return Ok(());
+        }
+        let mut next = document
+            .get("next_id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| encode("the design has no next feature id"))?;
+        if let Some(features) = document.get_mut("features").and_then(Value::as_array_mut) {
+            let mut expanded = Vec::new();
+            for feature in features.iter() {
+                if feature.get("step_blob").and_then(Value::as_str) != Some(&self.step_blob) {
+                    expanded.push(feature.clone());
+                    continue;
+                }
+                let mut offset = 0_usize;
+                for (index, (blob, count)) in self.split_steps.iter().enumerate() {
+                    let mut part = feature.clone();
+                    part["step_blob"] = Value::String(blob.clone());
+                    if index > 0 {
+                        part["id"] = Value::from(next);
+                        next = next
+                            .checked_add(1)
+                            .ok_or_else(|| encode("too many import features"))?;
+                    }
+                    if let Some(names) = feature.get("body_names").and_then(Value::as_array) {
+                        let end = offset
+                            .checked_add(*count)
+                            .ok_or_else(|| encode("too many body names"))?;
+                        let names = names.get(offset..end).ok_or_else(|| {
+                            encode("split STEP bodies cannot be matched to their names")
+                        })?;
+                        part["body_names"] = Value::Array(names.to_vec());
+                        offset = end;
+                    }
+                    expanded.push(part);
+                }
+                if feature
+                    .get("body_names")
+                    .and_then(Value::as_array)
+                    .is_some_and(|names| names.len() != offset)
+                {
+                    return Err(encode(
+                        "split STEP bodies cannot be matched to all their names",
+                    ));
+                }
+            }
+            *features = expanded;
+        }
+        document["next_id"] = Value::from(next);
+        Ok(())
     }
 
     fn part(&mut self, name: &str, bytes: &[u8], method: CompressionMethod) -> Result<(), Error> {
@@ -255,6 +337,41 @@ mod numeric_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn small_container_bytes_are_unchanged() {
+        let model = crate::testing::cube();
+        let step = crate::step::restate(&model, &mut dutchman_core::Report::default()).unwrap();
+        let old = Container::new(step.as_bytes()).unwrap();
+        let doc = crate::document::import_design(&model, old.step_blob(), false);
+        let new = Container::for_model_with_limit(&model, &step, step.len()).unwrap();
+        assert_eq!(old.finish(&doc).unwrap(), new.finish(&doc).unwrap());
+    }
+
+    #[test]
+    fn split_features_keep_placement_suppression_and_names() {
+        let mut container = Container::empty();
+        container.step_blob = "original".into();
+        container.split_steps = vec![("first".into(), 1), ("second".into(), 2)];
+        let feature = json!({"id": 3, "type": "import", "step_blob": "original",
+            "name": "Original geometry (imported)", "component": 1, "suppressed": true,
+            "body_names": ["One", "Two", "Three"]});
+        let mut doc = json!({"next_id": 10, "features": [feature],
+            "occurrences": [{"component": 1, "transform": crate::document::IDENTITY}]});
+        let occurrences = doc["occurrences"].clone();
+        container.expand_imports(&mut doc).unwrap();
+        assert_eq!(doc["features"].as_array().unwrap().len(), 2);
+        assert_eq!(doc["features"][0]["id"], 3);
+        assert_eq!(doc["features"][1]["id"], 10);
+        assert_eq!(doc["next_id"], 11);
+        assert_eq!(doc["features"][0]["body_names"], json!(["One"]));
+        assert_eq!(doc["features"][1]["body_names"], json!(["Two", "Three"]));
+        for feature in doc["features"].as_array().unwrap() {
+            assert_eq!(feature["component"], 1);
+            assert_eq!(feature["suppressed"], true);
+        }
+        assert_eq!(doc["occurrences"], occurrences);
+    }
 
     #[test]
     fn numeric_step_guard_checks_measurements_but_skips_labels_and_references() {

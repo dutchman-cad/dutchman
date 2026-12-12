@@ -1,5 +1,10 @@
 # Getting started
 
+STEP restatements larger than SolidCraft’s 512 MB per-import limit are stored as
+separate whole-body imports in the same design. Smaller restatements keep their
+existing output. If one body exceeds the limit, simplify the named body in the
+source application and convert again. Splitting does not reduce conversion memory use.
+
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
 
 Component catalogs follow assembly nesting, including repeated insertions.

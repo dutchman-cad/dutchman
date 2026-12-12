@@ -191,16 +191,39 @@ fn restate_unguarded(model: &Model, report: &mut Report) -> Result<String, Error
     let mut bytes = Vec::new();
     plan.write_to(&mut bytes)
         .map_err(|err| Error::Restate(format!("cannot write STEP: {err}")))?;
-    if bytes.len() > MAX_STEP_BYTES {
-        return Err(Error::Encode(format!(
-            "the STEP restatement is {} MB, over SolidCraft's {} MB import limit",
-            bytes.len() >> 20,
-            MAX_STEP_BYTES >> 20
-        )));
-    }
     let text = String::from_utf8(bytes)
         .map_err(|_| Error::Restate("cadmpeg wrote STEP that is not UTF-8".to_owned()))?;
     Ok(name_unnamed_product(text, &model.name))
+}
+
+/// Split only oversized restatements, at whole-body boundaries. The original text is
+/// retained verbatim on the common path, including STEP inputs supplied by the caller.
+pub(crate) fn imports(model: &Model, text: &str, limit: usize) -> Result<Vec<String>, Error> {
+    if text.len() <= limit {
+        return Ok(vec![text.to_owned()]);
+    }
+    let mut parts = Vec::new();
+    for body in &model.ir.geometry.bodies {
+        let id = body.id.to_string();
+        let part = dutchman_core::with_bodies(model, &[id.as_str()], model.name.clone())
+            .map_err(Error::Restate)?;
+        let text = match restate(&part, &mut Report::default()) {
+            Ok(text) => text,
+            Err(Error::NoGeometry(_)) => continue,
+            Err(err) => return Err(err),
+        };
+        if text.len() > limit {
+            return Err(Error::Encode(format!(
+                "body {} needs {} bytes of STEP, over SolidCraft's {} byte import limit; simplify this body in the source application and convert again",
+                body.name.as_deref().unwrap_or(&id), text.len(), limit
+            )));
+        }
+        parts.push(text);
+    }
+    if parts.is_empty() {
+        return Err(no_geometry());
+    }
+    Ok(parts)
 }
 
 /// What the procedural surfaces cadmpeg could not restate are, said plainly: a coil's helix
@@ -275,6 +298,55 @@ pub(crate) fn import_name(step: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_imports_preserve_small_text_and_refuse_a_large_body() {
+        let model = crate::testing::cube();
+        let text = restate(&model, &mut Report::default()).unwrap();
+        assert_eq!(
+            imports(&model, &text, text.len()).unwrap(),
+            vec![text.clone()]
+        );
+        let err = imports(&model, &text, 1).unwrap_err().to_string();
+        assert!(err.contains("body "));
+        assert!(err.contains("bytes of STEP"));
+        assert!(err.contains("simplify"));
+    }
+
+    #[test]
+    fn oversized_restatement_splits_at_body_boundaries() {
+        fn renumber(value: &mut serde_json::Value) {
+            match value {
+                serde_json::Value::String(text) => {
+                    if let Some((prefix, number)) = text.rsplit_once('#') {
+                        if let Ok(number) = number.parse::<u64>() {
+                            *text = format!("{prefix}#{}", number + 100000);
+                        }
+                    }
+                }
+                serde_json::Value::Array(values) => values.iter_mut().for_each(renumber),
+                serde_json::Value::Object(values) => values.values_mut().for_each(renumber),
+                _ => {}
+            }
+        }
+        let mut model = crate::testing::cube();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let mut second = wire["geometry"].clone();
+        renumber(&mut second);
+        for (key, values) in second.as_object().unwrap() {
+            if let (Some(target), Some(extra)) =
+                (wire["geometry"][key].as_array_mut(), values.as_array())
+            {
+                target.extend(extra.iter().cloned());
+            }
+        }
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let text = restate(&model, &mut Report::default()).unwrap();
+        let chunks = imports(&model, &text, text.len() - 1).unwrap();
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks.iter().all(|chunk| chunk.len() < text.len()));
+        assert!(chunks.iter().all(|chunk| import_name(chunk).is_some()));
+    }
 
     #[test]
     fn solidworks_multiple_shell_regions_are_refused_before_export() {

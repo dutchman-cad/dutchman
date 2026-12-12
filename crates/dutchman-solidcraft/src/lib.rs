@@ -668,7 +668,7 @@ impl SolidCraftWriter {
     ) -> Result<Vec<u8>, Error> {
         let references = references.filter(|_| self.sketches);
         document::report_unmapped(model, references, report);
-        let design = container::Container::new(step.as_bytes())?;
+        let design = container::Container::for_model(model, step)?;
         let mut doc = document::import_design(model, design.step_blob(), self.should_stand_up());
         let looks = history::imported(model, step, report, false)?;
         document::import_looks(&mut doc, &looks);
@@ -712,7 +712,7 @@ impl SolidCraftWriter {
         let mut design = if live == Live::Whole {
             container::Container::empty()
         } else {
-            container::Container::new(step.as_bytes())?
+            container::Container::for_model(model, step)?
         };
         let mut history = history.clone();
         history.preserve_import_names();
