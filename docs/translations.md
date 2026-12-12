@@ -68,6 +68,10 @@ name it. So does the note on a SolidCraft update offer. The update request's own
 a check that was replaced by a newer one, a server with no saved copy or a response that is too
 large, stay English for now.
 
+The **Keep it up to date** line and button under a converted file, the **About Dutchman Sync** link
+beside the keep-up-to-date switch, and the sentence under Dutchman Sync's first heading use the
+catalogs too.
+
 The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
 add-folder page and the reasons it gives when a folder can't be added or saved. The Onshape
 status, program names, and errors from the system, such as one from the start-at-login setting,
@@ -161,3 +165,8 @@ this override in an isolated child process.
 
 The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
 Program names come from the Electronics module and are not translated.
+
+The Sync explanation, conversion offer and About link have German catalog entries.
+`installed_sync_switch_screenshot` renders all three views in English and German,
+in day and night themes at 1280×800. The ignored UI test runs in the GUI screenshots
+workflow with `test-support` enabled.

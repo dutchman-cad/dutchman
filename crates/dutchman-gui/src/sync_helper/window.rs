@@ -464,6 +464,8 @@ impl eframe::App for Window {
             }
             ui.add_space(theme::SPACE_2);
             ui.label(egui::RichText::new(t(Text::SyncWindowHeading)).text_style(theme::title()));
+            ui.add_space(theme::SPACE_2);
+            ui.label(t(Text::SyncWindowExplain));
             ui.add_space(theme::SPACE_4);
             Self::folder_row(
                 ui,
@@ -565,6 +567,15 @@ impl eframe::App for Window {
             }
         });
     }
+}
+
+/// Builds the real first screen for GPU screenshot tests without starting the tray helper.
+#[cfg(feature = "test-support")]
+pub fn for_screenshot(
+    cc: &eframe::CreationContext<'_>,
+    state_file: PathBuf,
+) -> impl eframe::App + use<> {
+    Window::new(cc, state_file)
 }
 
 /// Opens the window and returns when it is closed.
