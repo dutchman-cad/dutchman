@@ -170,7 +170,7 @@ pub(super) fn project(
 
 /// The implicit hole row cuts all input bodies. An explicit selection can use that
 /// row only when it names exactly the complete, nonempty input body set. Subsets
-/// need scoped writer support; unread picks never establish that equivalence.
+/// need scoped writer support. Unread picks establish it only when the input has a single body.
 fn prove_targets(targets: Option<&Value>, feature: &str, plan: &Plan) -> Result<(), String> {
     let Some(targets) = targets.filter(|v| !v.is_null()) else {
         return Ok(());
@@ -182,8 +182,28 @@ fn prove_targets(targets: Option<&Value>, feature: &str, plan: &Plan) -> Result<
     if let Some(fields) = selection.as_object_mut() {
         fields.remove("kind");
     }
-    let selected = super::body::selection(Some(&selection))
-        .map_err(|reason| format!("its hole targets are not supported yet: {reason}"))?;
+    let unread = selection.get("picks").and_then(kind) == Some("unread")
+        && selection
+            .get("at")
+            .and_then(Value::as_object)
+            .is_some_and(|at| {
+                at.len() == 1 && at.get("kind").and_then(Value::as_str) == Some("input")
+            })
+        && selection
+            .as_object()
+            .is_some_and(|fields| fields.len() == 2)
+        && selection
+            .get("picks")
+            .and_then(Value::as_object)
+            .is_some_and(|picks| picks.len() == 1);
+    let selected = if unread {
+        None
+    } else {
+        Some(
+            super::body::selection(Some(&selection))
+                .map_err(|reason| format!("its hole targets are not supported yet: {reason}"))?,
+        )
+    };
     let state = plan
         .input_topologies
         .iter()
@@ -194,6 +214,15 @@ fn prove_targets(targets: Option<&Value>, feature: &str, plan: &Plan) -> Result<
         .and_then(Value::as_array)
         .filter(|bodies| !bodies.is_empty() && bodies.len() <= 10_000)
         .ok_or("its hole input bodies are not supported yet")?;
+    let Some(selected) = selected else {
+        // Unread picks name no bodies, but a hole selects at least one input body:
+        // with exactly one input body, that body is the only possible target.
+        return if bodies.len() == 1 {
+            Ok(())
+        } else {
+            Err("its hole targets are not supported yet: its body picks are not resolved".into())
+        };
+    };
     let selected: std::collections::BTreeSet<_> = selected.iter().map(String::as_str).collect();
     if selected.len() != bodies.len()
         || !bodies
