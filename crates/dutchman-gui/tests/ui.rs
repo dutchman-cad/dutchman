@@ -4909,7 +4909,7 @@ fn first_start_window_screenshots() {
 }
 
 /// Render the real target selector in both locale settings. These SolidCraft strings are
-/// currently English in both locales; do not substitute simulated German translations.
+/// translated through the real catalogs in both locales.
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
@@ -4945,7 +4945,7 @@ fn solidcraft_target_default_screenshots() {
             );
         }
         let mut index = String::from(
-            "# SolidCraft target at 1280×800\n\nSolidCraft text currently stays English in both locales.\n\n| State | English | German locale |\n|---|---|---|\n",
+            "# SolidCraft target at 1280×800\n\nThe version panel uses the selected language.\n\n| State | English | German locale |\n|---|---|---|\n",
         );
         for theme in ["day", "night"] {
             for state in ["warning", "choices"] {
@@ -4958,6 +4958,43 @@ fn solidcraft_target_default_screenshots() {
         return;
     };
     let language = language.to_string_lossy();
+    let de = language == "de";
+    let title = if de {
+        "SolidCraft-Version"
+    } else {
+        "SolidCraft version"
+    };
+    let target = if de {
+        "SolidCraft-Zielversion 0.60"
+    } else {
+        "Target SolidCraft 0.60"
+    };
+    let missing = if de {
+        "SolidCraft wurde nicht gefunden. Installieren Sie SolidCraft, um den Konstruktionsverlauf zu prüfen und Modelle zu öffnen."
+    } else {
+        "SolidCraft not found. Install SolidCraft to check feature history and open designs."
+    };
+    let download = if de {
+        "SolidCraft herunterladen"
+    } else {
+        "Download SolidCraft"
+    };
+    let automatic = if de {
+        "Installierter SolidCraft-Version folgen (0.60, falls keine gefunden)"
+    } else {
+        "Match installed SolidCraft (0.60 when none found)"
+    };
+    let default = if de {
+        "Standard (0.60)"
+    } else {
+        "Default (0.60)"
+    };
+    let legacy = if de {
+        "0.25 und neuer"
+    } else {
+        "0.25 and newer"
+    };
+    let places = if de { "Gesucht in:" } else { "Looked in:" };
     let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
     let mut index = String::new();
     for (theme, name) in [
@@ -4973,11 +5010,13 @@ fn solidcraft_target_default_screenshots() {
         h.run_steps(8);
         h.get_by_label("SolidCraft not found").click_accesskit();
         h.run_steps(8);
-        for label in [
-            "Target SolidCraft 0.60",
-            "SolidCraft not found. Install SolidCraft to check feature history and open designs.",
-            "Download SolidCraft",
-        ] {
+        assert!(h.query_by_label_contains(places).is_none());
+        let choose = if de {
+            "solidcraft-cli wählen…"
+        } else {
+            "Choose solidcraft-cli…"
+        };
+        for label in [title, target, missing, download, choose] {
             let rect = h.get_by_label(label).rect();
             assert!(
                 viewport.contains_rect(rect),
@@ -4997,16 +5036,49 @@ fn solidcraft_target_default_screenshots() {
             name,
             "Default target 0.60 and the installation warning at 1280×800.",
         );
-        h.get_by_label("Target SolidCraft 0.60").click_accesskit();
+        h.get_by_label(target).click_accesskit();
         h.run_steps(8);
-        for label in ["Automatic (0.60)", "Default (0.60)", "0.25 and newer"] {
+        for label in [automatic, default, legacy] {
             assert!(
                 viewport.contains_rect(h.get_by_label(label).rect()),
                 "{language}: {label}"
             );
         }
-        shot(&mut h, &dir, &mut index, &format!("solidcraft-target-choices-{language}"), name,
-            "Open target choices, including Default (0.60); SolidCraft text currently stays English in the German locale.");
+        for label in [automatic, default, legacy] {
+            use egui_kittest::kittest::NodeT;
+            assert_eq!(
+                h.get_by_label(label).accesskit_node().is_selected(),
+                Some(label == automatic)
+            );
+        }
+        shot(
+            &mut h,
+            &dir,
+            &mut index,
+            &format!("solidcraft-target-choices-{language}"),
+            name,
+            "Translated target choices with only the installation-following choice selected.",
+        );
+        h.get_by_label(default).click_accesskit();
+        h.run_steps(4);
+        h.get_by_label(target).click_accesskit();
+        h.run_steps(4);
+        for label in [automatic, default, legacy] {
+            use egui_kittest::kittest::NodeT;
+            assert_eq!(
+                h.get_by_label(label).accesskit_node().is_selected(),
+                Some(label == default)
+            );
+        }
+        h.get_by_label(default).click_accesskit();
+        h.state_mut()
+            .preview_search_for_test(&[("/test/solidcraft/bin/solidcraft-cli", "not_found")]);
+        h.run_steps(4);
+        let search = h.get_by_label_contains(places).rect();
+        assert!(viewport.contains_rect(search), "{language}: {search:?}");
+        assert!(h
+            .query_by_label_contains("/test/solidcraft/bin/solidcraft-cli")
+            .is_some());
     }
     std::fs::write(dir.join(format!("solidcraft-target-{language}.md")), index).unwrap();
 }
