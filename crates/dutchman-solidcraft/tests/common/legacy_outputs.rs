@@ -35,6 +35,21 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
         .as_array()
         .cloned()
         .unwrap_or_default();
+    let original = super::original_document(legacy.clone())
+        .ok()
+        .and_then(|ir| dutchman_core::ir_wire::to_value(&ir).ok());
+    let changed_outputs: BTreeSet<_> = features
+        .iter()
+        .filter(|feature| {
+            original
+                .as_ref()
+                .and_then(|original| original.pointer("/model/features"))
+                .and_then(Value::as_array)
+                .and_then(|rows| rows.iter().find(|row| row["id"] == feature["id"]))
+                .is_some_and(|row| row.get("outputs") != feature.get("outputs"))
+        })
+        .filter_map(|feature| feature["id"].as_str())
+        .collect();
     let mut evaluations = wire["design"]["evaluations"]
         .as_array()
         .cloned()
@@ -42,9 +57,16 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
     // Rebuild our own snapshots after fixture edits. Captured design evaluations
     // are authoritative and must survive, including deliberately empty states.
     evaluations.retain(|e| {
-        !e["id"]
-            .as_str()
-            .is_some_and(|id| id.starts_with("test:legacy-output-"))
+        let generated = e["id"].as_str().unwrap_or_default();
+        if generated.starts_with("test:legacy-output-") {
+            return false;
+        }
+        // A fixture may deliberately remove an output binding. Refresh only the
+        // adapter-owned output cache; independently captured input states survive.
+        !(generated.starts_with("test:design:evaluation#")
+            && e.pointer("/of/value/value/value")
+                .and_then(Value::as_str)
+                .is_some_and(|feature| changed_outputs.contains(feature)))
     });
     let geometry = wire["geometry"].clone();
     for (index, container) in containers.iter().enumerate() {
@@ -84,12 +106,10 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             }
             let position = json!({"kind":"state","value":{"kind":"after","value":member}});
             // Explicit captured states are authoritative, including negative fixtures.
-            if evaluations
+            let captured = evaluations
                 .iter()
-                .any(|e| e["scope"] == scope["definition"] && e["of"] == position)
-            {
-                continue;
-            }
+                .find(|e| e["scope"] == scope["definition"] && e["of"] == position)
+                .cloned();
             let mut selected = held.clone();
             loop {
                 let before = selected.len();
@@ -137,7 +157,39 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
                     evaluation["native_ref"] = json!(body);
                 }
             }
-            evaluations.push(evaluation);
+            let transition = feature
+                .pointer("/source_properties/transition_geometry")
+                .and_then(Value::as_str);
+            if declared.is_some_and(|bodies| !bodies.is_empty())
+                || matches!(transition, Some("unchanged" | "changed"))
+            {
+                // A base's held output is separate from a sampled input at the same
+                // timeline position. Retain the output identity and topology as a tool cache.
+                let mut tool = evaluation.clone();
+                tool["id"] = json!(format!("test:legacy-output-{index}:tool#{ordinal}"));
+                tool["of"] = json!({"kind":"tool","value":feature["id"]});
+                if declared.is_some() {
+                    if let Some(output) = captured.as_ref().filter(|output| {
+                        !output["id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("test:input-"))
+                    }) {
+                        tool["content"] = output["content"].clone();
+                        for key in ["status", "configuration"] {
+                            if let Some(value) = output.get(key) {
+                                tool[key] = value.clone();
+                            }
+                        }
+                    }
+                }
+                if transition == Some("changed") {
+                    translate_records(&mut tool["content"]["delta"]["records"], [0.0, 0.0, 1.0]);
+                }
+                evaluations.push(tool);
+            }
+            if captured.is_none() {
+                evaluations.push(evaluation);
+            }
         }
     }
     wire["design"]["evaluations"] = json!(evaluations);
@@ -146,28 +198,60 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
 /// The old synthetic checkpoint shorthand names box centres rather than storing
 /// another copy of the topology. Materialize that copy in the captured state.
 pub(super) fn capture_checkpoint(feature: &Value, records: &mut Value) {
-    let Some(text) = feature.pointer("/source_properties/body_centers").and_then(Value::as_str) else { return };
+    let Some(text) = feature
+        .pointer("/source_properties/body_centers")
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
     let entries: Vec<_> = text.split(';').filter(|v| !v.is_empty()).collect();
-    if entries.len() != 1 || records["bodies"].as_array().is_none_or(|b| b.len() != 1) { return; }
-    let Some((_, coords)) = entries[0].rsplit_once(':') else { return };
-    let Some(target) = coords.split(',').map(|v| v.parse::<f64>().ok().filter(|v| v.is_finite())).collect::<Option<Vec<_>>>() else { return };
-    if target.len() != 3 { return; }
+    if entries.len() != 1 || records["bodies"].as_array().is_none_or(|b| b.len() != 1) {
+        return;
+    }
+    let Some((_, coords)) = entries[0].rsplit_once(':') else {
+        return;
+    };
+    let Some(target) = coords
+        .split(',')
+        .map(|v| v.parse::<f64>().ok().filter(|v| v.is_finite()))
+        .collect::<Option<Vec<_>>>()
+    else {
+        return;
+    };
+    if target.len() != 3 {
+        return;
+    }
     let points = records["points"].as_array().cloned().unwrap_or_default();
-    if points.is_empty() { return; }
+    if points.is_empty() {
+        return;
+    }
     let mut lo = [f64::INFINITY; 3];
     let mut hi = [f64::NEG_INFINITY; 3];
     for point in &points {
         for (i, key) in ["x", "y", "z"].iter().enumerate() {
-            let Some(n) = point["position"][key].as_f64().filter(|v| v.is_finite()) else { return };
-            lo[i] = lo[i].min(n); hi[i] = hi[i].max(n);
+            let Some(n) = point["position"][key].as_f64().filter(|v| v.is_finite()) else {
+                return;
+            };
+            lo[i] = lo[i].min(n);
+            hi[i] = hi[i].max(n);
         }
     }
     let delta: [f64; 3] = std::array::from_fn(|i| target[i] - (lo[i] * 0.5 + hi[i] * 0.5));
-    for (arena, path) in [("points", "/position"), ("curves", "/geometry/value/origin"), ("surfaces", "/geometry/value/origin")] {
+    translate_records(records, delta);
+}
+
+fn translate_records(records: &mut Value, delta: [f64; 3]) {
+    for (arena, path) in [
+        ("points", "/position"),
+        ("curves", "/geometry/value/origin"),
+        ("surfaces", "/geometry/value/origin"),
+    ] {
         for row in records[arena].as_array_mut().into_iter().flatten() {
             if let Some(point) = row.pointer_mut(path) {
                 for (i, key) in ["x", "y", "z"].iter().enumerate() {
-                    if let Some(n) = point[key].as_f64() { point[key] = json!(n + delta[i]); }
+                    if let Some(n) = point[key].as_f64() {
+                        point[key] = json!(n + delta[i]);
+                    }
                 }
             }
         }

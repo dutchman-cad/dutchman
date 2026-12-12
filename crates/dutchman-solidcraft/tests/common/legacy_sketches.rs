@@ -94,7 +94,14 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                     normalized["construction"]["value"]["profile"] = selected;
                     super::revolve(&normalized)
                 };
-                if let Some(converted) = converted {
+                if let Some(mut converted) = converted {
+                    // The whole sketch and its producer's whole result denote the same
+                    // curves. Keep both typed references so feature provenance survives
+                    // projection without changing the selected sketch geometry.
+                    converted["value"]["profile"]["picks"]["value"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"target":{"kind":"feature_result","value":profile["value"]}}));
                     feature["definition"]["operation"] = converted;
                 }
             }
@@ -124,10 +131,14 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                 .iter()
                 .map(|index| {
                     let boundary = sketch_row["profiles"]
-                        .get(usize::try_from(index.as_u64()?).ok()?)?
-                        .as_array()?;
+                        .get(usize::try_from(index.as_u64()?).ok()?)
+                        .and_then(Value::as_array);
+                    // A missing source loop is an empty region pick in this sketch,
+                    // not an opaque operation. Keep the sketch provenance so the
+                    // mapper can refuse the selection without losing the prefix.
                     let outer: Vec<Value> = boundary
-                        .iter()
+                        .into_iter()
+                        .flatten()
                         .map(|edge| json!({"entity": edge["entity"]}))
                         .collect();
                     Some(
@@ -323,6 +334,16 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
         }
         if history.is_none() {
             super::outputs::capture_checkpoint(feature, &mut records);
+        }
+        if history.is_some() {
+            // An explicitly captured base output supersedes the shorthand final-body
+            // cache too; it must never be mistaken for a base holding final geometry.
+            for evaluation in &mut evaluations {
+                if evaluation["of"] == json!({"kind":"tool","value":feature["id"]}) {
+                    evaluation["content"]["delta"]["records"] = records.clone();
+                    evaluation.as_object_mut().unwrap().remove("native_ref");
+                }
+            }
         }
         delta["records"] = records;
         evaluations
