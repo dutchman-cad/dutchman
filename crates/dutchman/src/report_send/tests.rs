@@ -370,3 +370,75 @@ fn multipart_limit_includes_framing_and_reserves_bundle_headroom() {
     );
     assert!(multipart_size(usize::MAX, Some(0)).is_none());
 }
+
+#[test]
+fn converted_problem_history_stop() {
+    let report = json!({"history": {"features": [
+        {"status": "mapped", "kind": "sketch"},
+        {"status": "blocked", "kind": "loft", "name": "Private 123", "source_id": "secret"},
+        {"status": "blocked", "kind": "fillet"}
+    ]}});
+    assert_eq!(
+        converted_problem_signature(&report),
+        "converted-with-problem: map/dutchman/loft"
+    );
+}
+
+#[test]
+fn converted_problem_cadmpeg_stop() {
+    let report = json!({"error": {"stage": "decode", "upstream": "cadmpeg"}, "losses": [
+        {"level": "Info", "stage": "input", "code": "notice"},
+        {"level": "Dropped", "stage": "decode", "upstream": "cadmpeg", "code": "sw/feature.unparsed", "message": "Private 123"},
+        {"level": "Dropped", "stage": "project", "code": "later"}
+    ]});
+    assert_eq!(
+        converted_problem_signature(&report),
+        "converted-with-problem: decode/cadmpeg/sw/feature.unparsed"
+    );
+}
+
+#[test]
+fn converted_problem_solidcraft_refusal() {
+    let report = json!({"history": {"features": [
+        {"status": "blocked", "kind": "sweep", "source": "solidcraft", "upstream": "solidcraft", "reason_raw": "/private/model.sc 42"}
+    ]}});
+    let signature = converted_problem_signature(&report);
+    assert_eq!(signature, "converted-with-problem: map/solidcraft/sweep");
+    assert!(is_converted_problem_signature(&signature));
+    assert!(!is_converted_problem_signature("failed"));
+}
+
+#[test]
+fn converted_problem_without_stop_and_unsafe_tokens() {
+    for report in [
+        json!({}),
+        json!({"history": {"features": [{"status": "mapped", "kind": "extrude"}]}}),
+    ] {
+        assert_eq!(
+            converted_problem_signature(&report),
+            CONVERTED_PROBLEM_SIGNATURE
+        );
+    }
+    for kind in [
+        "Private 123",
+        "/private/model",
+        "part.sldprt",
+        "feature42",
+        "../secret",
+        "C:\\secret",
+        "秘密",
+        "",
+    ] {
+        assert_eq!(
+            converted_problem_signature(
+                &json!({"history": {"features": [{"status": "blocked", "kind": kind}]}})
+            ),
+            CONVERTED_PROBLEM_SIGNATURE
+        );
+    }
+    assert_eq!(
+        signature_token("f3d/feature.unprojected"),
+        Some("f3d/feature.unprojected")
+    );
+    assert_eq!(signature_token(&"a".repeat(81)), None);
+}

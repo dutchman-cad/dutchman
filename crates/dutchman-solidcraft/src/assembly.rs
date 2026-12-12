@@ -782,7 +782,7 @@ fn parts_by_reason<'a>(parts: impl Iterator<Item = (&'a String, &'a String)>) ->
     }
     let more = |count: usize| {
         if count > LISTED {
-            format!(" and {} more", count - LISTED)
+            format!(", and {} more", count - LISTED)
         } else {
             String::new()
         }
@@ -932,7 +932,7 @@ fn prepare_history(
         }
     }
     writer.prove_blends(part, &mut mapping, step, progress)?;
-    let checked = if let Ok(history) = &mapping.result {
+    let mut checked = if let Ok(history) = &mapping.result {
         if history.stop.is_some() {
             None
         } else {
@@ -942,6 +942,18 @@ fn prepare_history(
     } else {
         None
     };
+    if checked.is_none() || matches!(&checked, Some(verify::Outcome::Differs(_))) {
+        if let Some((confirmed, notes)) = writer.confirm_historical_profile(
+            part,
+            step,
+            progress,
+            &own_losses(&part.name, source_losses),
+        ) {
+            mapping = confirmed;
+            part_report = notes;
+            checked = Some(verify::Outcome::Matches);
+        }
+    }
     let partial_check = if let Some(verify::Outcome::Differs(why)) = &checked {
         Some(writer.partial(
             part,
@@ -2562,6 +2574,45 @@ mod outcome_tests {
     }
 
     #[test]
+    fn assembly_history_requires_checks_even_with_independent_sketches() {
+        use crate::historical_profiles::tests::Measurement;
+        use std::sync::Arc;
+
+        let writer = SolidCraftWriter::new().evaluator(Arc::new(Measurement {
+            tie: false,
+            unavailable: false,
+        }));
+        let sketches = sketches_check(&writer);
+        assert_eq!(
+            sketches,
+            Check::NotApplicable(SKETCHES_AT_OPENING.to_owned())
+        );
+        let histories =
+            |part, sketches| vec![named("Part", part), named("Independent sketches", sketches)];
+        assert_eq!(
+            outcome(&histories(Check::Verified, sketches.clone()), Vec::new()).check,
+            Check::Verified
+        );
+        assert!(matches!(
+            outcome(
+                &histories(Check::Unverified("timed out".to_owned()), sketches),
+                Vec::new()
+            )
+            .check,
+            Check::Unverified(why) if why.contains("Part: timed out")
+        ));
+        let disabled = writer.verification(crate::Verification::Off);
+        assert!(matches!(
+            outcome(
+                &histories(Check::Verified, sketches_check(&disabled)),
+                Vec::new()
+            )
+            .check,
+            Check::Unverified(why) if why.contains("Independent sketches")
+        ));
+    }
+
+    #[test]
     fn parts_whose_history_could_not_be_rebuilt_are_a_stop_not_an_absence_of_history() {
         let check = outcome(
             &[
@@ -2604,7 +2655,7 @@ mod outcome_tests {
         let Check::Unverified(why) = outcome(&histories, Vec::new()).check else {
             panic!("not unverified")
         };
-        assert!(why.contains("P0, P1, P2 and 497 more: timed out"), "{why}");
+        assert!(why.contains("P0, P1, P2, and 497 more: timed out"), "{why}");
         assert!(why.contains("Q: no SolidCraft"), "{why}");
         assert!(why.len() < 200, "{why}");
     }
@@ -2629,5 +2680,30 @@ mod outcome_tests {
             matches!(&check, Check::NotApplicable(why) if why.contains("own sketches are kept")),
             "{check:?}"
         );
+    }
+}
+
+#[cfg(test)]
+mod historical_profile_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+    use crate::historical_profiles::tests::{model, Measurement};
+    use std::sync::Arc;
+
+    #[test]
+    fn assembly_preparation_recovers_only_a_verified_retained_profile() {
+        let model = model();
+        let writer = SolidCraftWriter::new().evaluator(Arc::new(Measurement {
+            tie: false,
+            unavailable: false,
+        }));
+        let prepared = prepare_history(&writer, &model, "", &[], None).unwrap();
+        assert!(matches!(prepared.checked, Some(verify::Outcome::Matches)));
+        assert!(prepared.mapping.result.unwrap().stop.is_none());
+        assert!(prepared
+            .report
+            .losses()
+            .iter()
+            .any(|loss| { loss.code.as_deref() == Some("history/profile-selection-confirmed") }));
     }
 }

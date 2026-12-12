@@ -62,6 +62,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
         run: bash scripts/pick-runners.sh
       - id: compare
         env:
@@ -294,7 +295,8 @@ jobs:
             dist/${{ env.ARCHIVE }}.sha256
           retention-days: 7
 
-  # Each Mac target gets an Apple silicon runner; Intel stays cross-compiled.
+  # Each Mac target gets an Apple silicon runner; Intel stays cross-compiled. The Intel
+  # build runs on a GitHub-hosted runner so the two targets never wait on one machine.
   macos-build:
     needs: [changes, probe]
     if: needs.changes.outputs.build == 'true'
@@ -302,7 +304,7 @@ jobs:
       fail-fast: false
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.changes.outputs.mac != 'true') && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
+    runs-on: ${{ (matrix.target == 'x86_64-apple-darwin' || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.changes.outputs.mac != 'true') && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
     steps:
       - uses: actions/checkout@v7
         with:

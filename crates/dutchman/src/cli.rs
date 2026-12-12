@@ -57,6 +57,11 @@ enum OnshapeCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print build identity and supported report schemas and input formats.
+    Version {
+        #[arg(long)]
+        json: bool,
+    },
     /// Open a design received from SolidCraft in the desktop app.
     FromSolidcraft { file: PathBuf },
     /// Write Markdown and CSV summaries from saved per-file reports in an output folder.
@@ -458,6 +463,10 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
 }
 
 fn run_cli(mut args: Vec<OsString>) -> ExitCode {
+    if let Err(error) = share_scratch::install_handler() {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
     if let Some(code) = worker::run_if_worker() {
         return code;
     }
@@ -533,6 +542,18 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         return contents_command(&cli.command, quiet, verbose);
     }
     match cli.command {
+        Command::Version { json: as_json } => {
+            if as_json {
+                print_json(&json::version());
+            } else {
+                println!(
+                    "dutchman {} ({})",
+                    dutchman::BUILD_VERSION,
+                    dutchman::identity::commit()
+                );
+            }
+            ExitCode::SUCCESS
+        }
         Command::Layers { file, board, json } => {
             let result = dutchman_core::module::find()
                 .ok_or_else(dutchman_core::module::missing_message)
@@ -1858,7 +1879,10 @@ fn convert(
     } else if let Some(message) = report.pointer("/error/message").and_then(Value::as_str) {
         eprintln!("dutchman: {message}");
     } else {
-        // What was written first, on stdout; then what it could not carry across.
+        if let Some(headline) = dutchman::present::linked_components_headline(&report) {
+            println!("{headline}");
+        }
+        // What was written, then what it could not carry across.
         println!("{}", batch::line(&report));
         for line in json::completeness_lines(&report) {
             println!("{line}");
@@ -2037,6 +2061,12 @@ fn contents(
 fn exit(report: &Value) -> ExitCode {
     if report.get("ok") == Some(&Value::Bool(true)) {
         ExitCode::SUCCESS
+    } else if report
+        .pointer("/verification/status")
+        .and_then(Value::as_str)
+        == Some("partial")
+    {
+        ExitCode::from(3)
     } else if memory_refusal(report)
         || report
             .get("results")
@@ -2330,7 +2360,7 @@ mod output_tests {
             }
             for version in [
                 "0.18.2", "0.25.1", "0.50.0", "0.53.2", "0.54.1", "0.55.0", "0.56.0", "0.57.0",
-                "0.58.0",
+                "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0",
             ] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);
@@ -2723,5 +2753,35 @@ mod layers_output_tests {
         ));
         let cli = Cli::try_parse_from(["dutchman", "layers", "board.PcbDoc"]).unwrap();
         assert!(matches!(cli.command, Command::Layers { json: false, .. }));
+    }
+}
+
+#[cfg(test)]
+mod integration_exit_contract {
+    #[test]
+    fn partial_output_has_a_distinct_exit() {
+        assert_eq!(
+            super::exit(&serde_json::json!({"ok": false, "verification": {"status": "partial"}})),
+            std::process::ExitCode::from(3)
+        );
+        assert_eq!(
+            super::exit(&serde_json::json!({"ok": true, "losses": [{"level": "Degraded"}]})),
+            std::process::ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::exit(&serde_json::json!({"ok": false})),
+            std::process::ExitCode::FAILURE
+        );
+    }
+    #[test]
+    fn version_discovery_has_build_and_capabilities() {
+        let value = crate::json::version();
+        assert!(value["version"].is_string());
+        assert!(value["commit"].is_string());
+        assert!(value["report_schemas"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("dutchman.convert/1")));
+        assert!(value["formats"].is_array());
     }
 }

@@ -8,7 +8,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use clap::Args;
@@ -136,10 +135,7 @@ pub fn run(command: &Command) -> Result<bool, String> {
         solidcraft: command.solidcraft.clone(),
     };
     if command.watch {
-        let stop = Arc::new(AtomicBool::new(false));
-        let signal = Arc::clone(&stop);
-        ctrlc::set_handler(move || signal.store(true, Ordering::Relaxed))
-            .map_err(|e| format!("cannot listen for shutdown: {e}"))?;
+        let stop = crate::shutdown::graceful_shutdown()?;
         let mut printer = Printer {
             command,
             folder: &folder,
@@ -493,7 +489,10 @@ pub fn update(
 fn missing(design: &Design) -> Outcome {
     Outcome::new(
         Event::SourceMissing,
-        format!("Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.", design.source.display()),
+        format!(
+            "Source unavailable. Looked for {}. Restore the source there or convert it again to create a new link record.",
+            design.source.display()
+        ),
     )
 }
 
@@ -536,6 +535,7 @@ fn reconvert(
         .with_extension(design.output.extension().unwrap_or_default());
     let mut job = batch::Job {
         requested: None,
+        checked_output: None,
         project_files: None,
         fallback: None,
         input: design.source.clone(),

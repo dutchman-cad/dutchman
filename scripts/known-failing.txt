@@ -1,0 +1,3 @@
+# Tests that are red on main, one per line as crate::module::tests::name, with the reason in a
+# comment line above it. Listed tests do not eject a pull request from the merge queue; pull
+# request runs still fail on them. Remove the line when the test is fixed.

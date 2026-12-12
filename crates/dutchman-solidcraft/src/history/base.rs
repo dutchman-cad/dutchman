@@ -89,7 +89,8 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
     if let Some(twice) = later.iter().find(|row| !reapplies(row)) {
         return Err(format!(
             "its body is stored only as the design ends, and the later feature \"{}\" \
-             changes it",
+             changes it; we need a unique stored body from the end of this base feature \
+             to replay it, which is not supported yet for this file",
             name(twice).unwrap_or("?")
         ));
     }
@@ -1003,7 +1004,7 @@ mod tests {
         let err = map(&base(1), &definition, &mut ctx).unwrap_err();
         assert_eq!(
             err,
-            "its body is stored only as the design ends, and the later feature \"Move 1\" changes it"
+            "its body is stored only as the design ends, and the later feature \"Move 1\" changes it; we need a unique stored body from the end of this base feature to replay it, which is not supported yet for this file"
         );
         assert!(ctx.reapplied.is_empty());
     }

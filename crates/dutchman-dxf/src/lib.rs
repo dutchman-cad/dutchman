@@ -4,6 +4,10 @@ mod dimensions;
 pub mod entities;
 mod geometry;
 
+#[cfg(feature = "design-port-tests")]
+#[allow(dead_code)]
+mod design;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::drawings::{CurveSource, CurveVisibility, Drawing, DrawingKind};
@@ -69,9 +73,22 @@ pub fn pages(
     selected: Option<&str>,
     report: &mut Report,
 ) -> Result<Vec<Page>, Error> {
-    let drawings = &model.ir.model.drawings;
+    pages_from_records(
+        &model.ir.model.drawings,
+        &model.ir.model.semantic_annotations,
+        selected,
+        report,
+    )
+}
+
+fn pages_from_records(
+    drawings: &[Drawing],
+    semantic_annotations: &[cadmpeg_ir::semantic_annotations::SemanticAnnotation],
+    selected: Option<&str>,
+    report: &mut Report,
+) -> Result<Vec<Page>, Error> {
     if drawings.len() > 100_000
-        || model.ir.model.semantic_annotations.len() > 100_000
+        || semantic_annotations.len() > 100_000
         || drawings.iter().map(|d| d.curves.len()).sum::<usize>() > 100_000
         || drawings
             .iter()
@@ -114,10 +131,7 @@ pub fn pages(
             .and_modify(|target| *target = None)
             .or_insert(Some(drawing.id.as_str()));
     }
-    let annotations: BTreeMap<_, _> = model
-        .ir
-        .model
-        .semantic_annotations
+    let annotations: BTreeMap<_, _> = semantic_annotations
         .iter()
         .map(|a| (a.object.as_str(), a))
         .collect();
@@ -272,7 +286,7 @@ pub fn pages(
                                 },
                             ));
                         }
-                        notes.push(Severity::Degraded, name(drawing), "template primitives and resolved baseline text are kept; stroke, fill, font appearance and editable field associations are not carried");
+                        notes.push(Severity::Degraded, name(drawing), "template primitives and resolved baseline text are kept; stroke, fill, font appearance, and editable field associations are not carried");
                     } else {
                         notes.push_at(Stage::Project, Severity::Dropped, name(drawing), "template has no neutral primitives or resolved text; frame and title block cannot be written");
                     }
@@ -328,7 +342,7 @@ pub fn pages(
                 | DrawingKind::Leader
                 | DrawingKind::Symbol => {
                     if drawing.kind != DrawingKind::Annotation {
-                        notes.push(Severity::Dropped, name(drawing), "callout, leader or symbol geometry is not typed in Drawing; only resolved text can be carried");
+                        notes.push(Severity::Dropped, name(drawing), "callout, leader, or symbol geometry is not typed in Drawing; only resolved text can be carried");
                     }
                     if let Some(annotation) = annotations.get(drawing.object.as_str()) {
                         if !annotation.parameters.is_empty()
@@ -337,7 +351,7 @@ pub fn pages(
                             || annotation.format.is_some()
                             || annotation.value.is_some()
                         {
-                            notes.push(Severity::Dropped, name(drawing), "semantic annotation parameters, formatting expression, measurement, resource assets and associations are not carried; only resolved plain text and position are used");
+                            notes.push(Severity::Dropped, name(drawing), "semantic annotation parameters, formatting expression, measurement, resource assets, and associations are not carried; only resolved plain text and position are used");
                         }
                         let position = drawing.position.map(|p| p.get());
                         if let Some([x, y]) = position.filter(|_| !annotation.text.is_empty()) {
@@ -381,7 +395,7 @@ pub fn pages(
                                 }
                             }
                             notes.push(Severity::Info, name(drawing), format!("kept {written_lines} text entities across {line_index} lines at the page position on ANNOTATIONS"));
-                            notes.push(Severity::Degraded, name(drawing), "text keeps neutral physical height when available, otherwise 2.5 mm, with line spacing at 1.4 times height; font family, alignment and rich styling are not mapped yet");
+                            notes.push(Severity::Degraded, name(drawing), "text keeps neutral physical height when available, otherwise 2.5 mm, with line spacing at 1.4 times height; font family, alignment, and rich styling are not mapped yet");
                         } else {
                             notes.push(Severity::Dropped, name(drawing), "annotation has no resolved text or page position in SemanticAnnotation / Drawing");
                         }
@@ -411,9 +425,9 @@ pub fn pages(
                             written_dimensions += 1;
                             if dimensions::lines(annotation, Some([x, y]), &mut document.entities) {
                                 lined_dimensions += 1;
-                                notes.push(Severity::Degraded, name(drawing), "dimension uses neutral reference anchors with generated non-associative lines and open arrows; source line spacing, arrow styling, font family, numeric formatting and associations are not carried");
+                                notes.push(Severity::Degraded, name(drawing), "dimension uses neutral reference anchors with generated non-associative lines and open arrows; source line spacing, arrow styling, font family, numeric formatting, and associations are not carried");
                             } else {
-                                notes.push(Severity::Degraded, name(drawing), "dimension is text only: neutral reference anchors or a supported linear/radial kind are unavailable; lines and arrows cannot be placed; font family, numeric formatting and associations are not carried");
+                                notes.push(Severity::Degraded, name(drawing), "dimension is text only: neutral reference anchors or a supported linear/radial kind are unavailable; lines and arrows cannot be placed; font family, numeric formatting, and associations are not carried");
                             }
                         } else {
                             omitted_dimensions += 1;
@@ -446,7 +460,7 @@ pub fn pages(
                 || drawing.base_view.is_some()
                 || !drawing.assets.is_empty()
             {
-                notes.push(Severity::Dropped, name(drawing), format!("remaining source metadata, associations and resources are not carried in DXF (parameters: {}; relationship roles: {}; assets: {}); typed placement is used for page entities, Views/Group and template links for page membership", drawing.parameters.keys().map(|s| s.as_str()).collect::<Vec<_>>().join(", "), drawing.relationships.keys().map(|s| s.as_str()).collect::<Vec<_>>().join(", "), drawing.assets.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
+                notes.push(Severity::Dropped, name(drawing), format!("remaining source metadata, associations, and resources are not carried in DXF (parameters: {}; relationship roles: {}; assets: {}); typed placement is used for page entities, Views/Group, and template links for page membership", drawing.parameters.keys().map(|s| s.as_str()).collect::<Vec<_>>().join(", "), drawing.relationships.keys().map(|s| s.as_str()).collect::<Vec<_>>().join(", "), drawing.assets.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
             }
         }
         let mut counts: BTreeMap<_, _> = document.layers.iter().map(|l| (l.clone(), 0)).collect();
@@ -492,7 +506,7 @@ pub fn pages(
             .filter(|d| reached.contains(d.id.as_str()))
             .map(|d| d.object.as_str())
             .collect();
-        for annotation in &model.ir.model.semantic_annotations {
+        for annotation in semantic_annotations {
             if !reached_objects.contains(annotation.object.as_str()) {
                 report.push(
                     Severity::Dropped,
@@ -502,7 +516,7 @@ pub fn pages(
             }
         }
     }
-    report.push(Severity::Info, "drawing output", "DXF carries pages only; 3D model geometry, feature history, sketches, assembly structure and non-drawing data are outside drawing output");
+    report.push(Severity::Info, "drawing output", "DXF carries pages only; 3D model geometry, feature history, sketches, assembly structure, and non-drawing data are outside drawing output");
     Ok(result)
 }
 

@@ -89,6 +89,18 @@ const SQUARE: &str =
 const BESIDE_CURVE: &str = "45-degree distance-and-angle chamfers on straight edges beside curved edges need SolidCraft 0.46.1 or newer; choose a newer target to keep this feature editable";
 const UNSHOWN: &str = "the source's final body has no chamfer face where either face order puts it, so which face takes the distance cannot be proven yet";
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
+/// Set by [`map`] on an edge group whose source set blends only the edges it lists.
+const LISTED: &str = "dutchman_listed_only";
+const CURVATURE: &str = "curvature-continuous fillets are not supported yet: SolidCraft's curvature-continuous fillet has a different fullness, which would change the fillet's shape";
+/// The first SolidCraft release whose `type: curvature` fillet can take the source's fullness.
+/// Up to 0.60.1 its fullness is fixed (equal in area to the circular fillet), while Fusion's
+/// differs, so the volumes differ by a few parts in ten thousand: too little for replay checks to
+/// catch reliably. None is known yet.
+const CURVATURE_BUILT_FROM: Option<crate::SolidCraftVersion> = None;
+const G2_GEOMETRY: &str = "curvature-continuous fillets require straight edges between planar faces with planar end faces; curved edges or non-planar faces are not supported yet";
+const SETS_UNREAD: &str = "its source set records cannot be read, so whether it runs on along tangent edges cannot be proven yet";
+const OVERLAPPING_CHAINS: &str = "overlapping blend groups with different tangent-chain settings are not supported yet: their combined edge selection cannot be proven equivalent";
+const SETS_UNMATCHED: &str = "its source sets do not line up with its edge groups, so which of them run on along tangent edges cannot be told yet";
 
 type Segment = (V3, V3);
 
@@ -104,6 +116,7 @@ pub(crate) struct Pending {
     pub(super) edges: Vec<Input>,
     /// A 45-degree chamfer, written as an equal-distance one.
     pub(super) angle_chamfer: bool,
+    pub(super) curvature: bool,
     /// Its edges may be proven square from SolidCraft's replayed faces
     /// ([`crate::VersionGate::SquareFaceChamfer`]), with every edge its tangent chain carries
     /// it on to; otherwise a straight edge needs square straight neighbors.
@@ -130,7 +143,10 @@ impl Pending {
     /// Whether proving it needs SolidCraft's faces of the bodies before it: a chamfer that
     /// depends on which faces meet at a full circle, or a 45-degree chamfer on a curved edge.
     pub(super) fn needs_faces(&self) -> bool {
-        (self.angle_chamfer && self.square_faces && self.edges.iter().any(|input| !input.straight))
+        self.curvature
+            || (self.angle_chamfer
+                && self.square_faces
+                && self.edges.iter().any(|input| !input.straight))
             || ((self.angle_chamfer || self.unequal.is_some())
                 && self.edges.iter().any(|input| input.circle.is_some()))
     }
@@ -282,11 +298,34 @@ pub(super) fn map(
         .and_then(Value::as_array)
         .filter(|groups| !groups.is_empty() && groups.len() <= LIMIT)
         .ok_or("its edge groups are missing")?;
+    refuse_unmodeled(definition, kind, groups)?;
+    let curvatures = source_curvatures(feature, kind, groups.len())?;
+    if curvatures.iter().any(|v| *v)
+        && CURVATURE_BUILT_FROM.is_none_or(|first| ctx.target_version < first)
+    {
+        return Err(CURVATURE.to_owned());
+    }
+    let groups: Vec<Value> = groups
+        .iter()
+        .zip(source_chains(feature, kind, groups.len())?)
+        .zip(curvatures)
+        .map(|((group, chain), curvature)| {
+            let mut group = group.clone();
+            if let Some(fields) = group.as_object_mut() {
+                fields.insert("dutchman_curvature".to_owned(), json!(curvature));
+            }
+            if let (Some(false), Some(fields)) = (chain, group.as_object_mut()) {
+                fields.insert(LISTED.to_owned(), json!(true));
+            }
+            group
+        })
+        .collect();
+    refuse_mixed_overlaps(&groups)?;
     // SolidCraft blends take one size each: one feature per group, in source order. A later
     // group's edges may be shortened by an earlier one where they meet.
     let mut mapped = Vec::new();
     let mut taken: Vec<(Value, BTreeSet<(String, String)>)> = Vec::new();
-    for group in &folded(feature, groups, ctx) {
+    for group in &folded(feature, &groups, ctx) {
         let Some(group) = without_taken(group, &mut taken) else {
             continue;
         };
@@ -305,6 +344,202 @@ pub(super) fn map(
         ctx.blends.push(pending);
     }
     main.ok_or_else(|| "its edge groups are missing".to_owned())
+}
+
+fn stated(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        _ => true,
+    }
+}
+
+/// Words in a source option name that change where or how far a blend runs beyond the radius or
+/// distance this mapping reads.
+const UNMODELED_WORDS: &[&str] = &[
+    "setback", "corner", "overflow", "roll", "miter", "vertex", "keep",
+];
+
+/// Exact defaults named by cadmpeg's pinned Fusion set records. Do not infer defaults from
+/// substrings or coerce types: an unfamiliar spelling or value has unknown semantics.
+fn default_blend_option(kind: &str, key: &str, value: &Value) -> bool {
+    match (kind, key) {
+        ("fillet", "rolling_ball_corner") => value.as_bool() == Some(true),
+        ("chamfer", "corner_type") => value.as_str() == Some("chamfer"),
+        _ => false,
+    }
+}
+
+/// Refuse a blend that states anything its SolidCraft mapping does not carry: vertex setbacks or
+/// corner and overflow options, a group field other than its edges and one size, or a size with
+/// a second value, so the blend never comes through with a size or shape the source did not have.
+fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<(), String> {
+    let what = |key: &str| {
+        format!("it states {key}, which is not supported yet: SolidCraft's blend would not match the source's")
+    };
+    let Some(fields) = definition.as_object() else {
+        return Err("its blend is malformed".to_owned());
+    };
+    for (key, value) in fields {
+        if ![
+            "groups",
+            "flip_direction",
+            "native_options",
+            "source_settings",
+        ]
+        .contains(&key.as_str())
+            && stated(value)
+        {
+            return Err(what(key));
+        }
+    }
+    for arena in ["native_options", "source_settings"] {
+        let Some(options) = definition.get(arena).and_then(Value::as_object) else {
+            continue;
+        };
+        for (key, value) in options {
+            let lower = key.to_ascii_lowercase();
+            if stated(value)
+                && UNMODELED_WORDS.iter().any(|word| lower.contains(word))
+                && !default_blend_option(kind, key, value)
+            {
+                return Err(what(key));
+            }
+        }
+    }
+    let size = if kind == "fillet" { "radius" } else { "spec" };
+    for group in groups {
+        let Some(fields) = group.as_object() else {
+            return Err("its edge group is malformed".to_owned());
+        };
+        for (key, value) in fields {
+            if !["edges", "radius", "spec", "tangency_weight"].contains(&key.as_str())
+                && stated(value)
+            {
+                return Err(what(key));
+            }
+        }
+        let Some(law) = group.get(size).and_then(Value::as_object) else {
+            continue;
+        };
+        let known: &[&str] = match law.get("kind").and_then(Value::as_str) {
+            Some("constant") => &["kind", "radius"],
+            Some("chordal") => &["kind", "chord_length"],
+            Some("distance") => &["kind", "distance"],
+            Some("two_distances") => &["kind", "first", "second"],
+            Some("distance_angle") => &["kind", "distance", "angle"],
+            // Other laws are refused by name where they are read.
+            _ => continue,
+        };
+        for (key, value) in law {
+            if !known.contains(&key.as_str()) && stated(value) {
+                return Err(what(&format!("{key} in its {size}")));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Check before mapping any group: deduplication must not discard a tangent continuation,
+/// and retaining both groups would blend an edge the first group has already replaced.
+/// Equal propagation settings keep the existing folding and deduplication behavior.
+fn refuse_mixed_overlaps(groups: &[Value]) -> Result<(), String> {
+    fn selection(group: &Value) -> Option<(&str, &Vec<Value>)> {
+        let selection = group.get("edges")?;
+        if selection.get("kind").and_then(Value::as_str) != Some("historical") {
+            return None;
+        }
+        Some((
+            selection.pointer("/value/state")?.as_str()?,
+            selection.pointer("/value/edges")?.as_array()?,
+        ))
+    }
+    for (index, group) in groups.iter().enumerate() {
+        let Some((state, edges)) = selection(group) else {
+            continue;
+        };
+        for earlier in groups.iter().take(index) {
+            if (group.get(LISTED) == Some(&Value::Bool(true)))
+                == (earlier.get(LISTED) == Some(&Value::Bool(true)))
+            {
+                continue;
+            }
+            if let Some((other_state, other_edges)) = selection(earlier) {
+                if state == other_state && edges.iter().any(|edge| other_edges.contains(edge)) {
+                    return Err(OVERLAPPING_CHAINS.to_owned());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn source_curvatures(feature: &Value, kind: &str, groups: usize) -> Result<Vec<bool>, String> {
+    if kind != "fillet" {
+        return Ok(vec![false; groups]);
+    }
+    let Some(text) = feature
+        .pointer("/source_properties/fillet:sets")
+        .and_then(Value::as_str)
+    else {
+        return Ok(vec![false; groups]);
+    };
+    let records: Value = serde_json::from_str(text).map_err(|_| SETS_UNREAD)?;
+    let sets = records
+        .get("sets")
+        .and_then(Value::as_array)
+        .filter(|s| !s.is_empty() && s.len() <= LIMIT)
+        .ok_or(SETS_UNREAD)?;
+    let flags: Vec<bool> = sets
+        .iter()
+        .map(|s| s.get("curvature_continuity").and_then(Value::as_bool) == Some(true))
+        .collect();
+    if flags.len() == groups {
+        return Ok(flags);
+    }
+    match flags.first() {
+        Some(first) if flags.iter().all(|v| v == first) => Ok(vec![*first; groups]),
+        _ => Err(SETS_UNMATCHED.to_owned()),
+    }
+}
+
+/// Whether each of a blend's `groups` edge groups runs on along tangent edges, where the source's
+/// own set records say so and CADIR does not: Fusion keeps a fillet's or chamfer's sets, one per
+/// edge group in group order, in `fillet:sets` or `chamfer:sets`. `None` where the source does not
+/// say; SolidCraft then runs the blend on along tangent edges, as the source's blend does. A
+/// curvature-continuous fillet set is handled separately by the version and geometry proofs.
+fn source_chains(feature: &Value, kind: &str, groups: usize) -> Result<Vec<Option<bool>>, String> {
+    let key = if kind == "fillet" {
+        "fillet:sets"
+    } else {
+        "chamfer:sets"
+    };
+    let Some(records) = feature
+        .get("source_properties")
+        .and_then(|properties| properties.get(key))
+    else {
+        return Ok(vec![None; groups]);
+    };
+    let sets = records
+        .as_str()
+        .and_then(|text| serde_json::from_str::<Value>(text).ok())
+        .and_then(|list| list.get("sets").and_then(Value::as_array).cloned())
+        .filter(|sets| !sets.is_empty() && sets.len() <= LIMIT)
+        .ok_or(SETS_UNREAD)?;
+    let chains: Vec<Option<bool>> = sets
+        .iter()
+        .map(|set| set.get("tangent_chain").and_then(Value::as_bool))
+        .collect();
+    if chains.len() == groups {
+        return Ok(chains);
+    }
+    // Sets the decoder could not pair one to one with groups still bind when they all agree.
+    match chains.first() {
+        Some(first) if chains.iter().all(|chain| chain == first) => Ok(vec![*first; groups]),
+        _ => Err(SETS_UNMATCHED.to_owned()),
+    }
 }
 
 /// `groups` with each group folded into the group before it when both have the same size, select
@@ -341,11 +576,14 @@ fn smooth_continuation(
     later: &Value,
     ctx: &Context,
 ) -> Option<Vec<Value>> {
+    // One blend takes one tangent-chain setting, so only groups that agree on it are folded.
     let size = |group: &Value| {
         json!([
             group.get("radius"),
             group.get("spec"),
-            group.get("tangency_weight")
+            group.get("tangency_weight"),
+            group.get("dutchman_curvature"),
+            group.get(LISTED)
         ])
     };
     let selection = |group: &Value| {
@@ -422,7 +660,8 @@ fn without_taken(
     let size = json!([
         group.get("radius"),
         group.get("spec"),
-        group.get("tangency_weight")
+        group.get("tangency_weight"),
+        group.get("dutchman_curvature")
     ]);
     let selection = group.get("edges");
     let state = selection
@@ -482,6 +721,13 @@ fn group(
     report: &mut Report,
     trimmed: bool,
 ) -> Result<(Value, Pending), String> {
+    let curvature = group.get("dutchman_curvature").and_then(Value::as_bool) == Some(true);
+    if curvature && group.pointer("/radius/kind").and_then(Value::as_str) != Some("constant") {
+        return Err(
+            "curvature-continuous fillets with a non-constant radius are not supported yet"
+                .to_owned(),
+        );
+    }
     let mut out = Map::new();
     out.insert("type".to_owned(), json!(kind));
     out.insert("suppressed".to_owned(), json!(false));
@@ -493,14 +739,18 @@ fn group(
         Some(_) if kind == "fillet" => {
             return Err("fillets with a tangency weight are not supported yet".to_owned())
         }
-        Some(_) => false,
+        // SolidCraft's chamfer takes no weight; leaving it out could change the chamfer.
+        Some(_) => return Err("chamfers with a tangency weight are not supported yet".to_owned()),
     };
     if kind == "fillet" {
         let law = group.get("radius").ok_or("its radius is not given")?;
         match law.get("kind").and_then(Value::as_str) {
             Some("constant") => {
                 out.insert("radius".to_owned(), json!(length(law.get("radius"))?));
-                out.insert("style".to_owned(), json!({"type": "constant"}));
+                out.insert(
+                    "style".to_owned(),
+                    json!({"type": if curvature { "curvature" } else { "constant" }}),
+                );
             }
             Some("chordal") => {
                 // SolidCraft's chord style takes the same width the source gives: the distance
@@ -564,12 +814,14 @@ fn group(
             setbacks = Some((number(distance).ok_or(DIMENSION)?, second));
         }
     }
-    // A source that resolves tangent propagation itself lists every edge it blends. SolidCraft
-    // would otherwise blend each listed edge's tangent chain with it.
-    if feature
-        .pointer("/source_properties/tangent_propagation")
-        .and_then(Value::as_str)
-        .is_some()
+    // A source that resolves tangent propagation itself lists every edge it blends, as does a
+    // source set that does not run on along tangent edges ([`source_chains`]). SolidCraft would
+    // otherwise blend each listed edge's tangent chain with it.
+    if group.get(LISTED).and_then(Value::as_bool) == Some(true)
+        || feature
+            .pointer("/source_properties/tangent_propagation")
+            .and_then(Value::as_str)
+            .is_some()
     {
         if !crate::VersionGate::BlendListedEdges.supported(ctx.target_version) {
             return Err(format!(
@@ -596,6 +848,9 @@ fn group(
         }
         _ => return Err("blends require edges from their own feature input topology; edges of the final body are not supported yet".to_owned()),
     };
+    if curvature && inputs.iter().any(|input| !input.straight) {
+        return Err(G2_GEOMETRY.to_owned());
+    }
     let square_faces = crate::VersionGate::SquareFaceChamfer.supported(ctx.target_version);
     if angle_chamfer
         && !square_faces
@@ -646,6 +901,7 @@ fn group(
         subject: String::new(),
         edges: inputs,
         angle_chamfer,
+        curvature,
         square_faces,
         unequal,
         face: None,
@@ -653,7 +909,7 @@ fn group(
         trimmed,
         path: false,
     };
-    if weighted {
+    if weighted && !curvature {
         report.push(
             Severity::Info,
             describe(feature),
@@ -1190,6 +1446,15 @@ pub(crate) fn prove(
                 .to_owned(),
         );
     }
+    if pending.curvature {
+        for (b, e) in &chosen {
+            let edges = &bodies.get(*b).ok_or(INPUT)?.1;
+            let edge = edges.get(*e).ok_or(INPUT)?;
+            if !curvature_geometry(edge, edges, faces.get(*b).map_or(&[], Vec::as_slice)) {
+                return Err(G2_GEOMETRY.to_owned());
+            }
+        }
+    }
     let mut selections: Vec<Selection> = Vec::new();
     for ((body, _), point) in chosen.iter().zip(picks) {
         let name = bodies.get(*body).map(|(name, _)| name).ok_or(INPUT)?;
@@ -1417,6 +1682,23 @@ fn circle_sides(
 /// The two faces of its body that SolidCraft names in a rebuilt `edge`'s name, `A|B`; `None`
 /// unless each name is that of exactly one face. A face a blend made names the edge it rounds,
 /// as in `F2:blend(F1:-x|F1:-y)`, so the split ignores a bar inside brackets.
+fn curvature_geometry(edge: &ReplayedEdge, edges: &[ReplayedEdge], faces: &[ReplayedFace]) -> bool {
+    let planar = |edge: &ReplayedEdge| {
+        edge_faces(edge, faces).is_some_and(|pair| pair.iter().all(|f| f.normal.is_some()))
+    };
+    straight(edge)
+        && planar(edge)
+        && [edge.start, edge.end].iter().all(|end| {
+            let neighbors: Vec<_> = edges
+                .iter()
+                .filter(|other| {
+                    other.name != edge.name && (near(other.start, *end) || near(other.end, *end))
+                })
+                .collect();
+            !neighbors.is_empty() && neighbors.iter().all(|other| planar(other))
+        })
+}
+
 fn edge_faces<'a>(edge: &ReplayedEdge, faces: &'a [ReplayedFace]) -> Option<[&'a ReplayedFace; 2]> {
     let mut depth = 0usize;
     let mut split = None;
@@ -2386,6 +2668,7 @@ mod tests {
             subject: "Treatment".to_owned(),
             edges,
             angle_chamfer: false,
+            curvature: false,
             square_faces: false,
             unequal: None,
             face: None,
@@ -3344,6 +3627,473 @@ mod tests {
             assert!(ctx.blends.is_empty());
             assert!(ctx.extra.is_empty());
         }
+    }
+
+    /// Input edges of blend `f`: `a` along x and `b` along y from its end, and `p` and `q`, two
+    /// halves of one straight line that run on smoothly into each other.
+    fn blend_edges() -> Value {
+        let p = |c: [f64; 3]| json!({"x": c[0], "y": c[1], "z": c[2]});
+        let line = |edge: &str, start: [f64; 3], end: [f64; 3]| {
+            let mid = [0, 1, 2].map(|i| (start[i] + end[i]) / 2.0);
+            json!({"edge": edge, "start": p(start), "end": p(end), "interior": p(mid),
+                "tangent": p([0, 1, 2].map(|i| end[i] - start[i])), "faces": []})
+        };
+        json!({"feature_input_topologies": [{"id": "st", "input_of": "f",
+            "edges": ["a", "b", "p", "q"],
+            "edge_geometry": [line("a", [0.0; 3], [10.0, 0.0, 0.0]),
+                line("b", [10.0, 0.0, 0.0], [10.0, 10.0, 0.0]),
+                line("p", [0.0, 20.0, 0.0], [5.0, 20.0, 0.0]),
+                line("q", [5.0, 20.0, 0.0], [10.0, 20.0, 0.0])],
+            "bodies": [], "faces": [], "vertices": []}]})
+    }
+
+    fn picks(edges: &[&str]) -> Value {
+        json!({"kind": "historical", "value": {"state": "st", "edges": edges, "native": "n"}})
+    }
+
+    fn rounded(edges: &[&str], radius: f64) -> Value {
+        json!({"edges": picks(edges), "radius": {"kind": "constant", "radius": radius}})
+    }
+
+    /// Fusion's retained set records: one set per entry of `sets`, each its tangent-chain and
+    /// curvature-continuity flags where the source states them.
+    fn set_records(key: &str, sets: &[(Option<bool>, Option<bool>)]) -> Value {
+        let sets: Vec<Value> = sets
+            .iter()
+            .enumerate()
+            .map(|(index, (chain, g2))| {
+                let mut set = json!({"record_index": index, "group_record_index": index});
+                if let Some(chain) = chain {
+                    set["tangent_chain"] = json!(chain);
+                }
+                if let Some(g2) = g2 {
+                    set["curvature_continuity"] = json!(g2);
+                }
+                set
+            })
+            .collect();
+        json!({key: json!({"form": "current", "rolling_ball_corner": true, "sets": sets}).to_string()})
+    }
+
+    /// Blend `f` of `kind` with `groups` and `properties`, mapped against [`blend_edges`]: its
+    /// main feature and the extra features before it, or the refusal, with nothing left pending.
+    fn blend(
+        kind: &str,
+        groups: Value,
+        properties: Value,
+        target: Option<crate::SolidCraftVersion>,
+    ) -> Result<(Value, Vec<Value>), String> {
+        let model = blend_edges();
+        let mut ctx = Context::testing(&model);
+        if let Some(target) = target {
+            ctx.target_version = target;
+        }
+        let feature = json!({"id": "f", "name": "Treatment", "definition": {"kind": "operation",
+            "value": {"kind": kind, "value": {"groups": groups}}}, "dependencies": [],
+            "source_properties": properties, "source_content": [], "outputs": [], "ordinal": 0});
+        let mapped = super::map(
+            &feature,
+            super::super::operation(&feature),
+            &mut ctx,
+            &mut dutchman_core::Report::default(),
+        );
+        if mapped.is_err() {
+            assert!(ctx.blends.is_empty() && ctx.extra.is_empty());
+        }
+        mapped.map(|main| (main, ctx.extra.clone()))
+    }
+
+    /// The loss code a refusal carries in the import report.
+    fn code(reason: &str) -> Option<String> {
+        let mut notes = dutchman_core::Report::default();
+        super::super::refusal::report(&json!({"name": "Treatment"}), reason, &mut notes);
+        notes.losses().first().and_then(|loss| loss.code.clone())
+    }
+
+    #[test]
+    fn default_blend_options_preserve_mapping_and_other_values_name_the_key() {
+        for (kind, key, default, alternatives) in [
+            (
+                "fillet",
+                "rolling_ball_corner",
+                json!(true),
+                vec![json!(false), json!(1), json!("true")],
+            ),
+            (
+                "chamfer",
+                "corner_type",
+                json!("chamfer"),
+                vec![json!("miter"), json!("blend"), json!("unknown"), json!(1)],
+            ),
+        ] {
+            let groups = if kind == "fillet" {
+                json!([{"edges": picks(&["a"]), "radius": {"kind": "constant", "radius": 2.0}}])
+            } else {
+                json!([{"edges": picks(&["a"]), "spec": {"kind": "distance", "distance": 2.0}}])
+            };
+            let map = |definition: &Value| {
+                let model = blend_edges();
+                let mut ctx = Context::testing(&model);
+                let feature = json!({"id": "f", "name": "Treatment", "definition": {"kind": "operation",
+                    "value": {"kind": kind, "value": definition}}, "dependencies": [],
+                    "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+                super::map(
+                    &feature,
+                    definition,
+                    &mut ctx,
+                    &mut dutchman_core::Report::default(),
+                )
+                .map(|main| (main, ctx.extra.clone()))
+            };
+            let plain = json!({"groups": groups});
+            let expected = map(&plain).unwrap();
+            let mut defaults = plain.clone();
+            for arena in ["native_options", "source_settings"] {
+                defaults[arena] = json!({key: default.clone()});
+            }
+            assert_eq!(map(&defaults).unwrap(), expected);
+            for arena in ["native_options", "source_settings"] {
+                for value in &alternatives {
+                    let mut definition = plain.clone();
+                    definition[arena] = json!({key: value});
+                    let error = map(&definition).unwrap_err();
+                    assert!(error.contains(key), "{error}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blends_with_unmodeled_options_stop_the_history_instead_of_dropping_them() {
+        let plain = |radius: Value| json!([{"edges": picks(&["a"]), "radius": radius}]);
+        let constant = json!({"kind": "constant", "radius": 2.0});
+        assert!(blend("fillet", plain(constant.clone()), json!({}), None).is_ok());
+        let mut extra_size = constant.clone();
+        extra_size["end_radius"] = json!(4.0);
+        let mut group_field = plain(constant.clone());
+        group_field[0]["corner_type"] = json!("setback");
+        for (kind, groups) in [
+            ("fillet", plain(extra_size)),
+            ("fillet", group_field),
+            (
+                "chamfer",
+                json!([{"edges": picks(&["a"]),
+                "spec": {"kind": "distance", "distance": 1.0, "second": 2.0}}]),
+            ),
+            (
+                "chamfer",
+                json!([{"edges": picks(&["a"]), "spec": {"kind": "distance",
+                "distance": 1.0}, "setbacks": [{"vertex": "v"}]}]),
+            ),
+        ] {
+            let error = blend(kind, groups, json!({}), None).unwrap_err();
+            assert!(error.contains("not supported yet"), "{error}");
+        }
+        for arena in ["native_options", "source_settings"] {
+            let model = blend_edges();
+            let mut ctx = Context::testing(&model);
+            let definition = json!({"groups": plain(constant.clone()),
+                arena: {"cornerType": "rolling", "other": ""}});
+            let feature = json!({"id": "f", "name": "Treatment", "definition": {"kind": "operation",
+                "value": {"kind": "fillet", "value": definition.clone()}}, "dependencies": [],
+                "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+            let error = super::map(
+                &feature,
+                &definition,
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap_err();
+            assert!(error.contains("cornerType"), "{error}");
+            assert!(ctx.blends.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_variable_radius_fillet_stops_the_history_instead_of_taking_one_radius() {
+        let variable = json!([{"edges": picks(&["a"]), "radius": {"kind": "variable",
+            "points": [{"parameter": 0.0, "radius": 1.0}, {"parameter": 1.0, "radius": 3.0}]}}]);
+        let error = blend("fillet", variable, json!({}), None).unwrap_err();
+        assert!(
+            error.starts_with("variable fillets need a proven chain direction"),
+            "{error}"
+        );
+        assert_eq!(
+            code(&error).as_deref(),
+            Some("history/fillet-construction-unresolved")
+        );
+    }
+
+    #[test]
+    fn an_edge_pick_the_source_does_not_resolve_stops_the_history_instead_of_a_fallback() {
+        for (selection, reason) in [
+            (
+                json!({"kind": "unresolved"}),
+                "an unresolved edge reference",
+            ),
+            (
+                json!({"kind": "native", "value": "n"}),
+                "a native edge reference is not supported yet",
+            ),
+            (
+                json!({"kind": "historical_partial", "value": {"state": "st", "edges": ["a"]}}),
+                "some of its edges are not resolved in its input topology",
+            ),
+            (
+                json!({"kind": "resolved", "value": {"edges": ["a"]}}),
+                "its resolved edges are not proven members",
+            ),
+            (
+                json!({"kind": "final_body", "value": {"edges": ["a"]}}),
+                "blends require edges from their own feature input topology",
+            ),
+        ] {
+            for (kind, group) in [
+                (
+                    "fillet",
+                    json!({"edges": selection, "radius": {"kind": "constant", "radius": 2.0}}),
+                ),
+                (
+                    "chamfer",
+                    json!({"edges": selection, "spec": {"kind": "distance", "distance": 1.0}}),
+                ),
+            ] {
+                let error = blend(kind, json!([group]), json!({}), None).unwrap_err();
+                assert!(error.starts_with(reason), "{kind}: {error}");
+            }
+        }
+        // An edge id outside its input topology is no pick either.
+        let error = blend("fillet", json!([rounded(&["z"], 2.0)]), json!({}), None).unwrap_err();
+        assert!(error.contains("not a unique member"), "{error}");
+    }
+
+    #[test]
+    fn a_curvature_continuous_fusion_fillet_is_refused_rather_than_rounded_circular() {
+        let mut weighted = rounded(&["a"], 2.0);
+        weighted["tangency_weight"] = json!(1.0);
+        let g2 = set_records("fillet:sets", &[(Some(true), Some(true))]);
+        let error = blend(
+            "fillet",
+            json!([weighted.clone()]),
+            g2,
+            Some(crate::SolidCraftVersion::V0_44_1),
+        )
+        .unwrap_err();
+        assert_eq!(error, super::CURVATURE);
+        assert_eq!(
+            code(&error).as_deref(),
+            Some("history/fillet-construction-unresolved")
+        );
+        // One curvature-continuous set refuses the whole fillet.
+        let mixed = set_records(
+            "fillet:sets",
+            &[(Some(true), Some(false)), (Some(true), Some(true))],
+        );
+        assert!(blend(
+            "fillet",
+            json!([rounded(&["a"], 2.0), rounded(&["b"], 1.0)]),
+            mixed,
+            Some(crate::SolidCraftVersion::V0_44_1)
+        )
+        .is_err());
+        // A tangent-continuous one is the circular fillet it was.
+        let g1 = set_records("fillet:sets", &[(Some(true), Some(false))]);
+        let (main, _) = blend("fillet", json!([weighted]), g1, None).unwrap();
+        assert_eq!(main["radius"], "2 mm");
+        assert_eq!(main["style"], json!({"type": "constant"}));
+        assert!(main.get("tangent_chain").is_none(), "{main}");
+    }
+
+    #[test]
+    fn curvature_fillets_keep_their_named_refusal_until_solidcraft_builds_them() {
+        // No SolidCraft release takes the source's fullness yet, so no target maps it.
+        assert!(super::CURVATURE_BUILT_FROM.is_none());
+        for version in ["0.54.1", "0.58.0", "0.59.0", "0.60.1"] {
+            let error = blend(
+                "fillet",
+                json!([rounded(&["a"], 2.0)]),
+                set_records("fillet:sets", &[(Some(false), Some(true))]),
+                Some(version.parse().unwrap()),
+            )
+            .unwrap_err();
+            assert_eq!(error, super::CURVATURE);
+        }
+    }
+
+    #[test]
+    fn curvature_geometry_requires_planar_sides_and_ends() {
+        use crate::verify::{ReplayedEdge, ReplayedFace};
+        let edge = |name: &str, start, end| ReplayedEdge {
+            name: name.to_owned(),
+            start,
+            end,
+            mid: super::scale(super::add(start, end), 0.5),
+            length: super::distance(start, end),
+            index: None,
+            circle: None,
+        };
+        let picked = edge("a|b", [0.0; 3], [10.0, 0.0, 0.0]);
+        let edges = vec![
+            picked.clone(),
+            edge("a|start", [0.0; 3], [0.0, 1.0, 0.0]),
+            edge("a|end", [10.0, 0.0, 0.0], [10.0, 1.0, 0.0]),
+        ];
+        let mut faces: Vec<_> = ["a", "b", "start", "end"]
+            .iter()
+            .map(|name| ReplayedFace {
+                name: (*name).to_owned(),
+                area: 10.0,
+                normal: Some([0.0, 0.0, 1.0]),
+                point: [0.0; 3],
+                cylinder: None,
+            })
+            .collect();
+        assert!(super::curvature_geometry(&picked, &edges, &faces));
+        for index in 0..faces.len() {
+            faces[index].normal = None;
+            assert!(!super::curvature_geometry(&picked, &edges, &faces));
+            faces[index].normal = Some([0.0, 0.0, 1.0]);
+        }
+        let mut curved = picked.clone();
+        curved.length += 1.0;
+        assert!(!super::curvature_geometry(&curved, &edges, &faces));
+        assert!(!super::curvature_geometry(&picked, &edges, &[]));
+    }
+
+    #[test]
+    fn a_fusion_set_that_does_not_run_on_along_tangent_edges_blends_only_its_listed_edges() {
+        let groups = json!([rounded(&["a"], 3.0), rounded(&["b"], 2.0)]);
+        let sets = set_records("fillet:sets", &[(Some(false), None), (Some(true), None)]);
+        let (main, extra) = blend("fillet", groups.clone(), sets.clone(), None).unwrap();
+        let [first] = extra.as_slice() else {
+            panic!("one earlier group: {extra:?}");
+        };
+        assert_eq!(
+            (&first["radius"], &first["tangent_chain"]),
+            (&json!("3 mm"), &json!(false))
+        );
+        assert_eq!(main["radius"], "2 mm");
+        assert!(main.get("tangent_chain").is_none(), "{main}");
+        assert!(main.get(super::LISTED).is_none() && first.get(super::LISTED).is_none());
+        // A set that does not say, as a short constant one, keeps SolidCraft's tangent chain.
+        let (main, extra) = blend(
+            "fillet",
+            groups.clone(),
+            set_records("fillet:sets", &[(None, None), (None, None)]),
+            None,
+        )
+        .unwrap();
+        assert!(main.get("tangent_chain").is_none() && extra[0].get("tangent_chain").is_none());
+        // Chamfer sets say the same for chamfers.
+        let chamfer =
+            json!([{"edges": picks(&["a"]), "spec": {"kind": "distance", "distance": 1.0}}]);
+        let (main, _) = blend(
+            "chamfer",
+            chamfer,
+            set_records("chamfer:sets", &[(Some(false), None)]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            (&main["distance"], &main["tangent_chain"]),
+            (&json!("1 mm"), &json!(false))
+        );
+        // Sets that agree bind every group even when the decoder could not pair them.
+        let (main, extra) = blend(
+            "fillet",
+            groups.clone(),
+            set_records("fillet:sets", &[(Some(false), None)]),
+            None,
+        )
+        .unwrap();
+        assert_eq!(main["tangent_chain"], false);
+        assert_eq!(extra[0]["tangent_chain"], false);
+        // Sets that disagree and do not pair with the groups cannot be bound.
+        let unpaired = set_records(
+            "fillet:sets",
+            &[(Some(false), None), (Some(true), None), (Some(true), None)],
+        );
+        let error = blend("fillet", groups.clone(), unpaired, None).unwrap_err();
+        assert_eq!(error, super::SETS_UNMATCHED);
+        // Nor can records that do not read as sets.
+        for broken in [json!("not json"), json!(7), json!("{\"sets\": []}")] {
+            let error = blend(
+                "fillet",
+                groups.clone(),
+                json!({"fillet:sets": broken}),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(error, super::SETS_UNREAD);
+        }
+        // Blending only the listed edges needs a target that can.
+        let error = blend(
+            "fillet",
+            groups,
+            sets,
+            Some(crate::SolidCraftVersion::V0_30_0),
+        )
+        .unwrap_err();
+        assert!(error.contains("0.40 or newer"), "{error}");
+    }
+
+    #[test]
+    fn only_groups_that_agree_on_running_on_along_tangent_edges_fold_into_one_blend() {
+        let groups = json!([rounded(&["p"], 1.0), rounded(&["q"], 1.0)]);
+        let (main, extra) = blend("fillet", groups.clone(), json!({}), None).unwrap();
+        assert_eq!(main["edges"].as_array().map(Vec::len), Some(2));
+        assert!(extra.is_empty());
+        let agree = set_records("fillet:sets", &[(Some(false), None), (Some(false), None)]);
+        let (main, extra) = blend("fillet", groups.clone(), agree, None).unwrap();
+        assert_eq!(main["edges"].as_array().map(Vec::len), Some(2));
+        assert_eq!(main["tangent_chain"], false);
+        assert!(extra.is_empty());
+        let differ = set_records("fillet:sets", &[(Some(false), None), (Some(true), None)]);
+        let (main, extra) = blend("fillet", groups, differ, None).unwrap();
+        assert_eq!(main["edges"], json!([[7.5, 20.0, 0.0]]));
+        assert!(main.get("tangent_chain").is_none(), "{main}");
+        let [first] = extra.as_slice() else {
+            panic!("one earlier group: {extra:?}");
+        };
+        assert_eq!(first["edges"], json!([[2.5, 20.0, 0.0]]));
+        assert_eq!(first["tangent_chain"], false);
+    }
+
+    #[test]
+    fn overlapping_fillet_groups_with_mixed_chains_are_refused_in_both_orders() {
+        // p has a real tangent continuation q in blend_edges; a has no smooth continuation.
+        // Include a partial overlap so dropping just the shared pick is also covered.
+        for edges in [vec!["a"], vec!["p"], vec!["p", "q"]] {
+            for chains in [[false, true], [true, false]] {
+                let sets = set_records(
+                    "fillet:sets",
+                    &[(Some(chains[0]), None), (Some(chains[1]), None)],
+                );
+                let error = blend(
+                    "fillet",
+                    json!([rounded(&edges, 2.0), rounded(&[edges[0]], 2.0)]),
+                    sets,
+                    None,
+                )
+                .unwrap_err();
+                assert_eq!(error, super::OVERLAPPING_CHAINS);
+                assert_eq!(
+                    code(&error).as_deref(),
+                    Some("history/blend-overlap-unresolved")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_chamfer_with_a_tangency_weight_is_refused_rather_than_dropping_the_weight() {
+        let group = json!({"edges": picks(&["a"]), "spec": {"kind": "distance", "distance": 1.0},
+            "tangency_weight": 1.0});
+        let error = blend("chamfer", json!([group]), json!({}), None).unwrap_err();
+        assert_eq!(
+            error,
+            "chamfers with a tangency weight are not supported yet"
+        );
     }
 
     /// An extrusion of sketch `s` (XY plane, raised 2 mm) 10 mm along `direction`, a corner
