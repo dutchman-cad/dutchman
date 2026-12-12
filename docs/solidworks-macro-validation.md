@@ -9,8 +9,8 @@ YZ origin plane (offset and custom sketch planes remain not supported yet): one-
 blind, symmetric blind (measured by total distance), and two-sided blind whose first side
 follows the sketch normal. Cuts may also run through all: one way, both ways, or through
 all with a blind second side. A cut requires an earlier solid. Selected regions,
-through-all bosses, taper, offsets and up-to-face ends remain not supported yet. Revolves
-of all closed sketch regions may make the first solid, join or cut, through a full turn or
+through-all bosses, taper, offsets, and up-to-face ends remain not supported yet. Revolves
+of all closed sketch regions may make the first solid, join, or cut, through a full turn or
 symmetric about the sketch plane, about a line that lies in the sketch plane (a model-space
 line or a line of the sketch) and that the profile does not cross. One-sided partial turns,
 two-sided revolves, surface and thin revolves and revolves of open curves or faces remain
@@ -83,7 +83,7 @@ Right plane's axes differ.
 
 These plane assumptions are unverified too:
 
-- A new part's first three reference planes are Front, Top and Right, in that order; the
+- A new part's first three reference planes are Front, Top, and Right, in that order; the
   macro picks them by order, not by name.
 - On the Top plane, sketch x is model +X and sketch y is model −Z; its normal is +Y.
 - On the Right plane, sketch x is model −Z and sketch y is model +Y; its normal is +X. The

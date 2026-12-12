@@ -255,7 +255,7 @@ fn validate_arcs(
             || arc.radius <= 0.0
             || !arc.center.iter().all(|v| v.is_finite())
         {
-            return Err("arc indices, center or radius are outside the supported range".into());
+            return Err("arc indices, center, or radius are outside the supported range".into());
         }
         arc.center = arc.center.map(|v| v * scale);
         arc.radius *= scale;
@@ -394,7 +394,7 @@ pub fn read_package(dir: &Path, manifest: &[u8], report: &mut Report) -> Result<
     }
     let scale = unit_scale(manifest.units.as_deref()).ok_or_else(|| {
         refuse(format!(
-            "the package uses the unit `{}`; Dutchman reads mm, cm, m and in",
+            "the package uses the unit `{}`; Dutchman reads mm, cm, m, and in",
             clip(manifest.units.as_deref().unwrap_or_default(), 32)
         ))
     })?;
@@ -1358,7 +1358,7 @@ fn overlays(
                 Severity::Degraded,
                 subject.clone(),
                 format!(
-                    "its side `{}` is not top, bottom or inner; it is left out",
+                    "its side `{}` is not top, bottom, or inner; it is left out",
                     clip(side, 32)
                 ),
             );
@@ -1379,7 +1379,7 @@ fn overlays(
                 dropped(
                     report,
                     format!(
-                        "its kind `{}` is not copper, silkscreen, mask or laminate; it is left out",
+                        "its kind `{}` is not copper, silkscreen, mask, or laminate; it is left out",
                         clip(other, 32)
                     ),
                 );
@@ -3164,7 +3164,7 @@ mod tests {
         let losses = report.losses();
         let note = losses
             .iter()
-            .find(|l| l.detail.contains("not top, bottom or inner"))
+            .find(|l| l.detail.contains("not top, bottom, or inner"))
             .expect("a note names the unknown side");
         assert_eq!(note.severity, Severity::Degraded);
         assert!(losses.iter().all(|l| l.severity != Severity::Dropped));

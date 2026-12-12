@@ -7,6 +7,7 @@ use cadmpeg_ir::codec::write::target::TargetRequest;
 use cadmpeg_ir::codec::write::EncodeInput;
 use cadmpeg_registry::{build_encoder, Format};
 use dutchman_core::{Error, Model, Report, Severity, Stage};
+use std::io::{self, Write};
 
 /// The STEP schema written: AP214, which SolidCraft writes and reads natively.
 const SCHEMA: &str = "ap214";
@@ -19,6 +20,46 @@ const PROCEDURAL_NOT_WRITTEN: &str = "step/geometry.procedural-definition-not-wr
 
 /// The largest STEP text SolidCraft's reader accepts.
 pub(crate) const MAX_STEP_BYTES: usize = 512 << 20;
+
+/// Refuse the chunk that would exceed the import limit, before growing the buffer.
+struct StepBuffer {
+    bytes: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl StepBuffer {
+    fn new(limit: usize) -> Self {
+        Self {
+            bytes: Vec::new(),
+            limit,
+            exceeded: false,
+        }
+    }
+}
+
+impl Write for StepBuffer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if self.exceeded || bytes.len() > self.limit.saturating_sub(self.bytes.len()) {
+            self.exceeded = true;
+            return Err(io::Error::other(
+                "STEP restatement exceeds the import limit",
+            ));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn step_too_large() -> Error {
+    Error::Encode(
+        "the design's STEP restatement is over SolidCraft's 512 MB import limit; convert parts separately with `dutchman convert FILE --part N` (use `dutchman diagnose FILE` to find part numbers), or export fewer components from the source application and convert again".to_owned(),
+    )
+}
 
 /// Restates the model as STEP AP214 text, recording what the restatement drops.
 ///
@@ -156,6 +197,10 @@ fn no_geometry() -> Error {
 }
 
 fn restate_unguarded(model: &Model, report: &mut Report) -> Result<String, Error> {
+    restate_with_limit(model, report, MAX_STEP_BYTES)
+}
+
+fn restate_with_limit(model: &Model, report: &mut Report, limit: usize) -> Result<String, Error> {
     let plan = plan(model)?;
     report.extend_from_cadmpeg_export(&plan.report().losses);
     let reduced = plan
@@ -188,19 +233,19 @@ fn restate_unguarded(model: &Model, report: &mut Report) -> Result<String, Error
         }
     }
 
-    let mut bytes = Vec::new();
-    plan.write_to(&mut bytes)
-        .map_err(|err| Error::Restate(format!("cannot write STEP: {err}")))?;
-    if bytes.len() > MAX_STEP_BYTES {
-        return Err(Error::Encode(format!(
-            "the STEP restatement is {} MB, over SolidCraft's {} MB import limit",
-            bytes.len() >> 20,
-            MAX_STEP_BYTES >> 20
-        )));
+    let mut output = StepBuffer::new(limit);
+    let written = plan.write_to(&mut output);
+    if output.exceeded {
+        return Err(step_too_large());
     }
-    let text = String::from_utf8(bytes)
+    written.map_err(|err| Error::Restate(format!("cannot write STEP: {err}")))?;
+    let text = String::from_utf8(output.bytes)
         .map_err(|_| Error::Restate("cadmpeg wrote STEP that is not UTF-8".to_owned()))?;
-    Ok(name_unnamed_product(text, &model.name))
+    let text = name_unnamed_product(text, &model.name);
+    if text.len() > limit {
+        return Err(step_too_large());
+    }
+    Ok(text)
 }
 
 /// What the procedural surfaces cadmpeg could not restate are, said plainly: a coil's helix
@@ -275,6 +320,49 @@ pub(crate) fn import_name(step: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_step_buffer_refuses_overflow_before_appending() {
+        let mut output = StepBuffer::new(4);
+        output.write_all(b"STEP").unwrap();
+        assert_eq!(output.bytes, b"STEP");
+        assert!(output.write_all(b"!").is_err());
+        assert_eq!(output.bytes, b"STEP");
+        assert!(output.write_all(b"").is_ok());
+        assert!(output.write_all(b"retry").is_err());
+        assert_eq!(output.bytes, b"STEP");
+
+        let mut output = StepBuffer::new(3);
+        assert!(output.write_all(b"STEP").is_err());
+        assert!(output.bytes.is_empty());
+    }
+
+    #[test]
+    fn restatement_limit_preserves_bytes_and_reports_actionable_failure() {
+        let mut model = crate::testing::cube();
+        model.name = "Synthetic design with a longer product name".into();
+        let mut bytes = Vec::new();
+        plan(&model).unwrap().write_to(&mut bytes).unwrap();
+        let raw_len = bytes.len();
+        let expected = name_unnamed_product(String::from_utf8(bytes).unwrap(), &model.name);
+        assert!(expected.len() > raw_len);
+        // Naming the product must not push an otherwise accepted stream over the limit.
+        assert!(matches!(
+            restate_with_limit(&model, &mut Report::default(), raw_len),
+            Err(Error::Encode(_))
+        ));
+        let actual = restate_with_limit(&model, &mut Report::default(), MAX_STEP_BYTES).unwrap();
+        assert_eq!(actual, expected);
+        assert_eq!(
+            restate_with_limit(&model, &mut Report::default(), expected.len()).unwrap(),
+            expected
+        );
+        let err = restate_with_limit(&model, &mut Report::default(), 32).unwrap_err();
+        assert!(matches!(err, Error::Encode(_)));
+        let message = err.to_string();
+        assert!(message.contains("STEP restatement is over SolidCraft's 512 MB import limit"));
+        assert!(message.contains("dutchman convert FILE --part N"));
+    }
 
     #[test]
     fn solidworks_multiple_shell_regions_are_refused_before_export() {
