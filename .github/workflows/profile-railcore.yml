@@ -1,0 +1,63 @@
+name: Profile RailCore map stage
+
+# Temporary: a symbolized profile of one public file, for the draft PR that carries it.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/profile-railcore.yml
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install gdb
+        run: sudo apt-get update -q && sudo apt-get install -yq gdb
+      - name: Build symbolized release
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: none
+        run: cargo build --release --locked -p dutchman --bin dutchman
+      - name: Fetch the public RailCore 300ZL file
+        run: |
+          mkdir -p prof
+          curl -sfL -o prof/railcore.f3z "https://raw.githubusercontent.com/railcore/parts/81ef3be6c712e56782142dbce4b736994c4a1477/DXF/f3z/RailCore%20II%20300ZL%20-%20Nov%202019.f3z"
+      - name: Profile
+        run: |
+          sudo sysctl -w kernel.yama.ptrace_scope=0 || true
+          start=$(date +%s)
+          target/release/dutchman convert prof/railcore.f3z -o prof/r.sc --json --quiet --yes --no-verify --diagnostics prof/diag.log > prof/r.json 2> prof/r.err &
+          pid=$!
+          # Wait for the map stage, then sample the busiest stacks.
+          for i in $(seq 1 120); do grep -q '"stage":"map"' prof/diag.log 2>/dev/null && break; sleep 10; done
+          sleep 60
+          for i in $(seq 1 40); do
+            kill -0 $pid 2>/dev/null || break
+            sudo gdb -p $pid -batch -ex "thread apply all bt 40" 2>/dev/null | grep -E "^#" >> prof/stacks.txt
+            echo "-----" >> prof/stacks.txt
+            sleep 15
+          done
+          # Let the conversion finish, so the run also gives the whole time.
+          for i in $(seq 1 360); do kill -0 $pid 2>/dev/null || break; sleep 10; done
+          if kill -0 $pid 2>/dev/null; then kill $pid; echo "still running after $(( $(date +%s) - start )) s" > prof/time.txt
+          else echo "finished in $(( $(date +%s) - start )) s" > prof/time.txt; fi
+          cat prof/time.txt
+          grep -oE " in [A-Za-z_][A-Za-z0-9_:<>]*" prof/stacks.txt | sort | uniq -c | sort -rn | head -150 > prof/top-self.txt
+          cp prof/stacks.txt prof/top-children.txt
+          head -60 prof/top-self.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: railcore-profile
+          path: |
+            prof/top-self.txt
+            prof/top-children.txt
+            prof/diag.log
+            prof/time.txt
+            prof/r.json
+            prof/r.err
