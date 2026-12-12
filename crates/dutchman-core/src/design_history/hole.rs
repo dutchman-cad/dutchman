@@ -19,6 +19,7 @@ type Projection = Result<(Value, Vec<String>), String>;
 
 /// The operand keys of a hole that the projection reads or ignores by design.
 const HOLE_KEYS: &[&str] = &[
+    "targets",
     "positions",
     "start",
     "direction",
@@ -42,14 +43,8 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
-    refuse_stated(
-        operation,
-        HOLE_KEYS,
-        &[
-            ("targets", "the bodies it cuts"),
-            ("series", "a series of stages"),
-        ],
-    )?;
+    refuse_stated(operation, HOLE_KEYS, &[("series", "a series of stages")])?;
+    prove_targets(operation.get("targets"), feature, plan)?;
     let mut row = Map::new();
     let mut dependencies = Vec::new();
     let direction = direction(operation.get("direction"))?;
@@ -171,6 +166,72 @@ pub(super) fn project(
         row.insert("taper_angle".to_owned(), json!(binder.number(taper)?));
     }
     Ok((json!({"kind": "hole", "value": row}), dependencies))
+}
+
+/// The implicit hole row cuts all input bodies. An explicit selection can use that
+/// row only when it names exactly the complete, nonempty input body set. Subsets
+/// need scoped writer support. Unread picks establish it only when the input has a single body.
+fn prove_targets(targets: Option<&Value>, feature: &str, plan: &Plan) -> Result<(), String> {
+    let Some(targets) = targets.filter(|v| !v.is_null()) else {
+        return Ok(());
+    };
+    let mut selection = targets.clone();
+    if kind(&selection) != Some("selected") {
+        return Err("its hole target form is not supported yet".into());
+    }
+    if let Some(fields) = selection.as_object_mut() {
+        fields.remove("kind");
+    }
+    let unread = selection.get("picks").and_then(kind) == Some("unread")
+        && selection
+            .get("at")
+            .and_then(Value::as_object)
+            .is_some_and(|at| {
+                at.len() == 1 && at.get("kind").and_then(Value::as_str) == Some("input")
+            })
+        && selection
+            .as_object()
+            .is_some_and(|fields| fields.len() == 2)
+        && selection
+            .get("picks")
+            .and_then(Value::as_object)
+            .is_some_and(|picks| picks.len() == 1);
+    let selected = if unread {
+        None
+    } else {
+        Some(
+            super::body::selection(Some(&selection))
+                .map_err(|reason| format!("its hole targets are not supported yet: {reason}"))?,
+        )
+    };
+    let state = plan
+        .input_topologies
+        .iter()
+        .find(|state| state.get("input_of").and_then(Value::as_str) == Some(feature))
+        .ok_or("its hole targets need proven input bodies, which are not supported yet")?;
+    let bodies = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .filter(|bodies| !bodies.is_empty() && bodies.len() <= 10_000)
+        .ok_or("its hole input bodies are not supported yet")?;
+    let Some(selected) = selected else {
+        // Unread picks name no bodies, but a hole selects at least one input body:
+        // with exactly one input body, that body is the only possible target.
+        return if bodies.len() == 1 {
+            Ok(())
+        } else {
+            Err("its hole targets are not supported yet: its body picks are not resolved".into())
+        };
+    };
+    let selected: std::collections::BTreeSet<_> = selected.iter().map(String::as_str).collect();
+    if selected.len() != bodies.len()
+        || !bodies
+            .iter()
+            .all(|body| body.as_str().is_some_and(|id| selected.contains(id)))
+    {
+        return Err("a hole cutting only some input bodies is not supported yet".into());
+    }
+    Ok(())
 }
 
 /// A position constrained to an axis leaves the entry intersection to the hole mapper.
