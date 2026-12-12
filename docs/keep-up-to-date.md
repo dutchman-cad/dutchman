@@ -3,7 +3,7 @@
 When the CAD file you converted changes, the converted `.sc` should follow it without you
 copying anything by hand. SolidCraft keeps placements and joints when a design it has placed
 with **Insert Design** is replaced by a new version of the same design, as long as the
-component, body and feature names and ids stay the same. Dutchman gives the same names and ids
+component, body, and feature names and ids stay the same. Dutchman gives the same names and ids
 every time it converts the same source, so a refresh keeps everything attached.
 
 There are three routes: the command line, the desktop app, and Dutchman Sync.
@@ -11,7 +11,7 @@ There are three routes: the command line, the desktop app, and Dutchman Sync.
 ## How it works
 
 Every conversion writes a [link record](command-line.md#link-records), `part.link.json`, beside
-the design `part.sc`. It names the source file, its SHA-256, size and modified time, the options
+the design `part.sc`. It names the source file, its SHA-256, size, and modified time, the options
 used, and the design's own digest. Keeping up to date reads that record, checks whether the
 source still has the recorded bytes, and converts again only when it does not.
 
@@ -69,7 +69,7 @@ For scripts, `--json` prints one `dutchman.sync-event/1` object per line, as
 {"schema":"dutchman.sync-event/1","event":"updated","path":"bracket.sc","elapsed_ms":8120,"message":"","report":{"ok":true}}
 ```
 
-`event` is `unchanged`, `updated`, `failed` or `source_missing`; `path` is the design relative to
+`event` is `unchanged`, `updated`, `failed`, or `source_missing`; `path` is the design relative to
 the folder given; `report` is the conversion's `dutchman.convert/1` report for `updated` and
 `failed`. With `--watch`, `unchanged` is written once for each design when the watch starts, then
 only changes.
@@ -183,7 +183,7 @@ app, controls currently use English; there is no separate Sync language setting.
 - **One copy.** Starting Dutchman Sync again, from the launcher or the command line, opens the
   running copy's window and exits; it never starts a second copy.
 
-The app, the tray and the launcher agree through one file, `dutchman/sync-state.json` in the
+The app, the tray, and the launcher agree through one file, `dutchman/sync-state.json` in the
 per-user config folder (`%APPDATA%` on Windows, `~/Library/Application Support` on macOS,
 `$XDG_CONFIG_HOME` or `~/.config` on Linux), schema `dutchman.sync-state/1`:
 
@@ -223,7 +223,7 @@ Moving such a pair of folders does not retarget an absolute source path.
 ## Sync status window
 
 Open Dutchman Sync again, or click its tray icon, to see the watched folders.
-Each folder offers Auto-update, Pause/Resume and Last checked. Turn Auto-update off
+Each folder offers Auto-update, Pause/Resume, and Last checked. Turn Auto-update off
 when you want to review source changes before clicking Update or Update all changed.
 On startup, Auto-update off leaves all sources alone. With Auto-update on, the startup
 pass converts only sources whose planned output does not exist; existing designs are

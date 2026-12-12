@@ -717,7 +717,7 @@ impl Plane {
 /// The origin plane a sketch is on: XY, XZ or YZ, by name or as an explicit frame equal to one.
 fn origin_plane(plane: Option<&Value>) -> Result<Plane, String> {
     let unsupported = || {
-        "sketches off the origin planes (XY, XZ and YZ) are not supported yet in SolidWorks output"
+        "sketches off the origin planes (XY, XZ, and YZ) are not supported yet in SolidWorks output"
             .to_owned()
     };
     let named = |name: Option<&str>| match name {

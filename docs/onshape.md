@@ -1,11 +1,11 @@
 # Onshape bundles
 
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
-body, face and edge selections need a unique earlier producer proved by rollback
+body, face, and edge selections need a unique earlier producer proved by rollback
 transitions; unresolved or ambiguous producers retain `onshape/history.not-supported`.
 A created-by query may name the proved creator of an entity that later features
 modified; its dependency still follows the latest modification. Missing creation
-proof, unrelated producers and IDs reused after disappearance remain refused.
+proof, unrelated producers, and IDs reused after disappearance remain refused.
 Every present scope query list is validated, while an empty list keeps implicit scope.
 Thread depth follows explicit `isTappedThrough` and `tappedDepth`, independently of bore depth.
 A record the reader cannot convert becomes a named loss and the remaining records continue.
@@ -39,7 +39,7 @@ access, and making a bundle (`dutchman onshape fetch` or the app) still happens 
 SolidCraft.
 
 The ZIP follows `dutchman.onshape-bundle/1`: `manifest.json`,
-`partstudios/<eid>/features.json`, `bodydetails/index.json` and the required
+`partstudios/<eid>/features.json`, `bodydetails/index.json`, and the required
 `bodydetails/<i>.json` responses, plus `export.step` when the Part Studio has bodies.
 Sketch-only bundles omit STEP and convert to a design with sketches. Older fetchers also wrote `sketches.json`, the raw
 Part Studio sketch-information response. New fetches use the shared FeatureScript
@@ -66,10 +66,10 @@ continue to apply. A present consistency flag must be a JSON boolean.
 
 Face-attached sketches use their stored `sketches.json` record, matched by
 `featureId`. Onshape's sixteen-value, row-major `sketchMatrix` supplies the sketch's
-origin (meters), x direction and normal as a sketch-to-world transform. The reader
+origin (meters), x direction, and normal as a sketch-to-world transform. The reader
 checks finite, rigid axes and agreement with the selected planar rollback face;
 it never substitutes that face's origin or chooses an in-plane direction. An
-absent member in an older bundle, missing sketch entry or contradictory frame
+absent member in an older bundle, missing sketch entry, or contradictory frame
 keeps `onshape/history.not-supported` and the final STEP geometry. Fetch the bundle
 again to capture the missing placement. Legacy explicit feature planes and built-in
 plane behavior remain supported.
@@ -78,19 +78,19 @@ plane behavior remain supported.
 
 | Source construction | Reader mapping | Limits and named losses |
 |---|---|---|
-| Planar sketch | CADIR sketch and solved curves | Built-in Top, Front and Right planes supply complete frames. Face and cap attachments map a stored complete attachment frame on a resolved planar input face; a face plane alone is insufficient. |
+| Planar sketch | CADIR sketch and solved curves | Built-in Top, Front, and Right planes supply complete frames. Face and cap attachments map a stored complete attachment frame on a resolved planar input face; a face plane alone is insufficient. |
 | Lines, circular arcs, circles, ellipses, elliptical arcs, points | Exact sketch entities | Elliptical arcs retain their parameter interval and direction; the writer represents them as exact conics. Text, images, projected references without solved curves, and other curves are not supported yet. |
 | Simple spline | Polynomial planar CADIR NURBS | Non-periodic, non-rational curves with complete knots and control points, stored whole or as a segment over the whole knot range; the writer retains its own knot and degree limits. A trimmed spline segment is not supported yet. |
 | Constraints | Horizontal, vertical, fixed, parallel, perpendicular, tangent, equal, concentric, coincident loci, coincidence with the Origin point and midpoint | A point coincident with the Origin is tied to the SolidCraft sketch origin. A midpoint between two points becomes a midpoint on a construction line joining them. Other relations, and external references other than the Origin, are dropped with `onshape/sketch.constraint-not-supported`; solved geometry remains. Every dropped relation names its source constraint kind and reason. |
-| Dimensions | Length, distance between loci, radius, diameter, angle and CADIR parameters | Complete dimensioned expressions, numeric quantities with explicit supported units and bounded arithmetic using earlier Part Studio variables are accepted. Diameter dimensions use `length`. Driven dimensions and expressions needing FeatureScript evaluation are reported. |
+| Dimensions | Length, distance between loci, radius, diameter, angle, and CADIR parameters | Complete dimensioned expressions, numeric quantities with explicit supported units and bounded arithmetic using earlier Part Studio variables are accepted. Diameter dimensions use `length`. Driven dimensions and expressions needing FeatureScript evaluation are reported. |
 | Solid extrude | Blind, through all, up to a planar face (at a slant to the sketch from SolidCraft 0.44); NEW/ADD/REMOVE/INTERSECT | Whole resolved sketch or explicit sketch-region boundaries, positive or reversed normal, symmetric blind distance split equally about the sketch plane (Onshape's depth is the total). Up to next needs exact stored-target coverage and first intersection. Thin walls need stored controls and a proved body scope, as below. Symmetric with another bound, multiple-body Boolean scopes, second direction, draft, offset starts, surface bodies, and other bounds are not supported yet. |
 | Solid revolve | Full or one-direction angle about a resolved straight input edge, or about a construction line of the profile's sketch, which stays the revolve's axis in SolidCraft | Other bounds and body types are not supported yet. One-direction geometry still passes the writer's side proof. |
-| Fillet | Circular, constant radius, explicit input edges and resolvable tangent chains (Onshape's default) | Variable, partial, conic, curvature and overflow forms are not supported yet. Tangent propagation needs complete shared vertex IDs and endpoint tangents; the chain is resolved from the feature's own rollback `bodydetails`. The written fillet blends exactly the listed edges (SolidCraft's tangent chain off), so it needs a SolidCraft 0.40 or newer target. The writer must prove every edge on replay. |
-| Chamfer | Equal offsets, two offsets, distance and angle in CADIR, with explicit input edges and resolvable tangent chains | The writer maps equal setbacks (including two equal offsets and a 45° distance-and-angle chamfer on perpendicular input faces). Asymmetric chamfers report missing input reference-face ordering; neither face nor direction is guessed. Tangent propagation has the same completeness requirement as fillets, and the chamfer likewise blends exactly the listed edges on SolidCraft 0.40 or newer. Replay proof still applies. |
-| Hole | Explicit sketch point `locations`; simple, counterbore and countersink entries; through, or blind with a unique explicit drill-point angle and an explicit depth reference for an angled bottom, or an explicit flat 180° bottom; tapped holes from the hole table's thread standard, drilled at the tap-drill diameter | A standard must state its hand and modeled/cosmetic facts. A supported tapped hole keeps its ISO metric thread label, with its thread length in a blind hole (SolidCraft 0.40 and newer); otherwise the thread length is reported, and other thread standards keep the bore only. Reversed drilling, other hole tables and standard types, mate connectors and other ends are not supported yet. |
-| Assigned variables | SolidCraft parameters retaining units, with the same names and expressions (`#len / 2` becomes `len / 2`) | Earlier variables, literal units, parentheses and `+`, `-`, `*`, `/` with compatible units; measured variables, reassignment, forward references and FeatureScript functions are not supported yet. A refused replacement blocks each later consumer of that name; earlier parameters remain historical records. Sketch dimensions, blind and symmetric extrude depths and one-direction revolve angles that use variables stay driven by them, so editing the parameter in SolidCraft rebuilds the part. Other values that use variables (fillet and chamfer sizes, hole sizes) are written as their evaluated values with an `onshape/history.variable-evaluated` loss naming each one. Suppressed features, including parent-suppressed features, do not produce these losses. |
-| Derived / Part Studio insert | A linked SolidCraft Insert Design of the captured studio, followed by resolved body booleans | Whole default-configuration studios at a pinned document/version/element reference, with unique body names and unchanged placement. SolidCraft 0.44 or newer keeps the link; earlier targets keep frozen derived bodies with `design/reference.frozen`. Part subsets, transformed inserts, configuration changes and unresolved references stop history with a named reason. |
-| Body Boolean after a Derived insert | Join, cut or intersect with one target, disjoint tools and an explicit keep-tools choice | Every deterministic body identity must exist at the Boolean's own rollback index and resolve uniquely to an earlier captured feature result. |
+| Fillet | Circular, constant radius, explicit input edges and resolvable tangent chains (Onshape's default) | Variable, partial, conic, curvature, and overflow forms are not supported yet. Tangent propagation needs complete shared vertex IDs and endpoint tangents; the chain is resolved from the feature's own rollback `bodydetails`. The written fillet blends exactly the listed edges (SolidCraft's tangent chain off), so it needs a SolidCraft 0.40 or newer target. The writer must prove every edge on replay. |
+| Chamfer | Equal offsets, two offsets, distance, and angle in CADIR, with explicit input edges and resolvable tangent chains | The writer maps equal setbacks (including two equal offsets and a 45° distance-and-angle chamfer on perpendicular input faces). Asymmetric chamfers report missing input reference-face ordering; neither face nor direction is guessed. Tangent propagation has the same completeness requirement as fillets, and the chamfer likewise blends exactly the listed edges on SolidCraft 0.40 or newer. Replay proof still applies. |
+| Hole | Explicit sketch point `locations`; simple, counterbore, and countersink entries; through or blind with a unique explicit drill-point angle and an explicit depth reference for an angled bottom, or an explicit flat 180° bottom; tapped holes from the hole table's thread standard, drilled at the tap-drill diameter | A standard must state its hand and modeled/cosmetic facts. A supported tapped hole keeps its ISO metric thread label, with its thread length in a blind hole (SolidCraft 0.40 and newer); otherwise the thread length is reported, and other thread standards keep the bore only. Reversed drilling, other hole tables, and standard types, mate connectors, and other ends are not supported yet. |
+| Assigned variables | SolidCraft parameters retaining units, with the same names and expressions (`#len / 2` becomes `len / 2`) | Earlier variables, literal units, parentheses, and `+`, `-`, `*`, `/` with compatible units; measured variables, reassignment, forward references, and FeatureScript functions are not supported yet. A refused replacement blocks each later consumer of that name; earlier parameters remain historical records. Sketch dimensions, blind and symmetric extrude depths and one-direction revolve angles that use variables stay driven by them, so editing the parameter in SolidCraft rebuilds the part. Other values that use variables (fillet and chamfer sizes, hole sizes) are written as their evaluated values with an `onshape/history.variable-evaluated` loss naming each one. Suppressed features, including parent-suppressed features, do not produce these losses. |
+| Derived / Part Studio insert | A linked SolidCraft Insert Design of the captured studio, followed by resolved body booleans | Whole default-configuration studios at a pinned document/version/element reference, with unique body names and unchanged placement. SolidCraft 0.44 or newer keeps the link; earlier targets keep frozen derived bodies with `design/reference.frozen`. Part subsets, transformed inserts, configuration changes, and unresolved references stop history with a named reason. |
+| Body Boolean after a Derived insert | Join, cut or intersect with one target, disjoint tools, and an explicit keep-tools choice | Every deterministic body identity must exist at the Boolean's own rollback index and resolve uniquely to an earlier captured feature result. |
 | Custom FeatureScript | Named `onshape/history.not-supported` loss explaining the missing per-feature body geometry | Bundle v1 cannot prove a frozen step; history stops here, with the final STEP shape visible and the editable prefix retained where possible. |
 | Other features | Named `onshape/history.not-supported` loss | The shared partial-history path keeps the final STEP shape visible and retains the editable prefix where possible. |
 
@@ -119,7 +119,7 @@ properties identify symmetric parameters measured over the total span. Readers
 without these capabilities retain their previous default output.
 
 Thin extrusions map explicit sketch-curve selections from `wallShape` in the stored
-`MODEL` domain. `midplane`, `flipWall`, `oppositeDirection` and the active thickness
+`MODEL` domain. `midplane`, `flipWall`, `oppositeDirection`, and the active thickness
 values must be present and consistent. Symmetric walls use `thickness`; equal
 `thickness1` and `thickness2` offsets use their summed symmetric thickness. Stored
 line directions and closed-carrier senses determine the side. Modifying operations
@@ -155,7 +155,7 @@ Face-plane and cap attachments map when `sketches.json` stores a valid rigid
 rollback topology. A validated matrix supplies an absolute placement without
 requiring an earlier feature to produce the support face. The stored frame must
 be orthogonal and coplanar with the referenced planar face. Translation and rotation come from the stored sketch
-frame; a face origin, face normal or inherited extrusion frame alone does not
+frame; a face origin, face normal, or inherited extrusion frame alone does not
 establish them. Missing or contradictory frames retain
 `onshape/history.not-supported`. Built-in plane frames remain supported.
 
@@ -164,7 +164,7 @@ geometry prove one first positive termination over the complete closed profile.
 Straight closed face loops establish coverage, including holes. Analytic line,
 arc and ellipse bounds prove coverage and compare intersection distances over the
 whole profile; all potential earlier input faces participate. Finite samples,
-response bounding boxes, face areas and final-body faces provide no proof.
+response bounding boxes, face areas, and final-body faces provide no proof.
 Missing carriers, open or contradictory loops, unsupported target surfaces and
 unproved coverage retain `onshape/history.not-supported` with the precise reason.
 Explicit up-to-face selections retain their existing writer version gates.
@@ -182,7 +182,7 @@ the solved sketch. Open chains are refused before writing unless their straight
 segments lie wholly inside an excluded convex circular or elliptical hole, or an
 individual non-closing curve is proved disjoint from every other source curve.
 Isolation uses conservative projection intervals and bounds on conic equations,
-then closed-form line/line, line/conic and conic/conic intersections where those
+then closed-form line/line, line/conic, and conic/conic intersections where those
 bounds overlap. Conic intersections reduce to quadratic or quartic equations.
 Stored tangent constraints can establish the unique line/conic or circle/circle
 contact when the rounded carrier coefficients alone leave its multiplicity
@@ -197,7 +197,7 @@ lines; tangencies do not count as crossings.
 
 Recovery caches source-loop topology per sketch and shares checked ceilings of
 1,000,000 work units, 20,000 emitted boundary uses and 8 MiB of serialized boundary bytes across the bundle. Source
-row scans, endpoint matching, containment and isolation comparisons, and every emitted boundary
+row scans, endpoint matching, containment, and isolation comparisons and every emitted boundary
 use consume that budget, including repeated consumers of cached loops. Exhaustion
 retains the final STEP shape and reports `onshape/history.not-supported`, asking
 you to simplify the sketch or split the bundle. Missing source
@@ -207,26 +207,26 @@ losses. Lines, circles, circular arcs, ellipses, and elliptical arcs have resolv
 parameter ranges; other
 carriers still need their source trimming chart. Directed endpoints must connect
 and close within floating-point roundoff. Analytic predicates prove boundary
-nonintersection, hole containment and separation, including recovered exterior
+nonintersection, hole containment, and separation, including recovered exterior
 boundaries. Ambiguous or nested selections retain `onshape/history.not-supported`.
 The writer independently checks interior selection and replay against original STEP geometry.
 
 The reader emits CADIR v11: final STEP topology and solved carriers belong to
-`geometry`, while sketches, feature definitions and rollback selections remain in
+`geometry`, while sketches, feature definitions, and rollback selections remain in
 `model`. Parameter ordinals start at zero within each owning feature. The wire
-schema changes do not change the reader's selections, units or history limits.
+schema changes do not change the reader's selections, units, or history limits.
 
 Lengths from REST geometry are converted from meters to millimeters; angles use
-radians. The source axes, origin and scale are preserved. Unsupported constructions
+radians. The source axes, origin, and scale are preserved. Unsupported constructions
 stop body-building history rather than guessing a selection.
 
 ## Derived Part Studios
 
 A Derived feature can bring the whole of another Part Studio into the root studio.
-The fetcher captures structured `documentId`, `versionId` and `elementId` references,
+The fetcher captures structured `documentId`, `versionId`, and `elementId` references,
 including references to another document, under
 `references/<document>/<version>/<element>/`. Each reference has its own manifest,
-raw responses, rollback states and final STEP, pinned to that version's microversion.
+raw responses, rollback states, and final STEP, pinned to that version's microversion.
 Referenced studios also include their final parts snapshot, even after a modifying feature.
 The root manifest adds `root_element`. Existing bundles with only one studio still
 convert without this field. Fetch an older bundle again if a reference is missing.
@@ -256,7 +256,7 @@ Each Boolean depends directly on the features that produced its selected bodies.
 Explicit part queries are accepted when their resolved IDs select every solid body in
 the referenced final snapshot; a partial or opaque query remains a named loss.
 It never borrows the final host shape for an insert or Boolean operand. Unknown query
-encodings, body names that cannot be paired, part subsets, configurations and placements
+encodings, body names that cannot be paired, part subsets, configurations, and placements
 are reported through `onshape/history.not-supported`, preserving the final host STEP.
 The reference design carries its own mapped history where available. Geometry and
 history checks still compare the host result with the original host STEP coordinates.
@@ -278,7 +278,7 @@ body or a STEP comparison. With a SolidCraft CLI, the sketches are replayed inst
 was built; `differs` names the sketch that failed or says a body appeared. The same
 SolidCraft writer and [history checks](history.md#how-a-history-is-checked) used
 for the other formats replay the CADIR history, pair bodies by position and box,
-and compare boxes, area and volume against `export.step`. Existing tolerances and
+and compare boxes, area, and volume against `export.step`. Existing tolerances and
 SolidCraft version gates apply unchanged. Fillets and chamfers need a usable
 SolidCraft CLI (or host evaluator) for their input-edge proof. An absent evaluator,
 failed proof or differing replay is reported and preserves the final geometry.
@@ -306,7 +306,7 @@ Variable expressions have a 65,536-byte input limit, 10,000 operands and
 [--max-calls N] [--min-interval SECONDS] [--yes] [--json] [--assembly-step]`
 uses the Onshape API keys you saved (see below) to fetch an offline `.onshape-bundle`. The MCP
 `onshape_fetch` tool takes `document_url`, optional `out`, `version`, `max_calls`,
-`min_interval`, `bearer_token_file` and `assembly_step`.
+`min_interval`, `bearer_token_file`, and `assembly_step`.
 This fetcher saves raw API responses; it does not decode or convert CAD geometry.
 
 Use a URL of the form `https://cad.onshape.com/documents/<document>/w/<workspace>/e/<element>`
@@ -327,7 +327,7 @@ In the app's Onshape panel, set **Minimum seconds between API calls (queued link
 from 0 to 600 (default 0). The setting is saved and applies across queued links using
 the same pacing as the CLI. Before fetching multiple queued links, the app asks you
 to confirm their approximate total call count once for the batch and shows the pacing
-time; network, processing, retries and polling can add time. Listing documents to
+time; network, processing, retries, and polling can add time. Listing documents to
 estimate them uses up to three calls per link. After a batch finishes or you stop
 it, the next batch of more than one link asks again; a single link asks only above the usual call threshold. MCP's `onshape_fetch` accepts `min_interval` in seconds
 with the same range and default.
@@ -338,17 +338,17 @@ with the same range and default.
   ([Onshape help: My Account - Developer](https://cad.onshape.com/help/Content/Plans/my_account_developer.htm));
   [Connect your Onshape account](#connect-your-onshape-account) lists the two permissions to tick.
 - **Not every account can make keys.** Onshape caps individual accounts at two API keys, and
-  company, classroom and enterprise accounts have no cap (same help page). A newly created Free
+  company, classroom, and enterprise accounts have no cap (same help page). A newly created Free
   account was seen without the option to create keys, while another user's account could
   create them. If you don't see **Create new API key**, someone who can make keys and open the
   document can fetch it and send you the `.onshape-bundle`.
 - **A fetch spends your yearly API calls.** Onshape allows 2,500 API calls a year per user on
-  EDU Student, Free and Standard, 5,000 per user on Professional, and 10,000 per full user on
+  EDU Student, Free, and Standard, 5,000 per user on Professional and 10,000 per full user on
   Enterprise ([Onshape API limits](https://onshape-public.github.io/docs/auth/limits/)). Onshape
   counts only calls that succeed. My account > Developer shows how many you have used.
 - **A small solid Part Studio costs about six calls.** Its feature reply supplies the
   pinned microversion, followed by the document name, one FeatureScript snapshot,
-  and STEP translation, poll and download. Consumed selections, workspace consistency
+  and STEP translation, poll, and download. Consumed selections, workspace consistency
   checks and extra export polls add calls. The tab list is fetched only when the
   element is not a Part Studio or another element's type is needed.
   Fetching the same version again usually costs no calls.
@@ -369,7 +369,7 @@ with the same range and default.
 In the Dutchman app, choose **Connect Onshape**. Create API keys in Onshape under
 My account > Developer > API keys > Create new API key. Name it `dutchman` (any name works) and tick exactly two permissions:
 **Application can read your profile information** (the connection test reads your profile)
-and **Application can read your documents**. Leave write, delete, purchase and share unticked.
+and **Application can read your documents**. Leave write, delete, purchase, and share unticked.
 Paste the access key and the secret key (the secret is masked), and choose
 **Test connection**, then **Save**. Save switches the dialog to
 **Paste your Onshape document link (Part Studio or assembly)** and focuses its link field. Paste your link and choose
@@ -594,7 +594,7 @@ in the estimate or in any limit.
 - **Without `--max-calls`** (after the go) the limit starts at the larger of 50 and the
   estimate you were shown, and grows as Dutchman finds work: 30 more for each Part Studio or
   assembly and one more for each body-detail request, up to an automatic ceiling of 2000
-  calls that no document can raise. `--yes`, the MCP tool and the app all estimate first, so
+  calls that no document can raise. `--yes`, the MCP tool, and the app all estimate first, so
   a document that needs 51 calls is not stopped at 50.
 - **A stop at the limit** says how many calls were spent and about how many the document
   needs. On the command line: "Onshape call budget reached after 50 API calls; this document
@@ -662,7 +662,7 @@ more API calls, depending on how long Onshape takes)** to capture an assembly’
 a single STEP. The checkbox starts off and is remembered in GUI settings. **Open** starts
 fetching immediately; the option only applies when the fetched document is an assembly.
 
-Submission, polling and download consume the yearly allowance; slow translations need
+Submission, polling, and download consume the yearly allowance; slow translations need
 additional polls. The STEP is kept beside the bundle, remains available through
 **Save STEP**, and is not converted. An optional STEP failure does not prevent bundle
 conversion. CLI uses `--assembly-step`; MCP uses `assembly_step: true`.
@@ -709,15 +709,15 @@ Fetch now captures `partstudios/<eid>/featurescript.json` with one pinned
 FeatureScript evaluation, replacing the separate configuration, variables and
 sketch-information requests and part-creation rollback snapshots. It retains the
 raw typed REST result (snapshot schema 1): final entity IDs and geometry,
-`createdBy` IDs for each feature, variable values and sketch planes. The checked-in
+`createdBy` IDs for each feature, variable values, and sketch planes. The checked-in
 source is `crates/dutchman/src/onshape/snapshot.fs`. Only selections whose IDs
 are absent from the final state, or query forms that cannot be proven there,
 request rollback bodydetails. If the snapshot is unavailable, the fetch records a note
-and the bundle carries the variables, sketches and configuration replies and the
+and the bundle carries the variables, sketches, and configuration replies and the
 rollback captures instead, within the call budget. Older bundles retain their existing member layout.
 The Part Studio content takes five calls with one STEP poll; initial document
 title adds one call; the feature reply also resolves the microversion. Workspace consistency
-checks, consumed selections and extra STEP polls add calls. Offline support for
+checks, consumed selections, and extra STEP polls add calls. Offline support for
 the new member requires the corresponding cadmpeg reader update.
 
 Fetch call estimates include the initial Part Studio feature probe and any assembly
@@ -730,4 +730,4 @@ with legacy `sketches.json` attachment information as a fallback for older bundl
 
 In the desktop app, open the Part Studio tab in Onshape and copy the browser address, including `/w/<workspace>/e/<element>` or `/v/<version>/e/<element>`; query strings and fragments are accepted. Paste it anywhere or use **From a link**: Dutchman opens the Onshape panel with the link filled in, where you choose to export it without an API key or with your own API keys. A document-only link shows which address to copy.
 
-Unexpected response errors (`onshape/response`) read "Onshape returned an unexpected response (<call> call, <detail>); <hint>." The call is a name such as features or elements. The detail is the HTTP status (`HTTP 404`), `body not JSON`, or a description of the problem, followed by `HTML reply`, `text reply`, `reply of another type` or `reply without a content type` when the reply was not JSON. No document identifiers appear. For HTTP 400 or 404, the hint says to check that the linked tab exists in that workspace or version, update Dutchman, and retry; for server errors (5xx), retry later. When the reply is HTML, text, of another type or has no content type, something between the computer and Onshape answered (a VPN, or an antivirus or company proxy that scans HTTPS); the hint says to turn it off or try another network.
+Unexpected response errors (`onshape/response`) read "Onshape returned an unexpected response (<call> call, <detail>); <hint>." The call is a name such as features or elements. The detail is the HTTP status (`HTTP 404`), `body not JSON`, or a description of the problem, followed by `HTML reply`, `text reply`, `reply of another type` or `reply without a content type` when the reply was not JSON. No document identifiers appear. For HTTP 400 or 404, the hint says to check that the linked tab exists in that workspace or version, update Dutchman, and retry; for server errors (5xx), retry later. When the reply is HTML, text, of another type, or has no content type, something between the computer and Onshape answered (a VPN or an antivirus or company proxy that scans HTTPS); the hint says to turn it off or try another network.
