@@ -214,6 +214,94 @@ fn compared_state(
     stored_body_centers(feature)
 }
 
+/// Measure a complete single polyhedral body from the captured output, rather
+/// than reading the final body's geometry or legacy checkpoint properties.
+fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::StoredBody>> {
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let ir = &ctx.source?.ir;
+    let id = feature.get("id")?.as_str()?;
+    let limits = cadmpeg_core::decode::ResourceLimits::default();
+    if ir.design.evaluations.len() > 100_000 { return None; }
+    let mut candidates = ir.design.evaluations.iter().filter(|evaluation|
+        evaluation.content.is_some() && matches!(&evaluation.of,
+            Evaluated::State(Position::After(Member::Feature(feature))) if feature.as_str() == id));
+    let evaluation = candidates.next()?;
+    if candidates.next().is_some() { return None; }
+    // A source-reference-only cache may bind final geometry to an earlier body
+    // identity. It is useful for selection, but is not a neutral checkpoint proof.
+    if evaluation.native_ref.is_some() {
+        return None;
+    }
+    if !matches!(&evaluation.status, cadmpeg_ir::design::evaluation::EvaluationStatus::Current) {
+        return None;
+    }
+    let state = ir.resolved_evaluation_state(&evaluation.id, &limits).ok()?;
+    let topology = state.records();
+    if [topology.points.len(), topology.vertices.len(), topology.edges.len(),
+        topology.coedges.len(), topology.loops.len(), topology.faces.len(),
+        topology.shells.len(), topology.regions.len(), topology.bodies.len(),
+        topology.curves.len(), topology.surfaces.len()].into_iter().any(|size| size > 4096) {
+        return None;
+    }
+    let records = serde_json::to_value(state.records()).ok()?;
+    let rows = |arena: &str| records.get(arena)?.as_array();
+    if records.as_object()?.values().filter_map(Value::as_array).any(|rows| rows.len() > 4096)
+        || rows("bodies")?.len() != 1 || rows("faces")?.is_empty()
+        || rows("edges")?.is_empty() || rows("points")?.is_empty()
+        || rows("surfaces")?.iter().any(|surface| surface.pointer("/geometry/value/kind").and_then(Value::as_str) != Some("plane"))
+        || rows("curves")?.iter().any(|curve| curve.pointer("/geometry/value/kind").and_then(Value::as_str) != Some("line")) {
+        return None;
+    }
+    // A partial/open cache is not a complete box. Require closed edge incidence
+    // and every positional record to be attached to this body's topology.
+    for (arena, path, target) in [
+        ("regions", "/body", "bodies"), ("shells", "/region", "regions"),
+        ("faces", "/shell", "shells"), ("loops", "/face", "faces"),
+        ("coedges", "/owner_loop", "loops"), ("coedges", "/edge", "edges"),
+        ("edges", "/ends/start", "vertices"), ("edges", "/ends/end", "vertices"),
+        ("vertices", "/point", "points"),
+    ] {
+        let known: BTreeSet<_> = rows(target)?.iter().filter_map(|record| record.get("id").and_then(Value::as_str)).collect();
+        for row in rows(arena)? {
+            if !known.contains(row.pointer(path)?.as_str()?) { return None; }
+        }
+    }
+    let mut incidence = BTreeMap::<&str, usize>::new();
+    for coedge in rows("coedges")? {
+        let count = incidence.entry(coedge.get("edge")?.as_str()?).or_default();
+        *count = count.checked_add(1)?;
+    }
+    for edge in rows("edges")? {
+        if incidence.get(edge.get("id")?.as_str()?).copied() != Some(2) { return None; }
+    }
+    let vertices: BTreeSet<_> = rows("edges")?.iter().flat_map(|edge| [
+        edge.pointer("/ends/start").and_then(Value::as_str),
+        edge.pointer("/ends/end").and_then(Value::as_str),
+    ]).flatten().collect();
+    let points: BTreeSet<_> = rows("vertices")?.iter().filter(|vertex|
+        vertex.get("id").and_then(Value::as_str).is_some_and(|id| vertices.contains(id)))
+        .filter_map(|vertex| vertex.get("point").and_then(Value::as_str)).collect();
+    for point in rows("points")? {
+        if !points.contains(point.get("id")?.as_str()?) { return None; }
+    }
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for point in rows("points")? {
+        for (index, key) in ["x", "y", "z"].iter().enumerate() {
+            let value = point.get("position")?.get(key)?.as_f64()?;
+            if !value.is_finite() { return None; }
+            let lo = min.get_mut(index)?; *lo = lo.min(value);
+            let hi = max.get_mut(index)?; *hi = hi.max(value);
+        }
+    }
+    let center = [
+        min.first()? * 0.5 + max.first()? * 0.5,
+        min.get(1)? * 0.5 + max.get(1)? * 0.5,
+        min.get(2)? * 0.5 + max.get(2)? * 0.5,
+    ];
+    Some(vec![crate::verify::StoredBody { center, exact: true, volume: None, faces: None }])
+}
+
 /// Whether `feature`'s profile is a whole sketch that has more than one profile. cadmpeg
 /// doesn't say which of them such a reference takes: a cut that took them all can remove
 /// the body Fusion keeps.
@@ -1633,8 +1721,10 @@ fn map_into(
     let mut document = dutchman_core::ir_wire::to_value(&model.ir)
         .map_err(|err| format!("cannot read the model: {err}"))?;
     check_version(&document)?;
+    let source_ir = &model.ir;
     if let Some(model) = document.get_mut("model") {
         blocks::expand(model);
+        bind_captured_face_outputs(model, source_ir);
         profile::resolve_sketch_features(model, target_version);
     }
     let wire = document.get("model").unwrap_or(&Value::Null);
@@ -2112,7 +2202,11 @@ fn map_into(
                 if Some(id) == last_emitted {
                     if let Some(mut centers) = out
                         .last()
-                        .and_then(|outcome| compared_state(outcome, feature))
+                        .and_then(|outcome| {
+                            compared_state(outcome, feature).or_else(|| {
+                                (!outcome.final_body).then(|| captured_centers(feature, &ctx)).flatten()
+                            })
+                        })
                     {
                         stored_body_faces(feature, &ctx, &mut centers);
                         history.stored_bodies.insert(id, centers);
@@ -3058,6 +3152,34 @@ fn check_version(document: &Value) -> Result<(), String> {
             "unsupported CADIR version {version:?} (Dutchman reads {})",
             IR_VERSIONS.join(", ")
         ))
+    }
+}
+
+/// A face sweep can modify a body without introducing a new identity. Preserve
+/// its single captured output binding so base imports can detect reapplication.
+fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let limits = cadmpeg_core::decode::ResourceLimits::default();
+    if ir.design.evaluations.len() > 100_000 { return; }
+    let Some(features) = model.get_mut("features").and_then(Value::as_array_mut) else { return };
+    for feature in features {
+        let definition = operation(feature);
+        if !matches!(definition.get("op").and_then(Value::as_str), Some("join" | "cut" | "intersect")) { continue; }
+        let Some(profile) = definition.get("profile").map(profile::planar) else { continue };
+        if !matches!(profile.get("kind").and_then(Value::as_str), Some("historical" | "historical_faces")) { continue; }
+        let Some(id) = feature.get("id").and_then(Value::as_str) else { continue };
+        let mut candidates = ir.design.evaluations.iter().filter(|evaluation|
+            evaluation.content.is_some() && matches!(&evaluation.of,
+                Evaluated::State(Position::After(Member::Feature(feature))) if feature.as_str() == id));
+        let Some(evaluation) = candidates.next() else { continue };
+        if candidates.next().is_some()
+            || !matches!(&evaluation.status, cadmpeg_ir::design::evaluation::EvaluationStatus::Current) { continue; }
+        let Ok(state) = ir.resolved_evaluation_state(&evaluation.id, &limits) else { continue };
+        if let [body] = state.records().bodies.as_slice() {
+            if feature.get("outputs").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+                feature["outputs"] = json!([body.id.as_str()]);
+            }
+        }
     }
 }
 
