@@ -899,3 +899,6 @@ mod tests {
         assert!(!same(b"abc", b"abcd"));
     }
 }
+
+/// Program entry point.
+pub mod entry;
