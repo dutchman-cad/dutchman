@@ -1,3 +1,3 @@
 ### History
 
-- Refuse ambiguous duplicate sketch curve identities and arcs whose sweeps cannot be preserved; report moved endpoints and sketch placement corrections. See docs/fusion.md.
+- Fusion sketches with two curves under one identity, or arcs whose sweep cannot be kept, now stop the history and say which curve; moved sketch endpoints and placement corrections are reported.
