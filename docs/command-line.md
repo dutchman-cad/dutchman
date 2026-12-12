@@ -29,13 +29,13 @@ the private folder when there is none. A conversion that failed is then narrowed
 first failing feature, as `diagnose --narrow` does. Everything goes into one private folder,
 `design.f3d.investigate` beside the design unless `--out` names another.
 
-The one file made to be shared is `summary.md`: versions, format and outcome, the replays that
+The one file made to be shared is `summary.md`: versions, format, and outcome, the replays that
 may be wrong (a kept feature whose profile the check did not confirm, or a profile region that
 doesn't match the source), the first blocked feature of each kind with its place in the
-timeline, SolidCraft's own refusals with where they are tracked, the failure and what the
+timeline, SolidCraft's own refusals with where they are tracked, the failure, and what the
 narrowing found, and what the conversion lost. It is built from the
 [anonymous report](report-anon.md) data and checked in code before it is written: it holds no
-file, part or feature name, no path and no number from the design. If that check fails,
+file, part, or feature name, no path and no number from the design. If that check fails,
 nothing is written and the error says so.
 
 It also converts the design with newer builds and says what each changes: the newest
@@ -59,7 +59,7 @@ starts over. `--json` prints [`dutchman.investigate/1`](json.md#dutchmaninvestig
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning
-and excluded from job, failure and skipped-file counts.
+and excluded from job, failure, and skipped-file counts.
 
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
@@ -128,7 +128,7 @@ CAD extension selects conversion.
 | `--no-verify` | Write the history without checking it in SolidCraft. Cannot be combined with `--solidcraft`. |
 | `--write-replay` | For a `.sc` design, also write `<design>.replay.json` beside it (the design's name with `.replay.json` in place of `.sc`): the command script that rebuilds the history step by step. See [Replay a history by hand](troubleshooting.md#replay-a-history-by-hand). Works with `convert` and `convert-all`; a feature SolidCraft refused is kept as its last step, with a `note`; the JSON report names it as `replay_script`. |
 | `--verify-timeout SECONDS` | How long each SolidCraft check may run before the history is written unverified. Default 120. |
-| `--replace` | Replace any existing design at the output, without asking; the old file goes to the trash. Without it only a design Dutchman made from the same input, unchanged since, is replaced: a taken name gets the next free one (`part (2).sc`, `part (3).sc`), and the `.report.json`, `.failed.json` and `.replay.json` beside it, the logs and the anonymous report follow the same rule. The report states the path written. |
+| `--replace` | Replace any existing design at the output, without asking; the old file goes to the trash. Without it only a design Dutchman made from the same input, unchanged since, is replaced: a taken name gets the next free one (`part (2).sc`, `part (3).sc`), and the `.report.json`, `.failed.json`, and `.replay.json` beside it, the logs, and the anonymous report follow the same rule. The report states the path written. |
 | `--no-clobber` | Does nothing: not replacing is the default. Kept so existing scripts work. |
 | `--project DIR` | The project folder an assembly's part files are searched in when they are not at their stored paths. Default: the nearest folder above the assembly holding an `.ipj`, else two folders up. See [Finding the part files](inventor.md#finding-the-part-files). |
 | `--search DIR` | Another folder to search for part files the project folder does not hold, such as a shared library. May be given more than once. |
@@ -210,7 +210,7 @@ dutchman: Degraded: f3d/sketch.dimension-native: 1 sketch dimension(s) retain na
 The first line counts the bodies and faces read. The second says whether the design would keep
 its feature history or be written as geometry, and why, or, as here, that converting it would
 fail and why. Then comes each feature of the history
-with its status (`mapped`, `not_needed`, `left_out` or `blocked`, with the reason for a
+with its status (`mapped`, `not_needed`, `left_out`, or `blocked`, with the reason for a
 blocked one), and the loss report. `inspect --json` prints the same as a
 `dutchman.inspect/1` report.
 
@@ -224,9 +224,9 @@ does not run SolidCraft.
 dutchman contents design_sketch_constraints.f3d
 ```
 
-The first line counts the bodies, features and parameters, and names the SolidCraft release
+The first line counts the bodies, features, and parameters and names the SolidCraft release
 the verdicts are for (the newest Dutchman knows). Then come the bodies (kind and name, marked
-hidden when the source hides them), each feature with its verdict, kind and name (marked
+hidden when the source hides them), each feature with its verdict, kind, and name (marked
 suppressed when the source suppresses it), and each parameter with its value, unit,
 expression and the feature it belongs to. The verdicts are:
 
@@ -263,7 +263,7 @@ the stage and elapsed time. The bar measures reading designs, not the remaining 
 Stage ids are `input` (opening the input and finding part files), `decode` (reading geometry and history), `project`
 (checking the decoded model), `map` (building and checking the output design), and `write`
 (saving the output). A model-check fallback can return to `decode` to read geometry alone.
-The fallback keeps geometry and assembly structure, and drops history, sketches, parameters and what named them.
+The fallback keeps geometry and assembly structure and drops history, sketches, parameters, and what named them.
 A heartbeat confirms the worker is running; it does not measure decoder activity.
 
 A running step reads **Checking Bracket: 12 s**. Once it takes longer than its usual
@@ -279,7 +279,7 @@ a feature by measuring it against the original, the line adds **(checking by mea
 which takes longer)**, and the desktop card says so under the feature. The whole-design check
 after the history is built runs once for the design, so it shows its check, not a feature.
 
-Available split reading, conversion and checking estimates supply usual times for whole
+Available split reading, conversion, and checking estimates supply usual times for whole
 stages, including a named whole-design read or preparation. A whole-file estimate is not
 assigned to each assembly part or selected-part conversion. Without a matching estimate,
 usual-time thresholds are 10 s for opening, checking the decoded model, and writing;
@@ -321,7 +321,7 @@ FreeCAD's `--freecad-timeout` defaults to 300 s for its headless run. A native d
 conversion stops without writing an output document; a macro-only check keeps the macro
 unverified. Reading one design has a limit of its own whenever the conversion runs in a
 separate worker process: `convert-all`, `convert` of a folder or `.zip`, `watch`, the web server, the MCP
-server, the desktop and `doctor`. A plain `convert` of one file runs in the `dutchman` process
+server, the desktop, and `doctor`. A plain `convert` of one file runs in the `dutchman` process
 itself and has no such limit; stop it with Ctrl+C. In those workers, a design that makes no progress for
 20 minutes (no step finishing, no other design starting, memory not moving), or that runs 60
 minutes in all (in a Fusion archive, counted from when that design starts, so a long read of
@@ -485,11 +485,11 @@ in place.
   same way. `dutchman.commit` is present in builds that know the commit they were made from.
   `source.read_at` is when the source was read: a size and time are only trusted as "not
   changed" when they are older than that by a margin.
-- The record is written whole or not at all. A failed conversion, a refused overwrite and a
+- The record is written whole or not at all. A failed conversion, a refused overwrite, and a
   conversion that wrote no file leave an existing record as it was. `dutchman watch` writes
   it with each published design and owns it like the design.
 - Converting the same source with the same options again rewrites the same record, apart from
-  `converted_at`. Component, body and feature names and ids in the design are the same too.
+  `converted_at`. Component, body, and feature names and ids in the design are the same too.
 - The record holds the source's path. Share a design without its `.link.json` if that path
   should stay private. Pass `--no-link-record` (MCP: `link_record: false`) to write none. The
   desktop app always writes one, since keeping designs up to date relies on it; the hosted web
@@ -516,7 +516,7 @@ dutchman watch /mnt/inbox --out-dir /mnt/converted --once
 
 The watcher polls recursively every `--interval` seconds (default 5), keeping relative
 folders in the output. It ignores hidden files and folders, `~$*`, `*.part`, `*.tmp`,
-`*.crdownload`, unknown formats and symbolic links. Like `convert-all`, it selects the
+`*.crdownload`, unknown formats, and symbolic links. Like `convert-all`, it selects the
 newest numbered `.prt.N` save and derives its output from the base part name. Same-stem
 inputs in one scan receive numbered output names as in `convert-all`.
 
@@ -590,7 +590,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.52, because 0.53's evaluation is slow). The current window is 0.43–0.61.
+default minor (currently 0.52, because 0.53's evaluation is slow). The current window is 0.43–0.62.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -693,7 +693,7 @@ the new file as `name.replaced-<time>.sc`.
 
 ## Dutchman's own folders
 
-Dutchman keeps settings, caches, logs and installed modules in your user folders (for example
+Dutchman keeps settings, caches, logs, and installed modules in your user folders (for example
 `~/.config/dutchman` and `~/.cache/dutchman` on Linux). Set `DUTCHMAN_USER_DIR` to an absolute
 folder to keep all of them under that folder instead, as `config`, `cache`, `diagnostics`,
 `modules` and `home` subfolders. Scripts and tests use it so a run never reads or changes the

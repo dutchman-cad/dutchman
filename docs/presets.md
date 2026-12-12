@@ -36,9 +36,9 @@ part files are not pre-read. Unknown formats, unreadable metadata, ZIP directori
 
 ## Memory and time model
 
-Fusion, Inventor parts and SolidWorks parts have three separately measured costs:
+Fusion, Inventor parts, and SolidWorks parts have three separately measured costs:
 reading through native decode, conversion after decode, and checking. Conversion includes
-validation, visibility filtering, component extraction, mapping and writing. The read
+validation, visibility filtering, component extraction, mapping, and writing. The read
 figure is its peak; conversion and checking figures are extra memory above the preceding
 peak. Their memory and time add to the total shown in the desktop box and file row.
 History on/off have independent conversion and checking fits. For each stage, history-on
@@ -89,8 +89,8 @@ the displayed stage durations, preserving sub-minute bounds (see [the desktop gu
 ## Calibration and misses
 
 The current shared-index main build was measured on six public Fusion assemblies
-(Voron V1.8, Voron V2.4, Cascade, v02, RailCore and Trident) and five smaller public or
-synthetic Fusion, Inventor and SolidWorks parts. The 44 successful observations pair
+(Voron V1.8, Voron V2.4, Cascade, v02, RailCore, and Trident) and five smaller public or
+synthetic Fusion, Inventor, and SolidWorks parts. The 44 successful observations pair
 Full with checking on/off and Standard without history with checking on/off. Runs used
 Linux, four requested workers, SolidCraft 0.30.1, the default 120-second per-check timeout,
 `nice -n 10`, and a 24 GiB per-process address-space limit, one conversion at a time.
@@ -133,12 +133,12 @@ peak memory, not each individual stage. Inventor and SolidWorks use a ±100% heu
 outside their measured small-file floors; FreeCAD keeps ±50%. These are not guarantees
 for unseen designs. Checking depends on the geometry and applicable history, which ZIP
 sizes cannot reveal. Time bands remain uncalibrated (`time_band: null`), so longer times
-read as rough. Other platforms, worker counts and timeout settings have no fresh timing
+read as rough. Other platforms, worker counts, and timeout settings have no fresh timing
 calibration. The old multipart serial-fraction speedup is not reused after the performance
 change; changing threads does not invent a measured speedup. Actual worker limits and
 buffer budgets are unchanged.
 
-`peak_bytes`, `seconds`, `seconds_exact`, `band`, `memory_band` and `time_band` keep their
+`peak_bytes`, `seconds`, `seconds_exact`, `band`, `memory_band`, and `time_band` keep their
 existing JSON fields. No split fields are added. The estimator never runs SolidCraft or
 decodes a design. Version discovery before conversion can still run with `--no-verify`;
 a possible probe timeout is not normal conversion work.
@@ -207,7 +207,7 @@ geometry copy. Checking adds its own allowance as described above.
 
 `--no-verify` keeps checking off. `--no-memory-check` forces requested checking even if
 memory is low. Desktop Advanced offers the same override as **Convert and check history
-even if memory is low**. CLI, desktop, web conversions and MCP use the same policy.
+even if memory is low**. CLI, desktop, web conversions, and MCP use the same policy.
 
 The SolidCraft plugin uses the same measured costs to refuse designs above its fixed
 memory or time budget before native decoding. See [plugin limits](plugin.md).

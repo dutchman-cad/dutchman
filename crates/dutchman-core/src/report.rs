@@ -215,7 +215,7 @@ fn area_noun(area: &str, stage: Stage) -> &'static str {
         "geometry" | "carrier" | "curve" | "pcurve" | "curve-on-surface" | "exact" | "brep"
         | "tspline" | "cage" | "morph" | "surface" | "shape" => "shapes",
         "topology" | "body" | "bodies" | "body-reference" | "body-recipe" | "edge" | "vertex"
-        | "polyedge" | "entity" | "element-map" | "face" => "bodies, faces and edges",
+        | "polyedge" | "entity" | "element-map" | "face" => "bodies, faces, and edges",
         "assembly" | "occurrence" | "product" | "placement" | "part" | "parts" | "component"
         | "scope" | "graph" => "assembly structure",
         "xref" | "reference" => "links to other files",
@@ -677,15 +677,17 @@ impl Report {
             }
         }
         let total = names.len().max(self.source_error_total() as usize);
-        let mut list = names
+        let mut shown = names
             .iter()
             .take(SHOWN)
-            .copied()
-            .collect::<Vec<_>>()
-            .join(", ");
-        if total > SHOWN {
-            list.push_str(&format!(" and {} more", total - SHOWN));
-        }
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>();
+        let list = if total > SHOWN {
+            shown.push(format!("{} more", total - SHOWN));
+            crate::join_list(&shown, crate::Conjunction::And)
+        } else {
+            shown.join(", ")
+        };
         Some(format!(
             "This file already had errors in FreeCAD before converting: {list} (fix them in \
              FreeCAD for a full conversion)."
@@ -978,15 +980,17 @@ impl Report {
         const SHOWN: usize = 20;
         const ISSUE: &str = "https://github.com/dutchman-cad/dutchman/issues/512";
         let names = |parts: &[&str]| {
-            let shown = parts
+            let mut shown = parts
                 .iter()
                 .take(SHOWN)
-                .copied()
-                .collect::<Vec<_>>()
-                .join("; ");
+                .map(|part| (*part).to_owned())
+                .collect::<Vec<_>>();
             match parts.len().saturating_sub(SHOWN) {
-                0 => shown,
-                more => format!("{shown} and {more} more (all in the JSON report)"),
+                0 => shown.join("; "),
+                more => {
+                    shown.push(format!("{more} more (all in the JSON report)"));
+                    crate::join_list(&shown, crate::Conjunction::And)
+                }
             }
         };
         let of = |wanted: &dyn Fn(crate::PlacementAssumption) -> bool| {
@@ -1008,7 +1012,7 @@ impl Report {
         if !stored.is_empty() {
             let parts: Vec<&str> = stored.iter().map(String::as_str).collect();
             self.push(Severity::Info, "part positions", format!(
-                "{} parts rest on a stored pose that no joint, saved view or usable later pose confirms. Most are right; check these if one looks misplaced: {}. See {ISSUE}",
+                "{} parts rest on a stored pose that no joint, saved view, or usable later pose confirms. Most are right; check these if one looks misplaced: {}. See {ISSUE}",
                 parts.len(), names(&parts)
             ));
         }
@@ -1516,7 +1520,7 @@ mod tests {
                 "Sketches carried over with changes",
                 "Design details left out",
                 "Features carried over with changes",
-                "Bodies, faces and edges left out",
+                "Bodies, faces, and edges left out",
                 "Appearances left out",
             ]
         );
@@ -1695,7 +1699,7 @@ mod history_left_out_tests {
             Severity::Degraded,
             "history",
             HISTORY_LEFT_OUT,
-            "the feature history, sketches and parameters are left out and the geometry is written alone: a reason",
+            "the feature history, sketches, and parameters are left out and the geometry is written alone: a reason",
         );
         report.set_outcome(none_applies());
         assert!(

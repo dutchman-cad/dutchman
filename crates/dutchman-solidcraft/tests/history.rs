@@ -736,7 +736,7 @@ fn guide_rails_cannot_be_combined_with_sweep_options() {
             &SolidCraftWriter::new().verification(Verification::Off),
         );
         assert!(history_line(&report).contains(
-            "sweeps combining a guide rail with orientation, twist or scale are not mapped yet"
+            "sweeps combining a guide rail with orientation, twist, or scale are not mapped yet"
         ));
     }
 }
@@ -15457,7 +15457,7 @@ fn unsupported_modify_options_explain_what_stops_history() {
     for family in ["thread", "detailed_thread"] {
         cases.push((
             json!({"kind": "unresolved", "value": {"family": family}}),
-            "threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces and whether it is cosmetic or modeled are unknown",
+            "threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown",
         ));
     }
     cases.push((
