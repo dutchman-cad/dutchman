@@ -31,6 +31,16 @@ fn xyz(a: [f64; 3]) -> Value {
 
 /// Recover the line or circular carrier from the three synthetic samples.
 fn carrier(s: &Value) -> (Value, [f64; 2]) {
+    if let Some(curve) = s.pointer("/carrier/curve") {
+        if let Some(range) = s.pointer("/carrier/range").and_then(Value::as_array) {
+            if let (Some(a), Some(b)) = (
+                range.first().and_then(Value::as_f64),
+                range.get(1).and_then(Value::as_f64),
+            ) {
+                return (curve.clone(), [a, b]);
+            }
+        }
+    }
     let a = point(&s["start"]);
     let b = point(&s["end"]);
     let m = point(&s["interior"]);
@@ -72,6 +82,14 @@ fn carrier(s: &Value) -> (Value, [f64; 2]) {
 
 pub(super) fn translate(wire: &mut Value, inputs: Value) {
     let mut evaluations = rows(&wire["design"], "evaluations");
+    // Input snapshots are regenerated from the current projection. Their indices can
+    // move when a fixture inserts a feature; do not keep an old id at another position.
+    evaluations.retain(|evaluation| {
+        !evaluation["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("test:input-"))
+    });
+
     for (index, input) in inputs.as_array().into_iter().flatten().enumerate() {
         let feature = &input["input_of"];
         let containers = rows(&wire["design"], "containers");
@@ -233,7 +251,7 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
         });
         evaluations.push(json!({"id":id("evaluation",0),"scope":scope["definition"],"status":"current","of":{"kind":"state","value":position},"content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":bodies.iter().filter_map(|b| b.as_str().map(|id| (id.to_owned(), scope["definition"].clone()))).collect::<serde_json::Map<String, Value>>(),"members":{},"instance_bodies":[],"poses":[]}}}));
     }
-    wire["design"]["evaluations"] = json!(evaluations);
+    super::store_evaluations(wire, evaluations);
 }
 
 // Missing surfaces in old sampled rows come from the synthetic body's carriers.
