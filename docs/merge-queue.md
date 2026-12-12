@@ -9,8 +9,8 @@ squash-merges it only if the required checks pass.
 ## What runs in the queue
 
 Pull requests and merge groups run formatting, Clippy, Linux x86_64 tests (or focused docs
-tests), release notes, changelog and version gates. Code merge groups also build the shared
-Linux command, MCP and web programs in Bookworm and check the small railcore and robot-arm
+tests), release notes, changelog, and version gates. Code merge groups also build the shared
+Linux command, MCP, and web programs in Bookworm and check the small railcore and robot-arm
 assemblies. They do not build Docker images or run Voron.
 
 Windows, ARM64, macOS, MSRV, WebAssembly, SolidCraft round trips (including the 0.18.2 floor),
@@ -92,12 +92,12 @@ gh api repos/dutchman-cad/dutchman/rulesets -X POST --input ruleset.json
 - Repository admins bypass the rule (role id 5), so an emergency fix can merge directly.
 - The one required check is `ci-result`, a job in `ci.yml` that always runs, needs every other
   required CI job (not the reported-only Docker image build), including the reusable placement checks in the queue and release builds when explicitly requested. It checks explicit
-  expected results for the event and paths, rejecting failures, cancellations and unexpected
+  expected results for the event and paths, rejecting failures, cancellations, and unexpected
   skips. Requiring the test jobs by
   name doesn't work: a docs-only change skips the test matrix, and a skipped matrix job reports
   once under its bare name (`test`), so `test (ubuntu-latest)` and the others never appear and
   the pull request waits forever. Heavy jobs are intentionally skipped on PRs and required in
-  main, nightly, tags and manual runs, including `solidcraft-roundtrip`. Main runs the full matrix. On tags, release builds report independently from `ci-result`. CodeQL checks
+  main, nightly, tags, and manual runs, including `solidcraft-roundtrip`. Main runs the full matrix. On tags, release builds report independently from `ci-result`. CodeQL checks
   do not run in the queue.
 - Linux checks and the shared tool build determine the queue critical path; platform tests run after merge.
 - GitHub's ARM runners are sometimes shut down mid-job (exit code 143, "The runner has received

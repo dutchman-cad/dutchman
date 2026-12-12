@@ -34,7 +34,7 @@ pub fn converts(format: Format) -> &'static str {
             "a root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet"
         }
         Format::OpenScad => {
-            "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns and booleans, with true circles; constructs SolidCraft has no feature for are named in the report"
+            "top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report"
         }
         Format::InventorAssembly | Format::SolidWorksAssembly => {
             "placed parts and sub-assemblies, read from their files in the project"
@@ -79,7 +79,7 @@ pub fn text() -> String {
         ));
     }
     out.push_str("\nFreeCAD TechDraw → SolidCraft drawing (inside the converted .sc: sheets and views) and → DXF (--to dxf): page curves, dimension labels, annotations, and templates; unsupported content reported as Dropped\n");
-    out.push_str("\nFusion tool libraries (.tools, .json) convert to CamCraft's .camtools: tool geometry, holder and cutting data; tools and fields CamCraft has no place for are named in the report\n");
+    out.push_str("\nFusion tool libraries (.tools, .json) convert to CamCraft's .camtools: tool geometry, holder, and cutting data; tools and fields CamCraft has no place for are named in the report\n");
     out.push_str("\nWritten as a SolidCraft design (.sc), or, experimental, as a FreeCAD rebuild macro (.FCMacro, --to freecad)\n");
     out
 }
@@ -131,7 +131,7 @@ pub fn markdown() -> String {
         ));
     }
     out.push_str("\nFreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.\n");
-    out.push_str("\nFusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder and cutting data, with every tool and field CamCraft has no place for named in the report. See docs/camcraft-tools.md.\n");
+    out.push_str("\nFusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder, and cutting data, with every tool and field CamCraft has no place for named in the report. See docs/camcraft-tools.md.\n");
     out.push_str("\nOutput is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).\n");
     out
 }
@@ -159,5 +159,5 @@ pub fn json() -> Value {
         })
         .collect();
     json!({"schema": SCHEMA, "ok": true, "formats": formats, "drawings": [{"input": Format::FreeCadDocument.id(), "name": "FreeCAD TechDraw", "output": "dxf", "converts": "page curves, dimension labels, annotations, and templates; unsupported content reported as Dropped"}],
-        "tool_libraries": [{"input": "fusion_tool_library", "name": "Fusion tool library", "extensions": ["tools", "json"], "output": "camtools", "converts": "tool geometry, holder and cutting data; tools and fields CamCraft has no place for are named in the report"}]})
+        "tool_libraries": [{"input": "fusion_tool_library", "name": "Fusion tool library", "extensions": ["tools", "json"], "output": "camtools", "converts": "tool geometry, holder, and cutting data; tools and fields CamCraft has no place for are named in the report"}]})
 }
