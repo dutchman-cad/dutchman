@@ -1632,3 +1632,13 @@ what the design writer supports. Check the source dimensions and placement, then
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes whose origin is outside the length range (including negative and non-finite
 coordinates) are omitted with a history loss reason.
+
+### Reading body conversion notes
+
+In the desktop report, browser HTML report, saved text report and command-line summary,
+missing or open bodies come first in each body's component section, with the reason each
+could not be carried over as a solid. Changes naming a body or feature remain visible.
+Changed notes naming only internal face, edge or decoder identities are collected at the end
+as **Developer details (N)**. This group starts collapsed in the desktop app and HTML;
+text reports and CLI summaries show one count line. Expand the group for the individual
+notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.

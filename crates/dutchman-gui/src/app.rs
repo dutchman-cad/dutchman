@@ -6203,6 +6203,19 @@ fn row_ui(
                     }
                 });
         }
+        if !view.developer_details.is_empty() {
+            egui::CollapsingHeader::new(format!(
+                "Developer details ({})",
+                view.developer_details.len()
+            ))
+            .id_salt(("developer-details", index))
+            .default_open(false)
+            .show(ui, |ui| {
+                for loss in &view.developer_details {
+                    loss_line(ui, p, loss);
+                }
+            });
+        }
         theme::control_row(ui, |ui| {
             if view.has_log && ui.button("Save the full log…").clicked() {
                 action = Some(Action::Pick(Pick::SaveLog(index)));

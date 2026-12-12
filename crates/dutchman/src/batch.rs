@@ -556,6 +556,7 @@ pub fn text(report: &Value, verbose: bool) -> String {
             out.push_str(&meaning);
             out.push('\n');
         }
+        let developer_count = report::developer_details(result).len();
         let losses = report::listed_losses(result, verbose);
         if verbose || losses.len() <= report::LISTED {
             for loss in &losses {
@@ -571,6 +572,11 @@ pub fn text(report: &Value, verbose: bool) -> String {
                 out.push_str(&line);
                 out.push('\n');
             }
+        }
+        if !verbose && developer_count > 0 {
+            out.push_str(&format!(
+                "           Developer details ({developer_count})\n"
+            ));
         }
     }
     let count = |key: &str| report.get(key).and_then(Value::as_u64).unwrap_or(0);

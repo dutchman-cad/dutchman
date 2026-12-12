@@ -3893,6 +3893,13 @@ fn plain_notes_screenshots() {
             harness.state_mut().set_out_dir(docs.join("Converted"));
             let mut report = developer_notes_report();
             report["mode"] = serde_json::json!("history");
+            report["losses"].as_array_mut().unwrap().extend([
+                serde_json::json!({"level":"Degraded","subject":"face 42","message":"surface changed"}),
+                serde_json::json!({"level":"Degraded","subject":"feature \"Fillet\"","message":"radius changed"}),
+                serde_json::json!({"level":"Dropped","subject":"body \"Pin\"","message":"geometry not supported yet"}),
+                serde_json::json!({"level":"Degraded","subject":"body \"Shell\"","message":"open shell"}),
+            ]);
+
             harness
                 .state_mut()
                 .preview_result_for_test(dutchman_gui::app::Row {
@@ -3915,6 +3922,12 @@ fn plain_notes_screenshots() {
                 name,
                 "Plain notes, Details closed.",
             );
+            assert!(harness.query_by_label_contains("face 42").is_none());
+            harness
+                .get_by_label("Developer details (1)")
+                .click_accesskit();
+            harness.run_steps(8);
+            assert!(harness.query_by_label_contains("face 42").is_some());
             harness.get_by_label("Details").click_accesskit();
             harness.run_steps(8);
             // The results column scrolls; bring its last button into view so the whole list shows.
