@@ -551,7 +551,7 @@ fn placement(
                         return Err("its placement does not drill into its entry face".to_owned());
                     }
                     if let Some(entry) = face.entry.take() {
-                        ctx.blends.push(entry.pending(direction, true));
+                        ctx.blends.push(entry.pending_at(direction, true, position));
                     }
                 }
                 Ok((position, direction, None))
@@ -586,7 +586,8 @@ fn placement(
                 // An axis has no sign: the entry face supplies the inward direction.
                 let direction = axis.map(|c| if cos > 0.0 { -c } else { c });
                 if let Some(entry) = face.entry.take() {
-                    ctx.blends.push(entry.pending(direction, false));
+                    ctx.blends
+                        .push(entry.pending_at(direction, false, position));
                 }
                 Ok((position, direction, None))
             }

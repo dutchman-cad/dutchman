@@ -151,7 +151,7 @@ the newest; `SOLIDCRAFT_CLI` remains an explicit override.
 ### How Dutchman finds SolidCraft
 
 Dutchman checks histories with `solidcraft-cli`, the command-line tool that comes with
-SolidCraft. The desktop app, the command line, and the server all search for it the same way,
+SolidCraft. The desktop app, the command line and the server all search for it the same way,
 in this order:
 
 1. `SOLIDCRAFT_CLI`, an environment variable you can set to the full path of a
@@ -284,7 +284,7 @@ Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
 notice explaining when the installed SolidCraft is newer than Dutchman knows, too old
 (before minor 0.18), or older and the selected target loses editable history. Only the last case suggests newer SolidCraft for more history;
-0.44 patch 1 through 0.60 currently need no such notice. The notice never blocks conversion.
+0.44 patch 1 through 0.61 currently need no such notice. The notice never blocks conversion.
 The pill shows the detected release, or **SolidCraft not found** with a download link in its
 panel. **Advanced > SolidCraft version…** opens the same panel. Narrow windows show only
 the version or **not found**, shorten **Update**, and put theme choices in a menu.
@@ -486,10 +486,10 @@ at the end.
 Versions are ordered by semver with pre-releases: `0.2.0-rc.1 < 0.2.0-rc.2 < 0.2.0 < 0.2.1`.
 A release candidate build reports `X.Y.Z-rc.N` (its Updates row and `dutchman --version`), so it
 is offered the final `X.Y.Z`; a nightly (`X.Y.Z-nightly.<commit>`) is too. Only final releases
-are ever offered, to anyone: the app, the Electronics module, and CAD Lifeboat have no channel
+are ever offered, to anyone: the app, the Electronics module and CAD Lifeboat have no channel
 for candidates.
 SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.52) is
-older than the newest supported release (0.60), the default is the recommended version: a
+older than the newest supported release (0.61), the default is the recommended version: a
 SolidCraft on it, at any patch, shows **Up to date (0.52 is the recommended version)** in
 Settings and gets no update offer, and an older SolidCraft is offered 0.52, not 0.53. A
 SolidCraft already on the newest release is supported and shows **Up to date**. When the
@@ -561,9 +561,10 @@ checksum check deletes the download and leaves the installed copy untouched. **D
 remains available for a manual install.
 The release check and the Windows and AppImage downloads give up on their own: up to 15 seconds
 for the host-name lookup and then up to 15 seconds for each connection attempt, and 30 seconds
-without a single byte arriving. The release check, the API fallback, and the checksum file also
-have 20 seconds in total; the package download has no total limit, so a slow download that keeps
-moving is never cut. The Homebrew and Scoop hand-offs run those tools, which are only bounded
+without a single byte arriving. The release check, the API fallback and the checksum file also
+have 20 seconds in total; each package download has a 30-minute deadline across redirects,
+including a connection that keeps sending tiny amounts of data. The window reports the current
+download or verification/preparation stage every three seconds, with elapsed time. The Homebrew and Scoop hand-offs run those tools, which are only bounded
 by the 15-minute limit on their commands.
 Behind a firewall that blocks `github.com` or its download hosts, the update then stops with a
 plain message, leaves the installed copy untouched, and offers **Try
@@ -577,7 +578,7 @@ Dutchman can be closed while a download is still running.
   After download and verification, the install window reopens if hidden. Dutchman asks
   before closing if conversions are running:
   **Finish files and install** stops new files from starting, lets active files finish,
-  then closes and installs. If the files finish before you answer; **Close and install**
+  then closes and installs. If the files finish before you answer, **Close and install**
   still asks for your confirmation. **Cancel install** deletes the prepared download and
   keeps Dutchman open; a queue already asked to stop stays stopped. New conversions wait
   while the installer is being prepared. Close an open diagnosis window after it finishes.
@@ -585,13 +586,14 @@ Dutchman can be closed while a download is still running.
   PowerShell helper waits for the process to exit, runs `msiexec /i <file> /qb /norestart`
   without administrator rights, and restarts Dutchman after the installer finishes.
   Its verbose log is `%LOCALAPPDATA%\Dutchman\diagnostics\msi-update.log`. The helper
-  waits up to two minutes for exit and up to 15 minutes for installation. Failed or
+  waits up to two minutes for exit and up to 15 minutes for installation, including any
+  permission prompt. While installing it writes a waiting message to the log every three seconds. Failed or
   incomplete installations show the log location on the next start. Uninstall keeps settings and logs.
 - **Portable ZIP: Update now.** When neither MSI nor Scoop identifies the copy, all three
   release programs beside the Windows executable identify a portable folder. Dutchman
   downloads and verifies the ZIP, stages all three programs and bundled guidance on the
   install volume, renames each file the package lists (the three programs and the files under
-  `docs`, `skills`, and `AGENTS.md`) to `<name>.dutchman-old` and puts the new files beside
+  `docs`, `skills`, and `AGENTS.md`) to `<name>.dutchman-old`, and puts the new files beside
   them. Your own files, including other files inside `docs` or `skills`, are never moved.
   If replacement fails, it attempts to restore the originals and explains any recovery
   needed. The running app keeps working; **Restart now** becomes available once conversions
@@ -835,3 +837,7 @@ preserved; use **Save STEP** to choose another location or confirm replacement.
 The Add files dialog lists formats from Dutchman’s format table and the installed
 electronics module, including KiCad and Altium boards. Its Drawings filter also
 includes FreeCAD documents containing TechDraw pages.
+
+Update failure cards state what happened, with recovery actions on their buttons. The
+release-check headline is “Could not check for updates.”; its **Retry** and **Download page**
+buttons provide the next step. Standalone errors and logs retain recovery instructions.

@@ -288,5 +288,35 @@
     "path": "crates/dutchman-solidcraft/src/history/constraints.rs",
     "text": ", point and ",
     "reason": "Paired wording within preceding context or a compound list item; this conjunction joins only two items or clauses."
+  },
+  {
+    "path": "README.md",
+    "text": ", Alibre planes and ",
+    "reason": "This conjunction joins Alibre planes and parameter-driven extrusions within one item of a longer list of format-specific improvements."
+  },
+  {
+    "path": "README.md",
+    "text": ", **Review and ",
+    "reason": "Exact desktop button label: Review and send report."
+  },
+  {
+    "path": "docs/desktop.md",
+    "text": ", **Close and ",
+    "reason": "Exact desktop button label: Close and install."
+  },
+  {
+    "path": "docs/json.md",
+    "text": ", concurrent upload and ",
+    "reason": "Concurrent upload and saved-data limits form one compound item in a longer list of limits and settings."
+  },
+  {
+    "path": "docs/sldprt.md",
+    "text": ", Dutchman rotates SolidWorks parts and ",
+    "reason": "The comma follows the introductory phrase By default; parts and assemblies are only two objects of rotates."
+  },
+  {
+    "path": "changelog.d/updater-hang.md",
+    "text": ", report elapsed download and ",
+    "reason": "This conjunction pairs download and preparation time within the second of three actions."
   }
 ]

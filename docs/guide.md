@@ -250,7 +250,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.60 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.61 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
@@ -406,7 +406,7 @@ web result card Incomplete. For example, `67 of 88 placements placed; 13 placed 
 8 left out` means 13 component placements retain their joints but have no bodies.
 A design that places linked components it doesn't contain (a Fusion `.f3d` exported
 without its linked designs) is Incomplete too, even when only its own bodies convert: the
-card, the report, and the batch line say how many are missing and to export the design
+card, the report and the batch line say how many are missing and to export the design
 from Fusion as `.f3z` (File > Export > Fusion Archive) so they come along.
 Designs with only linked components still convert as assemblies: components embedded in
 the archive supply their geometry. When the design has no geometry of its own, unavailable
@@ -1241,7 +1241,7 @@ A new-body extrude, revolve, sweep, or loft can still be reported as `mapped`
 when its required profile or path is absent from the source and its stored result
 is written as a named Import so later features can continue. This fallback runs only
 after ordinary mapping and measured inference fail. An unresolved selection in an
-existing sketch, an unsupported option, or an unconfirmed measurement keeps its
+existing sketch, an unsupported option or an unconfirmed measurement keeps its
 usual refusal. The Degraded loss `history/body-fallback-imported` explains the
 absent input. Recover the original external design to recover the editable recipe.
 Cuts and joins cannot use this fallback.
@@ -1630,4 +1630,5 @@ Dutchman replaces without asking a design Dutchman made from this same file and 
 When conversion reports a `numeric-range guard`, a decoded or computed measurement exceeds
 what the design writer supports. Check the source dimensions and placement, then retry.
 The writer refuses excessive measurements rather than saving a design that cannot open;
-sketch planes outside the length range are omitted with a history loss reason.
+sketch planes whose origin is outside the length range (including negative and non-finite
+coordinates) are omitted with a history loss reason.

@@ -2,7 +2,7 @@
 
 ## Compare placement with STEP
 
-Dutchman rotates SolidWorks parts and assemblies +90° about X by default to
+By default, Dutchman rotates SolidWorks parts and assemblies +90° about X to
 stand their Y-up coordinates on SolidCraft's Z-up axis. A supplier STEP imported
 directly into SolidCraft may keep the original coordinates. For a comparison in
 the source frame, convert with `--keep-axes` (MCP: `no_stand_up: true`). This
@@ -22,7 +22,7 @@ decoding land in cadmpeg and reach Dutchman when the pin is bumped. This page sa
 Dutchman makes of what that codec gives, and which upstream gaps keep SolidWorks history from
 replaying. It drives what is asked of cadmpeg next.
 
-State at the cadmpeg commit pinned in `Cargo.toml` (`1a29ae1d0a`, fork stack dutchman-pin-2026-12-09).
+State at the cadmpeg commit pinned in `Cargo.toml` (`1dab55aa13`, fork stack dutchman-pin-2026-12-09 with two Fusion commits reverted).
 Assembly decoding completes the document root after projecting the component tree,
 so assemblies retain one root definition and project conversion can group their referenced parts.
 
@@ -36,10 +36,11 @@ name that feature for each kind.
 
 ## Parts (`.sldprt`)
 
-Solid regions with multiple shells are refused with a named solid/void relationship
-reason. The STEP fallback cannot reliably preserve these regions: separate shell imports
-can turn cavities into bodies or leave an open body with no measured volume. Export STEP
-from the source application and convert that file instead.
+A solid region with closed internal voids goes through the STEP fallback as one solid with
+its cavities. When cadmpeg cannot write a void or the outer shell as a closed shell, the
+region is refused with a named solid/void relationship reason, because separate shell imports
+can turn cavities into bodies or leave an open body with no measured volume. Export STEP from
+the source application and convert that file instead.
 
 
 | What the codec gives | What Dutchman does |
@@ -48,7 +49,7 @@ from the source application and convert that file instead.
 | No geometry (no Parasolid stream yields a body). | Stops: "no geometry could be read". |
 | Bodies with no face whose bounds can be written (for example a lone face whose edges have no curve). | Stops: "the model has no solids or surfaces SolidCraft can import". Faces that can be bounded convert as surfaces, with the rest reported. |
 | Losses: an unverified SolidWorks version, configurations inferred from geometry, opaque carriers, derived body hierarchy. | Printed as Degraded, with cadmpeg's loss code. |
-| Parameters, with their expressions (`Depth = 12.5mm`). | Mapped to SolidCraft parameters when the history maps. A length the file keeps next to rounded display text (6.35 mm shown as `0.25` in an inch document) is written as its stored value, not the bare display number. |
+| Parameters, with their expressions (`Depth = 12.5mm`). | Mapped to SolidCraft parameters when the history maps. A length the file keeps next to rounded display text (6.35 mm shown as `0.25` in an inch document) is written as its stored value, not the bare display number. An unused parameter whose value is outside the range SolidCraft stores (SolidWorks writes about 1.8e308 for unbounded values) is left out and listed in the report; a referenced one stops the conversion. |
 | Feature history from the Keywords XML: extrusions with their operation, extent, and depth; sketches; suppression state; many features only as `native` records. | Keeps editable features before the first blocker and resolved sketches, hidden beside the imported final shape; the report names the blocker (below). Without a body-building prefix, keeps reference sketches beside the import. |
 | Sketch geometry from the ResolvedFeatures records: lines, arcs, circles, ellipses, splines, coincidences, with a resolved plane. | Mapped as the sketch feature that binds it, and kept for reference when no feature maps. |
 

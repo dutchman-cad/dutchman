@@ -108,6 +108,13 @@ pub(crate) fn map(
     let references: Vec<BTreeSet<String>> =
         ordered.iter().map(|p| bindings.references(p)).collect();
     let used: BTreeSet<&str> = references.iter().flatten().map(String::as_str).collect();
+    // Inspect feature strings conservatively, including decoded parameter-id bindings.
+    // Keeping a possible reference preserves the numeric guard's refusal.
+    let feature_data = serde_json::to_value(&model.ir.model.features).ok();
+    let mut feature_names = BTreeSet::new();
+    if let Some(value) = &feature_data {
+        reference_words(value, &mut feature_names);
+    }
     let units = settle(&ordered, &renamed, &references, &mut expressions);
     let mut out = Vec::with_capacity(ordered.len());
     let mut written = BTreeMap::new();
@@ -162,6 +169,25 @@ pub(crate) fn map(
             }
             None => expr,
         };
+        let source_expr = Value::String(parameter.expression.clone());
+        let outside_range =
+            crate::container::validate_numbers(&source_expr, "parameter", "expr").is_err();
+        let referenced = ordered.iter().zip(&references).any(|(other, refs)| {
+            other.id != parameter.id
+                && (refs.contains(parameter.id.as_str())
+                    || other.dependencies.iter().any(|id| id == &parameter.id))
+        }) || feature_data.is_none()
+            || feature_names.contains(parameter.name.as_str())
+            || feature_names.contains(name.as_str())
+            || feature_names.contains(parameter.id.as_str());
+        if outside_range && !referenced {
+            report.push(
+                Severity::Dropped,
+                format!("parameter {name}"),
+                "was left out: its value is outside the range SolidCraft stores",
+            );
+            continue;
+        }
         written.insert(parameter.id.as_str().to_owned(), name.clone());
         out.push(json!({"name": name, "expr": expr,
             "unit": unit,
@@ -170,6 +196,27 @@ pub(crate) fn map(
         }));
     }
     (out, written)
+}
+
+/// Collect whole names rather than substrings (for example, `width2` is not `width`).
+fn reference_words(value: &Value, names: &mut BTreeSet<String>) {
+    match value {
+        Value::String(text) => {
+            names.insert(text.clone());
+            names.extend(words(text).into_iter().map(|(_, _, word)| word.to_owned()));
+        }
+        Value::Array(items) => {
+            for item in items {
+                reference_words(item, names);
+            }
+        }
+        Value::Object(fields) => {
+            for item in fields.values() {
+                reference_words(item, names);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The parameter's value as an expression when its expression is only a bare number that does
@@ -981,6 +1028,75 @@ mod map_tests {
             row["owner"] = json!("f3d:model:feature#1");
         }
         row
+    }
+
+    #[test]
+    fn unused_unbounded_parameter_is_reported_and_design_saves() {
+        for expr in ["1.7976931348623157e308", "9.999999999999999e308"] {
+            let model = with(
+                cube(),
+                json!([]),
+                json!([parameter(
+                    1,
+                    "unbounded",
+                    expr,
+                    json!({"kind": "real", "value": 1.7976931348623157e308}),
+                    false
+                )]),
+            );
+            let mut report = Report::default();
+            let (params, names) = map(&model, &mut report);
+            assert!(params.is_empty());
+            assert!(names.is_empty());
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.subject == "parameter unbounded"
+                    && loss.detail
+                        == "was left out: its value is outside the range SolidCraft stores"));
+            let doc = crate::document::parameters_design(&model, &params);
+            assert!(crate::container::Container::empty().finish(&doc).is_ok());
+        }
+    }
+
+    #[test]
+    fn referenced_unbounded_parameter_still_refuses_to_save() {
+        for feature_reference in [false, true] {
+            let mut parameters = vec![parameter(
+                1,
+                "unbounded",
+                "1.7976931348623157e308",
+                json!({"kind": "real", "value": 1.7976931348623157e308}),
+                false,
+            )];
+            let features = if feature_reference {
+                let mut feature = crate::testing::feature(
+                    1,
+                    0,
+                    "Plane",
+                    json!({"kind": "datum_principal_plane", "value": {"plane": "top"}}),
+                );
+                feature["source_properties"] = json!({"expression": "unbounded / 2"});
+                json!([feature])
+            } else {
+                parameters.push(parameter(
+                    2,
+                    "half",
+                    "unbounded / 2",
+                    json!({"kind": "real", "value": 1.0}),
+                    false,
+                ));
+                json!([])
+            };
+            let model = with(cube(), features, json!(parameters));
+            let (params, _) = map(&model, &mut Report::default());
+            assert!(params.iter().any(|p| p["name"] == "unbounded"));
+            let doc = crate::document::parameters_design(&model, &params);
+            let error = crate::container::Container::empty()
+                .finish(&doc)
+                .unwrap_err();
+            assert!(error.to_string().contains("numeric-range guard"));
+        }
     }
 
     #[test]
