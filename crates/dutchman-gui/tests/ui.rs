@@ -9278,25 +9278,76 @@ fn dropzone_screenshots() {
 #[test]
 #[ignore = "renders batch summary screenshots"]
 fn batch_summary_screenshots() {
+    batch_review_screenshots(false);
+}
+
+/// Frozen private review, with a result for each problem file; never presses Send.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders private batch review screenshots"]
+fn batch_private_review_screenshots() {
+    batch_review_screenshots(true);
+}
+
+#[cfg(feature = "test-support")]
+fn batch_review_screenshots(private_review: bool) {
+    let test = if private_review {
+        "batch_private_review_screenshots"
+    } else {
+        "batch_summary_screenshots"
+    };
     if std::env::var_os("DUTCHMAN_BATCH_SHOTS_CHILD").is_none() {
         for locale in ["en-US", "de-DE"] {
             let state = screenshot_state::State::new();
             let status = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--ignored", "--exact", "batch_summary_screenshots"])
+                .args(["--ignored", "--exact", test])
                 .env("DUTCHMAN_BATCH_SHOTS_CHILD", locale)
-                .env("LANG", format!("{locale}.UTF-8"))
+                .env("DUTCHMAN_LANGUAGE", locale)
                 .env("LC_ALL", format!("{locale}.UTF-8"))
                 .envs(state.env())
                 .status()
                 .unwrap();
             assert!(status.success());
         }
+        let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        let state = if private_review {
+            "batch-review"
+        } else {
+            "batch-summary"
+        };
+        let mut comparison = String::from("| Theme | English | German |\n|---|---|---|\n");
+        for theme in ["day", "night"] {
+            comparison.push_str(&format!("| {theme} | ![English]({state}-en-US-{theme}.png) | ![German]({state}-de-DE-{theme}.png) |\n"));
+        }
+        std::fs::write(dir.join(format!("{state}-comparison.md")), comparison).unwrap();
         return;
     }
     let locale = std::env::var("DUTCHMAN_BATCH_SHOTS_CHILD").unwrap();
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
     let mut index = String::new();
+    let demo = screenshot_state::demo();
+    let german = locale == "de-DE";
+    let perfect = if german {
+        "1 Dateien perfekt konvertiert. In SolidCraft öffnen"
+    } else {
+        "1 files converted perfectly. Open them in SolidCraft"
+    };
+    let problems = if german {
+        "2 Dateien mit echten Problemen. Zur Verbesserung an Dutchman senden"
+    } else {
+        "2 files have real problems. Send them so Dutchman can fix them"
+    };
+    let notes = if german {
+        "1 Dateien nur mit Hinweisen konvertiert"
+    } else {
+        "1 files converted with notes only"
+    };
+    let send = if german {
+        "Diese 2 Dateien privat senden"
+    } else {
+        "Send these 2 files privately"
+    };
     for (theme, name) in [
         (ThemePreference::Light, "day"),
         (ThemePreference::Dark, "night"),
@@ -9311,31 +9362,70 @@ fn batch_summary_screenshots() {
             ("handle.f3d", serde_json::json!({"ok": true, "verification": {"status": "flattened"}, "losses": []})),
             ("cover.f3d", serde_json::json!({"ok": true, "losses": [{"level": "Info", "subject": "seam edges", "message": "Seam edges kept on the imported body"}]})),
         ].into_iter().map(|(name, report)| dutchman_gui::app::Row {
-            input: { let path = dir.join(name); std::fs::write(&path, b"synthetic screenshot source").unwrap(); path }, output: Some(PathBuf::from(name).with_extension("sc")),
+            input: { let path = demo.join(name); std::fs::write(&path, b"synthetic screenshot source").unwrap(); path }, output: Some(PathBuf::from(name).with_extension("sc")),
             status: Status::Converted, progress: None, report: Some(report), job: None, size: None,
         }).collect();
+        harness.state_mut().set_out_dir(demo.join("Converted"));
         harness.state_mut().preview_batch_for_test(rows);
         harness.run_steps(8);
-        shot(
-            &mut harness,
-            &dir,
-            &mut index,
-            &format!("batch-summary-{locale}"),
-            name,
-            "Completed batch: perfect history and shape, real problems, harmless notes",
-        );
-        harness.get_by_label("Send these 2 files privately").click();
+        harness.get_by_label(perfect).scroll_to_me();
         harness.run_steps(8);
-        shot(
-            &mut harness,
-            &dir,
-            &mut index,
-            &format!("batch-review-{locale}"),
-            name,
-            "Private batch review before Send: summaries and original source attachments",
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        for label in [perfect, problems, notes, send] {
+            assert!(
+                window.contains_rect(harness.get_by_label(label).rect()),
+                "{locale}: {label} clipped"
+            );
+        }
+        let note_explanation = if german {
+            "Diese Hinweise ändern die Form nicht."
+        } else {
+            "These notes don't change the shape."
+        };
+        assert!(
+            harness.query_by_label(note_explanation).is_none(),
+            "notes must start collapsed"
         );
+        let state = if private_review {
+            harness.get_by_label(send).click();
+            harness.run_steps(8);
+            harness
+                .get_by_label("Review private batch upload")
+                .scroll_to_me();
+            harness.run_steps(8);
+            for file in ["housing.f3d", "handle.f3d"] {
+                let label = demo.join(file).display().to_string();
+                assert!(
+                    window.contains_rect(harness.get_by_label(&label).rect()),
+                    "{locale}: {file} clipped"
+                );
+            }
+            assert_eq!(
+                harness
+                    .query_all_by_label("Ready; nothing sent yet")
+                    .count(),
+                2
+            );
+            for result in harness.query_all_by_label("Ready; nothing sent yet") {
+                assert!(
+                    window.contains_rect(result.rect()),
+                    "{locale}: per-file result clipped"
+                );
+            }
+            for label in ["Send", "Close batch review"] {
+                assert!(
+                    window.contains_rect(harness.get_by_label(label).rect()),
+                    "{locale}: {label} clipped"
+                );
+            }
+            "batch-review"
+        } else {
+            "batch-summary"
+        };
+        shot(&mut harness, &dir, &mut index, &format!("{state}-{locale}"), name,
+            "Synthetic completed batch; English and German at 1280×800. Private review shows per-file readiness; nothing sent.");
     }
-    std::fs::write(dir.join(format!("batch-summary-{locale}.md")), index).unwrap();
+    std::fs::write(dir.join(format!("{test}-{locale}.md")), index).unwrap();
 }
 
 /// CI's screenshots workflow runs this integration target with test-support enabled.

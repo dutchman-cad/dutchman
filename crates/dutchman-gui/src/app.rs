@@ -775,7 +775,7 @@ impl App {
             batch_private_results: Default::default(),
             report_row: None,
             report_done: None,
-            report_locale: crate::i18n::Locale::default(),
+            report_locale: crate::i18n::current_locale(),
             reveal_report: false,
             report_heading_visible: false,
             reveal_ai: false,

@@ -438,6 +438,10 @@ The same request and attachment limits apply. Too-large files are named in the r
 use the original file with the private-send card's DM/upload-link route instead.
 There is no automatic summary-only substitution. Logs stay local.
 
+The batch group headings and private-send entry button follow the app language override
+(`DUTCHMAN_LANGUAGE=de` for German). CI screenshot comparisons cover both languages
+at 1280×800 in day and night themes.
+
 Onshape result cards also offer **Show bundle** and **Send to Dutchman**. The fetched
 `.onshape-bundle` stays beside the `.sc` with the same base name after the app closes,
 including when you opened the document by pasting or dropping its link. It is named after

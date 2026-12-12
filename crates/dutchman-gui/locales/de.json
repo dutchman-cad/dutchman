@@ -1,4 +1,28 @@
 {
+  "batch.perfect": {
+    "source": "{count} files converted perfectly. Open them in SolidCraft",
+    "text": "{count} Dateien perfekt konvertiert. In SolidCraft öffnen"
+  },
+  "batch.problems": {
+    "source": "{count} files have real problems. Send them so Dutchman can fix them",
+    "text": "{count} Dateien mit echten Problemen. Zur Verbesserung an Dutchman senden"
+  },
+  "batch.notes": {
+    "source": "{count} files converted with notes only",
+    "text": "{count} Dateien nur mit Hinweisen konvertiert"
+  },
+  "batch.notes_shape": {
+    "source": "These notes don't change the shape.",
+    "text": "Diese Hinweise ändern die Form nicht."
+  },
+  "batch.send": {
+    "source": "Send these {count} files privately",
+    "text": "Diese {count} Dateien privat senden"
+  },
+  "batch.open": {
+    "source": "Open",
+    "text": "Öffnen"
+  },
   "onshape.min_interval": {
     "source": "Minimum seconds between API calls (queued links too)",
     "text": "Mindestabstand zwischen API-Aufrufen in Sekunden (auch für Links in der Warteschlange)"
