@@ -240,7 +240,6 @@ building the whole oversized STEP. Convert parts separately with
 For a single oversized part, export fewer bodies or components from the source application
 and convert again.
 
-
 ## Install
 
 - **Mac:** `brew install --cask dutchman-cad/tap/dutchman-convert` for the app, or
