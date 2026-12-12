@@ -291,6 +291,11 @@ completed documents with an unknown total. A heartbeat says the worker is runnin
 claiming that the decoder completed more work. Final report schemas remain unchanged.
 MCP and the web app return their final reports without a progress stream.
 
+The CADIR JSON adapter accepts omitted empty design sketch collections and ordered-container
+folders. Selected sketch regions retain their consumer's outer and hole boundaries, including
+hole-free regions. Joint bounds retain their range or one-sided tag in the projected model view;
+grounded occurrence rows precede movable joints, whose timeline order is preserved.
+
 A CADIR v11 history stated only in the design layer is projected into model history
 before the history is written: sketches and extrudes and revolves of whole sketches
 become history features, each marked with the source property `projected_from=design`.

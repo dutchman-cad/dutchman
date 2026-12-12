@@ -415,21 +415,6 @@ impl Sketches<'_> {
             .collect();
         if regions.is_empty() {
             json!({"kind": "sketch", "value": sketch})
-        } else if let Some(profiles) = regions
-            .iter()
-            .map(|region| {
-                (kind(region) == Some("loops")
-                    && region
-                        .get("holes")
-                        .and_then(Value::as_array)
-                        .is_some_and(Vec::is_empty))
-                .then(|| region.get("outer").and_then(Value::as_u64))
-                .flatten()
-            })
-            .collect::<Option<Vec<_>>>()
-        {
-            // Whole, hole-free loops retain the mapper's profile-index operand.
-            json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": profiles}})
         } else {
             json!({"kind": "sketch_regions", "value": {"sketch": sketch, "regions": regions}})
         }
