@@ -9450,8 +9450,15 @@ fn batch_review_screenshots(private_review: bool) {
                 "Synthetic private batch review at the top: heading, consent and first file; nothing sent.");
             // The summaries come before the controls, so reveal the bottom of the
             // results panel before checking and capturing the action buttons.
-            harness.get_by_label(controls[1]).scroll_to_me();
-            harness.run_steps(8);
+            // ScrollIntoView does not move this ScrollArea, so scroll it down in 100 px steps.
+            for _ in 0..40 {
+                if window.contains_rect(harness.get_by_label(controls[1]).rect()) {
+                    break;
+                }
+                harness.get_by_label(consent).scroll_down();
+                harness.run_steps(2);
+            }
+            harness.run_steps(4);
             for label in controls {
                 assert!(
                     window.contains_rect(harness.get_by_label(label).rect()),
