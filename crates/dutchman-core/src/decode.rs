@@ -359,7 +359,7 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
     let detail = if format == Format::SolidEdgeAssembly {
         "the bodies the assembly file holds are written as geometry; Solid Edge feature history and component placements are not read yet, so neither is written"
     } else {
-        "the bodies are written as geometry; Solid Edge feature history is not read yet, so no history, sketches or parameters are written"
+        "the bodies are written as geometry; Solid Edge feature history is not read yet, so no history, sketches, or parameters are written"
     };
     report.push_at(Stage::Decode, Severity::Degraded, "feature history", detail);
 }
@@ -374,7 +374,7 @@ fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Repo
         Severity::Degraded,
         "feature history",
         "alibre/history.not-supported",
-        "the part's ACIS body is written as geometry; the file's feature history could not be read, so no history, sketches or parameters are written. Edit the geometry in SolidCraft or keep the original Alibre file for history edits",
+        "the part's ACIS body is written as geometry; the file's feature history could not be read, so no history, sketches, or parameters are written. Edit the geometry in SolidCraft or keep the original Alibre file for history edits",
     );
 }
 
@@ -445,7 +445,7 @@ fn with_fallback(
         Ok(()) => return Ok(()),
         Err(Error::Checks { message, facts }) if facts.retry => message,
         Err(Error::Checks { message, facts }) => return Err(Error::Checks {
-            message: format!("{message}; a geometry-only retry was not needed: the failing checks do not involve history, sketches or parameters"),
+            message: format!("{message}; a geometry-only retry was not needed: the failing checks do not involve history, sketches, or parameters"),
             facts,
         }),
         Err(error) => return Err(error),
@@ -453,12 +453,12 @@ fn with_fallback(
     match validate_decoded(ir, DecodeDepth::Geometry, policy, input_bytes, report) {
         Ok(()) => {
             report.push_coded_at(Stage::Project, Severity::Degraded, "history", crate::report::HISTORY_LEFT_OUT, format!(
-                "the feature history, sketches and parameters are left out and the geometry is written alone: {why}"
+                "the feature history, sketches, and parameters are left out and the geometry is written alone: {why}"
             ));
             Ok(())
         }
         Err(Error::Checks { message, facts }) => Err(Error::Checks {
-            message: format!("{why}; checked as geometry alone, without its history, sketches and parameters, it still fails them {}", message.strip_prefix(CHECKS).unwrap_or(&message)),
+            message: format!("{why}; checked as geometry alone, without its history, sketches, and parameters, it still fails them {}", message.strip_prefix(CHECKS).unwrap_or(&message)),
             facts,
         }),
         Err(error) => Err(error),
@@ -841,7 +841,7 @@ fn mesh_only_error(
 }
 
 /// What to tell the user when a STEP file's writer exported a design with nothing in it.
-pub const EMPTY_STEP_MESSAGE: &str = "This STEP file contains no shapes: it has a product but no solids, surfaces or curves, so the program that wrote it exported an empty design. Check the design has bodies, then export it again; mesh bodies are not written to STEP, so turn a design's meshes into solid bodies before exporting (in Fusion: Mesh > Modify > Convert Mesh), or export the mesh as STL and open that in SolidCraft directly.";
+pub const EMPTY_STEP_MESSAGE: &str = "This STEP file contains no shapes: it has a product but no solids, surfaces, or curves, so the program that wrote it exported an empty design. Check the design has bodies, then export it again; mesh bodies are not written to STEP, so turn a design's meshes into solid bodies before exporting (in Fusion: Mesh > Modify > Convert Mesh), or export the mesh as STL and open that in SolidCraft directly.";
 
 /// True when `bytes` is a STEP exchange text with a product and no geometric entity at all: no
 /// solid, shell, face, surface, curve, edge, vertex or tessellation. Presentation styles

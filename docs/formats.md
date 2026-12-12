@@ -26,7 +26,7 @@ The **Designs** input row shows only the plain reader status.
 | STEP | `.step`, `.stp` | Reads geometry | L8 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Onshape bundle | `.onshape-bundle` | Reads geometry | – | A root Part Studio plus its captured Derived studios, downloaded with CAD Lifeboat and converted offline; geometry and editable history where features map; assemblies are not supported yet |
 | IGES | `.igs`, `.iges` | Recognized, not converted | – | Import it in SolidCraft directly (File > Import) |
-| OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
+| OpenSCAD script | `.scad` | Reads geometry | – | Top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report |
 | Circuit board | `.PcbDoc`, `.PrjPcb`, `.kicad_pcb`, `.circuit.json`, `.tsx` | Reads geometry with the electronics module | – | Placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs) |
 | Unidentified part (Creo or NX) | `.prt` | Recognized, not read yet | – | Not yet |
 | Inventor drawing | `.idw` | Recognized, but reading its sheets isn't supported yet. The report lists what was found. | – | A report of what was found; reading the sheets and views isn't supported yet, so no drawing is written |
@@ -41,7 +41,7 @@ The **Designs** input row shows only the plain reader status.
 
 FreeCAD TechDraw pages are written into the converted SolidCraft design as a drawing (sheets and views), and also convert to DXF (`--to dxf`): page curves, dimension labels, annotations, and templates, with unsupported content reported as Dropped.
 
-Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder and cutting data, with every tool and field CamCraft has no place for named in the report. See docs/camcraft-tools.md.
+Fusion tool libraries (`.tools`, `.json`) also convert to CamCraft's `.camtools` (`dutchman library.tools`): tool geometry, holder, and cutting data, with every tool and field CamCraft has no place for named in the report. See docs/camcraft-tools.md.
 
 Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro (`.FCMacro`, `--to freecad`).
 <!-- /formats -->
@@ -81,14 +81,14 @@ unresolved datum geometry is not supported yet.
 ## Drawings
 
 Drawing files are accepted everywhere models are: the desktop app (picker and drop),
-`convert`, `convert-all`, watch mode and the batch lists. Each one gets a result and a
+`convert`, `convert-all`, watch mode, and the batch lists. Each one gets a result and a
 report with a `drawing` section ([JSON reports](json.md#drawings-additive-to-dutchmanconvert1)),
 and none is skipped without one. The format is checked against the file's contents, not
 only its suffix.
 
 | Drawing | Files | Level today |
 |---|---|---|
-| FreeCAD TechDraw | pages inside `.FCStd` | Sheets (paper size) and views (direction, scale, place) are written as a SolidCraft drawing inside the converted `.sc`, drawn from that model. Projection groups are written as projected views of their front view, with the drawing's first- or third-angle projection. Free text annotations are written as notes on their sheet. Dimensions, rich text annotations, balloons, section and detail views are reported as not written. |
+| FreeCAD TechDraw | pages inside `.FCStd` | Sheets (paper size) and views (direction, scale, place) are written as a SolidCraft drawing inside the converted `.sc`, drawn from that model. Projection groups are written as projected views of their front view, with the drawing's first- or third-angle projection. Free text annotations are written as notes on their sheet. Dimensions, rich text annotations, balloons, section, and detail views are reported as not written. |
 | Inventor | `.idw` | Accepted and identified; sheets and views are not decoded yet (`drawing.format.not_decoded`). |
 | SolidWorks | `.slddrw` | Accepted and identified; not decoded yet. |
 | Fusion | `.f2d`, and drawings inside `.f3z` | Accepted and identified; not decoded yet. |
@@ -110,14 +110,14 @@ documents. Dutchman reads them through cadmpeg's Solid Edge codec, which checks 
 contents and not only its suffix; a Solid Edge document under another program's suffix, or
 the reverse, is refused with a message saying so. The bodies the document stores arrive as
 geometry and convert the way any other format's bodies do. Solid Edge feature history is not
-read yet, so no sketches, features or parameters are written, and the report says so. An
+read yet, so no sketches, features, or parameters are written, and the report says so. An
 assembly holds its parts in their own files and its component placements are not read yet:
 convert the part files, or expect the report to say that no placements were written.
 
 ## Onshape bundles
 
 `.onshape-bundle` converts one offline Part Studio, with editable sketches, extrudes,
-revolves, constant fillets, equal chamfers and simple holes where their selections
+revolves, constant fillets, equal chamfers, and simple holes where their selections
 resolve. ZIP magic and the format 1 manifest are checked. Unsupported history uses
 the shared STEP fallback, with a named loss. See [Onshape reader](onshape.md) for
 the mapping and bundle requirements.
@@ -138,7 +138,7 @@ What converts today, and what still stands in the way upstream:
 so a format improves in Dutchman when it improves there.
 
 Resolved Solid Edge holes in shared CADIR model history use the common hole mapper:
-simple, drilled, counterbore and countersink forms and supported cosmetic metric
+simple, drilled, counterbore, and countersink forms and supported cosmetic metric
 threads. Missing source dimensions or extents retain geometry with a reason; native
 hole-table decoding and design-only hole projection remain upstream/mapping gaps.
 See [Solid Edge](solidedge.md#resolved-hole-history).
