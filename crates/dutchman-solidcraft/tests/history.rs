@@ -29061,3 +29061,66 @@ fn the_body_at_the_marker_is_the_one_the_replay_is_checked_against() {
     assert_eq!(volume.len(), 1);
     assert!((volume[0] - 1000.0).abs() / 1000.0 < dutchman_solidcraft::VOLUME_TOLERANCE);
 }
+
+#[test]
+fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
+    for circles in [false, true] {
+        let mut model = cube_with_history(2.0, whole_sketch(), None);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let (entities, rings) = if circles {
+            (
+                vec![circle(1, [0.0, 0.0], 4.0), circle(2, [4.0, 0.0], 4.0)],
+                vec![vec![1], vec![2]],
+            )
+        } else {
+            (
+                vec![
+                    line(1, [0.0, 0.0], [4.0, 0.0]),
+                    line(2, [4.0, 0.0], [4.0, 4.0]),
+                    line(3, [4.0, 4.0], [0.0, 4.0]),
+                    line(4, [0.0, 4.0], [0.0, 0.0]),
+                    line(5, [4.0, 0.0], [8.0, 0.0]),
+                    line(6, [8.0, 0.0], [8.0, 4.0]),
+                    line(7, [8.0, 4.0], [4.0, 4.0]),
+                ],
+                vec![vec![1, 2, 3, 4], vec![5, 6, 7, 2]],
+            )
+        };
+        let regions: Vec<Value> =
+            rings
+                .iter()
+                .enumerate()
+                .map(|(i, ring)| {
+                    let boundary: Vec<Value> = ring.iter().map(|key| json!({
+                "entity":format!("f3d:model:sketch-entity#{key}"),
+                "parameter_range":[0.0, if circles {std::f64::consts::TAU} else {1.0}],
+                "reversed": !circles && i == 1 && *key == 2
+            })).collect();
+                    json!({"kind":"trimmed","outer_boundary":boundary,"hole_boundaries":[]})
+                })
+                .collect();
+        wire["model"]["sketch_entities"] = json!(entities);
+        wire["model"]["sketch_constraints"] = json!([]);
+        wire["model"]["features"][1]["outputs"] = json!([]);
+        wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = json!({
+            "kind":"planar","value":{"kind":"sketch_regions","value":{
+                "sketch":SKETCH,"regions":regions}}});
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{report:?}"
+        );
+        let extrude = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "extrude")
+            .unwrap();
+        assert_eq!(extrude["profiles"]["type"], "points");
+        assert_eq!(extrude["profiles"]["points"].as_array().unwrap().len(), 2);
+    }
+}

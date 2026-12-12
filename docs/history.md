@@ -851,3 +851,8 @@ with a specific reason.
 
 The internal Corner Join mapper accepts only fully known, unassumed seam controls.
 Native Inventor corner seams remain unsupported until cadmpeg supplies those controls.
+
+When projecting design history, trimmed selected region boundaries retain their curve
+parameter ranges on each consuming feature. They are not treated as loops of whole
+sketch curves: several regions may share those curves without making a self-crossing
+whole profile.

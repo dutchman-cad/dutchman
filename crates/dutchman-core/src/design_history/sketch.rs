@@ -324,6 +324,14 @@ impl Sketches<'_> {
                     .into_iter()
                     .flatten(),
             ) {
+                // A trimmed ring is a boundary of an arrangement region, not a
+                // loop of whole carrier curves. Keep it on the consumer only.
+                if ring
+                    .as_array()
+                    .is_some_and(|edges| edges.iter().any(|edge| edge.get("interval").is_some()))
+                {
+                    continue;
+                }
                 let boundary = json!(ring
                     .as_array()
                     .into_iter()
@@ -421,7 +429,7 @@ impl Sketches<'_> {
                     let boundaries = self.boundaries(sketch);
                     let index = |ring: &Value| {
                         let value = json!(ring.as_array().into_iter().flatten().map(|edge|
-                            json!({"entity":edge.get("entity"),"reversed":false})).collect::<Vec<_>>());
+                            json!({"entity":edge.get("entity"),"reversed":edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)})).collect::<Vec<_>>());
                         boundaries.iter().position(|candidate| *candidate == value)
                     };
                     return json!({"kind":"loops", "outer":region.get("outer").and_then(index),
@@ -611,6 +619,29 @@ mod selection_tests {
                 "s"
             ),
             json!({"kind":"sketch","value":"s"})
+        );
+    }
+}
+
+#[cfg(test)]
+mod trimmed_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn trimmed_region_carriers_are_not_whole_sketch_loops() {
+        let region = json!({"outer":[{"entity":"a","interval":[0.,0.5]},
+            {"entity":"b","interval":[0.5,1.]}],"holes":[]});
+        let selection = json!({"picks":{"kind":"named","value":[{"target":{
+            "kind":"sketch_region","value":{"sketch":"s","region":region}}}]}});
+        let design = json!({"features":[{"definition":{"operation":{"value":{
+            "profile":selection}}}}]});
+        let sketches = Sketches::new(&design);
+        assert!(sketches.boundaries("s").is_empty());
+        assert_eq!(
+            sketches
+                .selected(&selection, "s")
+                .pointer("/value/regions/0/kind"),
+            Some(&json!("trimmed"))
         );
     }
 }
