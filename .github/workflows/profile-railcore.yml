@@ -1,0 +1,46 @@
+name: Profile RailCore map stage
+
+# Temporary: a symbolized profile of one public file, for the draft PR that carries it.
+on:
+  pull_request:
+    paths:
+      - .github/workflows/profile-railcore.yml
+
+permissions:
+  contents: read
+
+jobs:
+  profile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Install perf
+        run: sudo apt-get update -q && sudo apt-get install -yq linux-tools-common linux-tools-generic linux-tools-$(uname -r) || sudo apt-get install -yq linux-tools-generic
+      - name: Build symbolized release
+        env:
+          CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+          CARGO_PROFILE_RELEASE_STRIP: none
+        run: cargo build --release --locked -p dutchman --bin dutchman
+      - name: Fetch the public RailCore 300ZL file
+        run: |
+          mkdir -p prof
+          curl -sfL -o prof/railcore.f3z "https://raw.githubusercontent.com/railcore/parts/81ef3be6c712e56782142dbce4b736994c4a1477/DXF/f3z/RailCore%20II%20300ZL%20-%20Nov%202019.f3z"
+      - name: Profile
+        run: |
+          sudo sysctl -w kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
+          PERF=$(ls /usr/lib/linux-tools/*/perf | head -1)
+          $PERF record -F 49 -g -o prof/perf.data -- timeout 5400 target/release/dutchman convert prof/railcore.f3z -o prof/r.sc --json --quiet --yes --no-verify --diagnostics prof/diag.log > prof/r.json 2> prof/r.err || true
+          $PERF report -i prof/perf.data --no-children --sort symbol --stdio 2>/dev/null | grep -v '^#' | grep -v '^$' | head -120 > prof/top-self.txt
+          $PERF report -i prof/perf.data --children --sort symbol --stdio 2>/dev/null | grep -E '^ +[0-9]' | head -150 > prof/top-children.txt
+          head -60 prof/top-self.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: railcore-profile
+          path: |
+            prof/top-self.txt
+            prof/top-children.txt
+            prof/diag.log
+            prof/r.err
