@@ -298,6 +298,7 @@ pub(super) fn map(
         .and_then(Value::as_array)
         .filter(|groups| !groups.is_empty() && groups.len() <= LIMIT)
         .ok_or("its edge groups are missing")?;
+    refuse_unmodeled(definition, kind, groups)?;
     let curvatures = source_curvatures(feature, kind, groups.len())?;
     if curvatures.iter().any(|v| *v)
         && CURVATURE_BUILT_FROM.is_none_or(|first| ctx.target_version < first)
@@ -343,6 +344,102 @@ pub(super) fn map(
         ctx.blends.push(pending);
     }
     main.ok_or_else(|| "its edge groups are missing".to_owned())
+}
+
+fn stated(value: &Value) -> bool {
+    match value {
+        Value::Null => false,
+        Value::String(text) => !text.is_empty(),
+        Value::Array(items) => !items.is_empty(),
+        Value::Object(fields) => !fields.is_empty(),
+        _ => true,
+    }
+}
+
+/// Words in a source option name that change where or how far a blend runs beyond the radius or
+/// distance this mapping reads.
+const UNMODELED_WORDS: &[&str] = &[
+    "setback", "corner", "overflow", "roll", "miter", "vertex", "keep",
+];
+
+/// Exact defaults named by cadmpeg's pinned Fusion set records. Do not infer defaults from
+/// substrings or coerce types: an unfamiliar spelling or value has unknown semantics.
+fn default_blend_option(kind: &str, key: &str, value: &Value) -> bool {
+    match (kind, key) {
+        ("fillet", "rolling_ball_corner") => value.as_bool() == Some(true),
+        ("chamfer", "corner_type") => value.as_str() == Some("chamfer"),
+        _ => false,
+    }
+}
+
+/// Refuse a blend that states anything its SolidCraft mapping does not carry: vertex setbacks or
+/// corner and overflow options, a group field other than its edges and one size, or a size with
+/// a second value, so the blend never comes through with a size or shape the source did not have.
+fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<(), String> {
+    let what = |key: &str| {
+        format!("it states {key}, which is not supported yet: SolidCraft's blend would not match the source's")
+    };
+    let Some(fields) = definition.as_object() else {
+        return Err("its blend is malformed".to_owned());
+    };
+    for (key, value) in fields {
+        if ![
+            "groups",
+            "flip_direction",
+            "native_options",
+            "source_settings",
+        ]
+        .contains(&key.as_str())
+            && stated(value)
+        {
+            return Err(what(key));
+        }
+    }
+    for arena in ["native_options", "source_settings"] {
+        let Some(options) = definition.get(arena).and_then(Value::as_object) else {
+            continue;
+        };
+        for (key, value) in options {
+            let lower = key.to_ascii_lowercase();
+            if stated(value)
+                && UNMODELED_WORDS.iter().any(|word| lower.contains(word))
+                && !default_blend_option(kind, key, value)
+            {
+                return Err(what(key));
+            }
+        }
+    }
+    let size = if kind == "fillet" { "radius" } else { "spec" };
+    for group in groups {
+        let Some(fields) = group.as_object() else {
+            return Err("its edge group is malformed".to_owned());
+        };
+        for (key, value) in fields {
+            if !["edges", "radius", "spec", "tangency_weight"].contains(&key.as_str())
+                && stated(value)
+            {
+                return Err(what(key));
+            }
+        }
+        let Some(law) = group.get(size).and_then(Value::as_object) else {
+            continue;
+        };
+        let known: &[&str] = match law.get("kind").and_then(Value::as_str) {
+            Some("constant") => &["kind", "radius"],
+            Some("chordal") => &["kind", "chord_length"],
+            Some("distance") => &["kind", "distance"],
+            Some("two_distances") => &["kind", "first", "second"],
+            Some("distance_angle") => &["kind", "distance", "angle"],
+            // Other laws are refused by name where they are read.
+            _ => continue,
+        };
+        for (key, value) in law {
+            if !known.contains(&key.as_str()) && stated(value) {
+                return Err(what(&format!("{key} in its {size}")));
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Check before mapping any group: deduplication must not discard a tangent continuation,
@@ -3611,6 +3708,105 @@ mod tests {
         let mut notes = dutchman_core::Report::default();
         super::super::refusal::report(&json!({"name": "Treatment"}), reason, &mut notes);
         notes.losses().first().and_then(|loss| loss.code.clone())
+    }
+
+    #[test]
+    fn default_blend_options_preserve_mapping_and_other_values_name_the_key() {
+        for (kind, key, default, alternatives) in [
+            (
+                "fillet",
+                "rolling_ball_corner",
+                json!(true),
+                vec![json!(false), json!(1), json!("true")],
+            ),
+            (
+                "chamfer",
+                "corner_type",
+                json!("chamfer"),
+                vec![json!("miter"), json!("blend"), json!("unknown"), json!(1)],
+            ),
+        ] {
+            let groups = if kind == "fillet" {
+                json!([{"edges": picks(&["a"]), "radius": {"kind": "constant", "radius": 2.0}}])
+            } else {
+                json!([{"edges": picks(&["a"]), "spec": {"kind": "distance", "distance": 2.0}}])
+            };
+            let map = |definition: &Value| {
+                let model = blend_edges();
+                let mut ctx = Context::testing(&model);
+                let feature = json!({"id": "f", "name": "Treatment", "definition": {"kind": "operation",
+                    "value": {"kind": kind, "value": definition}}, "dependencies": [],
+                    "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+                super::map(
+                    &feature,
+                    definition,
+                    &mut ctx,
+                    &mut dutchman_core::Report::default(),
+                )
+                .map(|main| (main, ctx.extra.clone()))
+            };
+            let plain = json!({"groups": groups});
+            let expected = map(&plain).unwrap();
+            let mut defaults = plain.clone();
+            for arena in ["native_options", "source_settings"] {
+                defaults[arena] = json!({key: default.clone()});
+            }
+            assert_eq!(map(&defaults).unwrap(), expected);
+            for arena in ["native_options", "source_settings"] {
+                for value in &alternatives {
+                    let mut definition = plain.clone();
+                    definition[arena] = json!({key: value});
+                    let error = map(&definition).unwrap_err();
+                    assert!(error.contains(key), "{error}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn blends_with_unmodeled_options_stop_the_history_instead_of_dropping_them() {
+        let plain = |radius: Value| json!([{"edges": picks(&["a"]), "radius": radius}]);
+        let constant = json!({"kind": "constant", "radius": 2.0});
+        assert!(blend("fillet", plain(constant.clone()), json!({}), None).is_ok());
+        let mut extra_size = constant.clone();
+        extra_size["end_radius"] = json!(4.0);
+        let mut group_field = plain(constant.clone());
+        group_field[0]["corner_type"] = json!("setback");
+        for (kind, groups) in [
+            ("fillet", plain(extra_size)),
+            ("fillet", group_field),
+            (
+                "chamfer",
+                json!([{"edges": picks(&["a"]),
+                "spec": {"kind": "distance", "distance": 1.0, "second": 2.0}}]),
+            ),
+            (
+                "chamfer",
+                json!([{"edges": picks(&["a"]), "spec": {"kind": "distance",
+                "distance": 1.0}, "setbacks": [{"vertex": "v"}]}]),
+            ),
+        ] {
+            let error = blend(kind, groups, json!({}), None).unwrap_err();
+            assert!(error.contains("not supported yet"), "{error}");
+        }
+        for arena in ["native_options", "source_settings"] {
+            let model = blend_edges();
+            let mut ctx = Context::testing(&model);
+            let definition = json!({"groups": plain(constant.clone()),
+                arena: {"cornerType": "rolling", "other": ""}});
+            let feature = json!({"id": "f", "name": "Treatment", "definition": {"kind": "operation",
+                "value": {"kind": "fillet", "value": definition.clone()}}, "dependencies": [],
+                "source_properties": {}, "source_content": [], "outputs": [], "ordinal": 0});
+            let error = super::map(
+                &feature,
+                &definition,
+                &mut ctx,
+                &mut dutchman_core::Report::default(),
+            )
+            .unwrap_err();
+            assert!(error.contains("cornerType"), "{error}");
+            assert!(ctx.blends.is_empty());
+        }
     }
 
     #[test]
