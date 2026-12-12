@@ -297,3 +297,8 @@ Design-only profile selections at a feature's input may reference a preceding sk
 or a sketch owned by that feature. A reference to a later sketch stops projection
 at that feature with `design-history/feature-not-projected`. Repeated or cyclic
 timelines decline projection with `design-history/not-projected`, keeping final geometry.
+
+Synthetic history fixtures use the shared `dutchman-solidcraft/tests/common` adapter.
+Sketch consumers and native blockers remain in their stated timeline scope; body ownership
+alone does not move them into another product's timeline when that history has sketches.
+Parameter rows retain their ordinal order, and native profile picks retain their source name.
