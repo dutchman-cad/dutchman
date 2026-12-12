@@ -183,3 +183,20 @@ fn indexed_output_positions_scale_without_changing_order() {
         assert!(index.named_outputs(&feature_id(n)).is_empty());
     }
 }
+
+#[test]
+fn feature_and_body_reads_share_one_resolution_per_evaluation() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let index = super::StateIndex::new(&ir);
+    let made = index.made_by(&feature_id(1));
+    assert_eq!(made, made_by(&ir, &feature_id(1)));
+    assert_eq!(
+        index.consumed_by(&feature_id(2)),
+        consumed_by(&ir, &feature_id(2))
+    );
+    assert_eq!(index.topology(&made[0]), topology(&ir, &made[0]));
+    let first = index.records("test:design:evaluation#1").unwrap();
+    let second = index.records("test:design:evaluation#1").unwrap();
+    assert!(std::rc::Rc::ptr_eq(&first, &second));
+    assert_eq!(index.resolved.borrow().len(), 2);
+}

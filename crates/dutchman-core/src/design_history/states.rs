@@ -9,7 +9,9 @@
 //! or holds with other faces, exists only in these states, so a conversion that wants it reads
 //! the state again through [`topology`].
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
+use std::rc::Rc;
 
 use cadmpeg_core::decode::ResourceLimits;
 use cadmpeg_ir::design::container::Container;
@@ -133,8 +135,9 @@ impl<'a> OutputIndex<'a> {
         Self { places, named }
     }
 
+    #[cfg(test)]
     pub(super) fn final_outputs(&self, ir: &CadIr, feature: &str) -> Vec<String> {
-        final_outputs_at(ir, self.places.get(feature))
+        StateIndex::new(ir).final_outputs(feature)
     }
 
     pub(super) fn named_outputs(&self, feature: &str) -> Vec<String> {
@@ -142,30 +145,96 @@ impl<'a> OutputIndex<'a> {
     }
 }
 
-fn place<'a>(ir: &'a CadIr, feature: &str) -> Option<Place<'a>> {
-    let containers: BTreeMap<&str, &Container> = ir
-        .design
-        .containers
-        .iter()
-        .map(|container| (container.id().as_str(), container))
-        .collect();
-    for scope in &ir.design.scopes {
-        let mut order = Vec::new();
-        let mut seen = BTreeSet::new();
-        for root in &scope.roots {
-            walk(&containers, root, &mut seen, &mut order);
-        }
-        if let Some((_, before, after)) =
-            order.into_iter().find(|(id, _, _)| id.as_str() == feature)
-        {
-            return Some(Place {
-                scope,
-                before,
-                after,
-            });
+/// Stored evaluation records shared by all feature and body reads of one immutable document.
+/// Failed resolutions are cached too; no cache survives the caller's conversion.
+pub struct StateIndex<'a> {
+    ir: &'a CadIr,
+    outputs: OutputIndex<'a>,
+    resolved: RefCell<BTreeMap<String, Option<Rc<StoredState>>>>,
+}
+
+struct StoredState {
+    records: Rc<Topology>,
+    names: Vec<Value>,
+    name_count: usize,
+}
+
+impl<'a> StateIndex<'a> {
+    /// Index the timeline once, resolving each evaluation only on its first use.
+    pub fn new(ir: &'a CadIr) -> Self {
+        Self {
+            ir,
+            outputs: OutputIndex::new(ir),
+            resolved: RefCell::new(BTreeMap::new()),
         }
     }
-    None
+
+    fn resolve(&self, evaluation: &Evaluation) -> Option<Rc<StoredState>> {
+        let mut resolved = self.resolved.borrow_mut();
+        resolved
+            .entry(evaluation.id.as_str().to_owned())
+            .or_insert_with(|| {
+                let state = self
+                    .ir
+                    .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
+                    .ok()?;
+                Some(Rc::new(StoredState {
+                    records: Rc::new(state.records().clone()),
+                    name_count: state.names().len(),
+                    names: state
+                        .names()
+                        .iter()
+                        .filter(|_| {
+                            state.records().bodies.len() == 1
+                                && state.records().faces.len() <= SAMPLED_EDGES
+                                && state.names().len() <= SAMPLED_EDGES
+                        })
+                        .filter_map(|(entity, entry)| {
+                            Some(json!({"entity": entity, "name": entry.name.as_ref()?}))
+                        })
+                        .collect(),
+                }))
+            })
+            .clone()
+    }
+
+    /// Bodies made by a feature, using the shared state resolutions.
+    pub fn made_by(&self, feature: &str) -> Vec<StateBody> {
+        made_by_in(self, feature)
+    }
+    /// Bodies consumed by a feature, using the shared state resolutions.
+    pub fn consumed_by(&self, feature: &str) -> Vec<StateBody> {
+        consumed_by_in(self, feature)
+    }
+    /// Records of a stored evaluation, resolved once for this index.
+    pub fn records(&self, id: &str) -> Option<Rc<Topology>> {
+        let evaluation = self
+            .ir
+            .design
+            .evaluations
+            .iter()
+            .find(|evaluation| evaluation.id.as_str() == id)?;
+        Some(self.resolve(evaluation)?.records.clone())
+    }
+    /// Records held by a historical body.
+    pub fn topology(&self, body: &StateBody) -> Option<Topology> {
+        let evaluation = self
+            .ir
+            .design
+            .evaluations
+            .iter()
+            .find(|evaluation| evaluation.id.as_str() == body.evaluation)?;
+        Some(self.resolve(evaluation)?.records.as_ref().clone())
+    }
+    pub(super) fn final_outputs(&self, feature: &str) -> Vec<String> {
+        final_outputs_at(self, self.outputs.places.get(feature))
+    }
+    pub(super) fn named_outputs(&self, feature: &str) -> Vec<String> {
+        self.outputs.named_outputs(feature)
+    }
+    pub(super) fn input_topology(&self, feature: &str) -> Option<Value> {
+        input_topology_in(self, feature)
+    }
 }
 
 /// The evaluation of the state of `scope` at `position`, when the design layer stores one.
@@ -186,15 +255,12 @@ fn evaluation<'a>(
 /// The bodies of the state of `scope` at `position`, with their names, when it is stored and
 /// resolves.
 fn bodies(
-    ir: &CadIr,
+    index: &StateIndex<'_>,
     scope: &DesignScope,
     position: &Position,
-) -> Option<(String, BTreeMap<String, Option<String>>, Topology)> {
-    let evaluation = evaluation(ir, scope, position)?;
-    let state = ir
-        .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
-        .ok()?;
-    let records = state.records().clone();
+) -> Option<(String, BTreeMap<String, Option<String>>, Rc<Topology>)> {
+    let evaluation = evaluation(index.ir, scope, position)?;
+    let records = index.resolve(evaluation)?.records.clone();
     let named = records
         .bodies
         .iter()
@@ -229,13 +295,18 @@ fn faces(topology: &Topology, body: &str) -> BTreeSet<String> {
 /// geometry does not hold either (or holds with other faces): the bodies the feature made that
 /// only the history keeps. Empty when the design layer stores no state on either side of it.
 pub fn made_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {
-    let Some(place) = place(ir, feature) else {
+    StateIndex::new(ir).made_by(feature)
+}
+
+fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
+    let ir = index.ir;
+    let Some(place) = index.outputs.places.get(feature) else {
         return Vec::new();
     };
-    let Some((evaluation, after, records)) = bodies(ir, place.scope, &place.after) else {
+    let Some((evaluation, after, records)) = bodies(index, place.scope, &place.after) else {
         return Vec::new();
     };
-    let before = bodies(ir, place.scope, &place.before)
+    let before = bodies(index, place.scope, &place.before)
         .map(|(_, bodies, _)| bodies)
         .unwrap_or_default();
     let mut found = Vec::new();
@@ -267,17 +338,18 @@ pub fn made_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {
 /// ordinary output bindings, rather than historical bodies requiring an import.
 #[cfg(test)]
 pub(super) fn final_outputs(ir: &CadIr, feature: &str) -> Vec<String> {
-    final_outputs_at(ir, place(ir, feature).as_ref())
+    StateIndex::new(ir).final_outputs(feature)
 }
 
-fn final_outputs_at(ir: &CadIr, place: Option<&Place<'_>>) -> Vec<String> {
+fn final_outputs_at(index: &StateIndex<'_>, place: Option<&Place<'_>>) -> Vec<String> {
+    let ir = index.ir;
     let Some(place) = place else {
         return Vec::new();
     };
-    let Some((_, after, records)) = bodies(ir, place.scope, &place.after) else {
+    let Some((_, after, records)) = bodies(index, place.scope, &place.after) else {
         return Vec::new();
     };
-    let before = bodies(ir, place.scope, &place.before)
+    let before = bodies(index, place.scope, &place.before)
         .map(|(_, bodies, _)| bodies)
         .unwrap_or_default();
     after
@@ -323,13 +395,17 @@ pub(super) fn named_outputs(ir: &CadIr, feature: &str) -> Vec<String> {
 /// The bodies the state before `feature` holds that the state after it does not: the bodies the
 /// feature consumed. Empty when the design layer stores no state on either side of it.
 pub fn consumed_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {
-    let Some(place) = place(ir, feature) else {
+    StateIndex::new(ir).consumed_by(feature)
+}
+
+fn consumed_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
+    let Some(place) = index.outputs.places.get(feature) else {
         return Vec::new();
     };
-    let Some((_, after, _)) = bodies(ir, place.scope, &place.after) else {
+    let Some((_, after, _)) = bodies(index, place.scope, &place.after) else {
         return Vec::new();
     };
-    let Some((evaluation, before, _)) = bodies(ir, place.scope, &place.before) else {
+    let Some((evaluation, before, _)) = bodies(index, place.scope, &place.before) else {
         return Vec::new();
     };
     before
@@ -346,16 +422,7 @@ pub fn consumed_by(ir: &CadIr, feature: &str) -> Vec<StateBody> {
 
 /// The records of the stored state that holds `body`.
 pub fn topology(ir: &CadIr, body: &StateBody) -> Option<Topology> {
-    let id = ir
-        .design
-        .evaluations
-        .iter()
-        .find(|evaluation| evaluation.id.as_str() == body.evaluation)?
-        .id
-        .clone();
-    ir.resolved_evaluation_state(&id, &ResourceLimits::default())
-        .ok()
-        .map(|state| state.records().clone())
+    StateIndex::new(ir).topology(body)
 }
 
 /// The most edges of a stored input state the projection samples.
@@ -366,27 +433,26 @@ const SAMPLED_EDGES: usize = 2_000;
 /// that borders an edge the projection cannot sample (a carrier other than a line or a circle)
 /// is left out, so a pick of it is refused rather than read from a partial boundary. `None`
 /// when the design layer stores no state before the feature, or the state holds several bodies.
+#[cfg(test)]
 pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
-    let place = place(ir, feature)?;
-    let evaluation = evaluation(ir, place.scope, &place.before)?;
-    let state = ir
-        .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
-        .ok()?;
+    StateIndex::new(ir).input_topology(feature)
+}
+
+fn input_topology_in(index: &StateIndex<'_>, feature: &str) -> Option<Value> {
+    let place = index.outputs.places.get(feature)?;
+    let evaluation = evaluation(index.ir, place.scope, &place.before)?;
+    let state = index.resolve(evaluation)?;
     // A state of several bodies (an assembly's scope) or past the sampling bound is never
     // sampled, so decide that on the typed records before copying them to JSON: the copy of a
     // whole assembly's geometry for each blend ran a large assembly out of memory.
-    if state.records().bodies.len() != 1 || state.records().faces.len() > SAMPLED_EDGES {
+    if state.records.bodies.len() != 1 || state.records.faces.len() > SAMPLED_EDGES {
         return None;
     }
-    if state.names().len() > SAMPLED_EDGES {
+    if state.name_count > SAMPLED_EDGES {
         return None;
     }
-    let entity_names: Vec<_> = state
-        .names()
-        .iter()
-        .filter_map(|(entity, entry)| Some(json!({"entity": entity, "name": entry.name.as_ref()?})))
-        .collect();
-    let records = state.records().clone();
+    let entity_names = &state.names;
+    let records = state.records.as_ref().clone();
     let rows = serde_json::to_value(&records).ok()?;
     let by_id = |arena: &str| -> BTreeMap<&str, &Value> {
         rows.get(arena)

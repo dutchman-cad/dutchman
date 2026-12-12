@@ -298,13 +298,14 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
             return None;
         }
     };
+    let outputs_index = states::StateIndex::new(ir);
     // The faces and edges a pick can only name in the state just before its feature.
     plan.input_topologies = plan
         .order
         .members
         .iter()
         .filter(|id| plan.reads_input_topology(id))
-        .filter_map(|id| states::input_topology(ir, id))
+        .filter_map(|id| outputs_index.input_topology(id))
         .collect();
     let mut out = Rows::default();
     let sketches = sketch::Sketches::new(&design);
@@ -314,10 +315,9 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     }
     // Output identity is optional: never use it to select timeline members.
     let mut bound = BTreeSet::new();
-    let outputs_index = states::OutputIndex::new(ir);
     for row in &mut out.features {
         if let Some(id) = row.get("id").and_then(Value::as_str) {
-            let mut outputs = outputs_index.final_outputs(ir, id);
+            let mut outputs = outputs_index.final_outputs(id);
             if outputs.is_empty() {
                 outputs = outputs_index.named_outputs(id);
                 outputs.retain(|body| !bound.contains(body));
