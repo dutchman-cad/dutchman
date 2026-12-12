@@ -1,5 +1,8 @@
 # Getting started
 
+Large-design conversion avoids temporary copies of STEP text and streams container
+JSON while writing. Decoder memory limits still apply; output is unchanged.
+
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
 
 Component catalogs follow assembly nesting, including repeated insertions.
@@ -233,6 +236,12 @@ The current release is v0.5.1. See the [v0.5.1 release notes](https://github.com
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
 
+SolidCraft also limits each STEP import to 512 MB (536,870,912 bytes), before compression.
+Dutchman stops a STEP restatement as soon as a write would exceed that limit, rather than
+building the whole oversized STEP. Convert parts separately with
+`dutchman convert FILE --part N`; `dutchman diagnose FILE` lists part numbers.
+If one part alone is too large, simplify it in the source application and convert again.
+
 ## Install
 
 - **Mac:** `brew install --cask dutchman-cad/tap/dutchman-convert` for the app, or
@@ -343,6 +352,12 @@ end face survives in the stored model, the area of the region the extrude sweeps
 that face's area (within 1 mm² or 3%, which absorbs arcs measured as fine polygons); a mismatch blocks the extrude, and the history stops
 there. An extrude whose region cannot be checked this way stays kept and is marked
 `profile_unverified` in the JSON report (see [json.md](json.md)).
+
+When an inferred sketch region fails the source body comparison, the refusal includes
+its measured difference (such as area, volume, or face count) when available. If no
+candidate matches, the report gives the closest candidate's failure: the one that passed
+the most checks (body count, position, box, volume, area, then surface). This is
+diagnostic evidence, not proof that the other candidates failed the same check.
 
 Face extrusions on imported bases require a matching final source result after the
 input face is proved. An intermediate result, an unavailable check, or a measured
@@ -485,6 +500,10 @@ name is a label, not a request to substitute a similarly named SolidCraft recipe
 We cannot create a physical material from an appearance without a stated density.
 The STEP loss describes the embedded geometry payload; resolved looks stored beside
 that payload can preserve more than STEP's base color.
+
+We retry unresolved face appearance points with a finer bounded surface-parameter grid,
+including thin rims around holes. We keep points on the exact surface and check them
+against the trim loops and boundary clearance; unresolved faces still report a loss.
 
 A Dropped definition-level appearance binding names its body or face target.
 “Its target is absent from the decoded model” means no decoded geometry can receive it; “its target exists in the decoded

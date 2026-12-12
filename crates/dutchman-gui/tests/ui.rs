@@ -6667,7 +6667,15 @@ fn last_copy(harness: &Harness<'static, App>) -> Option<String> {
 #[test]
 #[ignore = "renders GPU screenshots of the report-flow walk; set DUTCHMAN_REPORT_FLOW_CASES"]
 fn report_flow_case_screenshots() {
-    let cases = PathBuf::from(std::env::var_os("DUTCHMAN_REPORT_FLOW_CASES").unwrap());
+    // This walk replays saved reports rather than converting repository fixtures.
+    // An explicit workflow filter can select it even when the default skip is active.
+    let Some(cases) = std::env::var_os("DUTCHMAN_REPORT_FLOW_CASES") else {
+        eprintln!(
+            "Skipping report_flow_case_screenshots: saved walkthrough fixtures are absent; set DUTCHMAN_REPORT_FLOW_CASES to the cases folder to render this walk."
+        );
+        return;
+    };
+    let cases = PathBuf::from(cases);
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
     let reports = cases.join("1-full-FHCS (SolidCraft)");
