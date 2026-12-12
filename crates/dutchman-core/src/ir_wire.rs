@@ -40,7 +40,7 @@ fn state_definition_sketches(ir: &CadIr, rows: &mut [Value]) -> Result<(), serde
             .find(|definition| Some(definition.id.as_str()) == id)
             .map_or(&[][..], |definition| definition.sketches.as_slice());
         if let Some(row) = row.as_object_mut() {
-            row.insert("sketches".to_owned(), serde_json::to_value(&sketches)?);
+            row.insert("sketches".to_owned(), serde_json::to_value(sketches)?);
         }
     }
     Ok(())
