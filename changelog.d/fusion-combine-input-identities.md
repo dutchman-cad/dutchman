@@ -1,4 +1,3 @@
 ### Formats
 
-- Resolve Fusion Combine operands by exact named body identities in historical input states with several bodies.
-  docs/fusion.md
+- Fusion Combine features convert when their bodies come from a history step with several bodies.
