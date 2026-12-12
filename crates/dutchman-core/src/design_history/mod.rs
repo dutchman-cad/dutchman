@@ -600,7 +600,11 @@ impl Plan {
             .and_then(|row| row.get_mut("source_properties"))
             .and_then(Value::as_object_mut)
         {
-            for key in ["historical_face_sketch", "historical_face_profiles"] {
+            for key in [
+                "historical_face_sketch",
+                "historical_face_profiles",
+                "affected_bodies",
+            ] {
                 if let Some(text) = operation
                     .pointer(&format!(
                         "/value/source_settings/dutchman:{key}/value/value"

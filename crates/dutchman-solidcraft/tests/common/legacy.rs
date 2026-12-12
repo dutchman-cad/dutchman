@@ -98,7 +98,96 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     let mut last = String::new();
     for _ in 0..64 {
         match dutchman_core::ir_wire::from_value(wire.clone()) {
-            Ok(ir) => return Ok(ir),
+            Ok(mut ir) => {
+                // Output bindings remain names even when a sampled input replaces
+                // the evaluation at the producer's timeline position.
+                use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+                use cadmpeg_ir::design::refs::EntityRef;
+                let mut entries = ir.design.names.entries().clone();
+                entries.retain(|_, entry| match &entry.name {
+                    Some(TopoName::Generated {
+                        feature,
+                        kind: NameKind::Body,
+                        ..
+                    }) => !legacy["model"]["features"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|row| {
+                            row["id"].as_str() == Some(feature.as_str())
+                                && row["outputs"].as_array().is_some_and(Vec::is_empty)
+                        }),
+                    _ => true,
+                });
+                let mut seen = std::collections::BTreeSet::new();
+                for feature in legacy["model"]["features"].as_array().into_iter().flatten() {
+                    if feature
+                        .pointer("/definition/value/value/op")
+                        .and_then(Value::as_str)
+                        != Some("new_body")
+                    {
+                        continue;
+                    }
+                    for output in feature["outputs"].as_array().into_iter().flatten() {
+                        let Some(body) = ir
+                            .geometry
+                            .bodies
+                            .iter()
+                            .find(|b| Some(b.id.as_str()) == output.as_str())
+                        else {
+                            continue;
+                        };
+                        if !seen.insert(body.id.clone()) {
+                            continue;
+                        }
+                        let Some(producer) = ir
+                            .design
+                            .features
+                            .iter()
+                            .find(|f| Some(f.id.as_str()) == feature["id"].as_str())
+                        else {
+                            continue;
+                        };
+                        entries.insert(
+                            EntityRef::Body(body.id.clone()),
+                            NameEntry {
+                                name: Some(TopoName::Generated {
+                                    kind: NameKind::Body,
+                                    feature: producer.id.clone(),
+                                    role: Some(GenerationRole::Body),
+                                    generator: None,
+                                    index: None,
+                                }),
+                                native: None,
+                            },
+                        );
+                    }
+                }
+                for feature in &mut ir.design.features {
+                    if let Some(slots) = legacy["model"]["features"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|row| row["id"].as_str() == Some(feature.id.as_str()))
+                        .and_then(|row| row.pointer("/source_properties/affected_bodies"))
+                        .and_then(Value::as_str)
+                    {
+                        if let cadmpeg_ir::design::feature::FeatureOperation::Extrude(extrude) =
+                            &mut feature.definition.operation
+                        {
+                            extrude.source_settings.insert(
+                                serde_json::from_value(json!("dutchman:affected_bodies")).unwrap(),
+                                serde_json::from_value(
+                                    json!({"kind":"text","value":{"kind":"literal","value":slots}}),
+                                )
+                                .unwrap(),
+                            );
+                        }
+                    }
+                }
+                ir.design.names = entries.into();
+                return Ok(ir);
+            }
             Err(message) => {
                 // A row of the model view that the document no longer has a field for.
                 if sort_arena(&mut wire, &message) {

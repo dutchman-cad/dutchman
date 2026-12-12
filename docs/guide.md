@@ -869,7 +869,9 @@ Offset faces targeting SolidCraft 0.45 or newer bind their historical face point
 unique earlier named body in the part's history. Multiple source names for that same body
 count as one body. Circular boundaries use points clear of
 both outer trims and holes. An offset-face body blocker means ownership is not proven;
-selecting among several input bodies is not supported yet. The original geometry is kept.
+when a stored input holds several bodies, every selected face must have the same
+proven owner, and that owner must name an earlier written body. Otherwise the original
+geometry is kept.
 Older targets keep the previous point-only representation.
 
 Extrusions whose design span states through-all at both ends keep a symmetric

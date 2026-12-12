@@ -223,10 +223,12 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
             let body_index = owner
                 .as_ref()
                 .and_then(|o| bodies.iter().position(|b| *b == o["body"]))
-                .unwrap_or(0);
+                .or_else(|| {
+                    (bodies.len() == 1 && rows(input, "face_owners").is_empty()).then_some(0)
+                });
             // Faces belong to shells through Face.shell; shell members hold only
             // wire edges, free vertices and SubD, not duplicate face references.
-            records["faces"].as_array_mut().unwrap().push(json!({"id":face,"shell":id("shell",body_index),"surface":surface,"sense":if geometry.as_ref().is_some_and(|g|g["reversed"]==true){"reversed"}else{"forward"},"loops":if coedges.is_empty() {json!({"kind":"partial_unspecified","loops":[]})} else {json!({"kind":"classified","outer":ring,"inner":[]})}}));
+            records["faces"].as_array_mut().unwrap().push(json!({"id":face,"shell":body_index.map(|i| id("shell",i)).unwrap_or_else(|| id("shell",bodies.len())),"surface":surface,"sense":if geometry.as_ref().is_some_and(|g|g["reversed"]==true){"reversed"}else{"forward"},"loops":if coedges.is_empty() {json!({"kind":"partial_unspecified","loops":[]})} else {json!({"kind":"classified","outer":ring,"inner":[]})}}));
         }
         // Edges without face adjacency are explicit wire members, not orphan records.
         let wires: Vec<_> = samples
