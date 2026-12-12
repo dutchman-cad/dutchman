@@ -6947,7 +6947,7 @@ mod tests {
         h.run_steps(4);
         assert_eq!(h.state().batch_problem_indices(), vec![1]);
         assert!(h.state().batch_private_results.entries.is_empty());
-        h.get_by_label("Send these 1 files privately").click();
+        h.get_by_label("Send privately: 1").click();
         h.run_steps(4);
         assert_eq!(h.state().batch_private_results.entries.len(), 1);
         assert_eq!(

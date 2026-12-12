@@ -43,6 +43,10 @@ progress, the pause, and how long it lasts, done or stopped, and the reason an e
 with the **Stop**, **Open**, and **Download CAD Lifeboat** buttons. The message CAD Lifeboat adds
 itself and the errors when the export job can't be written stay English for now.
 
+The completed batch summary uses English and German catalog text, with count-neutral
+labels for perfect conversions, real problems, notes, and private sends. Translated batch ids
+belong only in the translated catalog, not in the pending catalog.
+
 The batch private-send review uses English and German catalog text for its consent notice,
 **Send** and **Cancel** buttons, and successful-send confirmation.
 

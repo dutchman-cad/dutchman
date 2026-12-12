@@ -9329,24 +9329,24 @@ fn batch_review_screenshots(private_review: bool) {
     let demo = screenshot_state::demo();
     let german = locale == "de-DE";
     let perfect = if german {
-        "1 Dateien perfekt konvertiert. In SolidCraft öffnen"
+        "Perfekt konvertiert: 1. In SolidCraft öffnen"
     } else {
-        "1 files converted perfectly. Open them in SolidCraft"
+        "Converted perfectly: 1. Open in SolidCraft"
     };
     let problems = if german {
-        "2 Dateien mit echten Problemen. Zur Verbesserung an Dutchman senden"
+        "Echte Probleme: 2. Zur Verbesserung an Dutchman senden"
     } else {
-        "2 files have real problems. Send them so Dutchman can fix them"
+        "Real problems: 2. Send them so Dutchman can fix them"
     };
     let notes = if german {
-        "1 Dateien nur mit Hinweisen konvertiert"
+        "Nur Hinweise: 1"
     } else {
-        "1 files converted with notes only"
+        "Notes only: 1"
     };
     let send = if german {
-        "Diese 2 Dateien privat senden"
+        "Privat senden: 2"
     } else {
-        "Send these 2 files privately"
+        "Send privately: 2"
     };
     for (theme, name) in [
         (ThemePreference::Light, "day"),

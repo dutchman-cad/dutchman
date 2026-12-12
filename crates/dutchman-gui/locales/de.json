@@ -16,24 +16,24 @@
     "text": "Privat an den Cloud-Posteingang gesendet"
   },
   "batch.perfect": {
-    "source": "{count} files converted perfectly. Open them in SolidCraft",
-    "text": "{count} Dateien perfekt konvertiert. In SolidCraft öffnen"
+    "source": "Converted perfectly: {count}. Open in SolidCraft",
+    "text": "Perfekt konvertiert: {count}. In SolidCraft öffnen"
   },
   "batch.problems": {
-    "source": "{count} files have real problems. Send them so Dutchman can fix them",
-    "text": "{count} Dateien mit echten Problemen. Zur Verbesserung an Dutchman senden"
+    "source": "Real problems: {count}. Send them so Dutchman can fix them",
+    "text": "Echte Probleme: {count}. Zur Verbesserung an Dutchman senden"
   },
   "batch.notes": {
-    "source": "{count} files converted with notes only",
-    "text": "{count} Dateien nur mit Hinweisen konvertiert"
+    "source": "Notes only: {count}",
+    "text": "Nur Hinweise: {count}"
   },
   "batch.notes_shape": {
     "source": "These notes don't change the shape.",
     "text": "Diese Hinweise ändern die Form nicht."
   },
   "batch.send": {
-    "source": "Send these {count} files privately",
-    "text": "Diese {count} Dateien privat senden"
+    "source": "Send privately: {count}",
+    "text": "Privat senden: {count}"
   },
   "batch.open": {
     "source": "Open",
