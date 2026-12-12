@@ -152,10 +152,6 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                 }
             }
         }
-        // Grounding defines the fixed reference before movable joints are solved.
-        out.sort_by_key(|row| {
-            row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
-        });
         if out.len() > MAX_ROWS {
             return Err("too many joint rows".to_owned());
         }
@@ -583,18 +579,6 @@ fn export_joint(
                 *slot(&mut legacy, range)? = json!({});
             }
             *slot(slot(&mut legacy, range)?, bound)? = json!(literal(field(value, "value")?)?);
-        }
-    }
-    // Bounds retained as source settings need the same legacy discriminant.
-    for key in ["angular_limits", "linear_limits"] {
-        if let Some(bounds) = legacy.get_mut(key) {
-            let kind = match (bounds.get("minimum"), bounds.get("maximum")) {
-                (Some(_), Some(_)) => "range",
-                (Some(_), None) => "minimum",
-                (None, Some(_)) => "maximum",
-                (None, None) => return Err("joint limit has no bounds".into()),
-            };
-            *slot(bounds, "kind")? = json!(kind);
         }
     }
     let alignment = joint

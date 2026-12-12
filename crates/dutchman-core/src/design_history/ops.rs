@@ -456,7 +456,9 @@ fn swept_profile(
     }
     let (sketch, carrier) = profile(selection, feature, plan, sketches)?;
     Ok((
-        sketches.selected(selection.unwrap_or(&Value::Null), sketch),
+        super::sketch::whole_loops_as_profiles(
+            sketches.selected(selection.unwrap_or(&Value::Null), sketch),
+        ),
         vec![carrier.to_owned()],
     ))
 }

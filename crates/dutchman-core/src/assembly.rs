@@ -1335,11 +1335,15 @@ fn local_components_in_document(
                 == Some("joint")
         })
     });
-    let ordered = if has_design_joints {
+    let mut ordered: Vec<&Value> = if has_design_joints {
         normalized.iter().collect()
     } else {
         joints_in_timeline_order(&normalized, arena("features"))
     };
+    // Solve grounding first while preserving the reader's timeline and exported row order.
+    ordered.sort_by_key(|row| {
+        row.pointer("/operands/kind").and_then(Value::as_str) != Some("grounded")
+    });
     let (joints, mut left_out) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
 
     let own_part = if !loose.is_empty() {
@@ -3226,7 +3230,15 @@ fn joint(
         "revolute" => {
             let limits = match kind.get("angular_limits") {
                 None | Some(Value::Null) => None,
-                Some(limits) => match limits.get("kind").and_then(Value::as_str) {
+                Some(limits) => match limits.get("kind").and_then(Value::as_str).or_else(|| {
+                    // Design exports retain independent bounds without a legacy kind tag.
+                    match (limits.get("minimum"), limits.get("maximum")) {
+                        (Some(_), Some(_)) => Some("range"),
+                        (Some(_), None) => Some("minimum"),
+                        (None, Some(_)) => Some("maximum"),
+                        (None, None) => None,
+                    }
+                }) {
                     Some("range") => {
                         let bound = |key: &str| limits.get(key).and_then(Value::as_f64);
                         match (bound("minimum"), bound("maximum")) {

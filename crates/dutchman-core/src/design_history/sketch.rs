@@ -421,8 +421,8 @@ impl Sketches<'_> {
     }
 }
 
-/// A loft section that selects only whole, hole-free loops keeps the mapper's profile-index
-/// operand, which loft sections are written from; any other selection is returned unchanged.
+/// Profile consumers keep the mapper's profile indices for whole, hole-free loops.
+/// Shared selection projection retains regions, including holes and trimmed boundaries.
 pub(super) fn whole_loops_as_profiles(selected: Value) -> Value {
     let Some(sketch) = selected.pointer("/value/sketch").cloned() else {
         return selected;
