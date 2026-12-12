@@ -1,7 +1,7 @@
 # Triaging reports
 
 For maintainers. Dutchman is the one place users report problems, whatever code the problem
-is in: they never need to know whether cadmpeg, Dutchman or SolidCraft has to change. We sort
+is in: they never need to know whether cadmpeg, Dutchman, or SolidCraft has to change. We sort
 each report and take what belongs upstream there. Reporters who want to help can choose
 [optional steps from report to fix](testing-your-library.md#want-to-go-further), using only
 synthetic files. Every step needs their agreement; their own designs stay local.
@@ -34,7 +34,7 @@ synthetic files. Every step needs their agreement; their own designs stay local.
    `stage:project`.
 3. **Upstream.** Add `upstream:cadmpeg` or `upstream:solidcraft` from the report's `upstream`,
    or from what you find. Leave it off when the fix is Dutchman's.
-4. **Duplicates.** Search open issues for the same message, code or blocked reason (numbers
+4. **Duplicates.** Search open issues for the same message, code, or blocked reason (numbers
    aside). Close a duplicate with a link to the first, and add its counts and ids there.
 5. **A file to work from.** If no synthetic public file shows the cause, add `needs-fixture`.
    Offer the [minimum-reproduction step](testing-your-library.md#want-to-go-further).

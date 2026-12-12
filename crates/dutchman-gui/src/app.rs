@@ -3571,7 +3571,7 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.add_space(theme::SPACE_4);
                     ui.label(
-                        RichText::new("Drop design files, folders, ZIPs or link shortcuts here")
+                        RichText::new("Drop design files, folders, ZIPs, or link shortcuts here")
                             .heading(),
                     );
                     ui.label(
@@ -3749,7 +3749,7 @@ impl App {
                     .add_enabled(
                         enabled,
                         egui::TextEdit::singleline(&mut self.share_link)
-                            .hint_text("Onshape, public Fusion or Google Drive file link")
+                            .hint_text("Onshape, public Fusion, or Google Drive file link")
                             .char_limit(8192)
                             .desired_width((ui.available_width() - button_room).clamp(120.0, 360.0))
                             .min_size(egui::vec2(0.0, height))
@@ -6716,13 +6716,13 @@ fn display_home(path: &Path) -> String {
 fn preset_description(preset: Preset) -> &'static str {
     match preset {
         Preset::Fast => {
-            "Shape only; no feature history, sketches, parameters or joints. Least memory."
+            "Shape only; no feature history, sketches, parameters, or joints. Least memory."
         }
         Preset::Standard => {
-            "Feature history, sketches, parameters and joints that map; leaves history out if it would not fit in free memory."
+            "Feature history, sketches, parameters, and joints that map; leaves history out if it would not fit in free memory."
         }
         Preset::Full => {
-            "Feature history, sketches, parameters and joints that map. Most memory; keeps history regardless of free memory."
+            "Feature history, sketches, parameters, and joints that map. Most memory; keeps history regardless of free memory."
         }
     }
 }

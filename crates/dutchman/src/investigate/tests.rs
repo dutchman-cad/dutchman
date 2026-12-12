@@ -59,7 +59,7 @@ fn anonymous(report: &Value, input: &Path, out: &Path) -> Value {
 #[test]
 fn numbers_are_found_and_written_n() {
     assert_eq!(
-        numbers("v0.2.8, 182.1342 mm2 and f3z."),
+        numbers("v0.2.8, 182.1342 mm2, and f3z."),
         ["0.2.8", "182.1342", "2", "3"]
     );
     assert_eq!(

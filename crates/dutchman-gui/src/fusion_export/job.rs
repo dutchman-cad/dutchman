@@ -273,7 +273,7 @@ pub fn validate(job: &Value) -> Result<(), String> {
             .enumerate()
             .any(|(i, f)| formats.iter().take(i).any(|earlier| earlier == f))
     {
-        return Err("formats must be f3d, step or both".into());
+        return Err("formats must be f3d, step, or both".into());
     }
     for key in [
         "include_references",
