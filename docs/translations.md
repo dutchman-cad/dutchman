@@ -69,9 +69,11 @@ a check that was replaced by a newer one, a server with no saved copy or a respo
 large, stay English for now.
 
 The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
-add-folder page and the reasons it gives when a folder can't be added or saved. The Onshape
-status, program names, and errors from the system, such as one from the start-at-login setting,
-stay English for now.
+add-folder page and the reasons it gives when a folder can't be added or saved. The first-screen heading, folder labels and dialogs, start-at-login control, notifications,
+relative check times and Onshape status also have German translations. Program names and
+errors from the system, such as one from the start-at-login setting, stay as supplied.
+The Sync screenshot test includes the German first screen at 1280×800, with bounds checks
+for its labels, buttons and validation message.
 
 The **These files already exist** window, shown before a conversion that would replace files in
 the output folder, uses the catalogs for its heading, note, and buttons. The reason given for each
