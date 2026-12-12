@@ -343,9 +343,6 @@ are reported and left out; unavailable referenced configurations use the saved a
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
 If no referenced part can be read, the stop message names up to three distinct part files to find.
 
-Whole, hole-free sketch loops retain profile indices for extrusions, sweeps and lofts;
-selections with holes or trimmed boundaries retain their region boundaries.
-
 Before a history is built, Dutchman checks each extrude's profile region against the
 source. When the design's only geometry-building feature is a blind one-sided extrude whose
 end face survives in the stored model, the area of the region the extrude sweeps must match
