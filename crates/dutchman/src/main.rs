@@ -40,13 +40,16 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum OnshapeCommand {
-    /// Connect your Onshape account: asks for your API keys, tests them and saves them.
+    /// Connect your Onshape account in your browser, or choose --api-keys.
     Login {
-        /// Company Onshape host or HTTPS address (Enterprise only).
+        /// Configure API keys instead of browser sign-in.
+        #[arg(long)]
+        api_keys: bool,
+        /// Company Onshape host or HTTPS address (Enterprise only; implies API keys).
         #[arg(long)]
         host: Option<String>,
     },
-    /// Forget the saved Onshape API keys.
+    /// Forget saved Onshape sign-in tokens and API keys.
     Logout,
     /// Show whether Onshape is connected, and as whom. Never shows keys.
     Status,
@@ -669,8 +672,14 @@ fn run_cli() -> ExitCode {
         }
 
         Command::Onshape {
-            command: OnshapeCommand::Login { host },
-        } => onshape_login(host.as_deref()),
+            command: OnshapeCommand::Login { api_keys, host },
+        } => {
+            if api_keys || host.is_some() {
+                onshape_login(host.as_deref())
+            } else {
+                onshape_oauth_login()
+            }
+        }
         Command::Onshape {
             command: OnshapeCommand::Logout,
         } => onshape_logout(),
@@ -2149,6 +2158,60 @@ fn onshape_reason(error: &dutchman::onshape::Error) -> String {
     }
 }
 
+fn onshape_oauth_login() -> ExitCode {
+    onshape_oauth_login_with_browser(dutchman::onshape::oauth::open_browser)
+}
+
+fn onshape_oauth_login_with_browser(
+    open_browser: impl Fn(&str) -> dutchman::onshape::Result<()>,
+) -> ExitCode {
+    use dutchman::onshape::oauth::{Authorization, TokenStore, Tokens};
+    use std::io::{BufRead, Read};
+    let result = (|| {
+        let flow = Authorization::start()?;
+        let redirect_uri = flow.redirect_uri.clone();
+        println!(
+            "Finish signing in in your browser. Cancel with Ctrl+C.\n{}",
+            flow.url
+        );
+        let _ = open_browser(&flow.url);
+        let code = if flow.is_oob() {
+            eprintln!("Paste the authorization code from Onshape:");
+            let mut code = String::new();
+            if std::io::stdin()
+                .lock()
+                .take(4097)
+                .read_line(&mut code)
+                .is_err()
+            {
+                code.clear();
+            }
+            flow.pasted_code(&code)?
+        } else {
+            flow.wait(
+                &std::sync::atomic::AtomicBool::new(false),
+                std::time::Duration::from_secs(120),
+            )?
+        };
+        drop(flow);
+        let fallback = TokenStore::system().save(Tokens::exchange(&code, &redirect_uri)?)?;
+        if fallback {
+            eprintln!("{}", dutchman::onshape::oauth::FALLBACK_WARNING);
+        }
+        Ok::<(), dutchman::onshape::Error>(())
+    })();
+    match result {
+        Ok(()) => {
+            println!("Onshape connected.");
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("{}", e.message);
+            ExitCode::FAILURE
+        }
+    }
+}
+
 fn onshape_login(host: Option<&str>) -> ExitCode {
     use std::io::{BufRead, Write};
     let mut err = std::io::stderr();
@@ -2183,7 +2246,7 @@ fn onshape_login(host: Option<&str>) -> ExitCode {
             ExitCode::SUCCESS
         }
         Err(error) => {
-            eprintln!("{} Nothing was saved.", onshape_reason(&error));
+            eprintln!("{}", onshape_reason(&error));
             ExitCode::FAILURE
         }
     }
@@ -2191,9 +2254,12 @@ fn onshape_login(host: Option<&str>) -> ExitCode {
 
 fn onshape_logout() -> ExitCode {
     let store = dutchman::onshape::Store::system();
-    match store.forget() {
+    match dutchman::onshape::oauth::TokenStore::system()
+        .forget()
+        .and_then(|()| store.forget())
+    {
         Ok(()) => {
-            println!("Saved Onshape keys removed.");
+            println!("Saved Onshape credentials removed.");
             if store.environment_overrides() {
                 println!("ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are still set in your environment; remove them to disconnect fully.");
             }
@@ -2214,7 +2280,7 @@ fn onshape_status() -> ExitCode {
             if host != dutchman::onshape::DEFAULT_HOST {
                 println!("Onshape host: {host}");
             }
-            println!("Connected as {user} (keys from {}).", source.label());
+            println!("Connected as {user} (credentials from {}).", source.label());
             ExitCode::SUCCESS
         }
         Ok(Connection::NotConnected) => {
