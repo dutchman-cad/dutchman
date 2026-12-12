@@ -556,6 +556,25 @@ fn fusion_parameter_key(id: &str) -> Option<(String, String, u32)> {
     let length = length.parse::<usize>().ok()?;
     let stream = tail.get(..length)?;
     let record = tail.get(length..)?.parse::<u32>().ok()?;
+    fusion_stream_key(member, stream, record)
+}
+
+/// The independently retained native record, without rebuilding a neutral ID.
+fn fusion_native_parameter_key(row: &Value) -> Option<(String, String, u32)> {
+    let native = text(row, "native_ref")?.strip_prefix("f3d:")?;
+    let (stream, record) = native.rsplit_once(":design-parameter#")?;
+    let (member, stream) = match stream.split_once('@') {
+        Some((member, stream)) => (Some(member), stream),
+        None => (None, stream),
+    };
+    fusion_stream_key(member, stream, record.parse().ok()?)
+}
+
+fn fusion_stream_key(
+    member: Option<&str>,
+    stream: &str,
+    record: u32,
+) -> Option<(String, String, u32)> {
     // Decode the stream only, after consuming its encoded byte length. Never decode
     // the whole identity: delimiters inside a stream must remain stream content.
     let mut bytes = Vec::with_capacity(stream.len());
@@ -606,9 +625,10 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
         text(row, "id").is_some_and(|candidate| {
             candidate == id
                 || (!exact
-                    && key
-                        .as_ref()
-                        .is_some_and(|key| fusion_parameter_key(candidate).as_ref() == Some(key)))
+                    && key.as_ref().is_some_and(|key| {
+                        fusion_parameter_key(candidate).as_ref() == Some(key)
+                            || fusion_native_parameter_key(row).as_ref() == Some(key)
+                    }))
         })
     };
     let by_identity = super::json::rows(design, "parameters").any(identity_matches);

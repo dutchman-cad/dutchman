@@ -108,7 +108,8 @@ Planar up-to-face ends with circular or mixed line/arc boundaries need SolidCraf
 analytic curved ends at that version. A recovered Fusion circular start reports
 `history/extent-face-inferred`; review that inferred face in SolidCraft.
 Fusion archive (`.f3z`) dimension bindings retain their member identity when matching
-encoded parameter stream keys; a missing parameter still stops that feature by name.
+encoded parameter stream keys or the parameter’s retained native record identity.
+Missing or ambiguous parameters still stop that feature by name.
 Fusion designs saved without design history keep their imported bodies and planar sketches, without inventing a feature timeline.
 
 Fusion body-state changes without a resolved timeline position stop history with a

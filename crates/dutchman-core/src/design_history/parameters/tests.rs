@@ -409,3 +409,61 @@ fn fusion_member_dimensions_bind_unprefixed_stream_table_keys() {
         );
     }
 }
+
+#[test]
+fn fusion_dimension_matches_retained_native_parameter_record() {
+    use cadmpeg_ir::design::{dimension::Dimension, ids::ParameterId, parameter::DesignParameter};
+
+    // 52 bytes of encoded stream, then record 707: the final 7 in a
+    // feature's ID is its own record number, not part of the stream name.
+    let lookup =
+        "f3d:left@model:parameter#52:f3d%3AFusionAssetName[Active]/Design1/BulkStream.dat707";
+    let canonical = fusion_parameter_key(lookup).unwrap();
+    assert_eq!(
+        canonical,
+        (
+            "left".into(),
+            "FusionAssetName[Active]/Design1/BulkStream.dat".into(),
+            707
+        )
+    );
+    let dimension = Dimension::<f64>::Parameter(ParameterId::mint(lookup).unwrap());
+    let dimension = serde_json::to_value(dimension).unwrap();
+    let make_row = |member: &str, id: &str| {
+        let mut row = parameter(id, 0, None);
+        row["scope"] = json!("f3d:root:product-definition#1");
+        row["native_ref"] = json!(format!(
+            "f3d:{member}@FusionAssetName[Active]/Design1/BulkStream.dat:design-parameter#707"
+        ));
+        row["native_options"] = json!({});
+        row["source_settings"] = json!({});
+        let typed: DesignParameter = serde_json::from_value(row).unwrap();
+        serde_json::to_value(typed).unwrap()
+    };
+    let row = make_row("left", "f3d:left@model:parameter#retained");
+    eprintln!(
+        "dimension lookup: {}\nparameter table: {}\nnative record: {}",
+        dimension["value"], row["id"], row["native_ref"]
+    );
+    assert_eq!(fusion_native_parameter_key(&row), Some(canonical));
+    let design = json!({"parameters": [row.clone(), make_row("right", "f3d:right@model:parameter#retained")]});
+    assert_eq!(bound(&design, &dimension).unwrap().unwrap().value, 7.0);
+    let other = json!({"parameters": [make_row("right", "f3d:right@model:parameter#retained")]});
+    assert!(bound(&other, &dimension)
+        .unwrap_err()
+        .ends_with("is missing"));
+    assert!(
+        bound(&json!({"parameters": [row.clone(), row]}), &dimension)
+            .unwrap_err()
+            .ends_with("is ambiguous")
+    );
+    // The canonical producer spelling already works without any fallback.
+    let exact = make_row("left", lookup);
+    assert_eq!(
+        bound(&json!({"parameters": [exact]}), &dimension)
+            .unwrap()
+            .unwrap()
+            .value,
+        7.0
+    );
+}
