@@ -569,6 +569,15 @@ impl eframe::App for Window {
     }
 }
 
+/// Builds the real first screen for GPU screenshot tests without starting the tray helper.
+#[cfg(feature = "test-support")]
+pub fn for_screenshot(
+    cc: &eframe::CreationContext<'_>,
+    state_file: PathBuf,
+) -> impl eframe::App + use<> {
+    Window::new(cc, state_file)
+}
+
 /// Opens the window and returns when it is closed.
 pub fn run() -> Result<(), String> {
     let state_file = sync_state::path().ok_or("cannot find the per-user config folder")?;
