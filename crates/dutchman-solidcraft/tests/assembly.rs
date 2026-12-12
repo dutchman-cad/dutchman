@@ -3313,7 +3313,14 @@ fn saved_wire_edges_keep_the_solid_appearance_in_each_placement() {
             .filter(|feature| feature["type"] == "import" && feature["suppressed"] == false)
             .collect();
         assert_eq!(imports.len(), 1);
-        assert!(imports[0].get("body_names").is_none());
+        // The design-layer path may state the import name explicitly. Either
+        // representation must name only the solid, never the saved edge.
+        if let Some(names) = imports[0].get("body_names") {
+            assert_eq!(
+                names,
+                &json!([if stored { "Stored solid" } else { "Block" }])
+            );
+        }
         let name = doc["appearances"]["bodies"]
             .as_object()
             .unwrap()
@@ -3346,10 +3353,12 @@ fn saved_wire_edges_keep_the_solid_bodys_original_name() {
             .iter()
             .find(|feature| feature["type"] == "import" && feature["suppressed"] == false)
             .unwrap();
-        // These are the names of the STEP products used before wire-edge
-        // correspondence was available, rather than the solid's CADIR "Body".
-        assert!(import.get("body_names").is_none());
+        // Preserve the original STEP product name whether correspondence is
+        // implicit or stated explicitly by the design-layer import.
         let expected = if stored { "Stored solid" } else { "Block" };
+        if let Some(names) = import.get("body_names") {
+            assert_eq!(names, &json!([expected]));
+        }
         assert!(doc["appearances"]["bodies"].get(expected).is_some());
         let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
         let mut step = String::new();
@@ -3439,8 +3448,10 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
         let notes: Vec<_> = report
             .losses()
             .iter()
-            .filter(|l| l.subject == "appearance" || l.subject.ends_with(": appearance"))
+            .filter(|l| l.code.as_deref() == Some("dutchman/appearance.unwritable-body"))
             .collect();
+        // cadmpeg also reports STEP appearance reductions. Count Dutchman's
+        // diagnosis of the unwritable sibling, not the encoder's internals.
         assert_eq!(notes.len(), 1, "{:?}", report.losses());
         assert_eq!(
             notes[0].code.as_deref(),
@@ -3459,7 +3470,9 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
             .unwrap()
             .iter()
             .filter(|feature| feature["type"] == "import" && feature["suppressed"] == false)
-            .all(|feature| feature.get("body_names").is_none()));
+            .all(|feature| feature.get("body_names").is_none_or(|names| {
+                names == &json!([if stored { "Stored solid" } else { "Block" }])
+            })));
         if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
             assert_eq!(evaluate(&cli, &bytes).len(), 2);
         }

@@ -86,3 +86,8 @@ Read AGENTS.md and docs/agents/solidworks.md, then follow the issue brief.
 Synthetic history fixtures that edit the legacy model view must translate captured input
 states into design evaluations after generating output snapshots. Generated fixture snapshots
 may be rebuilt after edits; explicitly captured design evaluations remain authoritative.
+
+Assembly appearance tests should check the effective import body names, allowing explicit
+correspondence only when it preserves the original names and solid count. Select a specific
+Dutchman appearance loss by its stable code when testing that diagnosis; STEP export losses
+may describe additional reductions independently. Keep appearance and placement assertions.
