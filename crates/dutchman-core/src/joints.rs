@@ -285,9 +285,9 @@ fn project(
             return Err("joint limits are not supported yet".to_owned());
         }
         let bounds = field(limit, "limits")?;
-        let minimum = literal(field(bounds, "min")?)?;
-        let maximum = literal(field(bounds, "max")?)?;
-        if minimum > maximum {
+        let minimum = bounds.get("min").map(literal).transpose()?;
+        let maximum = bounds.get("max").map(literal).transpose()?;
+        if minimum.zip(maximum).is_some_and(|(min, max)| min > max) {
             return Err("joint limits are reversed".to_owned());
         }
         legacy_kind
@@ -295,7 +295,12 @@ fn project(
             .ok_or("joint kind is not an object")?
             .insert(
                 "angular_limits".to_owned(),
-                json!({"kind":"range","minimum":minimum,"maximum":maximum}),
+                json!({"kind": match (minimum, maximum) {
+                    (Some(_), Some(_)) => "range",
+                    (Some(_), None) => "minimum",
+                    (None, Some(_)) => "maximum",
+                    (None, None) => return Err("joint limit has no bounds".to_owned()),
+                }, "minimum":minimum,"maximum":maximum}),
             );
     }
     let alignment = match joint
