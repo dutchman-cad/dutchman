@@ -1632,3 +1632,9 @@ what the design writer supports. Check the source dimensions and placement, then
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes whose origin is outside the length range (including negative and non-finite
 coordinates) are omitted with a history loss reason.
+
+Before a design is imported, the conversion report names closed shells in the written
+STEP with edges used once or more than twice; these may import open or as separate bodies.
+The report also counts multi-coedge bounds with unstated edge endpoints. Their decoded
+order is retained: endpoints are not evaluated from the edge curve. These diagnostics
+do not change the STEP geometry or repair the source topology.
