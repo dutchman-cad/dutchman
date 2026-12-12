@@ -79,7 +79,11 @@ the previous mapping. Native participant expressions are not interpreted. A join
 with several output bodies still uses the previous mapping because its surviving
 body identities are not established by those outputs.
 
-Operations whose target bodies are a chosen subset with unread picks stop at mapping: that body selection is not supported yet.
+Editable history stops before an operation whose target bodies are a chosen subset
+with unread picks: that body selection is not supported yet. The check runs before
+history inference, including when the selection is retained only in the typed
+design record. An all-body scope or a selection with decoded picks does not trigger
+this refusal.
 
 On SolidCraft 0.44 and newer, a consumed boolean tool with no final body row
 keeps a name only when its identity is proved: the source retains exactly one
