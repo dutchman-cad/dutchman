@@ -1665,6 +1665,3 @@ history conversion. Sections that mix sketches, or regions with holes, are not s
 Inferred partial-history profiles are checked against face counts in the stored design
 evaluation after their feature, when a unique stored body matches the source body id.
 A different face count keeps the original geometry with a named refusal reason.
-
-Design history retains explicit alternate loop nesting for extrusions and
-revolutions. Sketch distance dimensions retain their axis and parameter binding.
