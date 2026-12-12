@@ -110,6 +110,11 @@ The endpoint mapping does not repair a misdecoded axis or instance set.
 Whole-sketch hole placements exclude construction geometry, including reference origin
 points. Explicit entity selections can still use construction points or circle centers.
 
+Native edge picks saved by FreeCAD 1.1.4 can use their resolved design edge when a
+single stored dependency evaluation contains that exact edge. Dutchman still checks
+the sampled geometry against the rebuilt body; missing or ambiguous matches keep
+the final imported shape and explain which binding could not be established.
+
 Fillets and chamfers need resolved named edges of their base feature's stored shape,
 before the blend.
 Dutchman preserves those edges when it removes the hidden intermediate shapes. It accepts
