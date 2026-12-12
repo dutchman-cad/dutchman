@@ -341,7 +341,7 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
             }
         }
     }
-    wire["design"]["evaluations"] = json!(evaluations);
+    super::store_evaluations(wire, evaluations);
 }
 
 #[cfg(test)]

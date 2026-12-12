@@ -167,6 +167,13 @@ fn restore_closed_profiles(wire: &mut Value) {
     }
 }
 
+/// Evaluation arenas are sets keyed by identity, independent of timeline order.
+fn store_evaluations(wire: &mut Value, mut evaluations: Vec<Value>) {
+    evaluations.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+    evaluations.dedup_by(|a, b| a["id"] == b["id"]);
+    wire["design"]["evaluations"] = json!(evaluations);
+}
+
 /// Puts the arena a refusal names ("`design.features` states its records out of id order")
 /// in increasing order of identity. The adapter states features in timeline order, while the
 /// document keeps every arena sorted by id; the order of the history lives in its containers.
@@ -1591,6 +1598,22 @@ fn unused() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evaluations_are_ordered_and_unique_without_changing_the_kept_state() {
+        let first = json!({"id": "test:design:evaluation#1", "content": {"kept": true}});
+        let second = json!({"id": "test:design:evaluation#2", "content": {"kept": true}});
+        let mut wire = json!({"design": {"evaluations": []}});
+        store_evaluations(
+            &mut wire,
+            vec![second.clone(), first.clone(), second.clone()],
+        );
+        assert_eq!(wire["design"]["evaluations"], json!([first, second]));
+        let original = wire.clone();
+        let rows = wire["design"]["evaluations"].as_array().unwrap().clone();
+        store_evaluations(&mut wire, rows);
+        assert_eq!(wire, original);
+    }
 
     #[test]
     fn surface_outputs_keep_the_sheet_body_kind() {

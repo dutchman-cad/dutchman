@@ -237,7 +237,7 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
         });
         evaluations.push(json!({"id":id("evaluation",0),"scope":scope["definition"],"status":"current","of":{"kind":"state","value":position},"content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":bodies.iter().filter_map(|b| b.as_str().map(|id| (id.to_owned(), scope["definition"].clone()))).collect::<serde_json::Map<String, Value>>(),"members":{},"instance_bodies":[],"poses":[]}}}));
     }
-    wire["design"]["evaluations"] = json!(evaluations);
+    super::store_evaluations(wire, evaluations);
 }
 
 // Missing surfaces in old sampled rows come from the synthetic body's carriers.

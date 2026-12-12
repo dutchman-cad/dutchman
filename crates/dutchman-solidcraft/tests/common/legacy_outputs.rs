@@ -140,7 +140,7 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             evaluations.push(evaluation);
         }
     }
-    wire["design"]["evaluations"] = json!(evaluations);
+    super::store_evaluations(wire, evaluations);
 }
 
 /// The old synthetic checkpoint shorthand names box centres rather than storing
