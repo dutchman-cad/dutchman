@@ -1472,6 +1472,30 @@ fn refused_sheet_rule_keeps_its_reason_on_the_native_row() {
 }
 
 #[test]
+fn unordered_sketch_owners_remain_editable_history() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Sketch",
+            json!({"kind": "sketch", "value": sketch_id(1)}),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["containers"][0] = json!({"kind": "unordered", "value": {
+        "id": TIMELINE, "kind": "group",
+        "members": [{"kind": "feature", "value": feature_id(1)}]
+    }});
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    assert!(!super::without_design_history(&ir));
+    let (rows, written) = super::project(&ir, &mut Report::default()).unwrap();
+    assert_eq!(written.features, 1);
+    assert_eq!(written.sketches, 1);
+    assert_eq!(operation(&rows["features"][0])["kind"], "sketch");
+}
+
+#[test]
 fn unordered_snapshots_keep_sketches_without_inventing_a_timeline() {
     let mut ir = design_only(
         Vec::new(),
