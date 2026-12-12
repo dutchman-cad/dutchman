@@ -125,25 +125,65 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
 /// Reconstruct only unbranched closed line rings, retaining the entity identities and
 /// winding. Open, branching and non-line geometry remains unresolved.
 fn restore_closed_profiles(wire: &mut Value) {
-    let entities = wire.pointer("/model/sketch_entities").and_then(Value::as_array)
-        .cloned().unwrap_or_default();
-    let consumers: Vec<Value> = wire.pointer("/design/features").and_then(Value::as_array)
-        .into_iter().flatten().filter(|feature| feature.pointer("/definition/operation/kind").and_then(Value::as_str) != Some("sketch"))
-        .filter_map(|feature| feature.pointer("/definition/operation").cloned()).collect();
-    let Some(sketches) = wire.pointer_mut("/model/sketches").and_then(Value::as_array_mut) else { return };
+    let entities = wire
+        .pointer("/model/sketch_entities")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let consumers: Vec<Value> = wire
+        .pointer("/design/features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|feature| {
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                != Some("sketch")
+        })
+        .filter_map(|feature| feature.pointer("/definition/operation").cloned())
+        .collect();
+    let Some(sketches) = wire
+        .pointer_mut("/model/sketches")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
     for sketch in sketches {
-        if !sketch["profiles"].as_array().is_some_and(Vec::is_empty) { continue; }
-        if sketch["id"].as_str().is_some_and(|id| consumers.iter().any(|consumer| references(consumer, id))) { continue; }
-        let mut edges: Vec<_> = entities.iter().filter(|entity|
-            entity["sketch"] == sketch["id"] && entity["construction"] != true
-                && entity["geometry"]["kind"] == "line").collect();
+        if !sketch["profiles"].as_array().is_some_and(Vec::is_empty) {
+            continue;
+        }
+        if sketch["id"]
+            .as_str()
+            .is_some_and(|id| consumers.iter().any(|consumer| references(consumer, id)))
+        {
+            continue;
+        }
+        let mut edges: Vec<_> = entities
+            .iter()
+            .filter(|entity| {
+                entity["sketch"] == sketch["id"]
+                    && entity["construction"] != true
+                    && entity["geometry"]["kind"] == "line"
+            })
+            .collect();
         let all_edges = edges.clone();
-        edges.retain(|edge| ["start", "end"].iter().all(|key| {
-            let point = &edge["geometry"][key];
-            all_edges.iter().flat_map(|candidate| [
-                &candidate["geometry"]["start"], &candidate["geometry"]["end"]
-            ]).filter(|end| *end == point).count() == 2
-        }));
+        edges.retain(|edge| {
+            ["start", "end"].iter().all(|key| {
+                let point = &edge["geometry"][key];
+                all_edges
+                    .iter()
+                    .flat_map(|candidate| {
+                        [
+                            &candidate["geometry"]["start"],
+                            &candidate["geometry"]["end"],
+                        ]
+                    })
+                    .filter(|end| *end == point)
+                    .count()
+                    == 2
+            })
+        });
         let mut rings = Vec::new();
         while let Some(first) = edges.pop() {
             let start = &first["geometry"]["start"];
@@ -151,19 +191,33 @@ fn restore_closed_profiles(wire: &mut Value) {
             let mut ring = vec![json!({"entity":first["id"],"reversed":false})];
             let mut closed = false;
             for _ in 0..entities.len() {
-                if &end == start { closed = ring.len() >= 3; break; }
-                let matches: Vec<_> = edges.iter().enumerate().filter(|(_, edge)|
-                    edge["geometry"]["start"] == end || edge["geometry"]["end"] == end)
-                    .map(|(i, _)| i).collect();
-                if matches.len() != 1 { break; }
+                if &end == start {
+                    closed = ring.len() >= 3;
+                    break;
+                }
+                let matches: Vec<_> = edges
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, edge)| {
+                        edge["geometry"]["start"] == end || edge["geometry"]["end"] == end
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if matches.len() != 1 {
+                    break;
+                }
                 let edge = edges.remove(matches[0]);
                 let reversed = edge["geometry"]["end"] == end;
                 end = edge["geometry"][if reversed { "start" } else { "end" }].clone();
                 ring.push(json!({"entity":edge["id"],"reversed":reversed}));
             }
-            if closed { rings.push(json!(ring)); }
+            if closed {
+                rings.push(json!(ring));
+            }
         }
-        if !rings.is_empty() { sketch["profiles"] = json!(rings); }
+        if !rings.is_empty() {
+            sketch["profiles"] = json!(rings);
+        }
     }
 }
 
@@ -336,16 +390,40 @@ fn to_design(wire: &mut Value) {
     }
     // Legacy output-only features belong to the component owning their bodies.
     if let Some(rows) = features.as_mut().and_then(Value::as_array_mut) {
-        let existing_sketches: Vec<_> = original_design["features"].as_array().into_iter().flatten()
-            .filter(|feature| feature.pointer("/definition/operation/kind").and_then(Value::as_str) == Some("sketch"))
-            .filter_map(|feature| feature.pointer("/definition/operation/value").and_then(Value::as_str)).collect();
-        let sketch_inputs: Vec<String> = existing_sketches.iter().map(|id| (*id).to_owned())
-            .chain(rows.iter().filter(|row| row.pointer("/definition/value/value/sketch/sketch").and_then(Value::as_str)
-                .is_some_and(|id| existing_sketches.contains(&id)))
-                .filter_map(|row| row["id"].as_str().map(str::to_owned))).collect();
+        let existing_sketches: Vec<_> = original_design["features"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|feature| {
+                feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str)
+                    == Some("sketch")
+            })
+            .filter_map(|feature| {
+                feature
+                    .pointer("/definition/operation/value")
+                    .and_then(Value::as_str)
+            })
+            .collect();
+        let sketch_inputs: Vec<String> = existing_sketches
+            .iter()
+            .map(|id| (*id).to_owned())
+            .chain(
+                rows.iter()
+                    .filter(|row| {
+                        row.pointer("/definition/value/value/sketch/sketch")
+                            .and_then(Value::as_str)
+                            .is_some_and(|id| existing_sketches.contains(&id))
+                    })
+                    .filter_map(|row| row["id"].as_str().map(str::to_owned)),
+            )
+            .collect();
         for row in rows {
             if row.get("product_definition").is_none()
-                && !sketch_inputs.iter().any(|id| references(&row["definition"], id))
+                && !sketch_inputs
+                    .iter()
+                    .any(|id| references(&row["definition"], id))
             {
                 if let Some(owner) = definitions.iter().find(|owner| {
                     row["outputs"].as_array().is_some_and(|outputs| {
@@ -404,7 +482,10 @@ fn to_design(wire: &mut Value) {
                     .as_ref()
                     .and_then(|view| view.pointer("/model/features"))
                     .and_then(Value::as_array)
-                    .and_then(|rows| rows.iter().find(|old| old["definition"] == row["definition"]));
+                    .and_then(|rows| {
+                        rows.iter()
+                            .find(|old| old["definition"] == row["definition"])
+                    });
                 if previous.is_some_and(|old| old["definition"] == row["definition"]) {
                     if let Some(original) = original_design
                         .get("features")
@@ -1926,20 +2007,32 @@ mod closed_profile_tests {
 
     #[test]
     fn reference_loops_keep_identities_and_refuse_open_or_branched_lines() {
-        let edge = |id, a, b| json!({"id":id,"sketch":"sketch","geometry":{
-            "kind":"line","start":{"u":a,"v":0},"end":{"u":b,"v":0}}});
+        let edge = |id, a, b| {
+            json!({"id":id,"sketch":"sketch","geometry":{
+            "kind":"line","start":{"u":a,"v":0},"end":{"u":b,"v":0}}})
+        };
         let mut wire = json!({"model":{"sketches":[{"id":"sketch","profiles":[]}],
             "sketch_entities":[edge("a",0,1),edge("b",2,1),edge("c",2,0)]}});
         restore_closed_profiles(&mut wire);
         let ring = &wire["model"]["sketches"][0]["profiles"][0];
         assert_eq!(ring.as_array().unwrap().len(), 3);
-        assert!(ring.as_array().unwrap().iter().any(|edge| edge["reversed"] == true));
+        assert!(ring
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|edge| edge["reversed"] == true));
         for extra in [false, true] {
             wire["model"]["sketches"][0]["profiles"] = json!([]);
             if extra {
-                wire["model"]["sketch_entities"].as_array_mut().unwrap().push(edge("d",0,3));
+                wire["model"]["sketch_entities"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(edge("d", 0, 3));
             } else {
-                wire["model"]["sketch_entities"].as_array_mut().unwrap().pop();
+                wire["model"]["sketch_entities"]
+                    .as_array_mut()
+                    .unwrap()
+                    .pop();
             }
             restore_closed_profiles(&mut wire);
             assert_eq!(wire["model"]["sketches"][0]["profiles"], json!([]));

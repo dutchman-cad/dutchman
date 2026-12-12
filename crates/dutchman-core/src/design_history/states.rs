@@ -327,6 +327,14 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
             }
         }
     }
+    // Wire edges are input geometry too, even when no face borders them.
+    let stored_edges = by_id("edges");
+    if stored_edges.len() > SAMPLED_EDGES {
+        return None;
+    }
+    for edge in stored_edges.keys() {
+        edge_faces.entry((*edge).to_owned()).or_default();
+    }
     if edge_faces.len() > SAMPLED_EDGES {
         return None;
     }

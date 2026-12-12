@@ -428,6 +428,8 @@ impl Plan {
                 matches!(
                     kind,
                     "extrude"
+                        | "sweep"
+                        | "loft"
                         | "revolve"
                         | "hole"
                         | "fillet"

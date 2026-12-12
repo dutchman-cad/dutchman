@@ -1665,3 +1665,7 @@ history conversion. Sections that mix sketches, or regions with holes, are not s
 Inferred partial-history profiles are checked against face counts in the stored design
 evaluation after their feature, when a unique stored body matches the source body id.
 A different face count keeps the original geometry with a named refusal reason.
+
+Sweep and loft input paths can resolve whole generated edges against the stored state
+before the consuming feature, including wire edges without adjacent faces. Missing or
+ambiguous edge resolutions retain a named refusal.
