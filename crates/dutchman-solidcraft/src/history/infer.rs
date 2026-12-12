@@ -511,6 +511,13 @@ fn measured(
     let mut found: Vec<(Trial, Measure)> = Vec::new();
     let mut measured = 0usize;
     let mut unknown = false;
+    // The refusal of the candidate that passed the most checks, and how far it got.
+    let mut difference: Option<(u8, String)> = None;
+    let mut keep = |stage: u8, why: String| {
+        if difference.as_ref().is_none_or(|(best, _)| stage >= *best) {
+            difference = Some((stage, why));
+        }
+    };
     let mut mapping_failure = None;
     for candidate in &features {
         if started.elapsed() >= MEASURE_BUDGET {
@@ -537,7 +544,20 @@ fn measured(
             Fit::Matches(measure) if measure.deviation.is_none_or(|d| d.within()) => {
                 found.push((trial, measure));
             }
-            Fit::Matches(_) | Fit::Differs(_) => {}
+            Fit::Differs(why) => keep(crate::verify::mismatch_stage(&why), why),
+            Fit::Matches(measure) => {
+                if let Some(deviation) = measure.deviation {
+                    let faces = match deviation.faces {
+                        Some((got, want)) => format!("; face count is {got}, the source’s {want}"),
+                        None => String::new(),
+                    };
+                    let why = format!(
+                        "the candidate surface differs by {:.6} mm over a {:.6} mm body{faces}",
+                        deviation.max, deviation.size
+                    );
+                    keep(crate::verify::SURFACE_STAGE, why);
+                }
+            }
             // Nothing measured at all (planning, or no SolidCraft): the earlier refusal stands.
             Fit::Unknown if measured == 1 => return None,
             Fit::Unknown => unknown = true,
@@ -574,10 +594,14 @@ fn measured(
         return Some(Err(if measured == 0 {
             mapping_failure.unwrap_or_else(|| UNCONFIRMED.to_owned())
         } else {
-            format!(
+            let reason = format!(
                 "its profile region could not be inferred: none of {measured} candidate regions \
                  matches the source"
-            )
+            );
+            match difference {
+                Some((_, why)) => format!("{reason}; closest candidate: {why}"),
+                None => reason,
+            }
         }));
     };
     let against = match measure.against {
