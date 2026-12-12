@@ -1,4 +1,3 @@
-### Assemblies
+### Formats
 
-- Reduce temporary geometry copies when retaining stored part configurations, with unchanged output.
-  See docs/guide.md for configuration behavior.
+- Designs with several stored configurations use less memory while converting.

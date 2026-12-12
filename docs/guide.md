@@ -336,8 +336,6 @@ dutchman convert --json generated_unit_cube.f3d cube.sc
 
 SolidWorks parts convert in their saved configuration when its body membership is known.
 An Info note counts bodies left out from other configurations and names the saved configuration.
-Retaining stored configurations avoids copying the saved geometry before replacing it with
-each configuration's geometry; configuration output and losses stay the same.
 
 SolidWorks assemblies (`.sldasm`) convert with their external part files. Keep parts beside
 the assembly or give `--project DIR` and `--search DIR`. Missing or unreadable occurrences
