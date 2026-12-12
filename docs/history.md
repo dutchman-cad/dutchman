@@ -174,7 +174,7 @@ keeps sketches. Use `--no-sketches` as well, or `--preset fast`, for geometry al
 
 A part with a live history starts with its source-hidden sketches hidden. A sketch the source
 states hidden, or that no kept feature is built on, is hidden; for SolidWorks, Inventor, Solid
-Edge, FreeCAD, Alibre and Creo, which hide a sketch a feature absorbs, so is a sketch a kept
+Edge, FreeCAD, Alibre, and Creo, which hide a sketch a feature absorbs, so is a sketch a kept
 feature is built on. A sketch the source states visible stays visible, and Fusion and Onshape
 take only what the file states.
 
