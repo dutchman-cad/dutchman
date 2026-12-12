@@ -2270,14 +2270,14 @@ fn map_into(
 /// no feature history carries (an assembly's): every planar sketch that maps, with the
 /// parameters their dimensions use, and how many sketches did not map.
 pub(crate) fn sketches(model: &Model, report: &mut Report) -> (History, usize) {
-    sketches_where(model, &OnceCell::new(), report, &|_| true)
+    sketches_where(model, &SketchWire::new(), report, &|_| true)
 }
 
 /// [`sketches`] for the sketches whose ids `wanted` accepts; the count left out is of those.
-/// `wire` is shared between calls on the same model.
+/// `cache` is shared between calls on the same model.
 pub(crate) fn sketches_where(
     model: &Model,
-    wire: &SketchWire,
+    cache: &SketchWire,
     report: &mut Report,
     wanted: &dyn Fn(&str) -> bool,
 ) -> (History, usize) {
@@ -2297,17 +2297,22 @@ pub(crate) fn sketches_where(
     }
     // Reference sketches read only the neutral arenas in `wire::SKETCH_ARENAS`. Keep those
     // expanded once, without expanding native records or the rest of the model.
-    let Some(wire) = wire
+    let Some(wire) = cache
+        .wire
         .get_or_init(|| wire::only_arenas(&model.ir, wire::SKETCH_ARENAS).ok())
         .as_ref()
     else {
         return (kept, count);
     };
-    let mut param_notes = Report::default();
-    let (params, param_names) = params::map(model, &mut param_notes);
+    // The design's parameters do not depend on which sketches are wanted: map them once.
+    let (params, param_names, param_notes) = cache.params.get_or_init(|| {
+        let mut notes = Report::default();
+        let (params, names) = params::map(model, &mut notes);
+        (params, names, notes)
+    });
     let mut ctx = Context::new(wire);
     ctx.reading_only = Some(wire::SKETCH_ARENAS);
-    ctx.params = param_names;
+    ctx.params = param_names.clone();
     let mut left_out = 0;
     for sketch in ctx.arena("sketches") {
         if !sketch.get("id").and_then(Value::as_str).is_some_and(wanted) {
@@ -2331,7 +2336,7 @@ pub(crate) fn sketches_where(
             Err(_) => left_out += 1,
         }
     }
-    kept.params = params;
+    kept.params = params.clone();
     params::unsigned_dimensions(&mut kept, &ctx);
     let used = kept
         .features
@@ -2367,9 +2372,30 @@ pub(crate) fn sketches_where(
     (kept, left_out)
 }
 
-/// The arenas the reference sketches read, in the wire form of the model. Built the first
-/// time it is asked for, so a conversion that maps several groups of sketches builds it once.
-pub(crate) type SketchWire = OnceCell<Option<Value>>;
+/// The arenas the reference sketches read, in the wire form of the model, and the design's
+/// parameters as SolidCraft states them with their notes. Each is built the first time it is
+/// asked for, so a conversion that maps several groups of sketches builds them once.
+#[derive(Default)]
+pub(crate) struct SketchWire {
+    wire: OnceCell<Option<Value>>,
+    params: OnceCell<(Vec<Value>, BTreeMap<String, String>, Report)>,
+}
+
+impl SketchWire {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    #[cfg(test)]
+    fn set(&self, wire: Option<Value>) -> Result<(), Option<Value>> {
+        self.wire.set(wire)
+    }
+
+    #[cfg(test)]
+    fn get(&self) -> Option<&Option<Value>> {
+        self.wire.get()
+    }
+}
 
 /// What SolidCraft rebuilt before each blend, as [`crate::verify::replay_edges`] reports it.
 pub(crate) type Replayed = Result<Vec<Result<crate::verify::Replay, String>>, String>;
