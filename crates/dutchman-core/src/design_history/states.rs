@@ -15,7 +15,8 @@ use cadmpeg_core::decode::ResourceLimits;
 use cadmpeg_ir::design::container::Container;
 use cadmpeg_ir::design::evaluation::Evaluation;
 use cadmpeg_ir::design::ids::{ContainerId, FeatureId};
-use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
+use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
 use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::CadIr;
@@ -213,6 +214,35 @@ pub(super) fn final_outputs(ir: &CadIr, feature: &str) -> Vec<String> {
                 && ir.geometry.bodies.iter().any(|body| body.id.as_str() == id)
                 && faces(&ir.geometry, id) == faces(&records, id)
         })
+        .collect()
+}
+
+/// Final bodies the design layer's name table states `feature` generated as a body. A source
+/// with no stored states binds its parts through these names.
+pub(super) fn named_outputs(ir: &CadIr, feature: &str) -> Vec<String> {
+    ir.design
+        .names
+        .entries()
+        .iter()
+        .filter_map(|(entity, entry)| match (entity, &entry.name) {
+            (
+                EntityRef::Body(body),
+                Some(TopoName::Generated {
+                    kind: NameKind::Body,
+                    feature: producer,
+                    role: Some(GenerationRole::Body),
+                    ..
+                }),
+            ) if producer.as_str() == feature => Some(body.as_str()),
+            _ => None,
+        })
+        .filter(|id| {
+            ir.geometry
+                .bodies
+                .iter()
+                .any(|body| body.id.as_str() == *id)
+        })
+        .map(str::to_owned)
         .collect()
 }
 

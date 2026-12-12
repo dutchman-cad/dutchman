@@ -316,7 +316,11 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     let mut bound = BTreeSet::new();
     for row in &mut out.features {
         if let Some(id) = row.get("id").and_then(Value::as_str) {
-            let outputs = states::final_outputs(ir, id);
+            let mut outputs = states::final_outputs(ir, id);
+            if outputs.is_empty() {
+                outputs = states::named_outputs(ir, id);
+                outputs.retain(|body| !bound.contains(body));
+            }
             if !outputs.is_empty() {
                 bound.extend(outputs.iter().cloned());
                 row["outputs"] = json!(outputs);
