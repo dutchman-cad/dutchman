@@ -1,0 +1,9 @@
+# Fusion non-geometric timeline markers
+
+- Only the exact native operation kinds `f3d:NewComponent` and `f3d:Position` bypass the body-history refusal. Every other native retains the original refusal.
+- Checked origin/main's SolidCraft history mapper: `is_assembly_feature` recognizes `insert_component`, `component_transfer`, and `assembly_joint`; its component insertion/transfer tests expect `FeatureStatus::NotNeeded`. NewComponent now retains an `insert_component` row with its source feature header and no invented occurrence identity. The existing assembly mapper reports it NotNeeded and generates no SolidCraft feature.
+- Position is a captured occurrence-position snapshot, not a component copy/reparent operation. It emits no part-history row; final occurrence placements continue to come from the assembly arena. No synthetic component_transfer mode is invented.
+- Planar `design_history/sketch.rs::entity_row` already uses `as_bool().unwrap_or(false)` for construction. Missing values are profile geometry; `Sketches::build` also records the existing construction-unstated informational report. No planar behavior changed.
+- Spatial `design_history/spatial.rs::entity_row` requires an explicit construction boolean. Left unchanged as requested for cadmpeg's explicit-value follow-up.
+- Added synthetic core coverage with two body features separated by both markers, and exact-kind refusal controls. Added SolidCraft mapper coverage for NotNeeded status and omission of Position. Existing expectations were not edited.
+- Validation: cargo fmt --all and cargo fmt --all --check passed; python3 scripts/changelog.py check and git diff --check passed. Cargo builds and tests were not run, per the brief's no-cargo-except-fmt rule. CI still needs to run the new dutchman-core and dutchman-solidcraft tests.

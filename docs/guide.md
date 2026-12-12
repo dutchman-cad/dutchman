@@ -77,6 +77,11 @@ Desktop Onshape jobs keep the `.onshape-bundle` beside the `.sc`; **Show bundle*
 reveals it and **Send to Dutchman** opens private report review with it attached.
 To share a document with us, send the .onshape-bundle; never send your keys.
 
+Fusion design-history markers `f3d:NewComponent` are reported as component insertions
+that need no SolidCraft feature. Captured `f3d:Position` snapshots emit no history row;
+final occurrence placements come from the assembly arena. Both allow body history
+to continue. Other native design features keep their existing refusal.
+
 Features whose source records that they changed no geometry are reported as `left_out`
 with reason "changes no geometry in the source"; later features can keep editable history.
 

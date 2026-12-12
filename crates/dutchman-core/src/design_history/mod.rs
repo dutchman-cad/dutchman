@@ -521,6 +521,21 @@ impl Plan {
             out.features.push(row);
             return;
         }
+        // Fusion's component marker owns no body geometry. Keep the same assembly
+        // row as the legacy Fusion history so SolidCraft reports it as NotNeeded.
+        // Position is only a captured snapshot; final poses live in the assembly arena.
+        if kind(operation) == Some("native") {
+            match text(payload(operation), "kind") {
+                Some("f3d:NewComponent") => {
+                    let mut row = out.row(&header);
+                    set_operation(&mut row, json!({"kind": "insert_component", "value": {}}));
+                    out.features.push(row);
+                    return;
+                }
+                Some("f3d:Position") => return,
+                _ => {}
+            }
+        }
         if kind(operation) == Some("spatial_sketch") {
             let built = refusal.map_or_else(
                 || {

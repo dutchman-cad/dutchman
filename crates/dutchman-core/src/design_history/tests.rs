@@ -1753,3 +1753,60 @@ fn assembly_operations_do_not_become_part_history_blockers() {
         feature_id(3)
     );
 }
+
+#[test]
+fn fusion_component_markers_and_positions_preserve_body_history() {
+    let mut ir = design_only(
+        vec![
+            feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
+            feature(2, "Component marker", native("f3d:NewComponent")),
+            feature(3, "Captured position", native("f3d:Position")),
+            feature(4, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 4)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0);
+    let projected = rows(&ir);
+    let kinds: Vec<_> = projected
+        .iter()
+        .map(|row| operation(row)["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["sketch", "extrude", "insert_component", "sketch", "extrude"]
+    );
+    assert_eq!(projected[2]["id"], feature_id(2));
+    assert_eq!(projected.last().unwrap()["id"], feature_id(4));
+    assert!(!codes(&report).contains(&CODE_FEATURE.to_owned()));
+}
+
+#[test]
+fn only_exact_fusion_timeline_native_kinds_are_non_geometric() {
+    for kind in [
+        "f3d:Other",
+        "other:NewComponent",
+        "other:Position",
+        "f3d:PositionExtra",
+        "f3d:NewComponentExtra",
+    ] {
+        let mut ir = design_only(
+            vec![feature(1, "Other native", native(kind))],
+            Vec::new(),
+            None,
+        );
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 1, "{kind}");
+        assert_eq!(operation(&rows(&ir)[0])["kind"], "native", "{kind}");
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("the source states only its own kind")),
+            "{kind}"
+        );
+    }
+}

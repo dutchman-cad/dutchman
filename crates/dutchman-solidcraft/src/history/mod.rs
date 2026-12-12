@@ -4255,6 +4255,32 @@ mod tests {
     }
 
     #[test]
+    fn fusion_component_markers_are_not_needed_and_positions_emit_no_feature() {
+        let model = with(
+            cube(),
+            vec![
+                datum(1),
+                design::native(2, "Component marker", "f3d:NewComponent"),
+                design::native(3, "Captured position", "f3d:Position"),
+                datum(4),
+            ],
+            Vec::new(),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(
+            mapping.result.unwrap_err(),
+            "no feature in the history builds geometry"
+        );
+        let statuses: Vec<_> = mapping.features.iter().map(|f| f.status).collect();
+        assert_eq!(statuses, [FeatureStatus::NotNeeded; 3]);
+        assert_eq!(mapping.features[1].kind, "insert_component");
+    }
+
+    #[test]
     fn component_copies_and_moves_in_the_timeline_stop_the_history() {
         let copy = design::native(2, "CopyPaste 1", "component_transfer");
         let moved = design::native(3, "CutPaste 1", "component_transfer");
