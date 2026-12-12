@@ -9354,7 +9354,7 @@ fn batch_review_screenshots(private_review: bool) {
     ] {
         let mut harness = Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
-            .build_eframe(test_app);
+            .build_eframe(|cc| test_app(cc));
         harness.ctx.set_theme(theme);
         let rows = [
             ("bracket.f3d", serde_json::json!({"ok": true, "mode": "history", "verification": {"status": "verified"}, "losses": []})),
