@@ -42,7 +42,7 @@ def job(status, *labels, name=""):
 
 
 class PickRunners(unittest.TestCase):
-    def pick(self, data, token="t", slots=None, run_id="1"):
+    def pick(self, data, token="t", slots=None, run_id="1", online="6"):
         with tempfile.TemporaryDirectory() as tmp:
             gh = Path(tmp) / "gh"
             gh.write_text(FAKE_GH)
@@ -59,6 +59,8 @@ class PickRunners(unittest.TestCase):
                 env["GH_TOKEN"] = token
             if slots is not None:
                 env["FLYER_SLOTS"] = slots
+            if online is not None:
+                env["FLYER_ONLINE"] = online
             done = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             lines = (Path(tmp) / "out").read_text().split()
@@ -66,7 +68,20 @@ class PickRunners(unittest.TestCase):
 
     def test_idle_runners_are_ours(self):
         data = {"runs": {"in_progress": [2]}, "jobs": {"2": [job("in_progress", "ubuntu-latest")]}}
-        self.assertEqual(self.pick(data), {"mac": "true", "flyer": "true"})
+        self.assertEqual(self.pick(data), {"mac": "true", "flyer": "true", "flyer_spare": "true"})
+
+    def test_an_offline_flyer_is_never_picked(self):
+        data = {"runs": {}, "jobs": {}}
+        for online in (None, "", "0", "x", "-1"):
+            picked = self.pick(data, online=online)
+            self.assertEqual((picked["flyer"], picked["flyer_spare"]), ("false", "false"), online)
+            self.assertEqual(picked["mac"], "true", online)
+
+    def test_pull_requests_need_four_flyer_runners_online(self):
+        data = {"runs": {}, "jobs": {}}
+        self.assertEqual(self.pick(data, online="3")["flyer_spare"], "false")
+        self.assertEqual(self.pick(data, online="3")["flyer"], "true")
+        self.assertEqual(self.pick(data, online="4")["flyer_spare"], "true")
 
     def test_a_running_or_waiting_mac_job_sends_macos_to_github(self):
         for status in ("in_progress", "queued"):
@@ -91,7 +106,7 @@ class PickRunners(unittest.TestCase):
                 "runs": {"in_progress": [2]},
                 "jobs": {"2": [job("completed", name=picker)]},
             }
-            self.assertEqual(self.pick(data), {"mac": "false", "flyer": "true"})
+            self.assertEqual(self.pick(data), {"mac": "false", "flyer": "true", "flyer_spare": "true"})
 
     def test_placements_picker_does_not_reserve_mac(self):
         data = {
@@ -116,13 +131,35 @@ class PickRunners(unittest.TestCase):
     def test_full_pages_fail_safe(self):
         for field in ("run_count", "job_count"):
             data = {"runs": {"in_progress": [2]}, "jobs": {"2": []}, field: 100}
-            self.assertEqual(self.pick(data), {"mac": "false", "flyer": "false"})
+            self.assertEqual(self.pick(data), {"mac": "false", "flyer": "false", "flyer_spare": "false"})
 
     def test_flyer_is_busy_only_when_every_slot_is_taken(self):
         flyer = job("in_progress", "self-hosted", "flyer")
         for count in (5, 6):
             data = {"runs": {"in_progress": [2]}, "jobs": {"2": [flyer] * count}}
             self.assertEqual(self.pick(data)["flyer"], "true" if count < 6 else "false")
+
+    def test_pull_requests_get_flyer_only_while_four_slots_are_free(self):
+        flyer = job("in_progress", "self-hosted", "flyer")
+        for count in range(0, 8):
+            data = {"runs": {"in_progress": [2]}, "jobs": {"2": [flyer] * count}}
+            picked = self.pick(data)
+            self.assertEqual(picked["flyer_spare"], "true" if count <= 2 else "false", count)
+            # Spare implies free: a pull request never takes the last slot.
+            if picked["flyer_spare"] == "true":
+                self.assertEqual(picked["flyer"], "true", count)
+        data = {"runs": {"queued": [2]}, "jobs": {"2": [job("queued", "self-hosted", "flyer")]}}
+        self.assertEqual(self.pick(data, slots="5")["flyer_spare"], "true")
+        self.assertEqual(self.pick(data, slots="4")["flyer_spare"], "false")
+        self.assertEqual(self.pick({"runs": {}}, slots="3")["flyer_spare"], "false")
+
+    def test_fork_and_bot_pull_requests_never_use_flyer(self):
+        for name in ("ci.yml", "placements.yml"):
+            text = (WORKFLOWS / name).read_text()
+            line = next(l for l in text.splitlines() if l.strip().startswith("flyer: ${{"))
+            self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", line, name)
+            self.assertIn("github.event.pull_request.user.type != 'Bot'", line, name)
+            self.assertIn("steps.runners.outputs.flyer_spare == 'true'", line, name)
 
     def test_flyer_slot_override_is_respected(self):
         flyer = job("queued", "self-hosted", "flyer")
@@ -145,8 +182,8 @@ class PickRunners(unittest.TestCase):
         self.assertEqual(self.pick(data, run_id="7")["mac"], "true")
 
     def test_any_failure_picks_github(self):
-        self.assertEqual(self.pick({"fail": True}), {"mac": "false", "flyer": "false"})
-        self.assertEqual(self.pick({"runs": {}}, token=""), {"mac": "false", "flyer": "false"})
+        self.assertEqual(self.pick({"fail": True}), {"mac": "false", "flyer": "false", "flyer_spare": "false"})
+        self.assertEqual(self.pick({"runs": {}}, token=""), {"mac": "false", "flyer": "false", "flyer_spare": "false"})
 
     def test_every_self_hosted_mac_job_goes_through_the_pick(self):
         for path in WORKFLOWS.glob("*.yml"):

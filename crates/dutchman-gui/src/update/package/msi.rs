@@ -11,16 +11,32 @@ const RESULT: &str = "msi-update-result.json";
 #[cfg(windows)]
 pub(super) fn registered_folder() -> Option<PathBuf> {
     // Explicit UTF-8 avoids reg.exe's OEM encoding losing non-ASCII user names.
-    let mut command = Spec::new("powershell.exe", &[
-        "-NoProfile", "-NonInteractive", "-Command",
-        r#"[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-ItemProperty -LiteralPath 'HKCU:\Software\Dutchman CAD\Dutchman Convert' -Name InstallDir -ErrorAction Stop).InstallDir"#,
-    ]).command();
-    let output =
-        dutchman_core::activity::output(&mut command, "find where Dutchman is installed").ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let text = std::str::from_utf8(&output.stdout).ok()?.trim();
+    let spec = Spec::new(
+        "powershell.exe",
+        &[
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            r#"[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false); (Get-ItemProperty -LiteralPath 'HKCU:\Software\Dutchman CAD\Dutchman Convert' -Name InstallDir -ErrorAction Stop).InstallDir"#,
+        ],
+    );
+    let lines = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let captured = lines.clone();
+    super::run_for(
+        &spec,
+        "find where Dutchman is installed",
+        std::time::Instant::now() + std::time::Duration::from_secs(2),
+        std::sync::Arc::new(move |line| {
+            if let Ok(mut text) = captured.lock() {
+                if text.len() < 32768 {
+                    text.push_str(&line);
+                }
+            }
+        }),
+    )
+    .ok()?;
+    let text = lines.lock().ok()?;
+    let text = text.trim();
     (!text.is_empty()).then(|| PathBuf::from(text))
 }
 
@@ -30,21 +46,21 @@ pub(super) fn spawn(
     package: super::windows::Verified,
 ) -> Result<(), String> {
     let Install::Msi(installed) = install else {
-        return Err("This copy is not installed with the Windows installer.".into());
+        return Err("This copy is not installed with the Windows installer. Retry, or download the installer from dutchmancad.xyz.".into());
     };
     let logs = dutchman::diagnostics::default_folder()?;
     let folder = package.folder;
     let msi = package.path;
     let helper = folder.path().join("msi-update.ps1");
-    std::fs::write(&helper, SCRIPT).map_err(|e| e.to_string())?;
+    std::fs::write(&helper, SCRIPT).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     let result = logs.join(RESULT);
     let log = logs.join("msi-update.log");
-    std::fs::write(&log, "Windows update is starting.\n").map_err(|e| e.to_string())?;
+    std::fs::write(&log, "Windows update is starting.\n").map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     std::fs::write(
         &result,
         serde_json::json!({"tag": tag, "code": -1}).to_string(),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     let mut spec = Spec::new(
         "powershell.exe",
         &[

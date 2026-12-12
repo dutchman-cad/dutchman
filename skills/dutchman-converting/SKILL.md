@@ -545,7 +545,7 @@ A bend without its mapped attached plate remains blocked.
   0.18.2. The default is the found CLI's version capped at the default, else the default
   (currently 0.52, because 0.53's evaluation is slow), even with CLI `--no-verify` or MCP `verify: false`.
   Dutchman targets the current SolidCraft with a rolling 14-day window (currently
-  0.43–0.57); older targets get simplified features with a named reason.
+  0.43–0.62); older targets get simplified features with a named reason.
 - `preset: "fast"` when the user wants only the shape. `history: false` (also
   `import_only: true`) removes history while keeping the preset's reference sketches and
   joints. Leave `verify` at its default.
@@ -1276,7 +1276,7 @@ decode.
 For the user's own Onshape document, `onshape_fetch` or
 `dutchman onshape fetch URL --out FILE --max-calls 50 --json` saves raw API responses
 in a private `.onshape-bundle`; it does not convert CAD. Inputs are `document_url`,
-optional `out`, `version` (immutable version ID), `bearer_token_file` (local path), and `max_calls`. Read
+optional `out`, `version` (immutable version ID), `bearer_token_file` (local path), `max_calls`, and `min_interval`. Read
 `dutchman.onshape-fetch/1`: `ok`, `calls`, `output`, `microversion`, `cache_hits`,
 and failure `error.code`/`message`. The tool has input and output schemas.
 Keys must already be in the local environment (`ONSHAPE_ACCESS_KEY` and
@@ -1299,6 +1299,7 @@ selection or omit the file option and use the process environment variable inste
 Fetch only the user's own documents.
 Requests go directly to Onshape; nothing is sent to Dutchman. Keep bundles and caches
 private. Version cache hits cost no calls; cached workspace URLs require two head checks.
+Use `min_interval` (CLI `--min-interval`) from 0 to 600 seconds to pace calls; 0 is the default.
 402 means the yearly allowance is exhausted; 429 honors Retry-After with bounded
 retries. Budget failures stop before the next request and retain cached responses.
 Part Studios include their raw features, input topology, optional variables/configuration,
@@ -1542,3 +1543,5 @@ also name a purpose, for example `purpose:CourtyardTop`. We retain mappings in
 link records for sync. The desktop offers **Layers…** under **Advanced ›
 Circuit boards**. Older electronics modules require an update; Gerber and
 tscircuit do not support this mapping yet.
+
+Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios that assembly instances use are captured with their configuration, up to 100 entries; fetched entries do not count in this note.

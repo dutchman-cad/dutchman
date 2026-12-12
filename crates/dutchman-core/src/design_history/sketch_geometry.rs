@@ -46,7 +46,7 @@ pub fn read(
 
 /// Index once, then walk explicit container membership. A shared feature retains every
 /// scope claim; neither arena order nor a display name decides ownership.
-fn owners(scope: Scope<'_>) -> Result<BTreeMap<String, Vec<String>>, String> {
+pub(super) fn owners(scope: Scope<'_>) -> Result<BTreeMap<String, Vec<String>>, String> {
     let mut containers = BTreeMap::new();
     for row in scope.design.rows("containers") {
         let id = text(payload(row), "id").ok_or("a container has no id")?;
@@ -227,7 +227,7 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Value, String> {
     )
 }
 
-fn bounded(value: &Value, depth: usize, remaining: &mut usize) -> Result<(), String> {
+pub(super) fn bounded(value: &Value, depth: usize, remaining: &mut usize) -> Result<(), String> {
     *remaining = remaining
         .checked_sub(1)
         .ok_or("a sketch curve has too many values")?;

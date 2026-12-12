@@ -215,7 +215,7 @@ fn area_noun(area: &str, stage: Stage) -> &'static str {
         "geometry" | "carrier" | "curve" | "pcurve" | "curve-on-surface" | "exact" | "brep"
         | "tspline" | "cage" | "morph" | "surface" | "shape" => "shapes",
         "topology" | "body" | "bodies" | "body-reference" | "body-recipe" | "edge" | "vertex"
-        | "polyedge" | "entity" | "element-map" | "face" => "bodies, faces and edges",
+        | "polyedge" | "entity" | "element-map" | "face" => "bodies, faces, and edges",
         "assembly" | "occurrence" | "product" | "placement" | "part" | "parts" | "component"
         | "scope" | "graph" => "assembly structure",
         "xref" | "reference" => "links to other files",
@@ -274,6 +274,9 @@ pub struct Report {
     /// The writer was asked for no history (`--import-only`): a history the decoder left out
     /// is then not a stop.
     history_not_asked: bool,
+    /// What to tell the person about the result, when it is not a failure and not a loss: a
+    /// part that holds only sketches.
+    result_note: Option<String>,
     /// Bodies mode used by the electronics module; absent when unsupported or not a board.
     pub board_bodies: Option<String>,
     pub board_summary: Option<String>,
@@ -296,6 +299,9 @@ pub struct Report {
     history_check_skipped: Option<(u64, u64)>,
     verification_tolerances: Option<serde_json::Value>,
     verification_checks: Vec<serde_json::Value>,
+    /// The commands of features SolidCraft refused on its verified replay, in the order it
+    /// refused them; only `--write-replay` reads them, they are not part of the report.
+    refused_commands: Vec<serde_json::Value>,
     losses: Vec<Loss>,
     source_errors: Vec<SourceError>,
     source_error_total: u64,
@@ -307,6 +313,7 @@ pub struct Report {
     /// Linked components the source file places but doesn't contain: how many, and why the
     /// design can't be verified complete.
     missing_links: Option<(u64, String)>,
+    missing_link_names: Vec<String>,
     up_axis: Option<crate::UpAxisReport>,
 }
 
@@ -670,15 +677,17 @@ impl Report {
             }
         }
         let total = names.len().max(self.source_error_total() as usize);
-        let mut list = names
+        let mut shown = names
             .iter()
             .take(SHOWN)
-            .copied()
-            .collect::<Vec<_>>()
-            .join(", ");
-        if total > SHOWN {
-            list.push_str(&format!(" and {} more", total - SHOWN));
-        }
+            .map(|name| (*name).to_owned())
+            .collect::<Vec<_>>();
+        let list = if total > SHOWN {
+            shown.push(format!("{} more", total - SHOWN));
+            crate::join_list(&shown, crate::Conjunction::And)
+        } else {
+            shown.join(", ")
+        };
         Some(format!(
             "This file already had errors in FreeCAD before converting: {list} (fix them in \
              FreeCAD for a full conversion)."
@@ -796,7 +805,16 @@ impl Report {
         });
     }
 
-    /// Records a loss that arose at `stage`.
+    /// What to tell the person about a result that is neither a failure nor a loss.
+    pub fn result_note(&self) -> Option<&str> {
+        self.result_note.as_deref()
+    }
+
+    /// Records the note about the result; the first one recorded is kept.
+    pub fn set_result_note(&mut self, note: &str) {
+        self.result_note.get_or_insert_with(|| note.to_owned());
+    }
+
     /// Records that the writer was asked for no history (`--import-only`).
     pub fn mark_history_not_asked(&mut self) {
         self.history_not_asked = true;
@@ -876,6 +894,11 @@ impl Report {
             code: Some(code.clone()),
             detail: if code == "f3d/material.not-transferred" {
                 "Materials and appearances were not carried over.".to_owned()
+            } else if code == "sldprt/geometry.carrier-approximated" {
+                format!(
+                    "SolidWorks geometry uses approximate curve carriers; exact curved boundaries are not guaranteed. {} Check curved faces against the source before using the converted shape; restoring exact carriers is not supported yet.",
+                    note.message
+                )
             } else {
                 note.message.clone()
             },
@@ -957,15 +980,17 @@ impl Report {
         const SHOWN: usize = 20;
         const ISSUE: &str = "https://github.com/dutchman-cad/dutchman/issues/512";
         let names = |parts: &[&str]| {
-            let shown = parts
+            let mut shown = parts
                 .iter()
                 .take(SHOWN)
-                .copied()
-                .collect::<Vec<_>>()
-                .join("; ");
+                .map(|part| (*part).to_owned())
+                .collect::<Vec<_>>();
             match parts.len().saturating_sub(SHOWN) {
-                0 => shown,
-                more => format!("{shown} and {more} more (all in the JSON report)"),
+                0 => shown.join("; "),
+                more => {
+                    shown.push(format!("{more} more (all in the JSON report)"));
+                    crate::join_list(&shown, crate::Conjunction::And)
+                }
             }
         };
         let of = |wanted: &dyn Fn(crate::PlacementAssumption) -> bool| {
@@ -987,7 +1012,7 @@ impl Report {
         if !stored.is_empty() {
             let parts: Vec<&str> = stored.iter().map(String::as_str).collect();
             self.push(Severity::Info, "part positions", format!(
-                "{} parts rest on a stored pose that no joint, saved view or usable later pose confirms. Most are right; check these if one looks misplaced: {}. See {ISSUE}",
+                "{} parts rest on a stored pose that no joint, saved view, or usable later pose confirms. Most are right; check these if one looks misplaced: {}. See {ISSUE}",
                 parts.len(), names(&parts)
             ));
         }
@@ -1005,8 +1030,26 @@ impl Report {
         }
     }
 
+    /// Records the command of a feature SolidCraft refused on its verified replay and the
+    /// conversion then dropped, so a written replay can keep it.
+    pub fn record_refused_command(&mut self, command: serde_json::Value) {
+        if self.refused_commands.len() < MAX_NAMES {
+            self.refused_commands.push(command);
+        }
+    }
+
+    /// The command of the feature SolidCraft refused last, when it refused one.
+    pub fn refused_command(&self) -> Option<&serde_json::Value> {
+        self.refused_commands.last()
+    }
+
     /// Records every loss of `other`, after this report's own.
     pub fn append(&mut self, other: Report) {
+        self.refused_commands
+            .extend(other.refused_commands.iter().cloned());
+        if let Some(note) = &other.result_note {
+            self.set_result_note(note);
+        }
         if let Some(up) = other.up_axis.clone() {
             self.record_up_axis(up.found, up.disagreement);
         }
@@ -1056,6 +1099,8 @@ impl Report {
 
     /// Records every loss of `other` under `prefix` (`part.ipt: …`), after this report's own.
     pub fn append_prefixed(&mut self, other: Report, prefix: &str) {
+        self.refused_commands
+            .extend(other.refused_commands.iter().cloned());
         if let Some(up) = other.up_axis.clone() {
             self.record_up_axis(up.found, up.disagreement);
         }
@@ -1208,6 +1253,12 @@ impl Report {
             )
         };
         self.push(Severity::Dropped, "linked components", why.clone());
+        self.missing_link_names = names
+            .iter()
+            .filter(|name| !name.is_empty())
+            .take(200)
+            .cloned()
+            .collect();
         self.missing_links = Some((count, why));
         if let Some(completeness) = self.completeness.take() {
             self.set_completeness(completeness);
@@ -1220,6 +1271,11 @@ impl Report {
     /// The sentence saying linked or inserted components are missing from the file, when some are.
     pub fn missing_links_message(&self) -> Option<&str> {
         self.missing_links.as_ref().map(|(_, why)| why.as_str())
+    }
+
+    /// Known missing component names, in source order, capped at 200.
+    pub fn missing_link_names(&self) -> &[String] {
+        &self.missing_link_names
     }
 
     /// How many linked or inserted components the file places but doesn't contain, with the
@@ -1464,7 +1520,7 @@ mod tests {
                 "Sketches carried over with changes",
                 "Design details left out",
                 "Features carried over with changes",
-                "Bodies, faces and edges left out",
+                "Bodies, faces, and edges left out",
                 "Appearances left out",
             ]
         );
@@ -1484,6 +1540,35 @@ mod tests {
 #[cfg(test)]
 mod worker_report_tests {
     use super::Report;
+
+    #[test]
+    fn solidworks_approximation_notes_explain_the_shape_risk_and_keep_evidence() {
+        use cadmpeg_ir::report::loss::{
+            LossKind, LossNamespace, LossNote, LossTaxonomy, NamespacedLossKind,
+        };
+        let kind = LossKind::Namespaced(NamespacedLossKind::new(
+            LossNamespace::new("sldprt").unwrap(),
+            "geometry.carrier-approximated",
+            LossTaxonomy::ProceduralReduced,
+        ));
+        let note = LossNote::new(kind, "Synthetic curve carrier fit evidence.");
+        let mut report = Report::default();
+        report.extend_from_cadmpeg([&note]);
+        let loss = &report.losses()[0];
+        assert_eq!(
+            loss.code.as_deref(),
+            Some("sldprt/geometry.carrier-approximated")
+        );
+        assert!(loss
+            .detail
+            .starts_with("SolidWorks geometry uses approximate curve carriers"));
+        assert!(loss
+            .detail
+            .contains("Synthetic curve carrier fit evidence."));
+        assert!(loss
+            .detail
+            .contains("Check curved faces against the source"));
+    }
 
     #[test]
     fn fusion_material_notes_use_plain_language_and_keep_the_code() {
@@ -1614,7 +1699,7 @@ mod history_left_out_tests {
             Severity::Degraded,
             "history",
             HISTORY_LEFT_OUT,
-            "the feature history, sketches and parameters are left out and the geometry is written alone: a reason",
+            "the feature history, sketches, and parameters are left out and the geometry is written alone: a reason",
         );
         report.set_outcome(none_applies());
         assert!(
@@ -1663,5 +1748,18 @@ mod history_left_out_tests {
             report.outcome().unwrap().check,
             Check::NotApplicable(_)
         ));
+    }
+}
+
+#[cfg(test)]
+mod missing_names_tests {
+    use super::*;
+
+    #[test]
+    fn report_retains_at_most_200_known_names_without_losing_count() {
+        let mut report = Report::default();
+        report.record_missing_links(&(0..205).map(|i| format!("Bracket {i}")).collect::<Vec<_>>());
+        assert_eq!(report.missing_link_names().len(), 200);
+        assert_eq!(report.missing_links().map(|(n, _)| n), Some(205));
     }
 }

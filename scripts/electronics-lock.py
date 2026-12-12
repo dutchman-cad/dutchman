@@ -7,11 +7,35 @@ import re
 import subprocess
 import sys
 import tarfile
-import tomllib
 import zipfile
+
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python before 3.11, such as a Mac runner's system Python.
+    tomllib = None
 
 ROOT = Path(__file__).resolve().parent.parent
 LOCK = ROOT / 'packaging/electronics.lock'
+
+
+def load_lock(text):
+    """Reads the lock: `key = "value"` lines and `[targets.<name>]` tables, nothing more."""
+    if tomllib is not None:
+        return tomllib.loads(text)
+    lock, table = {}, None
+    for number, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith('#'):
+            continue
+        header = re.fullmatch(r'\[targets\.([A-Za-z0-9_.-]+)\]', line)
+        if header:
+            table = lock.setdefault('targets', {}).setdefault(header.group(1), {})
+            continue
+        pair = re.fullmatch(r'([A-Za-z0-9_]+)\s*=\s*"([^"\\]*)"', line)
+        if not pair:
+            raise ValueError(f'packaging/electronics.lock line {number} is not `key = "value"`; regenerate it with scripts/update-electronics-lock.sh')
+        (lock if table is None else table)[pair.group(1)] = pair.group(2)
+    return lock
 
 
 def download(url):
@@ -19,7 +43,7 @@ def download(url):
 
 
 def main():
-    lock = tomllib.loads(LOCK.read_text())
+    lock = load_lock(LOCK.read_text())
     command = sys.argv[1]
     if command == 'update':
         version = sys.argv[2]

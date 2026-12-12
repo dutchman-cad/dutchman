@@ -551,23 +551,19 @@ fn inspect_json_shows_what_would_map_without_writing() {
     let report = json_of(&out);
     assert_eq!(report["schema"], "dutchman.inspect/1");
     assert_eq!(report["geometry"]["bodies"], 1);
-    assert_eq!(report["mode"], "import");
-    assert_eq!(report["verification"]["status"], "flattened");
+    // The synthetic sheet cannot supply an imported body; its sketch is what is written.
+    assert_eq!(report["mode"], "history");
     assert_eq!(report["history"]["mapped"], 1);
     assert_eq!(report["history"]["total"], 1);
     let feature = &report["history"]["features"][0];
     assert_eq!(feature["kind"], "sketch");
     assert_eq!(feature["status"], "mapped");
-    // Its one body is a sketch's, which no conversion can write; inspect says so.
     assert_eq!(
         report["conversion"],
-        serde_json::json!({"possible": false,
-            "reason": "the model has no solids or surfaces SolidCraft can import"})
+        serde_json::json!({"possible": true, "reason": null})
     );
     let text = dutchman(&["inspect", &fixture("design_sketch_constraints.f3d")]);
-    assert!(String::from_utf8_lossy(&text.stdout).contains(
-        "would write: nothing; converting it fails: the model has no solids or surfaces"
-    ));
+    assert!(!String::from_utf8_lossy(&text.stdout).contains("converting it fails"));
     let cube = json_of(&dutchman(&[
         "inspect",
         "--json",
@@ -678,6 +674,14 @@ fn formats_markdown_matches_the_formats_page() {
     let out = dutchman(&["formats", "--markdown"]);
     assert!(out.status.success(), "{out:?}");
     let table = String::from_utf8(out.stdout).unwrap();
+    let readme = include_str!("../../../README.md");
+    let generated = readme
+        .split_once("<!-- formats: generated from dutchman formats --markdown -->")
+        .unwrap()
+        .1
+        .split_once("<!-- /formats -->")
+        .unwrap()
+        .0;
     let page = include_str!("../../../docs/formats.md");
     let block = page
         .split_once("<!-- formats: generated from dutchman formats --markdown -->")
@@ -698,6 +702,11 @@ fn formats_markdown_matches_the_formats_page() {
     };
     assert_eq!(
         rows(&table),
+        rows(generated),
+        "Regenerate README.md with dutchman formats --markdown"
+    );
+    assert_eq!(
+        rows(&table),
         rows(block),
         "Update the table in docs/formats.md: dutchman formats --markdown"
     );
@@ -715,7 +724,7 @@ fn formats_describes_the_included_board_module() {
             ".PcbDoc",
             ".PrjPcb",
             ".kicad_pcb",
-            "included in every Dutchman download",
+            "bundled with the app and command-line packages",
             "KiCad 9 and 10",
             "20241229",
         ] {
@@ -4666,4 +4675,29 @@ fn a_folder_run_keeps_its_activity_log_beside_dutchman_log_only_when_asked() {
         has("file write", &on.join("dutchman.log").display().to_string()),
         "{activity}"
     );
+}
+
+#[test]
+fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
+    let output = scratch("sketch-only.solidcraft");
+    let converted = dutchman(&[
+        "convert",
+        "--no-verify",
+        &fixture("design_sketch_constraints.f3d"),
+        output.to_str().unwrap(),
+    ]);
+    assert!(converted.status.success(), "{converted:?}");
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(output).unwrap()).unwrap();
+    let document: serde_json::Value =
+        serde_json::from_reader(archive.by_name("document.json").unwrap()).unwrap();
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "sketch"));
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "import"));
 }
