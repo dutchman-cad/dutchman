@@ -40,7 +40,7 @@ pub(crate) fn unsupported_needs_app(file_name: &str, format: Option<Format>) -> 
     } else if board {
         "The plugin can't open circuit boards. The app converts electronics boards."
     } else {
-        "The plugin opens only Fusion, Inventor, SolidWorks, and FreeCAD files and downloaded Onshape files, one file at a time. The app opens more formats, whole folders, and batches."
+        "The plugin opens only Fusion, Inventor, SolidWorks, Solid Edge, and FreeCAD files and downloaded Onshape files, one file at a time. The app opens more formats, whole folders, and batches."
     })
 }
 
