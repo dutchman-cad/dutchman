@@ -9329,14 +9329,14 @@ fn batch_review_screenshots(private_review: bool) {
     let demo = screenshot_state::demo();
     let german = locale == "de-DE";
     let perfect = if german {
-        "Perfekt konvertiert: 1. In SolidCraft öffnen"
+        "Perfekt konvertiert: 1"
     } else {
-        "Converted perfectly: 1. Open in SolidCraft"
+        "Converted perfectly: 1"
     };
     let problems = if german {
-        "Echte Probleme: 2. Zur Verbesserung an Dutchman senden"
+        "Echte Probleme: 2"
     } else {
-        "Real problems: 2. Send them so Dutchman can fix them"
+        "Real problems: 2"
     };
     let notes = if german {
         "Nur Hinweise: 1"
@@ -9390,7 +9390,11 @@ fn batch_review_screenshots(private_review: bool) {
             harness.get_by_label(send).click();
             harness.run_steps(8);
             harness
-                .get_by_label("Review private batch upload")
+                .get_by_label(if german {
+                    "Privaten Stapel-Upload prüfen"
+                } else {
+                    "Review private batch upload"
+                })
                 .scroll_to_me();
             harness.run_steps(8);
             for file in ["housing.f3d", "handle.f3d"] {
@@ -9400,13 +9404,19 @@ fn batch_review_screenshots(private_review: bool) {
                     "{locale}: {file} clipped"
                 );
             }
-            assert_eq!(
-                harness
-                    .query_all_by_label("Ready; nothing sent yet")
-                    .count(),
-                2
-            );
-            for result in harness.query_all_by_label("Ready; nothing sent yet") {
+            let ready = if german {
+                "Bereit; noch nichts gesendet"
+            } else {
+                "Ready; nothing sent yet"
+            };
+            let summary = if german {
+                "Zusammenfassung zum Senden"
+            } else {
+                "Summary to send"
+            };
+            assert_eq!(harness.query_all_by_label(summary).count(), 2);
+            assert_eq!(harness.query_all_by_label(ready).count(), 2);
+            for result in harness.query_all_by_label(ready) {
                 assert!(
                     window.contains_rect(result.rect()),
                     "{locale}: per-file result clipped"

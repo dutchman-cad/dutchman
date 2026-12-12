@@ -696,6 +696,16 @@ impl report_send::BundleSource for Source {
     }
 }
 
+fn readable_size(bytes: usize) -> String {
+    if bytes >= 1024 * 1024 {
+        format!("{:.0} MiB", bytes as f64 / (1024.0 * 1024.0))
+    } else if bytes >= 1024 {
+        format!("{:.0} KiB", bytes as f64 / 1024.0)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Batch {
     pub entries: Vec<BatchEntry>,
@@ -728,10 +738,11 @@ impl Batch {
         ids: &mut Vec<String>,
     ) -> bool {
         let t = |text| i18n::text(locale, text);
-        ui.heading("Review private batch upload");
+        ui.heading(t(Text::BatchReviewTitle));
         ui.label(t(Text::BatchConsent));
-        ui.label("Send uploads each summary and attached original source file privately to the cloud inbox. Source files contain private geometry. Logs stay local. Public test permission is off.");
-        for entry in &mut self.entries {
+        ui.label(t(Text::BatchReviewPrivacy));
+        for (index, entry) in self.entries.iter_mut().enumerate() {
+            ui.push_id(("batch-review", index), |ui| {
             ui.separator();
             ui.label(entry.file.display().to_string());
             if let Some(error) = &entry.error {
@@ -744,12 +755,13 @@ impl Batch {
             consent.poll();
             entry.card = consent.card;
             if let Some(card) = &mut entry.card {
-                ui.label(format!(
-                    "Attached source: {} bytes compressed; request limit: {} bytes",
-                    card.prepared.bundle_size,
-                    report_send::MAX_REQUEST
+                ui.label(i18n::format(
+                    locale,
+                    Text::BatchAttachedSource,
+                    &[("size", &readable_size(card.prepared.bundle_size)),
+                      ("limit", &readable_size(report_send::MAX_REQUEST))],
                 ));
-                ui.collapsing("Summary to send", |ui| {
+                ui.collapsing(t(Text::BatchSummary), |ui| {
                     ui.label(card.prepared.metadata("bundle", false).to_string());
                 });
                 if !card.prepared.can_send_bundle() {
@@ -759,9 +771,10 @@ impl Batch {
                 } else if !card.status.is_empty() {
                     ui.label(&card.status);
                 } else {
-                    ui.label("Ready; nothing sent yet");
+                    ui.label(t(Text::BatchUnsent));
                 }
             }
+            });
         }
         if ui
             .add_enabled(!self.started, egui::Button::new(t(Text::BatchConfirm)))
@@ -858,6 +871,49 @@ mod batch_tests {
                 .join("submission.json")
                 .exists());
         }
+        let summaries: Vec<_> = h
+            .state()
+            .entries
+            .iter()
+            .map(|entry| {
+                entry
+                    .card
+                    .as_ref()
+                    .unwrap()
+                    .prepared
+                    .metadata("bundle", false)
+                    .to_string()
+            })
+            .collect();
+        assert_eq!(h.query_all_by_label("Summary to send").count(), 2);
+        for summary in &summaries {
+            assert!(h.query_by_label(summary).is_none());
+        }
+        h.query_all_by_label("Summary to send")
+            .next()
+            .unwrap()
+            .click();
+        h.run_steps(8);
+        assert!(h.query_by_label(&summaries[0]).is_some());
+        assert!(h.query_by_label(&summaries[1]).is_none());
+        h.query_all_by_label("Summary to send")
+            .nth(1)
+            .unwrap()
+            .click();
+        h.run_steps(8);
+        for summary in &summaries {
+            assert!(h.query_by_label(summary).is_some());
+        }
+        // Restore the compact review before sending.
+        h.query_all_by_label("Summary to send")
+            .next()
+            .unwrap()
+            .click();
+        h.query_all_by_label("Summary to send")
+            .nth(1)
+            .unwrap()
+            .click();
+        h.run_steps(8);
         h.get_by_label("Send").click();
         h.run_steps(3);
         assert!(h.state().started);

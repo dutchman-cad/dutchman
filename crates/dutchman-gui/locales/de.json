@@ -16,12 +16,12 @@
     "text": "Privat an den Cloud-Posteingang gesendet"
   },
   "batch.perfect": {
-    "source": "Converted perfectly: {count}. Open in SolidCraft",
-    "text": "Perfekt konvertiert: {count}. In SolidCraft öffnen"
+    "source": "Converted perfectly: {count}",
+    "text": "Perfekt konvertiert: {count}"
   },
   "batch.problems": {
-    "source": "Real problems: {count}. Send them so Dutchman can fix them",
-    "text": "Echte Probleme: {count}. Zur Verbesserung an Dutchman senden"
+    "source": "Real problems: {count}",
+    "text": "Echte Probleme: {count}"
   },
   "batch.notes": {
     "source": "Notes only: {count}",
@@ -222,5 +222,33 @@
   "onshape.pace_minute": {
     "source": "1 minute",
     "text": "1 Minute"
+  },
+  "batch.perfect_action": {
+    "source": "Open them in SolidCraft",
+    "text": "In SolidCraft öffnen"
+  },
+  "batch.problems_action": {
+    "source": "Send them so Dutchman can fix them",
+    "text": "Senden Sie sie, damit Dutchman sie beheben kann"
+  },
+  "batch.review_title": {
+    "source": "Review private batch upload",
+    "text": "Privaten Stapel-Upload prüfen"
+  },
+  "batch.review_privacy": {
+    "source": "Send uploads each summary and attached original source file privately to the cloud inbox. Source files contain private geometry. Logs stay local. Public test permission is off.",
+    "text": "Mit „Senden“ werden jede Zusammenfassung und die angehängte Originaldatei privat in den Cloud-Posteingang hochgeladen. Quelldateien enthalten private Geometrie. Protokolle bleiben lokal. Die Erlaubnis für öffentliche Tests ist ausgeschaltet."
+  },
+  "batch.attached_source": {
+    "source": "Attached source: {size} compressed; request limit: {limit}",
+    "text": "Angehängte Quelldatei: {size} komprimiert; Anfragelimit: {limit}"
+  },
+  "batch.summary": {
+    "source": "Summary to send",
+    "text": "Zusammenfassung zum Senden"
+  },
+  "batch.unsent": {
+    "source": "Ready; nothing sent yet",
+    "text": "Bereit; noch nichts gesendet"
   }
 }

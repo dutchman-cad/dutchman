@@ -1,6 +1,9 @@
 # Translating the desktop app
 
-The desktop app's text moves into catalogs one window at a time. The diagnosis window
+The desktop app's text moves into catalogs one window at a time.
+The batch results keep counts in their headings and actions on separate lines. The private
+batch upload review uses the English and German catalogs for its title, privacy explanation,
+attachment sizes, summary headers, and readiness labels. Sizes use B, KiB, and MiB. The diagnosis window
 (**Diagnose this file**), the folder check page (**Check a folder**), the problem report
 review (**Send a problem report**), Onshape controls, the Electronics module's version line and
 buttons in Settings, the **Export from Fusion** window's CAD Lifeboat install and open step,

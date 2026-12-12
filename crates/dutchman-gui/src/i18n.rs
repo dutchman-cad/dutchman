@@ -56,6 +56,13 @@ texts! {
     BatchConsent => "batch.consent",
     BatchConfirm => "batch.confirm",
     BatchCancel => "batch.cancel",
+    BatchPerfectAction => "batch.perfect_action",
+    BatchProblemsAction => "batch.problems_action",
+    BatchReviewTitle => "batch.review_title",
+    BatchReviewPrivacy => "batch.review_privacy",
+    BatchAttachedSource => "batch.attached_source" [size, limit],
+    BatchSummary => "batch.summary",
+    BatchUnsent => "batch.unsent",
     BatchReady => "batch.ready",
 
     ExpectFusion => "expect.fusion",
