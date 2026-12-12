@@ -3273,6 +3273,12 @@ fn bound_components_with_wire(stored: bool) -> Model {
             .as_array_mut()
             .unwrap()
             .push(json!(body));
+        // Stored operations carry their body list in the design definition. Editing
+        // projected outputs alone leaves the original stored operands unchanged.
+        wire["design"]["features"][0]["definition"]["operation"]["value"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(body));
     }
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
@@ -3398,6 +3404,10 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
             .push(json!(body));
         if stored {
             wire["model"]["features"][0]["outputs"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(body));
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["bodies"]
                 .as_array_mut()
                 .unwrap()
                 .push(json!(body));
