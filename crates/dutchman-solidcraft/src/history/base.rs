@@ -333,17 +333,22 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     import(feature, &ids, ctx)
 }
 
-/// The history bodies of the source that `feature` made, from the stored states of its design
-/// layer.
-/// The body a base feature of one body made, as it stood when the base feature ended: the
-/// history body the source keeps for it, from the stored state after the feature. The design
-/// layer keeps one only when a later feature changes the body. None for a base feature of
-/// several bodies, or when the source keeps none or more than one.
+/// The stored state of a single base body after its feature. An association with another
+/// final body excludes that state; more than one matching state remains ambiguous.
 fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBody> {
-    let [_] = ids else {
+    let [body] = ids else {
         return None;
     };
-    produced(feature, ctx)
+    let id = feature.get("id").and_then(Value::as_str)?;
+    let mut nests = ctx
+        .states()?
+        .made_by(id)
+        .into_iter()
+        .filter(|nest| nest.state_of.as_deref().is_none_or(|of| of == *body));
+    match (nests.next(), nests.next()) {
+        (Some(nest), None) => Some(nest),
+        _ => None,
+    }
 }
 
 fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
