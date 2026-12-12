@@ -234,9 +234,9 @@ The current release is v0.5.1. See the [v0.5.1 release notes](https://github.com
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
 
 SolidCraft also limits each STEP import to 512 MB (536,870,912 bytes), before compression.
-Dutchman stops a STEP restatement as soon as a write would exceed that limit, rather than
-building the whole oversized STEP. Convert parts separately with
-`dutchman convert FILE --part N`; `dutchman diagnose FILE` lists part numbers.
+A restatement over that limit is stored as one import per body in the same design; smaller
+restatements are stored as a single import. Splitting does not reduce the memory a conversion
+uses. A single body over the limit is refused with its name and STEP size.
 If one part alone is too large, simplify it in the source application and convert again.
 
 ## Install

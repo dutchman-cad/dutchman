@@ -16,6 +16,7 @@ const VERSION: &str = "solidcraft-container/1";
 pub(crate) struct Container {
     zip: ZipWriter<Cursor<Vec<u8>>>,
     step_blob: String,
+    split_steps: Vec<(String, usize)>,
     /// Blob paths already written, so an identical payload is stored once.
     blobs: Vec<String>,
 }
@@ -28,11 +29,50 @@ impl Container {
         Ok(container)
     }
 
+    /// Store large restatements as bounded whole-body imports.
+    pub(crate) fn for_model(model: &dutchman_core::Model, step: &str) -> Result<Self, Error> {
+        Self::for_model_with_limit(model, step, crate::step::MAX_STEP_BYTES)
+    }
+
+    fn for_model_with_limit(
+        model: &dutchman_core::Model,
+        step: &str,
+        limit: usize,
+    ) -> Result<Self, Error> {
+        if step.len() <= limit {
+            return Self::new(step.as_bytes());
+        }
+        let mut container = Self::empty();
+        // This reference is replaced in finish; the oversized payload is never stored.
+        container.step_blob = "split-original-step".to_owned();
+        container.split_steps = container.add_imports(model, step, limit)?;
+        Ok(container)
+    }
+
+    /// Adds `step` as one payload, or one for each body when it is over the import limit,
+    /// returning each blob path with the number of shapes it holds.
+    pub(crate) fn add_imports(
+        &mut self,
+        model: &dutchman_core::Model,
+        step: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, usize)>, Error> {
+        let shapes = crate::history::faces::shape_count;
+        if step.len() <= limit {
+            return Ok(vec![(self.add_step(step.as_bytes())?, shapes(step))]);
+        }
+        crate::step::imports(model, step, limit)?
+            .iter()
+            .map(|text| Ok((self.add_step(text.as_bytes())?, shapes(text))))
+            .collect()
+    }
+
     /// Starts a container with no payloads yet.
     pub(crate) fn empty() -> Self {
         Container {
             zip: ZipWriter::new(Cursor::new(Vec::new())),
             step_blob: String::new(),
+            split_steps: Vec::new(),
             blobs: Vec::new(),
         }
     }
@@ -74,13 +114,44 @@ impl Container {
 
     /// Adds `document` and the container stamp, and returns the finished container.
     pub(crate) fn finish(mut self, document: &Value) -> Result<Vec<u8>, Error> {
-        validate_numbers(document, "document", "")?;
-        let document = serde_json::to_vec(document).map_err(encode)?;
+        let mut document = document.clone();
+        self.expand_imports(&mut document)?;
+        validate_numbers(&document, "document", "")?;
+        let document = serde_json::to_vec(&document).map_err(encode)?;
         self.part("document.json", &document, CompressionMethod::Deflated)?;
         let stamp =
             serde_json::to_vec(&serde_json::json!({ "format": VERSION })).map_err(encode)?;
         self.part("container.json", &stamp, CompressionMethod::Stored)?;
         Ok(self.zip.finish().map_err(encode)?.into_inner())
+    }
+
+    fn expand_imports(&self, document: &mut Value) -> Result<(), Error> {
+        if self.split_steps.is_empty() {
+            return Ok(());
+        }
+        let mut next = document
+            .get("next_id")
+            .and_then(Value::as_u64)
+            .ok_or_else(|| encode("the design has no next feature id"))?;
+        if let Some(features) = document.get_mut("features").and_then(Value::as_array_mut) {
+            let mut expanded = Vec::new();
+            for feature in features.iter() {
+                if feature.get("step_blob").and_then(Value::as_str) != Some(&self.step_blob) {
+                    expanded.push(feature.clone());
+                    continue;
+                }
+                expanded.extend(split_import(feature, &self.split_steps, || {
+                    let id = next;
+                    next = next
+                        .checked_add(1)
+                        .ok_or_else(|| encode("too many import features"))?;
+                    Ok(id)
+                })?);
+            }
+            *features = expanded;
+        }
+        document["next_id"] = Value::from(next);
+        Ok(())
     }
 
     fn part(&mut self, name: &str, bytes: &[u8], method: CompressionMethod) -> Result<(), Error> {
@@ -250,11 +321,83 @@ fn validate_step_numbers(bytes: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
+/// One copy of the import `feature` for each of `parts`, sharing its component, suppression
+/// and placement, with its body names divided between them. The first keeps the feature's
+/// id; `next_id` supplies the others.
+pub(crate) fn split_import(
+    feature: &Value,
+    parts: &[(String, usize)],
+    mut next_id: impl FnMut() -> Result<u64, Error>,
+) -> Result<Vec<Value>, Error> {
+    let names = feature.get("body_names").and_then(Value::as_array);
+    let mut offset = 0_usize;
+    let mut split = Vec::new();
+    for (index, (blob, count)) in parts.iter().enumerate() {
+        let mut part = feature.clone();
+        part["step_blob"] = Value::String(blob.clone());
+        if index > 0 {
+            part["id"] = Value::from(next_id()?);
+        }
+        if let Some(names) = names {
+            let end = offset
+                .checked_add(*count)
+                .ok_or_else(|| encode("too many body names"))?;
+            let names = names
+                .get(offset..end)
+                .ok_or_else(|| encode("split STEP bodies cannot be matched to their names"))?;
+            part["body_names"] = Value::Array(names.to_vec());
+            offset = end;
+        }
+        split.push(part);
+    }
+    if names.is_some_and(|names| names.len() != offset) {
+        return Err(encode(
+            "split STEP bodies cannot be matched to all their names",
+        ));
+    }
+    Ok(split)
+}
+
 #[cfg(test)]
 mod numeric_tests {
     #![allow(clippy::unwrap_used)]
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn small_container_bytes_are_unchanged() {
+        let model = crate::testing::cube();
+        let step = crate::step::restate(&model, &mut dutchman_core::Report::default()).unwrap();
+        let old = Container::new(step.as_bytes()).unwrap();
+        let doc = crate::document::import_design(&model, old.step_blob(), false);
+        let new = Container::for_model_with_limit(&model, &step, step.len()).unwrap();
+        assert_eq!(old.finish(&doc).unwrap(), new.finish(&doc).unwrap());
+    }
+
+    #[test]
+    fn split_features_keep_placement_suppression_and_names() {
+        let mut container = Container::empty();
+        container.step_blob = "original".into();
+        container.split_steps = vec![("first".into(), 1), ("second".into(), 2)];
+        let feature = json!({"id": 3, "type": "import", "step_blob": "original",
+            "name": "Original geometry (imported)", "component": 1, "suppressed": true,
+            "body_names": ["One", "Two", "Three"]});
+        let mut doc = json!({"next_id": 10, "features": [feature],
+            "occurrences": [{"component": 1, "transform": crate::document::IDENTITY}]});
+        let occurrences = doc["occurrences"].clone();
+        container.expand_imports(&mut doc).unwrap();
+        assert_eq!(doc["features"].as_array().unwrap().len(), 2);
+        assert_eq!(doc["features"][0]["id"], 3);
+        assert_eq!(doc["features"][1]["id"], 10);
+        assert_eq!(doc["next_id"], 11);
+        assert_eq!(doc["features"][0]["body_names"], json!(["One"]));
+        assert_eq!(doc["features"][1]["body_names"], json!(["Two", "Three"]));
+        for feature in doc["features"].as_array().unwrap() {
+            assert_eq!(feature["component"], 1);
+            assert_eq!(feature["suppressed"], true);
+        }
+        assert_eq!(doc["occurrences"], occurrences);
+    }
 
     #[test]
     fn numeric_step_guard_checks_measurements_but_skips_labels_and_references() {

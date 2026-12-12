@@ -23,7 +23,7 @@ use dutchman_core::{
 };
 use serde_json::{json, Value};
 
-use crate::container::Container;
+use crate::container::{split_import, Container};
 use crate::document::{column_major, component_name, feature_name, import_feature, Live, ORIGINAL};
 use crate::repeats::{self, PartPath};
 use crate::{history, step, verify, SolidCraftWriter, FORMAT, HISTORY};
@@ -997,7 +997,7 @@ fn prepare_part(
     let step = if part.ir.geometry.bodies.is_empty() {
         None
     } else {
-        Some(step::restate(part, &mut report)?)
+        Some(step::restate_for_imports(part, &mut report)?)
     };
     let history = match &step {
         Some(step) if !writer.import_only => Some(prepare_history(
@@ -1511,7 +1511,7 @@ impl Builder<'_> {
             None => match &part.assembly {
                 Some(_) => None,
                 None if part.ir.geometry.bodies.is_empty() => None,
-                None => match step::restate(part, self.report) {
+                None => match step::restate_for_imports(part, self.report) {
                     Ok(step) => Some(step),
                     Err(err) => {
                         let file = part.source_file.as_deref().unwrap_or(&part.name);
@@ -1554,15 +1554,23 @@ impl Builder<'_> {
                 if replayed == Replay::IsOriginal {
                     return Ok(Some((component, name)));
                 }
-                let blob = self.container.add_step(step.as_bytes())?;
+                let payloads = self
+                    .container
+                    .add_imports(part, &step, step::MAX_STEP_BYTES)?;
                 let id = self.id();
                 let (label, suppressed) = match &replayed {
                     Replay::BesideOriginal => (ORIGINAL.to_owned(), true),
                     Replay::Rest(label) => (label.clone(), false),
                     _ => (feature_name(part), false),
                 };
-                let mut imported =
-                    import_feature(part, id, &label, Some(component), suppressed, &blob);
+                let mut imported = import_feature(
+                    part,
+                    id,
+                    &label,
+                    Some(component),
+                    suppressed,
+                    &payloads[0].0,
+                );
                 if matches!(replayed, Replay::None | Replay::Rest(_)) {
                     let mut looks =
                         history::imported_restated(part, &step, self.report, self.has_appearances)?;
@@ -1584,7 +1592,12 @@ impl Builder<'_> {
                 } else {
                     Vec::new()
                 };
-                self.features.push(imported);
+                if payloads.len() > 1 {
+                    let split = split_import(&imported, &payloads, || Ok(self.id()))?;
+                    self.features.extend(split);
+                } else {
+                    self.features.push(imported);
+                }
                 if let Some((target, tools)) = pieces.split_first().filter(|(_, t)| !t.is_empty()) {
                     // The pieces share no face, so SolidCraft keeps them in the first one's body.
                     let id = self.id();

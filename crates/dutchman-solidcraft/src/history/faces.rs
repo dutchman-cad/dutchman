@@ -896,7 +896,7 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
     names
 }
 
-pub(super) fn shape_count(step: &str) -> usize {
+pub(crate) fn shape_count(step: &str) -> usize {
     step.lines()
         .filter_map(|line| line.split_once('='))
         .filter(|(id, definition)| {
