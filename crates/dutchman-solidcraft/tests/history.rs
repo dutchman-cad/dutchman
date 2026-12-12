@@ -23205,7 +23205,8 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
     }
 }
 
-// A synthetic evaluator isolates reporting from kernel replay. These are deliberately
+// The second square is measured last and sits elsewhere; the reason must still name the
+// failure of the first, whose position matches. A synthetic evaluator isolates reporting from kernel replay. These are deliberately
 // wrong regions: richer diagnostics must never admit them.
 #[test]
 fn refused_profile_regions_report_the_failed_measurement() {
@@ -23230,7 +23231,7 @@ fn refused_profile_regions_report_the_failed_measurement() {
         assert!(extrude.inferred.is_none());
         let reason = extrude.reason.as_deref().unwrap();
         assert!(reason.contains(word), "{reason}");
-        assert!(reason.contains("last measured candidate"), "{reason}");
+        assert!(reason.contains("closest candidate"), "{reason}");
     }
 }
 

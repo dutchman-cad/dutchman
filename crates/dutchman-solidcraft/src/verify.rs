@@ -2417,6 +2417,24 @@ fn match_complete_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcom
     match_bodies(replayed, expected)
 }
 
+/// How far a comparison got before it refused with `why`: the later the check that failed,
+/// the more of the candidate's measurements matched. Keep in step with [`match_bodies`].
+pub(crate) fn mismatch_stage(why: &str) -> u8 {
+    [
+        "from the original's position",
+        "box differs from the original's",
+        "a body's volume is",
+        "a body's area is",
+    ]
+    .iter()
+    .zip(1..)
+    .find_map(|(text, stage)| why.contains(text).then_some(stage))
+    .unwrap_or(0)
+}
+
+/// The stage of a candidate whose body measures all match but whose surface does not.
+pub(crate) const SURFACE_STAGE: u8 = 5;
+
 /// Whether two sets of bodies match, regardless of body order: in position and box,
 /// volume, and area, within what SolidCraft's measuring meshes can miss.
 fn match_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcome {
