@@ -321,6 +321,9 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
                 delta["owners"][id] = scope.clone();
             }
         }
+        if history.is_none() {
+            super::outputs::capture_checkpoint(feature, &mut records);
+        }
         delta["records"] = records;
         evaluations
             .retain(|evaluation| evaluation["of"]["value"]["value"]["value"] != feature["id"]);
@@ -330,6 +333,13 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
         evaluations.push(json!({"id": format!("test:design:evaluation#{key}"),
             "scope": scope, "of": {"kind": "state", "value": {"kind": "after", "value": {"kind": "feature", "value": feature["id"]}}},
             "status": "current", "content": {"base": {"kind": "empty"}, "delta": delta}}));
+        if history.is_none() && feature.pointer("/source_properties/body_centers").is_none() {
+            if let Some(body) = outputs.first() {
+                if let Some(evaluation) = evaluations.last_mut() {
+                    evaluation["native_ref"] = body.clone();
+                }
+            }
+        }
     }
     wire["design"]["evaluations"] = json!(evaluations);
 }
