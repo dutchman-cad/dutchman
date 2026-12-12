@@ -22,7 +22,18 @@ fn design_connector(connector: &Value) -> Value {
     {
         Vec::new()
     } else {
-        vec![json!({"occurrence": occurrence})]
+        let mut steps = vec![json!({"occurrence": occurrence})];
+        if let Some(nested) = connector
+            .pointer("/operand/container/occurrence_path")
+            .and_then(Value::as_array)
+        {
+            steps.extend(
+                nested
+                    .iter()
+                    .map(|id| json!({"occurrence": {"kind":"occurrence", "value":id}})),
+            );
+        }
+        steps
     };
     json!({"kind": "frame", "after": [], "resolved_in": {},
         "resolved": {"x_axis": column(0), "y_axis": column(1), "z_axis": column(2), "origin": column(3)},
@@ -56,7 +67,7 @@ fn design_joint(row: &Value) -> Value {
             offset.insert(name.to_owned(), literal(&json!(value)));
         }
     }
-    let z = if family == "slider" {
+    let z = if matches!(family, "slider" | "cylindrical") {
         kind["distance"].as_f64().unwrap_or(0.0)
     } else {
         at(2)
@@ -68,15 +79,20 @@ fn design_joint(row: &Value) -> Value {
         offset.insert("angle".to_owned(), literal(&json!(angle)));
     }
     let mut limits = Vec::new();
-    if let Some(range) = kind.get("angular_limits") {
-        let mut bounds = serde_json::Map::new();
-        if let Some(minimum) = range.get("minimum").filter(|value| !value.is_null()) {
-            bounds.insert("min".to_owned(), literal(minimum));
+    for (key, dof) in [
+        ("angular_limits", "rotation"),
+        ("linear_limits", "translation"),
+    ] {
+        if let Some(range) = kind.get(key) {
+            let mut bounds = serde_json::Map::new();
+            if let Some(minimum) = range.get("minimum").filter(|value| !value.is_null()) {
+                bounds.insert("min".to_owned(), literal(minimum));
+            }
+            if let Some(maximum) = range.get("maximum").filter(|value| !value.is_null()) {
+                bounds.insert("max".to_owned(), literal(maximum));
+            }
+            limits.push(json!({"kind": dof, "axis": "z", "limits": bounds}));
         }
-        if let Some(maximum) = range.get("maximum").filter(|value| !value.is_null()) {
-            bounds.insert("max".to_owned(), literal(maximum));
-        }
-        limits.push(json!({"kind": "rotation", "axis": "z", "limits": bounds}));
     }
     let alignment = match pair["frame_sense"].as_str() {
         Some("aligned") => "aligned",
@@ -85,17 +101,126 @@ fn design_joint(row: &Value) -> Value {
     let mut second = design_connector(&pair["connectors"][1]);
     // The current slider offset is its motion distance. Carry the independent
     // legacy axial translation in the second connector's local frame.
-    if family == "slider" {
+    if matches!(family, "slider" | "cylindrical") {
         for axis in ["x", "y", "z"] {
             let origin = second["resolved"]["origin"][axis].as_f64().unwrap_or(0.0);
             let direction = second["resolved"]["z_axis"][axis].as_f64().unwrap_or(0.0);
             second["resolved"]["origin"][axis] = json!(origin + direction * at(2));
         }
     }
-    json!({"connectors": [design_connector(&pair["connectors"][0]), second],
-        "alignment": {"kind": alignment}, "native_options": {}, "source_settings": {},
-        "kind": {"kind": "motion", "value": {"motion": motion, "offset": offset,
-            "limits": limits, "drives": []}}})
+    let mut first = design_connector(&pair["connectors"][0]);
+    if let Some(frames) = pair.get("offset_frames").and_then(Value::as_array) {
+        for (connector, offset) in [&mut first, &mut second].into_iter().zip(frames) {
+            let mut frame = [[0.0; 4]; 3];
+            let mut delta = [[0.0; 4]; 3];
+            for (column, name) in ["x_axis", "y_axis", "z_axis", "origin"].iter().enumerate() {
+                for (row, axis) in ["x", "y", "z"].iter().enumerate() {
+                    frame[row][column] = connector["resolved"][name][axis].as_f64().unwrap();
+                    delta[row][column] = offset[row][column].as_f64().unwrap();
+                }
+            }
+            let composed = crate::placement::compose(&frame, &delta);
+            for (column, name) in ["x_axis", "y_axis", "z_axis", "origin"].iter().enumerate() {
+                for (row, axis) in ["x", "y", "z"].iter().enumerate() {
+                    connector["resolved"][name][axis] = json!(composed[row][column]);
+                }
+            }
+        }
+    }
+    let range = |key: &str| {
+        let mut out = serde_json::Map::new();
+        for (legacy, design) in [("minimum", "min"), ("maximum", "max")] {
+            if let Some(value) = kind.get(key).and_then(|v| v.get(legacy)) {
+                out.insert(design.to_owned(), literal(value));
+            }
+        }
+        Value::Object(out)
+    };
+    let mut settings = json!({});
+    if family == "fixed" {
+        // Bounds on a rigid joint affect no degree of freedom. Preserve the
+        // source setting so exporters can explain why they cannot apply it.
+        for (key, unit) in [("angular_limits", "angle"), ("linear_limits", "length")] {
+            for bound in ["minimum", "maximum"] {
+                if let Some(value) = kind.get(key).and_then(|v| v.get(bound)) {
+                    settings[format!("dutchman:{key}_{bound}")] =
+                        json!({"kind":unit,"value":literal(value)});
+                }
+            }
+        }
+        limits.clear();
+    }
+    let relation = match family {
+        "distance" | "angle" => {
+            let mut value = json!({});
+            let key = if family == "distance" {
+                "distance"
+            } else {
+                "angle"
+            };
+            if let Some(number) = kind.get(key) {
+                value[key] = literal(number);
+            }
+            let bounds = range(if family == "distance" {
+                "linear_limits"
+            } else {
+                "angular_limits"
+            });
+            if !bounds.as_object().unwrap().is_empty() {
+                value["limits"] = bounds;
+            }
+            json!({"kind":family,"value":value})
+        }
+        "parallel" | "perpendicular" => json!({"kind":family}),
+        "axis_coincidence" => json!({"kind":"concentric"}),
+        "plane_coincidence" => json!({"kind":"coincident","value":{}}),
+        "point_on_axis" => {
+            let mut value = json!({});
+            if let Some(distance) = kind.get("distance") {
+                value["distance"] = literal(distance);
+            }
+            json!({"kind":"point_on_axis","value":value})
+        }
+        "insert" => {
+            json!({"kind":"insert","value":{"offset":literal(&json!(kind["offset"].as_f64().unwrap_or(0.0)))}})
+        }
+        "rack_pinion" | "screw" | "gears" | "belt" => {
+            let coupling = match family {
+                "gears" => json!({"kind":"gear","value":{"radii":[null,null]}}),
+                "belt" => json!({"kind":"belt","value":{"radii":[null,null]}}),
+                other => json!({"kind":other,"value":{}}),
+            };
+            json!({"kind":"coupling","value":{"coupling":coupling}})
+        }
+        // A legacy tangent row has frames but no picked contact surfaces.
+        "tangent" => json!({"kind":"native","value":"tangent"}),
+        "native" => json!({"kind":"native","value":kind["name"].as_str().unwrap_or("unknown")}),
+        _ => {
+            json!({"kind":"motion","value":{"motion":motion,"offset":offset,"limits":limits,"drives":[]}})
+        }
+    };
+    let mut relation = relation;
+    if matches!(family, "rack_pinion" | "screw" | "gears" | "belt") {
+        for key in ["ratio", "pitch", "pitch_radius"] {
+            if let Some(number) = kind.get(key) {
+                relation["value"]["coupling"]["value"][key] = literal(number);
+            }
+        }
+    }
+    let mut native_options = json!({});
+    if family == "tangent" {
+        if let Some(contact) = kind.get("contact") {
+            native_options["dutchman:legacy_tangent_contact"] =
+                json!({"kind":"text","value":literal(contact)});
+        }
+    }
+    let alignment = if family == "insert" {
+        kind["sense"].as_str().unwrap_or(alignment)
+    } else {
+        alignment
+    };
+    json!({"connectors": [first, second], "alignment":{"kind":alignment},
+        "native_options":native_options, "source_settings":settings, "kind":relation})
 }
 
 /// A fixture that states joints as legacy rows (`model.assembly_joints`) states them as the

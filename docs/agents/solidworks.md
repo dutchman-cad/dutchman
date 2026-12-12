@@ -86,3 +86,9 @@ Read AGENTS.md and docs/agents/solidworks.md, then follow the issue brief.
 Synthetic history fixtures that edit the legacy model view must translate captured input
 states into design evaluations after generating output snapshots. Generated fixture snapshots
 may be rebuilt after edits; explicitly captured design evaluations remain authoritative.
+
+Assembly joint projection uses cadmpeg's design `JointKind` for mate relations,
+not the motion enum. Rotation and translation bounds are independent; connector
+attachment offsets compose into resolved frames and occurrence paths retain every
+step. The FreeCAD export projection retains fixed-joint limit settings so it can
+explain that a fixed joint has no degree of freedom for those limits.
