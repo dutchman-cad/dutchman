@@ -180,7 +180,7 @@ take only what the file states.
 
 When the history stops at a feature SolidCraft cannot rebuild yet, the sketches no kept feature
 is built on belong to features the imported shape holds. They go into one timeline folder named
-`Source sketches (N)` right after the import, hidden, and one Info line
+`Source sketches` right after the import (SolidCraft shows the count beside it), hidden, and one Info line
 reports the count. Folders keep no description or open state in the design, so the line carries
 the explanation. The folder is worked out on each conversion, so a sketch leaves it once its
 feature converts.

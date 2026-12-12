@@ -18153,10 +18153,7 @@ fn assert_rest_visible(document: &Value, sketches: usize) {
         let groups = document["timeline_groups"].as_array().unwrap();
         assert_eq!(groups.len(), 1);
         assert_eq!(groups[0]["features"], json!(folded));
-        assert_eq!(
-            groups[0]["name"],
-            format!("Source sketches ({})", folded.len())
-        );
+        assert_eq!(groups[0]["name"], "Source sketches");
         let hidden = document["visibility"]["hidden_sketches"]
             .as_array()
             .unwrap();

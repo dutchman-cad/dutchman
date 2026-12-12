@@ -362,7 +362,7 @@ pub(crate) fn history_design(
             "timeline_groups".to_owned(),
             json!([{
                 "id": next_id,
-                "name": folded_name(folded.len()),
+                "name": FOLDED_NAME,
                 "features": folded,
                 "parent": null,
             }]),
@@ -465,17 +465,15 @@ pub(crate) fn history_design(
 }
 
 /// The name of the timeline folder holding the sketches of features the import holds.
-pub(crate) fn folded_name(count: usize) -> String {
-    format!("Source sketches ({count})")
-}
+/// SolidCraft shows the folder's feature count beside its name, so the name carries none.
+pub(crate) const FOLDED_NAME: &str = "Source sketches";
 
 /// The report line for that folder. SolidCraft's folders keep no description or open state in
 /// the design, so the explanation goes here.
 pub(crate) fn folded_note(count: usize) -> String {
     format!(
         "{count} sketch(es) from the original file whose features are part of the imported shape \
-         are in the timeline folder \"{}\", hidden; kept for reference, they build nothing here",
-        folded_name(count)
+         are in the timeline folder \"{FOLDED_NAME}\", hidden; kept for reference, they build nothing here"
     )
 }
 
@@ -917,7 +915,7 @@ mod history_tests {
         assert_eq!(ids[3..], [2, 4]);
         let groups = doc["timeline_groups"].as_array().unwrap();
         assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0]["name"], "Source sketches (2)");
+        assert_eq!(groups[0]["name"], "Source sketches");
         assert_eq!(groups[0]["features"], json!([2, 4]));
         assert_eq!(groups[0]["parent"], Value::Null);
         assert_eq!(
