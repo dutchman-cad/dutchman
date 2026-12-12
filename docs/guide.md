@@ -474,6 +474,18 @@ Appearance or attribute bindings for one placed instance or an evaluation state 
 left out with a specific loss: Dutchman has no per-occurrence override for them.
 Definition-level appearance bindings still color every placement of that definition.
 
+We retain resolved body and face base colors, alpha opacity, and appearance names as
+copied look labels. We carry an opaque PBR response only when the decoded appearance
+states all three neutral properties: `metallic` (0–1), `roughness` (0.045–1), and
+`dielectric_ior` (1–3). We do not invent missing values or clamp native source values. Parts-package parts
+and overlays keep their format defaults: IOR 1.5 and a minimum roughness of 0.045.
+Native shader properties, textures, library identities, and physical material tokens
+have no exact mapping yet; the appearance loss names the omitted fields. A library
+name is a label, not a request to substitute a similarly named SolidCraft recipe.
+We cannot create a physical material from an appearance without a stated density.
+The STEP loss describes the embedded geometry payload; resolved looks stored beside
+that payload can preserve more than STEP's base color.
+
 A Dropped definition-level appearance binding names its body or face target.
 “Its target is absent from the decoded model” means no decoded geometry can receive it; “its target exists in the decoded
 model but has no placed component geometry” means the target was decoded but is not placed.

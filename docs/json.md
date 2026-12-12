@@ -2536,3 +2536,12 @@ CLI partial outputs now use exit 3; their existing JSON shape is unchanged.
 SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk to curved
 boundaries and recommend checking the source. They retain cadmpeg's fit evidence. The loss
 code, severity, stage, and JSON fields are unchanged; this is not a surface-faceting diagnosis.
+
+Appearance mapping losses under `dutchman/appearance.other` also name omitted source
+appearance fields, including shader property keys, textures, and library/material
+identities. We retain a complete representable opaque PBR response and report
+incomplete, out-of-range, or translucent responses instead of inventing values.
+Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
+roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
+The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
+payload, rather than the resolved looks stored alongside it.
