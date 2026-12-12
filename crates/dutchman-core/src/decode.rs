@@ -358,21 +358,26 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
     let detail = if format == Format::SolidEdgeAssembly {
         "the bodies the assembly file holds are written as geometry; Solid Edge feature history and component placements are not read yet, so neither is written"
     } else {
-        "the bodies are written as geometry; Solid Edge feature history is not read yet, so no history, sketches or parameters are written"
+        "the bodies are written as geometry; Solid Edge feature history is not read yet, so no history, sketches, or parameters are written"
     };
     report.push_at(Stage::Decode, Severity::Degraded, "feature history", detail);
 }
 
-/// Name the history Dutchman does not write when converting an Alibre body.
-fn alibre_history_note(format: Format, report: &mut Report) {
-    if format == Format::AlibrePart {
-        report.push_coded(
-            Severity::Degraded,
-            "feature history",
-            "alibre/history.not-supported",
-            "the part's ACIS body is written as geometry; writing the Alibre feature model as editable history, sketches and parameters is not supported yet. Edit the geometry in SolidCraft or keep the original Alibre file for history edits",
-        );
+/// Says in the report that an Alibre part's body arrives as geometry only, when cadmpeg's reader
+/// produced no feature rows for it. A part with history rows reports what stopped per feature.
+fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Report) {
+    if format != Format::AlibrePart
+        || !ir.model.features.is_empty()
+        || !ir.design.features.is_empty()
+    {
+        return;
     }
+    report.push_coded(
+        Severity::Degraded,
+        "feature history",
+        "alibre/history.not-supported",
+        "the part's ACIS body is written as geometry; the file's feature history could not be read, so no history, sketches, or parameters are written. Edit the geometry in SolidCraft or keep the original Alibre file for history edits",
+    );
 }
 
 /// What to say when cadmpeg read a file but found no body in it. Creo parts keep much of their
@@ -442,7 +447,7 @@ fn with_fallback(
         Ok(()) => return Ok(()),
         Err(Error::Checks { message, facts }) if facts.retry => message,
         Err(Error::Checks { message, facts }) => return Err(Error::Checks {
-            message: format!("{message}; a geometry-only retry was not needed: the failing checks do not involve history, sketches or parameters"),
+            message: format!("{message}; a geometry-only retry was not needed: the failing checks do not involve history, sketches, or parameters"),
             facts,
         }),
         Err(error) => return Err(error),
@@ -450,12 +455,12 @@ fn with_fallback(
     match validate_decoded(ir, DecodeDepth::Geometry, policy, input_bytes, report) {
         Ok(()) => {
             report.push_coded_at(Stage::Project, Severity::Degraded, "history", crate::report::HISTORY_LEFT_OUT, format!(
-                "the feature history, sketches and parameters are left out and the geometry is written alone: {why}"
+                "the feature history, sketches, and parameters are left out and the geometry is written alone: {why}"
             ));
             Ok(())
         }
         Err(Error::Checks { message, facts }) => Err(Error::Checks {
-            message: format!("{why}; checked as geometry alone, without its history, sketches and parameters, it still fails them {}", message.strip_prefix(CHECKS).unwrap_or(&message)),
+            message: format!("{why}; checked as geometry alone, without its history, sketches, and parameters, it still fails them {}", message.strip_prefix(CHECKS).unwrap_or(&message)),
             facts,
         }),
         Err(error) => Err(error),
@@ -627,7 +632,7 @@ fn decode_unguarded(
     report.extend_from_cadmpeg(&decode_report.losses);
     crate::cam_note::record(&ir, report);
     solid_edge_history_note(format, &ir, report);
-    alibre_history_note(format, report);
+    alibre_history_note(format, &ir, report);
     if format == Format::FreeCadDocument {
         crate::source_errors::record(&ir, report);
     }
@@ -764,7 +769,7 @@ fn mesh_only_error(
 }
 
 /// What to tell the user when a STEP file's writer exported a design with nothing in it.
-pub const EMPTY_STEP_MESSAGE: &str = "This STEP file contains no shapes: it has a product but no solids, surfaces or curves, so the program that wrote it exported an empty design. Check the design has bodies, then export it again; mesh bodies are not written to STEP, so turn a design's meshes into solid bodies before exporting (in Fusion: Mesh > Modify > Convert Mesh), or export the mesh as STL and open that in SolidCraft directly.";
+pub const EMPTY_STEP_MESSAGE: &str = "This STEP file contains no shapes: it has a product but no solids, surfaces, or curves, so the program that wrote it exported an empty design. Check the design has bodies, then export it again; mesh bodies are not written to STEP, so turn a design's meshes into solid bodies before exporting (in Fusion: Mesh > Modify > Convert Mesh), or export the mesh as STL and open that in SolidCraft directly.";
 
 /// True when `bytes` is a STEP exchange text with a product and no geometric entity at all: no
 /// solid, shell, face, surface, curve, edge, vertex or tessellation. Presentation styles
@@ -2008,8 +2013,9 @@ pub(crate) fn preflight_codec(prefix: &[u8]) -> Option<&'static str> {
 mod tests {
     #[test]
     fn alibre_geometry_names_history_loss() {
+        let ir = cadmpeg_ir::CadIr::empty();
         let mut report = crate::Report::default();
-        super::alibre_history_note(crate::Format::AlibrePart, &mut report);
+        super::alibre_history_note(crate::Format::AlibrePart, &ir, &mut report);
         let loss = report
             .losses()
             .iter()
@@ -2017,12 +2023,25 @@ mod tests {
             .unwrap();
         assert_eq!(loss.severity, crate::Severity::Degraded);
         assert!(loss.detail.contains("ACIS body"));
-        assert!(loss
-            .detail
-            .contains("editable history, sketches and parameters"));
+        assert!(loss.detail.contains("feature history could not be read"));
         let refusal = super::no_geometry_message(crate::Format::AlibrePart);
         assert!(refusal.contains("ACIS body"));
         assert!(refusal.contains("Export a STEP file from Alibre Design"));
+    }
+
+    #[test]
+    fn alibre_history_rows_drop_the_history_note() {
+        let mut ir = cadmpeg_ir::CadIr::empty();
+        ir.model.features.push(
+            serde_json::from_value(serde_json::json!({"id": "test:design:feature#0", "ordinal": 0, "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": "test:design:sketch#1"}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}))
+            .unwrap(),
+        );
+        let mut report = crate::Report::default();
+        super::alibre_history_note(crate::Format::AlibrePart, &ir, &mut report);
+        assert!(report
+            .losses()
+            .iter()
+            .all(|loss| loss.code.as_deref() != Some("alibre/history.not-supported")));
     }
 
     use super::*;
@@ -2521,7 +2540,7 @@ mod tests {
                 && loss.stage == Stage::Project
                 && loss
                     .to_string()
-                    .contains("sketches and parameters are left out")
+                    .contains("sketches, and parameters are left out")
                 && loss.to_string().contains("HoleOffset")
         }));
     }

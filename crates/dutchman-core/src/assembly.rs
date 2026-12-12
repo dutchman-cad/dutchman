@@ -10605,3 +10605,95 @@ mod tests {
         }
     }
 }
+
+// Keep the assembly port proof beside the mapper so it exercises the same operand,
+// frame, motion and grounding normalization used by conversion.
+#[cfg(all(test, feature = "design-port-tests"))]
+mod design_joint_parity {
+    use super::*;
+    use crate::ir_read::{ReadView, Source};
+    use crate::joints::tests::{document, expected, feature, joint};
+    use serde_json::json;
+
+    fn mapped(rows: &[Value]) -> (Vec<Joint>, Vec<JointNote>) {
+        let paths = BTreeMap::from([
+            (
+                "a",
+                Located {
+                    path: vec![0],
+                    own: vec![0],
+                    shared: None,
+                },
+            ),
+            (
+                "b",
+                Located {
+                    path: vec![1],
+                    own: vec![1],
+                    shared: None,
+                },
+            ),
+        ]);
+        let worlds = BTreeMap::from([("a", IDENTITY), ("b", IDENTITY)]);
+        joints(
+            &rows.iter().collect::<Vec<_>>(),
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+        )
+    }
+
+    #[test]
+    fn design_joint_motion_and_grounding_equal_legacy_mapping() {
+        for (motion, family) in [
+            (json!({"kind":"rigid"}), "fixed"),
+            (json!({"kind":"revolute","value":{"axis":"z"}}), "revolute"),
+            (json!({"kind":"slider","value":{"axis":"z"}}), "slider"),
+        ] {
+            for suppressed in [false, true] {
+                let mut wire = document(vec![feature("f", joint(motion.clone()))]);
+                wire["design"]["features"][0]["suppressed"]["value"] = json!(suppressed);
+                wire["design"]["scopes"][0]["occurrences"] = json!({"a":{"grounded":true}});
+                let ground = json!({"id":"a:ground","suppressed":false,
+                    "operands":{"kind":"grounded","value":{
+                    "connector":{"frame":IDENTITY,"operand":{"container":{
+                    "kind":"occurrence","occurrence":"a"},"subelements":[]}},
+                    "offset_frame":IDENTITY}}});
+                let mut baseline = expected("f", family);
+                baseline["suppressed"] = json!(suppressed);
+                let baseline = vec![baseline, ground];
+                for legacy_present in [false, true] {
+                    wire["model"]["assembly_joints"] = if legacy_present {
+                        json!(baseline)
+                    } else {
+                        json!([])
+                    };
+                    let view = ReadView::from_test_document(wire.clone());
+                    let design = crate::joints::read(&view, "assembly", || baseline.clone());
+                    assert_eq!(design.source, Source::Design);
+                    assert_eq!(mapped(&design.rows), mapped(&baseline));
+                    assert!(!mapped(&design.rows).0.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unresolved_second_joint_keeps_all_legacy_mapper_results() {
+        let mut wire = document(vec![
+            feature("first", joint(json!({"kind":"rigid"}))),
+            feature("second", joint(json!({"kind":"rigid"}))),
+        ]);
+        wire["design"]["features"][1]["definition"]["operation"]["value"]["connectors"][0]
+            ["resolved"] = Value::Null;
+        let baseline = vec![expected("first", "fixed"), expected("second", "fixed")];
+        let view = ReadView::from_test_document(wire);
+        let design = crate::joints::read(&view, "assembly", || baseline.clone());
+        assert_eq!(design.source, Source::Legacy);
+        assert!(matches!(
+            design.fallback,
+            Some(crate::ir_read::Fallback::Incomplete(_))
+        ));
+        assert_eq!(mapped(&design.rows), mapped(&baseline));
+    }
+}

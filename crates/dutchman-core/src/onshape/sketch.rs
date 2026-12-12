@@ -110,7 +110,7 @@ pub(super) fn built_in_frame(feature: &Value) -> bool {
 }
 
 fn cap_frame(_query: &Value, _model: &Model) -> Mapping<Value> {
-    Err("the cap face has no stored sketch attachment origin, normal and x axis".into())
+    Err("the cap face has no stored sketch attachment origin, normal, and x axis".into())
 }
 
 // Onshape's sketchMatrix is a row-major homogeneous sketch-to-world transform.

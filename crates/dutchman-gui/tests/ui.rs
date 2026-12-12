@@ -1335,7 +1335,7 @@ fn screenshots() {
     let failed_input = designs.join("container_metadata_only.f3d");
     std::fs::copy(fixture("container_metadata_only.f3d"), &failed_input).unwrap();
     let mut index = format!(
-        "# Dutchman desktop UI review\n\nBuilt from Dutchman {}. Usually 1100 × 800 logical pixels; long-loss frames use 520 or 1000 × 900. One PNG per state and theme. Day = light; Night = dark.\n\n",
+        "# Dutchman desktop UI review\n\nBuilt from Dutchman {}. Landscape logical pixels; long-loss frames use 1280 × 800. One PNG per state and theme. Day = light; Night = dark.\n\n",
         env!("CARGO_PKG_VERSION")
     );
     for (theme, name) in [
@@ -1381,7 +1381,7 @@ fn screenshots() {
         #[cfg(feature = "test-support")]
         for width in [520.0, 1000.0] {
             let mut harness = screenshot_harness(theme);
-            harness.set_size(egui::vec2(width, 900.0));
+            harness.set_size(egui::vec2(1280.0, 800.0));
             harness.state_mut().set_checker_for_test(true);
             harness
                 .state_mut()
@@ -1429,12 +1429,12 @@ fn screenshots() {
         );
         for (found, case, update, width) in [
             (Some("0.50.9"), "current", false, 1120.0),
-            (Some("0.59.0"), "newer", false, 1120.0),
-            (Some("0.59.0"), "newer-update", true, 1120.0),
+            (Some("0.63.0"), "newer", false, 1120.0),
+            (Some("0.63.0"), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
             (Some("0.24.0"), "older-history", false, 1120.0),
             (None, "none-found", false, 1120.0),
-            (Some("0.59.0"), "narrow", true, 760.0),
+            (Some("0.63.0"), "narrow", true, 760.0),
         ] {
             let mut preview = Harness::builder()
                 .with_size(egui::vec2(width, 680.0))
@@ -1694,6 +1694,20 @@ fn screenshots() {
     std::fs::write(dir.join("INDEX.md"), index).unwrap();
 }
 
+/// Version/path fixture only: never pretend to replay a SolidCraft design.
+fn write_screenshot_cli(path: &Path, version: &str) {
+    std::fs::write(
+        path,
+        format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli {version}'; else exit 1; fi\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 fn screenshot_harness(theme: ThemePreference) -> Harness<'static, App> {
     let harness = Harness::builder()
         .with_size(egui::vec2(1100.0, 800.0))
@@ -1888,7 +1902,7 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
         return;
     }
     for (found, expected) in [
-        (Some("0.59.0"), "is newer than this Dutchman knows"),
+        (Some("0.63.0"), "is newer than this Dutchman knows"),
         (Some("0.17.9"), "is too old to open Dutchman's designs"),
         (
             Some("0.24.0"),
@@ -2219,13 +2233,8 @@ fn readme_screenshots() {
         .unwrap();
         let tools = home.path().join("~/Applications/SolidCraft");
         std::fs::create_dir_all(&tools).unwrap();
-        // Preserve the real check while keeping the machine's installation path private.
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(
-            std::env::var_os("SOLIDCRAFT_CLI").unwrap(),
-            tools.join("solidcraft-cli"),
-        )
-        .unwrap();
+        // Only version discovery needs an executable; conversion below skips replay.
+        write_screenshot_cli(&tools.join("solidcraft-cli"), "0.50.9");
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "readme_screenshots", "--nocapture"])
             .current_dir(home.path())
@@ -2277,6 +2286,7 @@ fn readme_screenshots() {
                 "Standard preset and live estimate.",
             );
         }
+        harness.state_mut().set_verify(false);
         convert(&mut harness);
         let row = &harness.state().rows()[0];
         assert_eq!(row.status, Status::Converted);
@@ -2347,10 +2357,24 @@ fn solidworks_folder_shows_the_plan_and_hides_inventor_settings() {
 }
 
 #[test]
-#[ignore = "renders a supplied project zip with a GPU; set DUTCHMAN_GUI_SCREENSHOTS and DUTCHMAN_PROJECT_ZIP"]
+#[ignore = "renders a synthetic project zip with a GPU; optionally set DUTCHMAN_PROJECT_ZIP"]
 fn project_zip_screenshots() {
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
-    let input = PathBuf::from(std::env::var_os("DUTCHMAN_PROJECT_ZIP").unwrap());
+    // A supplied project remains useful for manual review; CI uses public synthetic input.
+    let work = tempfile::tempdir().unwrap();
+    let input = std::env::var_os("DUTCHMAN_PROJECT_ZIP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            use std::io::Write;
+            let path = work.path().join("Synthetic project.zip");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            zip.start_file("cube.f3d", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&std::fs::read(fixture("generated_unit_cube.f3d")).unwrap())
+                .unwrap();
+            zip.finish().unwrap();
+            path
+        });
     std::fs::create_dir_all(&dir).unwrap();
     let mut harness = screenshot_harness(ThemePreference::Light);
     let expected_plan =
@@ -3764,12 +3788,9 @@ fn converted_report_screenshots() {
         return;
     }
     let work = tempfile::tempdir().unwrap();
-    // Use the real checker through a temporary alias so its displayed path has no home name.
+    // The displayed checker path exists on hosted runners too; replay is disabled below.
     let screenshot_cli = work.path().join("solidcraft-cli");
-    #[cfg(unix)]
-    if let Ok(cli) = dutchman_solidcraft::usable_cli(&dutchman_solidcraft::Verification::Auto) {
-        std::os::unix::fs::symlink(cli, &screenshot_cli).unwrap();
-    }
+    write_screenshot_cli(&screenshot_cli, "0.50.9");
     let input = work.path().join("Synthetic cube.f3d");
     std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
     let mut index =
@@ -3778,9 +3799,9 @@ fn converted_report_screenshots() {
         (ThemePreference::Light, "day"),
         (ThemePreference::Dark, "night"),
     ] {
-        for (width, label) in [(1100.0, "wide"), (520.0, "520")] {
+        for label in ["wide", "520"] {
             let mut h = Harness::builder()
-                .with_size(egui::vec2(width, 1100.0))
+                .with_size(egui::vec2(1280.0, 800.0))
                 .build_eframe(|cc| test_app(cc));
             h.ctx.set_theme(theme);
             h.state_mut()
@@ -4124,7 +4145,7 @@ fn unchecked_regions_screenshots() {
     ] {
         for width in [520.0, 1000.0] {
             let mut harness = screenshot_harness(theme);
-            harness.set_size(egui::vec2(width, 700.0));
+            harness.set_size(egui::vec2(1280.0, 800.0));
             harness.state_mut().set_checker_for_test(true);
             harness
                 .state_mut()
@@ -4187,7 +4208,7 @@ fn body_mismatch_screenshots() {
     ] {
         for width in [520.0, 1000.0] {
             let mut harness = screenshot_harness(theme);
-            harness.set_size(egui::vec2(width, 700.0));
+            harness.set_size(egui::vec2(1280.0, 800.0));
             harness.state_mut().set_checker_for_test(true);
             harness
                 .state_mut()
@@ -4894,6 +4915,8 @@ fn solidcraft_window_screenshots() {
     // Isolate settings and paths so no image shows the owner's home folder.
     if std::env::var_os("DUTCHMAN_FIT_CHILD").is_none() {
         let home = tempfile::tempdir().unwrap();
+        let cli = home.path().join("solidcraft-cli");
+        write_screenshot_cli(&cli, "0.50.9");
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--ignored",
@@ -4902,6 +4925,7 @@ fn solidcraft_window_screenshots() {
                 "--nocapture",
             ])
             .env("DUTCHMAN_FIT_CHILD", "1")
+            .env("SOLIDCRAFT_CLI", &cli)
             .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", home.path())
             .env_remove("DUTCHMAN_USER_DIR")
@@ -5340,6 +5364,29 @@ mod paste_inputs {
         }
     }
 
+    /// Fetching and conversion planning replace the row asynchronously. Wait for the
+    /// final report instead of assuming a particular frame observes a running worker.
+    fn wait_for_onshape_report(h: &mut Harness<'static, App>) {
+        let started = Instant::now();
+        while h.state().running()
+            || h.state().rows().len() != 1
+            || h.state()
+                .rows()
+                .first()
+                .is_none_or(|row| row.report.is_none())
+        {
+            assert!(
+                started.elapsed() < Duration::from_secs(120),
+                "the Onshape job never finished with one report (running: {}, rows: {})",
+                h.state().running(),
+                h.state().rows().len()
+            );
+            std::thread::sleep(Duration::from_millis(20));
+            h.step();
+        }
+        assert_eq!(h.state().rows()[0].report.as_ref().unwrap()["ok"], true);
+    }
+
     fn accept_onshape_fetch(h: &mut Harness<'static, App>) {
         // The output picker may deliver its answer on the frame after paste.
         for _ in 0..4 {
@@ -5512,27 +5559,29 @@ mod paste_inputs {
         h.state_mut().set_verify(false);
         h.state_mut()
             .set_link_transport_for_test(Arc::new(MockNetwork::default()), fetch);
-        output_picker(&mut h, output.path());
+        let (picked, answer) = std::sync::mpsc::channel();
+        let folder = output.path().to_owned();
+        h.state_mut()
+            .set_output_picker_for_test(move |sender, ctx| {
+                picked.send(()).unwrap();
+                sender
+                    .send(dutchman_gui::worker::Message::Picked {
+                        pick: dutchman_gui::worker::Pick::Output,
+                        paths: vec![folder.clone()],
+                    })
+                    .unwrap();
+                ctx.request_repaint();
+            });
         paste(&mut h, LINK);
-        h.step();
-        wait_for_row(&mut h, "the pasted Onshape link");
-        assert!(h.state().running());
-        assert_eq!(h.state().rows().len(), 1);
-        // A busy machine can leave the row waiting for its worker for a few frames.
-        let started = Instant::now();
-        while h.state().rows()[0].status == Status::Waiting {
-            assert!(
-                started.elapsed() < Duration::from_secs(30),
-                "the pasted link never started converting"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-            h.step();
-        }
-        assert_eq!(h.state().rows()[0].status, Status::Converting);
+        wait_for_onshape_report(&mut h);
+        assert_eq!(
+            answer.try_iter().count(),
+            1,
+            "ask for an output folder once"
+        );
         assert!(h
             .query_by_label("Company Onshape address (Enterprise only)")
             .is_none());
-        wait_for_conversion(&mut h);
         assert_eq!(h.state().rows().len(), 1);
         assert!(h.state().rows()[0]
             .output
@@ -6074,11 +6123,11 @@ mod paste_inputs {
         );
     }
 
-    fn big_estimate(_link: String, _token: Option<PathBuf>) -> Result<u32, String> {
+    fn big_estimate(_link: String, _token: Option<PathBuf>, _pace: f64) -> Result<u32, String> {
         Ok(120)
     }
 
-    fn small_estimate(_link: String, _token: Option<PathBuf>) -> Result<u32, String> {
+    fn small_estimate(_link: String, _token: Option<PathBuf>, _pace: f64) -> Result<u32, String> {
         Ok(50)
     }
 
@@ -6102,7 +6151,7 @@ mod paste_inputs {
     }
 
     fn estimating_window(
-        estimate: fn(String, Option<PathBuf>) -> Result<u32, String>,
+        estimate: fn(String, Option<PathBuf>, f64) -> Result<u32, String>,
         fetch: fn(
             String,
             &Path,
@@ -6428,19 +6477,7 @@ mod paste_inputs {
         });
         h.step();
         accept_onshape_fetch(&mut h);
-        // The link waits in the queue while the startup update check or the output folder
-        // answer, and starts on a later frame; wait for that, not for a frame count.
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while h.state().rows().is_empty() {
-            assert!(
-                Instant::now() < deadline,
-                "the dropped Onshape link never started a job"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-            h.step();
-        }
-        assert_eq!(h.state().rows().len(), 1);
-        wait_for_conversion(&mut h);
+        wait_for_onshape_report(&mut h);
         assert_bundle_survives_exit(h, output.path());
     }
 }
@@ -6630,7 +6667,15 @@ fn last_copy(harness: &Harness<'static, App>) -> Option<String> {
 #[test]
 #[ignore = "renders GPU screenshots of the report-flow walk; set DUTCHMAN_REPORT_FLOW_CASES"]
 fn report_flow_case_screenshots() {
-    let cases = PathBuf::from(std::env::var_os("DUTCHMAN_REPORT_FLOW_CASES").unwrap());
+    // This walk replays saved reports rather than converting repository fixtures.
+    // An explicit workflow filter can select it even when the default skip is active.
+    let Some(cases) = std::env::var_os("DUTCHMAN_REPORT_FLOW_CASES") else {
+        eprintln!(
+            "Skipping report_flow_case_screenshots: saved walkthrough fixtures are absent; set DUTCHMAN_REPORT_FLOW_CASES to the cases folder to render this walk."
+        );
+        return;
+    };
+    let cases = PathBuf::from(cases);
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
     let reports = cases.join("1-full-FHCS (SolidCraft)");
@@ -8339,7 +8384,7 @@ fn inner_copper_screenshots() {
         ),
     ] {
         let input = designs.join(name);
-        std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+        std::fs::copy(fixture("synthetic_cube.ipt"), &input).unwrap();
         for (theme, label) in [
             (ThemePreference::Light, "day"),
             (ThemePreference::Dark, "night"),
@@ -8473,10 +8518,10 @@ fn electronics_settings_screenshots() {
         h.ctx.set_theme(theme);
         h.get_by_label("Settings").click_accesskit();
         h.run();
-        let text = if state == "found" {
-            "Version 0.1.0 (your modules folder)"
-        } else {
-            "Electronics module: not found"
+        let text = match state.as_str() {
+            "bundled" => "Version 1.0.0 (included)",
+            "user-newer" => "Version 2.0.0 (your modules folder)",
+            _ => "Electronics module: not found",
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         while h.query_by_label(text).is_none() && Instant::now() < deadline {
@@ -8811,47 +8856,57 @@ fn installed_sync_switch_screenshot() {
     );
 }
 
-/// The Onshape panel at 1280x800, English, day: without keys and with saved keys, each with a
-/// document link pasted. Run it with `DUTCHMAN_GUI_SCREENSHOTS=<folder>`.
+/// Same connected Onshape panel in English and German, at 1280x800.
 #[cfg(feature = "test-support")]
 #[test]
 #[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
 fn onshape_panel_screenshots() {
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
-    let link = "https://acme.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc";
-    let cad = tempfile::tempdir().unwrap();
-    let mut index = String::new();
-    for connected in [false, true] {
-        let mut h = Harness::builder()
-            .with_size(egui::vec2(1280.0, 800.0))
-            .build_eframe(|cc| test_app(cc));
-        h.ctx.set_theme(ThemePreference::Light);
-        if connected {
-            h.state_mut().preview_onshape_enterprise(Some(link), "");
-        } else {
-            h.state_mut()
-                .preview_onshape_lifeboat(link, cad.path().to_path_buf());
+    if std::env::var_os("DUTCHMAN_ONSHAPE_SHOTS_CHILD").is_none() {
+        for language in ["en", "de"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "onshape_panel_screenshots"])
+                .env("DUTCHMAN_ONSHAPE_SHOTS_CHILD", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .status()
+                .unwrap();
+            assert!(status.success());
         }
-        h.run_steps(8);
-        shot(
-            &mut h,
-            &dir,
-            &mut index,
-            if connected {
-                "onshape-panel-keys"
-            } else {
-                "onshape-panel-no-keys"
-            },
-            "day",
-            if connected {
-                "Onshape panel with saved API keys and a link pasted."
-            } else {
-                "Onshape panel with no API keys and a link pasted."
-            },
-        );
+        let en = image::open(dir.join("onshape-panel-en-day.png"))
+            .unwrap()
+            .to_rgba8();
+        let de = image::open(dir.join("onshape-panel-de-day.png"))
+            .unwrap()
+            .to_rgba8();
+        let mut pair = image::RgbaImage::new(2560, 800);
+        image::imageops::replace(&mut pair, &en, 0, 0);
+        image::imageops::replace(&mut pair, &de, 1280, 0);
+        pair.save(dir.join("onshape-panel-en-de.png")).unwrap();
+        return;
     }
-    std::fs::write(dir.join("index-onshape-panel.md"), index).unwrap();
+    let language = std::env::var("DUTCHMAN_ONSHAPE_SHOTS_CHILD").unwrap();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1280.0, 800.0))
+        .build_eframe(|cc| test_app(cc));
+    h.ctx.set_theme(ThemePreference::Light);
+    let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
+    h.state_mut()
+        .preview_solidcraft(Some(&format!("{major}.{minor}.0")));
+    h.state_mut().preview_onshape_enterprise(
+        Some("https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa/w/bbbbbbbbbbbbbbbbbbbbbbbb/e/cccccccccccccccccccccccc"),
+        "",
+    );
+    h.run_steps(8);
+    let mut index = String::new();
+    shot(
+        &mut h,
+        &dir,
+        &mut index,
+        &format!("onshape-panel-{language}"),
+        "day",
+        "Connected Onshape panel with the saved API pacing setting; synthetic link, no network requests.",
+    );
 }
 
 /// A file dropped on the window while a conversion runs joins the list and says so; it is
@@ -9200,12 +9255,13 @@ fn dropzone_screenshots() {
             .with_size(egui::vec2(1280.0, 800.0))
             .build_eframe(|cc| test_app(cc));
         h.ctx.set_theme(theme);
+        h.state_mut().preview_solidcraft(Some("0.57.0"));
         h.run_steps(8);
         std::thread::sleep(std::time::Duration::from_secs(3));
         h.run_steps(8);
         assert!(
             h.query_by_label("SolidCraft 0.57").is_some(),
-            "set SOLIDCRAFT_CLI to the 0.57 release"
+            "the fixed SolidCraft preview should be visible"
         );
         assert!(h
             .query_by_label("Circuit boards: Altium, KiCad, tscircuit and Gerber")
@@ -9213,6 +9269,88 @@ fn dropzone_screenshots() {
         h.render()
             .unwrap()
             .save(dir.join(format!("dropzone-{name}.png")))
+            .unwrap();
+    }
+}
+
+/// CI's screenshots workflow runs this integration target with test-support enabled.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn onshape_pacing_screenshots() {
+    let directory = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&directory).unwrap();
+    let directory = std::fs::canonicalize(directory).unwrap();
+    let Some(language) = std::env::var_os("DUTCHMAN_ONSHAPE_SHOT_LANGUAGE") else {
+        for language in ["en", "de"] {
+            // Keep all child settings and scratch beside the requested screenshots.
+            let state = tempfile::Builder::new()
+                .prefix(".onshape-state-")
+                .tempdir_in(&directory)
+                .unwrap();
+            let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+            command
+                .args(["--ignored", "--exact", "onshape_pacing_screenshots"])
+                .env("DUTCHMAN_ONSHAPE_SHOT_LANGUAGE", language)
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &directory)
+                .current_dir(state.path());
+            for name in [
+                "HOME",
+                "TMPDIR",
+                "XDG_CONFIG_HOME",
+                "XDG_CACHE_HOME",
+                "XDG_DATA_HOME",
+                "XDG_STATE_HOME",
+                "LOCALAPPDATA",
+                "APPDATA",
+                "DUTCHMAN_USER_DIR",
+            ] {
+                let path = state.path().join(name);
+                std::fs::create_dir_all(&path).unwrap();
+                command.env(name, path);
+            }
+            command.env("DUTCHMAN_SYNC_STATE", state.path().join("sync-state.json"));
+            assert!(command.status().unwrap().success());
+        }
+        return;
+    };
+    let language = language.to_string_lossy();
+    assert!(matches!(language.as_ref(), "en" | "de"));
+    for batch in [false, true] {
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(1180.0, 800.0))
+            .build_eframe(move |cc| {
+                let mut app = test_app(cc);
+                app.preview_solidcraft(Some("0.57.0"));
+                app.preview_onshape_pacing_for_test(batch);
+                app
+            });
+        h.ctx.set_theme(ThemePreference::Light);
+        h.run_steps(16);
+        let label = match (batch, language.as_ref()) {
+            (true, "de") => "Weiter",
+            (true, _) => "Continue",
+            (false, "de") => {
+                "Mindestabstand zwischen API-Aufrufen in Sekunden (auch für Links in der Warteschlange)"
+            }
+            (false, _) => "Minimum seconds between API calls (queued links too)",
+        };
+        h.get_by_label(label);
+        if !batch {
+            // This label is still pending in German, so the catalog uses English.
+            let open = h.get_by_label("Open");
+            let rect = open.rect();
+            assert!(rect.top() >= 0.0 && rect.bottom() <= 800.0);
+            assert!(rect.left() >= 0.0 && rect.right() <= 1180.0);
+        }
+        let image = h.render().unwrap();
+        assert_eq!(image.dimensions(), (1180, 800));
+        image
+            .save(directory.join(format!(
+                "onshape-{}-{language}.png",
+                if batch { "batch" } else { "pacing" }
+            )))
             .unwrap();
     }
 }

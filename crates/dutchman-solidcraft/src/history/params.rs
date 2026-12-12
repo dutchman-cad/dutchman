@@ -108,6 +108,13 @@ pub(crate) fn map(
     let references: Vec<BTreeSet<String>> =
         ordered.iter().map(|p| bindings.references(p)).collect();
     let used: BTreeSet<&str> = references.iter().flatten().map(String::as_str).collect();
+    // Inspect feature strings conservatively, including decoded parameter-id bindings.
+    // Keeping a possible reference preserves the numeric guard's refusal.
+    let feature_data = serde_json::to_value(&model.ir.model.features).ok();
+    let mut feature_names = BTreeSet::new();
+    if let Some(value) = &feature_data {
+        reference_words(value, &mut feature_names);
+    }
     let units = settle(&ordered, &renamed, &references, &mut expressions);
     let mut out = Vec::with_capacity(ordered.len());
     let mut written = BTreeMap::new();
@@ -162,6 +169,25 @@ pub(crate) fn map(
             }
             None => expr,
         };
+        let source_expr = Value::String(parameter.expression.clone());
+        let outside_range =
+            crate::container::validate_numbers(&source_expr, "parameter", "expr").is_err();
+        let referenced = ordered.iter().zip(&references).any(|(other, refs)| {
+            other.id != parameter.id
+                && (refs.contains(parameter.id.as_str())
+                    || other.dependencies.iter().any(|id| id == &parameter.id))
+        }) || feature_data.is_none()
+            || feature_names.contains(parameter.name.as_str())
+            || feature_names.contains(name.as_str())
+            || feature_names.contains(parameter.id.as_str());
+        if outside_range && !referenced {
+            report.push(
+                Severity::Dropped,
+                format!("parameter {name}"),
+                "was left out: its value is outside the range SolidCraft stores",
+            );
+            continue;
+        }
         written.insert(parameter.id.as_str().to_owned(), name.clone());
         out.push(json!({"name": name, "expr": expr,
             "unit": unit,
@@ -170,6 +196,27 @@ pub(crate) fn map(
         }));
     }
     (out, written)
+}
+
+/// Collect whole names rather than substrings (for example, `width2` is not `width`).
+fn reference_words(value: &Value, names: &mut BTreeSet<String>) {
+    match value {
+        Value::String(text) => {
+            names.insert(text.clone());
+            names.extend(words(text).into_iter().map(|(_, _, word)| word.to_owned()));
+        }
+        Value::Array(items) => {
+            for item in items {
+                reference_words(item, names);
+            }
+        }
+        Value::Object(fields) => {
+            for item in fields.values() {
+                reference_words(item, names);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The parameter's value as an expression when its expression is only a bare number that does
@@ -549,16 +596,18 @@ impl<'a> Bindings<'a> {
     fn references(&self, p: &DesignParameter) -> BTreeSet<String> {
         words(&p.expression)
             .into_iter()
-            .filter(|(_, stop, word)| {
-                !p.expression
-                    .get(*stop..)
-                    .is_some_and(|rest| rest.trim_start().starts_with('('))
-                    && (!reserved(word)
-                        || p.dependencies.iter().any(|id| {
-                            self.parameters
-                                .get(id.as_str())
-                                .is_some_and(|(dependency, _)| dependency.name == *word)
-                        }))
+            .filter(|(start, stop, word)| {
+                quoted_at(&p.expression, *start)
+                    || !p
+                        .expression
+                        .get(*stop..)
+                        .is_some_and(|rest| rest.trim_start().starts_with('('))
+                        && (!reserved(word)
+                            || p.dependencies.iter().any(|id| {
+                                self.parameters
+                                    .get(id.as_str())
+                                    .is_some_and(|(dependency, _)| dependency.name == *word)
+                            }))
             })
             .filter_map(|(_, _, word)| self.resolve(p, word).ok().map(|(id, _)| id.to_owned()))
             .collect()
@@ -584,6 +633,16 @@ impl<'a> Bindings<'a> {
         let mut end = 0;
         for (start, stop, word) in words(expression) {
             append(&mut out, expression.get(end..start).unwrap_or_default())?;
+            if quoted_at(expression, start) {
+                // A quoted name is always a reference, whatever the text inside says.
+                let name = self.resolve(p, word).map_err(|e| {
+                    let shown = expression.get(start..stop).unwrap_or(word);
+                    e.replace(word, shown)
+                })?;
+                append(&mut out, name.1)?;
+                end = stop;
+                continue;
+            }
             let call = expression
                 .get(stop..)
                 .is_some_and(|rest| rest.trim_start().starts_with('('));
@@ -641,6 +700,13 @@ fn names_dependency(bindings: &Bindings<'_>, p: &DesignParameter, word: &str) ->
     })
 }
 
+/// Whether the word at `start` is a quoted reference.
+fn quoted_at(expression: &str, start: usize) -> bool {
+    expression
+        .get(start..)
+        .is_some_and(|rest| rest.starts_with(['"', '\u{201c}']))
+}
+
 /// Whole identifiers, including qualified properties and label references. Numeric
 /// exponents are consumed with their number, so `1e-3` never names a parameter `e`.
 fn words(expression: &str) -> Vec<(usize, usize, &str)> {
@@ -661,6 +727,31 @@ fn words(expression: &str) -> Vec<(usize, usize, &str)> {
                 }
                 while chars.peek().is_some_and(|(_, c)| c.is_ascii_digit()) {
                     chars.next();
+                }
+            }
+            continue;
+        }
+        if c == '"' || c == '\u{201c}' {
+            // A quoted reference, as SolidWorks equations write them: `"Port1 C"`, `"D1@Sketch1"`.
+            let close = |q: char| if c == '"' { q == '"' } else { q == '\u{201d}' };
+            let mut stop = None;
+            for (i, q) in chars.by_ref() {
+                if close(q) {
+                    stop = Some(i + q.len_utf8());
+                    break;
+                }
+            }
+            if let Some(stop) = stop {
+                let inner_start = start + c.len_utf8();
+                let inner_stop = stop
+                    - expression[..stop]
+                        .chars()
+                        .next_back()
+                        .map_or(1, char::len_utf8);
+                if let Some(word) = expression.get(inner_start..inner_stop) {
+                    if !word.trim().is_empty() {
+                        out.push((start, stop, word));
+                    }
                 }
             }
             continue;
@@ -937,6 +1028,94 @@ mod map_tests {
             row["owner"] = json!("f3d:model:feature#1");
         }
         row
+    }
+
+    #[test]
+    fn unused_unbounded_parameter_is_reported_and_design_saves() {
+        for expr in ["1.7976931348623157e308", "9.999999999999999e308"] {
+            let model = with(
+                cube(),
+                json!([]),
+                json!([parameter(
+                    1,
+                    "unbounded",
+                    expr,
+                    json!({"kind": "real", "value": 1.7976931348623157e308}),
+                    false
+                )]),
+            );
+            let mut report = Report::default();
+            let (params, names) = map(&model, &mut report);
+            assert!(params.is_empty());
+            assert!(names.is_empty());
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.subject == "parameter unbounded"
+                    && loss.detail
+                        == "was left out: its value is outside the range SolidCraft stores"));
+            let doc = crate::document::parameters_design(&model, &params);
+            assert!(crate::container::Container::empty().finish(&doc).is_ok());
+        }
+    }
+
+    #[test]
+    fn referenced_unbounded_parameter_still_refuses_to_save() {
+        for feature_reference in [false, true] {
+            let mut parameters = vec![parameter(
+                1,
+                "unbounded",
+                "1.7976931348623157e308",
+                json!({"kind": "real", "value": 1.7976931348623157e308}),
+                false,
+            )];
+            let features = if feature_reference {
+                let mut feature = crate::testing::feature(
+                    1,
+                    0,
+                    "Plane",
+                    json!({"kind": "datum_principal_plane", "value": {"plane": "top"}}),
+                );
+                feature["source_properties"] = json!({"expression": "unbounded / 2"});
+                json!([feature])
+            } else {
+                parameters.push(parameter(
+                    2,
+                    "half",
+                    "unbounded / 2",
+                    json!({"kind": "real", "value": 1.0}),
+                    false,
+                ));
+                json!([])
+            };
+            let model = with(cube(), features, json!(parameters));
+            let (params, _) = map(&model, &mut Report::default());
+            assert!(params.iter().any(|p| p["name"] == "unbounded"));
+            let doc = crate::document::parameters_design(&model, &params);
+            let error = crate::container::Container::empty()
+                .finish(&doc)
+                .unwrap_err();
+            assert!(error.to_string().contains("numeric-range guard"));
+        }
+    }
+
+    #[test]
+    fn extreme_decoded_parameter_cannot_be_saved() {
+        let model = with(
+            cube(),
+            json!([]),
+            json!([parameter(
+                1,
+                "width",
+                "",
+                json!({"kind": "length", "value": 1e170}),
+                false
+            )]),
+        );
+        let (params, _) = map(&model, &mut Report::default());
+        assert!(!params.is_empty());
+        let doc = crate::document::parameters_design(&model, &params);
+        assert!(crate::container::Container::empty().finish(&doc).is_err());
     }
 
     #[test]
@@ -1623,5 +1802,67 @@ mod map_tests {
         );
         let names: Vec<&str> = kept.iter().filter_map(|p| p["name"].as_str()).collect();
         assert_eq!(names, ["diameter", "radius", "diameter_half_2"]);
+    }
+
+    fn quoted_run(rows: Vec<Value>) -> (Vec<Value>, Report) {
+        let model = with(cube(), json!([]), Value::Array(rows));
+        let mut report = Report::default();
+        let (params, _) = map(&model, &mut report);
+        (params, report)
+    }
+
+    fn real(v: f64) -> Value {
+        json!({"kind": "real", "value": v})
+    }
+
+    #[test]
+    fn quoted_names_are_references() {
+        let (params, report) = quoted_run(vec![
+            parameter(1, "Port1 C", "3", real(3.0), false),
+            parameter(2, "Lg (E)", "4", real(4.0), false),
+            parameter(3, "sin angle", "5", real(5.0), false),
+            parameter(4, "A", "6", real(6.0), false),
+            parameter(5, "r1", "\"Port1 C\"", real(3.0), false),
+            parameter(6, "r2", "\"Port1 C\" * 2", real(6.0), false),
+            parameter(7, "r3", "\"Lg (E)\" + 1", real(5.0), false),
+            parameter(8, "r4", "\"sin angle\" + 1", real(6.0), false),
+            parameter(9, "r5", "\"A\" + 15\u{b0}", real(6.0), false),
+            parameter(
+                10,
+                "r6",
+                "\u{201c}Port1 C\u{201d} * 2 + \"Lg (E)\"",
+                real(10.0),
+                false,
+            ),
+            parameter(11, "r7", "Port1 + 1", real(1.0), false),
+        ]);
+        // Only the bare `Port1` (r7) is refused; the renames are reported as renames.
+        let refused: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|l| l.detail.contains("not converted"))
+            .collect();
+        assert_eq!(refused.len(), 1, "{refused:?}");
+        assert!(refused[0]
+            .detail
+            .ends_with("reference to parameter Port1 not converted"));
+        let by = |n: &str| params.iter().find(|p| p["name"] == n).unwrap()["expr"].clone();
+        assert_eq!(by("r1"), "Port1_C");
+        assert_eq!(by("r2"), "Port1_C * 2");
+        let lg = params[1]["name"].as_str().unwrap().to_owned();
+        assert_eq!(by("r3"), format!("{lg} + 1"));
+        assert_eq!(by("r4"), "sin_angle + 1");
+        assert_eq!(by("r5"), "A + 15 deg");
+        assert_eq!(by("r6"), format!("Port1_C * 2 + {lg}"));
+    }
+
+    #[test]
+    fn unknown_quoted_name_is_reported_with_its_quotes() {
+        let (params, report) =
+            quoted_run(vec![parameter(1, "r", "\"No Such\" * 2", real(8.0), false)]);
+        assert_eq!(params[0]["expr"], "8");
+        assert!(report.losses()[0]
+            .detail
+            .ends_with("reference to parameter \"No Such\" not converted"));
     }
 }

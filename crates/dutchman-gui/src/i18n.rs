@@ -47,6 +47,10 @@ macro_rules! texts {
 }
 
 texts! {
+    ExpectFusion => "expect.fusion",
+    ExpectOnshape => "expect.onshape",
+    ExpectFusionMore => "expect.fusion_more",
+    ExpectOnshapeMore => "expect.onshape_more",
     DropZoneBoards => "drop_zone.boards" [programs],
     FormatListAnd => "formats.list_and" [programs, last],
     OnshapeLinkKeys => "onshape.link_keys",
@@ -199,10 +203,14 @@ texts! {
     UpdatePackageAppImageHelper => "update_package.appimage_helper",
     UpdatePackageDirectDownload => "update_package.direct_download",
     UpdatePackageMetadataTooLarge => "update_package.metadata_too_large",
+    UpdatePackageMetadataTooLargeHeadline => "update_package.metadata_too_large_headline",
     UpdatePackageMetadataUnread => "update_package.metadata_unread",
+    UpdatePackageMetadataUnreadHeadline => "update_package.metadata_unread_headline",
     UpdatePackageNoStableVersion => "update_package.no_stable_version",
     UpdatePackageScoopNotFound => "update_package.scoop_not_found",
+    UpdatePackageScoopNotFoundHeadline => "update_package.scoop_not_found_headline",
     UpdatePackageHomebrewNotFound => "update_package.homebrew_not_found",
+    UpdatePackageHomebrewNotFoundHeadline => "update_package.homebrew_not_found_headline",
     /// Names the button update_package.install_closes.
     UpdatePackageMsiNeedsClose => "update_package.msi_needs_close",
     /// Names the button update_window.update_and_restart.
@@ -213,25 +221,41 @@ texts! {
     UpdatePackageUseDownload => "update_package.use_download",
     /// The reason is the system's, in English.
     UpdatePackageOutputUnread => "update_package.output_unread" [reason],
+    UpdatePackageOutputUnreadHeadline => "update_package.output_unread_headline" [reason],
     UpdatePackageOutputUncaptured => "update_package.output_uncaptured" [reason],
+    UpdatePackageOutputUncapturedHeadline => "update_package.output_uncaptured_headline" [reason],
     /// The program is the package manager's path.
     UpdatePackageStartFailed => "update_package.start_failed" [program, reason],
+    UpdatePackageStartFailedHeadline => "update_package.start_failed_headline" [program, reason],
     UpdatePackageStdoutUncaptured => "update_package.stdout_uncaptured",
+    UpdatePackageStdoutUncapturedHeadline => "update_package.stdout_uncaptured_headline",
     UpdatePackageStderrUncaptured => "update_package.stderr_uncaptured",
+    UpdatePackageStderrUncapturedHeadline => "update_package.stderr_uncaptured_headline",
     UpdatePackageTimedOut => "update_package.timed_out",
+    UpdatePackageTimedOutHeadline => "update_package.timed_out_headline",
     UpdatePackageOutputWorkerStopped => "update_package.output_worker_stopped",
+    UpdatePackageOutputWorkerStoppedHeadline => "update_package.output_worker_stopped_headline",
     /// The status is the system's, in English, such as "exit status: 1".
     UpdatePackageExited => "update_package.exited" [program, status],
+    UpdatePackageExitedHeadline => "update_package.exited_headline" [program, status],
     UpdatePackageWaitFailed => "update_package.wait_failed" [reason],
+    UpdatePackageWaitFailedHeadline => "update_package.wait_failed_headline" [reason],
     UpdatePackageWorkerStopped => "update_package.worker_stopped",
+    UpdatePackageWorkerStoppedHeadline => "update_package.worker_stopped_headline",
     UpdatePackageWorkerStartFailed => "update_package.worker_start_failed" [reason],
+    UpdatePackageWorkerStartFailedHeadline => "update_package.worker_start_failed_headline" [reason],
     UpdatePackageDownloadWorkerStopped => "update_package.download_worker_stopped",
+    UpdatePackageDownloadWorkerStoppedHeadline => "update_package.download_worker_stopped_headline",
     UpdatePackageDownloadWorkerStartFailed => "update_package.download_worker_start_failed" [reason],
+    UpdatePackageDownloadWorkerStartFailedHeadline => "update_package.download_worker_start_failed_headline" [reason],
     UpdatePackageInstallerWorkerStopped => "update_package.installer_worker_stopped",
+    UpdatePackageInstallerWorkerStoppedHeadline => "update_package.installer_worker_stopped_headline",
     UpdatePackageDownloadFirst => "update_package.download_first",
     UpdatePackageHelperStartFailed => "update_package.helper_start_failed" [reason],
+    UpdatePackageHelperStartFailedHeadline => "update_package.helper_start_failed_headline" [reason],
     UpdatePackageRestartFailed => "update_package.restart_failed" [reason],
     UpdatePackageRestartWorkerStartFailed => "update_package.restart_worker_start_failed" [reason],
+    UpdatePackageRestartWorkerStartFailedHeadline => "update_package.restart_worker_start_failed_headline" [reason],
     BoardLeftOutMany => "board_models.left_out_many",
     BoardLeftOutOne => "board_models.left_out_one",
     BoardFromFile => "board_models.from_file",
@@ -269,6 +293,15 @@ texts! {
     /// Said once, before Dutchman first reads the system credential store.
     OnshapeKeychainNote => "onshape.keychain_note",
     /// The link field's label once keys are saved.
+    OnshapeBatchTitle => "onshape.batch_title",
+    OnshapeBatchQuestion => "onshape.batch_question" [links, calls, time],
+    OnshapePaceSeconds => "onshape.pace_seconds" [count],
+    OnshapePaceMinutes => "onshape.pace_minutes" [count],
+    OnshapePaceSecond => "onshape.pace_second",
+    OnshapePaceMinute => "onshape.pace_minute",
+    OnshapeBatchContinue => "onshape.batch_continue",
+    OnshapeBatchCancel => "onshape.batch_cancel",
+    OnshapeMinInterval => "onshape.min_interval",
     OnshapeLinkLabelKeyed => "onshape.link_label_keyed",
     /// The same, before any keys are saved.
     OnshapeLinkLabel => "onshape.link_label",
@@ -934,6 +967,63 @@ fn fill(template: &str, values: &[(&str, &str)]) -> String {
     out
 }
 
+/// Whole-unit pacing estimate; network and processing time are additional.
+pub(crate) fn pacing_time(locale: Locale, seconds: f64) -> String {
+    let seconds = if seconds.is_finite() {
+        seconds.max(0.0)
+    } else {
+        0.0
+    };
+    let minutes = seconds >= 60.0;
+    let count = if minutes {
+        (seconds / 60.0).ceil()
+    } else {
+        seconds.ceil()
+    };
+    if count == 1.0 {
+        return text(
+            locale,
+            if minutes {
+                Text::OnshapePaceMinute
+            } else {
+                Text::OnshapePaceSecond
+            },
+        )
+        .to_owned();
+    }
+    format(
+        locale,
+        if minutes {
+            Text::OnshapePaceMinutes
+        } else {
+            Text::OnshapePaceSeconds
+        },
+        &[("count", &std::format!("{count:.0}"))],
+    )
+}
+
+/// Formats a decimal with the UI's precision rules and language's decimal separator.
+/// Callers pass numeric values only; this does not alter catalog or user text.
+pub(crate) fn decimal(
+    locale: Locale,
+    value: f64,
+    decimals: std::ops::RangeInclusive<usize>,
+) -> String {
+    let text = eframe::egui::emath::format_with_decimals_in_range(value, decimals);
+    match locale {
+        Locale::En => text,
+        Locale::De => text.replace('.', ","),
+    }
+}
+
+/// Accepts the locale's decimal separator when editing a numeric control.
+pub(crate) fn parse_decimal(locale: Locale, text: &str) -> Option<f64> {
+    match locale {
+        Locale::En => text.trim().parse().ok(),
+        Locale::De => text.trim().replace(',', ".").parse().ok(),
+    }
+}
+
 /// Explicit app language override; LANG does not select Dutchman's UI language.
 pub(crate) fn current_locale() -> Locale {
     if std::env::var("DUTCHMAN_LANGUAGE").is_ok_and(|v| v == "de" || v == "de-DE") {
@@ -986,6 +1076,51 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    #[test]
+    fn onshape_pacing_decimals_follow_the_language() {
+        for (locale, seconds, interval) in
+            [(Locale::En, "57.5", "2.5"), (Locale::De, "57,5", "2,5")]
+        {
+            assert_eq!(decimal(locale, 57.5, 1..=1), seconds);
+            assert_eq!(decimal(locale, 2.5, 0..=3), interval);
+            assert_eq!(parse_decimal(locale, interval), Some(2.5));
+        }
+        assert_eq!(decimal(Locale::De, 0.0, 1..=1), "0,0");
+        assert_eq!(decimal(Locale::De, 600.0, 0..=3), "600");
+        assert_eq!(parse_decimal(Locale::De, "2.5"), Some(2.5));
+        assert_eq!(parse_decimal(Locale::De, "keine Zahl"), None);
+    }
+
+    #[test]
+    fn batch_pacing_uses_whole_seconds_or_minutes() {
+        for (seconds, en, de) in [
+            (0.0, "0 seconds", "0 Sekunden"),
+            (1.0, "1 second", "1 Sekunde"),
+            (45.0, "45 seconds", "45 Sekunden"),
+            (57.5, "58 seconds", "58 Sekunden"),
+            (60.0, "1 minute", "1 Minute"),
+            (61.0, "2 minutes", "2 Minuten"),
+        ] {
+            assert_eq!(pacing_time(Locale::En, seconds), en);
+            assert_eq!(pacing_time(Locale::De, seconds), de);
+        }
+        for locale in [Locale::En, Locale::De] {
+            let question = format(
+                locale,
+                Text::OnshapeBatchQuestion,
+                &[
+                    ("links", "3"),
+                    ("calls", "24"),
+                    ("time", &pacing_time(locale, 45.0)),
+                ],
+            );
+            assert!(question.contains("3"));
+            assert!(question.contains("24"));
+            assert!(question.contains("45"));
+            assert!(!question.contains('{'));
+        }
+    }
 
     fn en() -> BTreeMap<String, String> {
         serde_json::from_str(EN).unwrap()

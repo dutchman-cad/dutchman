@@ -1,3 +1,6 @@
+#[path = "../../../../../dutchman/tests/support/net.rs"]
+mod test_support;
+
 use super::*;
 use std::io::Cursor;
 use std::time::Duration;
@@ -465,4 +468,78 @@ mod blocked_network {
         assert!(error.contains("interrupted"), "{error}");
         assert!(error.contains("unchanged"));
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_locked_portable_file_fails_once_and_restores_the_originals() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let root = tempfile::tempdir().unwrap();
+    let installed = fixture(root.path());
+    let archive = root.path().join("update.zip");
+    std::fs::write(&archive, package(false)).unwrap();
+    // Deny delete-sharing, as antivirus or another application can do.
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .share_mode(0)
+        .open(installed.join("dutchman.exe"))
+        .unwrap();
+    let started = std::time::Instant::now();
+    let error = apply_zip(
+        &archive,
+        "dutchman-1.2.3-x86_64-pc-windows-msvc",
+        &installed,
+    )
+    .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert!(error.contains("original programs were restored"), "{error}");
+    drop(lock);
+    for name in PROGRAMS {
+        assert_eq!(
+            std::fs::read_to_string(installed.join(name)).unwrap(),
+            format!("old {name}")
+        );
+        assert!(!installed.join(backup_name(name)).exists());
+    }
+}
+
+#[test]
+fn a_dripping_download_hits_its_total_deadline() {
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let mut stream = test_support::accept_blocking(
+            &listener,
+            std::time::Instant::now() + Duration::from_secs(30),
+        )
+        .unwrap();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(1)))
+            .unwrap();
+        let mut request = [0; 2048];
+        let _ = stream.read(&mut request);
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: 100000\r\n\r\n").unwrap();
+        for _ in 0..30 {
+            if stream.write_all(b"x").is_err() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    });
+    let started = std::time::Instant::now();
+    let error = download_with(
+        &format!("http://{address}/package"),
+        MAX_PACKAGE,
+        &mut Vec::new(),
+        Timeouts {
+            connect: Duration::from_secs(1),
+            stall: Duration::from_secs(1),
+            total: Some(Duration::from_millis(300)),
+        },
+    )
+    .unwrap_err();
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert_eq!(error, UNREACHABLE);
+    server.join().unwrap();
 }
