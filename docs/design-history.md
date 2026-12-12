@@ -1,0 +1,19 @@
+# Design history readers
+
+The design-layer projection reads extrusions, revolutions, holes, patterns,
+body transforms, splits, lofts and helical sweeps through the current projection
+modules. Evaluated input states supply topology rather than final-body guesses.
+Unsupported operands retain their existing refusal and final-geometry fallback.
+
+The core's `design_history::hidden::snapshot` and
+`design_history::retention::snapshot` helpers read visibility and dependency
+closure for one scope from an already decoded document. These helpers are not
+called by conversion and do not change default output. They return a complete
+scope or decline with a reason; they never return a successful prefix or use
+legacy model history as a fallback. Geometry is serialized only for these explicit
+snapshot calls, not for ordinary history reads.
+
+Visibility declines configured scopes and native FreeCAD container visibility.
+Retention declines configured scopes, missing roots or seeds, ambiguous identities
+and over-budget dependencies. Both retain the bounds and refusal checks from the
+original design-reader adapters.

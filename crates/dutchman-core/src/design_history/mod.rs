@@ -38,6 +38,7 @@ mod datum;
 mod dress_up;
 mod extent;
 mod helix;
+pub mod hidden;
 mod hole;
 mod json;
 mod loft;
@@ -45,6 +46,7 @@ mod ops;
 mod parameters;
 mod pattern;
 mod primitive;
+pub mod retention;
 mod sheet;
 mod sketch;
 mod spatial;
@@ -1192,3 +1194,6 @@ mod solid_edge_admission {
         assert_eq!(before, crate::ir_wire::to_value(&ir).unwrap());
     }
 }
+
+#[cfg(test)]
+mod visibility_retention_tests;
