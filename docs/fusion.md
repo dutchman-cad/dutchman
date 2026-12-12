@@ -1122,7 +1122,3 @@ missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
-
-Design-layer joints and rigid groups are assembly timeline entries and do not
-stop a component's body history. Assembly mapping reports joints it cannot
-represent; rigid-group member frames are not supported yet in the design reader.
