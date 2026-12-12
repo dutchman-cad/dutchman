@@ -742,8 +742,8 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "cadmpeg-asm"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-derive",
@@ -753,8 +753,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-alibre"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-asm",
  "cadmpeg-container",
@@ -765,8 +765,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-catia"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-derive",
@@ -778,8 +778,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-creo"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -790,8 +790,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-f3d"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-asm",
  "cadmpeg-container",
@@ -810,8 +810,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-freecad"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -825,8 +825,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-iges"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -839,8 +839,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-inventor"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-asm",
  "cadmpeg-container",
@@ -855,8 +855,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-nx"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -873,8 +873,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-onshape"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "base64 0.23.1",
  "cadmpeg-container",
@@ -888,8 +888,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-pvz"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -900,8 +900,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-rhino"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -917,8 +917,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-sat"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-asm",
  "cadmpeg-core",
@@ -927,8 +927,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-sldprt"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -947,8 +947,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-solidedge"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -958,14 +958,16 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-codec-step"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "base64 0.23.1",
  "cadmpeg-container",
  "cadmpeg-core",
  "cadmpeg-ir",
  "encoding_rs",
+ "hashbrown 0.17.1",
+ "itoa",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -973,8 +975,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-container"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-core",
  "crc32fast",
@@ -984,8 +986,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-core"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-derive",
  "flate2",
@@ -1002,13 +1004,13 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-derive"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 
 [[package]]
 name = "cadmpeg-ir"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "base64 0.23.1",
  "cadmpeg-core",
@@ -1023,8 +1025,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-measure"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -1034,19 +1036,20 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-parasolid"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-derive",
  "cadmpeg-ir",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "cadmpeg-protein"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-container",
  "cadmpeg-core",
@@ -1060,8 +1063,8 @@ dependencies = [
 
 [[package]]
 name = "cadmpeg-registry"
-version = "0.7.4"
-source = "git+https://github.com/cadmpeg/cadmpeg?rev=5f5928f3348de97b74fa18ac789db7a1385a3fad#5f5928f3348de97b74fa18ac789db7a1385a3fad"
+version = "0.7.5"
+source = "git+https://github.com/cadmpeg/cadmpeg?rev=7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898#7f01cf0c7cae7c2c97d6cb89e17abad32d6ba898"
 dependencies = [
  "cadmpeg-codec-alibre",
  "cadmpeg-codec-catia",
