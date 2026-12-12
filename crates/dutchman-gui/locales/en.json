@@ -640,5 +640,14 @@
   "onshape.pace_seconds": "{count} seconds",
   "onshape.pace_minutes": "{count} minutes",
   "onshape.pace_second": "1 second",
-  "onshape.pace_minute": "1 minute"
+  "onshape.pace_minute": "1 minute",
+  "check.summary": "{count} designs need {memory} of memory at peak; see each file’s estimate for the SolidCraft check duration.",
+  "check.unknown": "{memory}, conversion {time}; SolidCraft check duration cannot be estimated",
+  "check.included": "{memory}, about {minutes} minutes, including the SolidCraft check",
+  "check.file": "{name} needs {details} to convert.",
+  "check.running": "Checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)",
+  "check.still": "Still checking {target} in SolidCraft: {elapsed} (--no-verify skips this step)",
+  "check.history": "{name} (rebuilt history)",
+  "check.limit": "{name}: SolidCraft's check passed its {limit} limit and stopped; {outcome}.",
+  "check.kept": "the history is kept unverified"
 }

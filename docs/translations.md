@@ -161,3 +161,7 @@ this override in an isolated child process.
 
 The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
 Program names come from the Electronics module and are not translated.
+
+SolidCraft check estimates and running-check messages use German catalog templates at the
+desktop boundary. Design names remain unchanged. The ignored `check_estimate_screenshots`
+and `running_step_screenshots` UI tests render English and German in both themes at 1280×800.

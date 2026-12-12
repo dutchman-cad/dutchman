@@ -2251,7 +2251,11 @@ impl App {
             hover.push('\n');
             hover.push_str(LARGE_ESTIMATE);
         }
-        Some((text, hover, large))
+        Some((
+            crate::i18n::check_text(&text),
+            crate::i18n::check_text(&hover),
+            large,
+        ))
     }
 
     fn models_retry(&mut self, index: usize, folder: PathBuf) -> Option<PendingRun> {
@@ -6050,12 +6054,14 @@ fn row_ui(
             }
             if event.assembly.is_some() && event.feature_line().is_some() {
                 if let Some(step) = &event.running {
-                    ui.label(dutchman_core::progress_words::running_without_name(step));
+                    ui.label(crate::i18n::check_text(
+                        &dutchman_core::progress_words::running_without_name(step),
+                    ));
                 } else {
-                    ui.label(event.running_line());
+                    ui.label(crate::i18n::check_text(&event.running_line()));
                 }
             } else {
-                ui.label(event.running_line());
+                ui.label(crate::i18n::check_text(&event.running_line()));
             }
         } else {
             ui.add(egui::Spinner::new().size(14.0).color(p.lantern));
