@@ -9432,14 +9432,33 @@ fn batch_review_screenshots(private_review: bool) {
             } else {
                 "Review each summary and attached original source file. Nothing is uploaded until Send."
             };
-            harness.get_by_label(consent);
+            for label in [
+                if german {
+                    "Privaten Stapel-Upload prüfen"
+                } else {
+                    "Review private batch upload"
+                },
+                consent,
+                &demo.join("housing.f3d").display().to_string(),
+            ] {
+                assert!(
+                    window.contains_rect(harness.get_by_label(label).rect()),
+                    "{locale}: {label} clipped at review top"
+                );
+            }
+            shot(&mut harness, &dir, &mut index, &format!("batch-review-top-{locale}"), name,
+                "Synthetic private batch review at the top: heading, consent and first file; nothing sent.");
+            // The summaries come before the controls, so reveal the bottom of the
+            // results panel before checking and capturing the action buttons.
+            harness.get_by_label(controls[1]).scroll_to_me();
+            harness.run_steps(8);
             for label in controls {
                 assert!(
                     window.contains_rect(harness.get_by_label(label).rect()),
                     "{locale}: {label} clipped"
                 );
             }
-            "batch-review"
+            "batch-review-bottom"
         } else {
             "batch-summary"
         };
