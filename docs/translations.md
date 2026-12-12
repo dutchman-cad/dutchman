@@ -163,3 +163,11 @@ this override in an isolated child process.
 
 The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
 Program names come from the Electronics module and are not translated.
+
+The CI integration test `sync_window_german_screenshots` renders the Sync first screen
+at 1280×800 in English and German, in Day and Night themes, and checks every accessible
+label stays inside the window. Its `sync-window-german-first-screen-{en,de}-{Day,Night}.png`
+images and `sync-window-german-first-screen-en-de-{Day,Night}.png` comparisons use a distinct
+prefix from the Sync explanation screenshots. `sync-window-german-validation-de-{Day,Night}.png`
+shows the German message after Start is pressed without choosing a folder. These renders
+run in the screenshot workflow's `--test ui` target; the Sync unit tests remain in place.
