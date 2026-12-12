@@ -1,5 +1,8 @@
 # Getting started
 
+Large-design conversion avoids temporary copies of STEP text and streams container
+JSON while writing. Decoder memory limits still apply; output is unchanged.
+
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
 
 Component catalogs follow assembly nesting, including repeated insertions.
