@@ -668,7 +668,11 @@ fn decode_unguarded(
         Default::default()
     };
     drop_inactive_configuration_bodies(&mut ir, report);
-    crate::design_history::project(&mut ir, report);
+    if !drawings && crate::design_layer::enabled(format) {
+        crate::design_layer::read(format, bytes, &mut ir, report)?;
+    } else {
+        crate::design_history::project(&mut ir, report);
+    }
 
     let model = Model {
         ir,

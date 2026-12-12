@@ -1,0 +1,994 @@
+//! A format-neutral projection of CADIR v11 `design` history into the model-history rows
+//! that Dutchman's history mappers read.
+//!
+//! A solid extrusion joining unread input targets creates a new body only when
+//! its component has no earlier potentially body-producing feature or cached input body.
+//! Otherwise projection names the unread join targets in its refusal.
+//!
+//! No native reader states a history only in `design` except Solid Edge. The mappers read the
+//! `model` arenas (`features`, `sketches`, `sketch_entities`), so a document whose `model`
+//! history is empty and whose `design` history is not gets those rows built here, once, right
+//! after decoding.
+//!
+//! The projection copies only what `design` states. A field `design` leaves silent is left out
+//! of the row, or written as the row's own `unresolved` state where the row requires the field,
+//! so the mapper refuses it with its own reason. A feature of a kind not projected
+//! yet, or one whose operands are not projected yet, becomes a `native` row: the mapper reports
+//! it as an unmapped feature and the history stops there. Every projected row carries
+//! `source_properties.projected_from = "design"`, and the report says the history came from the
+//! design layer.
+//!
+//! A design of several scopes (one per product definition) or a scope that states each
+//! feature's component projects every component's own history: each row names its owner in
+//! `product_definition`, the component the design states or the definition of its scope, and a
+//! sketch a component uses that another component builds is read from the design wherever it
+//! is built. The rows of a component come after those of every component whose sketches it
+//! uses. A design of one scope that states no component leaves the rows unowned, as the root's
+//! history is.
+//!
+//! A datum feature (a plane, an axis or a point) is projected from what the design resolved, so
+//! the mapper reads its placement and a later feature can use it. A dimension bound to a
+//! parameter is projected as the value the design resolved the parameter to, and the row names
+//! the parameter in source property `bound_parameter`; a parameter with no resolved value
+//! declines the feature, naming the parameter.
+
+mod body;
+pub(crate) mod configuration;
+mod datum;
+mod dress_up;
+mod extent;
+mod helix;
+mod hole;
+mod json;
+mod loft;
+mod ops;
+mod parameters;
+mod pattern;
+mod primitive;
+mod sheet;
+mod sketch;
+mod spatial;
+pub mod states;
+mod sweep;
+pub(crate) mod timeline;
+
+#[cfg(test)]
+pub(crate) mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use cadmpeg_ir_design::CadIr;
+use serde_json::{json, Value};
+
+use crate::{Report, Severity};
+
+use json::{kind, payload, text};
+
+pub use parameters::Parameter;
+
+/// The design parameters of every scope the design layer states completely, scope by scope.
+pub fn parameters(ir: &CadIr) -> Vec<Parameter> {
+    let Ok(view) = crate::design_layer::ir_read::ReadView::new(ir) else {
+        return Vec::new();
+    };
+    parameters_in(&view)
+}
+
+/// The parameters of every scope in `view`.
+pub(crate) fn parameters_in(view: &crate::design_layer::ir_read::ReadView) -> Vec<Parameter> {
+    view.design()
+        .rows("scopes")
+        .iter()
+        .filter_map(|scope| text(scope, "definition"))
+        .flat_map(|definition| parameters_read(view, definition))
+        .collect()
+}
+
+/// The design parameters of one scope, complete or none.
+pub(crate) fn parameters_read(
+    view: &crate::design_layer::ir_read::ReadView,
+    definition: &str,
+) -> Vec<parameters::Parameter> {
+    parameters::read(view, definition).rows
+}
+
+/// The ordered history of one scope, complete or none.
+pub(crate) fn timeline_read(
+    view: &crate::design_layer::ir_read::ReadView,
+    definition: &str,
+) -> Vec<timeline::scoped::Timeline> {
+    timeline::scoped::read(view, definition).rows
+}
+
+/// The product definition whose design scope owns each sketch, by sketch id: the scope whose
+/// timeline holds the sketch's owning feature. A scope the design layer cannot order completely
+/// owns none.
+pub fn sketch_owners(ir: &CadIr) -> BTreeMap<String, String> {
+    let mut owners = BTreeMap::new();
+    let Ok(view) = crate::design_layer::ir_read::ReadView::new(ir) else {
+        return owners;
+    };
+    for scope in view.design().rows("scopes") {
+        let Some(definition) = text(scope, "definition") else {
+            continue;
+        };
+        let members: BTreeSet<String> = timeline_read(&view, definition)
+            .into_iter()
+            .flat_map(|timeline| timeline.members)
+            .collect();
+        for sketch in view.design().rows("sketches") {
+            if let (Some(id), Some(owner)) = (text(sketch, "id"), text(sketch, "owner")) {
+                if members.contains(owner) {
+                    owners.insert(id.to_owned(), definition.to_owned());
+                }
+            }
+        }
+    }
+    owners
+}
+
+/// One scope's history: its features in the order the source states them.
+pub(crate) struct ScopeHistory {
+    /// The product definition whose design the scope is.
+    pub definition: String,
+    pub members: Vec<String>,
+    /// The members the source rolled back.
+    pub rolled_back: BTreeSet<String>,
+}
+
+/// The history of every scope of `design`, scope by scope in the design's own order, or `None`
+/// when the design states no history it can order.
+pub(crate) fn histories(design: &cadmpeg_ir_design::document::Design) -> Option<Vec<ScopeHistory>> {
+    let history = cadmpeg_ir_design::document::Design {
+        scopes: design.scopes.clone(),
+        containers: design.containers.clone(),
+        configurations: design.configurations.clone(),
+        ..Default::default()
+    };
+    let order = timeline::order(&serde_json::to_value(&history).ok()?).ok()?;
+    Some(
+        order
+            .scopes
+            .into_iter()
+            .map(|scope| ScopeHistory {
+                definition: scope.definition,
+                members: scope.members,
+                rolled_back: scope.rolled_back,
+            })
+            .collect(),
+    )
+}
+
+/// The boolean a dimension states as a literal.
+pub(crate) fn literal_bool(dimension: &Value) -> Option<bool> {
+    json::literal(dimension).and_then(Value::as_bool)
+}
+
+/// The stable report subject of this projection.
+const SUBJECT: &str = "design history";
+
+/// The loss code of a history read from the design layer.
+pub const CODE_PROJECTED: &str = "design-history/projected";
+/// Final body identities that could not be attached to timeline producers.
+pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
+/// The loss code of a feature the projection leaves to the mapper as an unmapped feature.
+pub const CODE_FEATURE: &str = "design-history/feature-not-projected";
+/// The loss code of a history the projection declines as a whole.
+pub const CODE_DECLINED: &str = "design-history/not-projected";
+/// The loss code of features the source rolled back.
+pub const CODE_ROLLED_BACK: &str = "design-history/rolled-back";
+/// The loss code of a sketch whose entities the design does not state as construction or not.
+pub const CODE_CONSTRUCTION: &str = "design-history/construction-unstated";
+/// A sketch entity defined by a form that states no solved curve has no row.
+pub const CODE_NO_GEOMETRY: &str = "design-history/entity-without-geometry";
+
+/// What the projection wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Projected {
+    /// Rows written to `model.features`, synthesized sketch features included.
+    pub features: usize,
+    /// Rows written to `model.sketches`.
+    pub sketches: usize,
+    /// Features left as `native` rows.
+    pub unprojected: usize,
+}
+
+/// Whether the design explicitly stores snapshots in an unordered group, with no recipe.
+/// An absent or unreadable timeline alone is insufficient evidence.
+pub fn without_design_history(ir: &CadIr) -> bool {
+    let Ok(design) = serde_json::to_value(&ir.design) else {
+        return false;
+    };
+    let containers: Vec<_> = json::rows(&design, "containers").collect();
+    let [container] = containers.as_slice() else {
+        return false;
+    };
+    // Sketch owners in a root group still describe editable sketch history. Only
+    // snapshot features (or no features at all) identify a history-free design.
+    let snapshot = ir.design.features.is_empty()
+        || json::rows(&design, "features").any(|feature| {
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("stored")
+        });
+    snapshot
+        && kind(container) == Some("unordered")
+        && text(payload(container), "kind") == Some("group")
+        && json::rows(&design, "features").all(|feature| {
+            matches!(
+                feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str),
+                Some("stored" | "sketch")
+            )
+        })
+}
+
+fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
+    let sketches = sketch::Sketches::new(design);
+    let mut rows = Vec::new();
+    let mut entities = Vec::new();
+    for record in json::rows(design, "sketches") {
+        let id = text(record, "id")?;
+        let (row, built_entities, _) = match sketches.build(id) {
+            Ok(built) => built,
+            Err(reason) => {
+                report.push(
+                    Severity::Degraded,
+                    SUBJECT,
+                    format!("sketch not supported yet: {reason}"),
+                );
+                return None;
+            }
+        };
+        rows.push(row);
+        entities.extend(built_entities);
+    }
+    let written = Projected {
+        features: 0,
+        sketches: rows.len(),
+        unprojected: 0,
+    };
+    let constraints = sketch::constraints(design, &rows);
+    report.push(
+        Severity::Info,
+        SUBJECT,
+        "this design was saved without design history; its bodies and sketches are carried across",
+    );
+    Some((
+        json!({
+            "features": [],
+            "sketches": rows,
+            "sketch_entities": entities,
+            "sketch_constraints": constraints,
+            "spatial_sketches": [],
+            "spatial_sketch_entities": [],
+            "spatial_sketch_constraints": [],
+        }),
+        written,
+    ))
+}
+
+/// Builds the model-history rows (`features`, `sketches`, `sketch_entities`) the history
+/// mappers read from `ir.design`, as JSON rows of the document view. The document itself keeps
+/// no such rows: the design layer is its only history.
+///
+/// Returns the rows and what they hold, or `None` when the design states no history; a history
+/// it declines is named in the report.
+pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
+    let design = serde_json::to_value(&ir.design).ok()?;
+    if without_design_history(ir) {
+        return project_without_history(&design, report);
+    }
+    if ir.design.features.is_empty() {
+        return None;
+    }
+    let mut plan = match Plan::new(&design) {
+        Ok(plan) => plan,
+        Err(reason) => {
+            report.push_coded(
+                Severity::Degraded,
+                SUBJECT,
+                CODE_DECLINED,
+                format!(
+                    "the history in the design layer is not projected yet: {reason}; kept the final geometry"
+                ),
+            );
+            return None;
+        }
+    };
+    // The faces and edges a pick can only name in the state just before its feature.
+    plan.input_topologies = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| plan.reads_input_topology(id))
+        .filter_map(|id| states::input_topology(ir, id))
+        .collect();
+    let mut out = Rows::default();
+    let sketches = sketch::Sketches::new(&design);
+    let binder = parameters::Binder::new(&design);
+    for id in &plan.order.members {
+        plan.feature(id, &sketches, &binder, &mut out, report);
+    }
+    // Output identity is optional: never use it to select timeline members.
+    let mut bound = BTreeSet::new();
+    for row in &mut out.features {
+        if let Some(id) = row.get("id").and_then(Value::as_str) {
+            let outputs = states::final_outputs(ir, id);
+            if !outputs.is_empty() {
+                bound.extend(outputs.iter().cloned());
+                row["outputs"] = json!(outputs);
+            }
+        }
+    }
+    let unbound = ir
+        .geometry
+        .bodies
+        .iter()
+        .filter(|body| !bound.contains(body.id.as_str()))
+        .count();
+    if unbound > 0 && !out.features.is_empty() {
+        report.push_coded(
+            Severity::Degraded,
+            SUBJECT,
+            CODE_UNBOUND_PARTS,
+            format!("{unbound} final bodies could not be bound to their producing features; timeline rows are kept, but part identities and colors are not bound to those rows"),
+        );
+    }
+    out.finish(report, &plan)
+}
+
+/// The history the design states, ahead of any row.
+struct Plan {
+    design: Value,
+    input_topologies: Vec<Value>,
+    order: timeline::Order,
+    /// Design feature records by id.
+    features: BTreeMap<String, Value>,
+    /// The id of the feature row that carries each sketch, by sketch id.
+    sketch_features: BTreeMap<String, String>,
+    /// The sketches each timeline feature owns and no timeline feature carries, by owner id.
+    owned: BTreeMap<String, Vec<String>>,
+    /// Timeline position of each feature, for input-state selection checks.
+    positions: BTreeMap<String, usize>,
+    /// The product definition that owns each timeline feature: the component the design states,
+    /// else the definition of the scope whose timeline holds it when the design states several
+    /// scopes. A feature of a design of one scope that states no component has none, as the
+    /// root's history has none.
+    owners: BTreeMap<String, Option<String>>,
+}
+
+impl Plan {
+    fn new(design: &Value) -> Result<Self, String> {
+        let mut order = timeline::order(design)?;
+        let features: BTreeMap<String, Value> = json::rows(design, "features")
+            .filter_map(|feature| Some((text(feature, "id")?.to_owned(), feature.clone())))
+            .collect();
+        for id in &order.members {
+            if !features.contains_key(id) {
+                return Err(format!(
+                    "the timeline names a feature that is not stated ({id})"
+                ));
+            }
+        }
+        sort_scopes(design, &features, &mut order)?;
+        let several = order.scopes.len() > 1;
+        let mut owners = BTreeMap::new();
+        for scope in &order.scopes {
+            for id in &scope.members {
+                let component = features
+                    .get(id)
+                    .and_then(|feature| text(feature, "component"))
+                    .map(str::to_owned);
+                owners.insert(
+                    id.clone(),
+                    component.or_else(|| several.then(|| scope.definition.clone())),
+                );
+            }
+        }
+        let in_timeline: BTreeSet<&str> = order.members.iter().map(String::as_str).collect();
+        let mut sketch_features = BTreeMap::new();
+        for id in &order.members {
+            if let Some(sketch) = features.get(id).and_then(sketch_of) {
+                sketch_features.insert(sketch.to_owned(), id.clone());
+            }
+        }
+        let mut owned: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        let mut sketches: Vec<(&str, &str)> = json::rows(design, "sketches")
+            .filter_map(|sketch| Some((text(sketch, "id")?, text(sketch, "owner")?)))
+            .collect();
+        sketches.sort_unstable();
+        for (sketch, owner) in sketches {
+            if sketch_features.contains_key(sketch) || !in_timeline.contains(owner) {
+                continue;
+            }
+            sketch_features.insert(sketch.to_owned(), synthetic(owner, sketch));
+            owned
+                .entry(owner.to_owned())
+                .or_default()
+                .push(sketch.to_owned());
+        }
+        let positions = order
+            .members
+            .iter()
+            .enumerate()
+            .map(|(position, id)| (id.clone(), position))
+            .collect();
+        Ok(Self {
+            design: design.clone(),
+            input_topologies: Vec::new(),
+            positions,
+            order,
+            features,
+            sketch_features,
+            owned,
+            owners,
+        })
+    }
+
+    /// Whether the feature's operation can pick faces or edges of its input state.
+    fn reads_input_topology(&self, id: &str) -> bool {
+        self.features
+            .get(id)
+            .and_then(|feature| feature.pointer("/definition/operation"))
+            .and_then(kind)
+            .is_some_and(|kind| {
+                matches!(
+                    kind,
+                    "extrude"
+                        | "revolve"
+                        | "hole"
+                        | "fillet"
+                        | "chamfer"
+                        | "shell"
+                        | "draft"
+                        | "offset"
+                        | "sheet_metal"
+                        | "move_faces"
+                        | "delete_faces"
+                        | "split"
+                )
+            })
+    }
+
+    /// Writes the rows of one timeline feature: the sketches it owns, then itself.
+    fn feature(
+        &self,
+        id: &str,
+        sketches: &sketch::Sketches<'_>,
+        binder: &parameters::Binder<'_>,
+        out: &mut Rows,
+        report: &mut Report,
+    ) {
+        let Some(feature) = self.features.get(id) else {
+            return;
+        };
+        let name = text(feature, "name").unwrap_or(id).to_owned();
+        let state = suppressed(feature);
+        let rolled_back = self.order.rolled_back.contains(id);
+        let owner_state = state.as_ref().ok().copied().flatten().unwrap_or(false);
+        for sketch in self.owned.get(id).into_iter().flatten() {
+            let row_id = self
+                .sketch_features
+                .get(sketch)
+                .cloned()
+                .unwrap_or_default();
+            let label = sketches.name(sketch).unwrap_or(&name).to_owned();
+            report_without_geometry(sketches, sketch, &label, report);
+            let built = sketches.build(sketch).map(|(row, entities, unstated)| {
+                (sketch_operation(sketch), row, entities, unstated)
+            });
+            out.sketch_feature(
+                Header {
+                    id: row_id,
+                    name: label,
+                    suppressed: Some(owner_state),
+                    rolled_back,
+                    native_ref: None,
+                    bound: Vec::new(),
+                    owner: self.owners.get(id).cloned().flatten(),
+                },
+                built,
+                report,
+            );
+        }
+        let operation = feature
+            .pointer("/definition/operation")
+            .unwrap_or(&Value::Null);
+        let (suppressed, refusal) = match (&state, unsupported_envelope(feature)) {
+            (Err(reason), _) => (None, Some(reason.clone())),
+            (Ok(state), refusal) => (*state, refusal),
+        };
+        let mut header = Header {
+            id: id.to_owned(),
+            name,
+            suppressed,
+            rolled_back,
+            native_ref: text(feature, "native_ref").map(str::to_owned),
+            bound: Vec::new(),
+            owner: self.owners.get(id).cloned().flatten(),
+        };
+        if kind(operation) == Some("spatial_sketch") {
+            let built = refusal.map_or_else(
+                || {
+                    payload(operation)
+                        .as_str()
+                        .ok_or_else(|| "the 3D sketch it binds is not resolved".to_owned())
+                        .and_then(|id| spatial::project(&self.design, id))
+                },
+                Err,
+            );
+            match built {
+                Ok((sketch, entities, constraints)) => {
+                    let mut row = out.row(&header);
+                    set_operation(
+                        &mut row,
+                        json!({"kind":"spatial_sketch","value":{"sketch":payload(operation)}}),
+                    );
+                    out.features.push(row);
+                    out.spatial_sketches.push(sketch);
+                    out.spatial_entities.extend(entities);
+                    out.spatial_constraints.extend(constraints);
+                }
+                Err(reason) => out.operation_feature(header, operation, Err(reason), report),
+            }
+            return;
+        }
+        if let Some(sketch) = sketch_of(feature) {
+            let built = match refusal {
+                Some(reason) => Err(reason),
+                None => {
+                    report_without_geometry(sketches, sketch, &header.name, report);
+                    sketches.build(sketch).map(|(row, entities, unstated)| {
+                        (sketch_operation(sketch), row, entities, unstated)
+                    })
+                }
+            };
+            out.sketch_feature(header, built, report);
+            return;
+        }
+        let built = match refusal {
+            Some(reason) => Err(reason),
+            None if kind(operation) == Some("datum") => {
+                datum::project(feature).map(|operation| (operation, Vec::new()))
+            }
+            None => ops::project(operation, id, self, sketches, binder),
+        };
+        // The parameters a projected row's dimensions bound are named on it, so the source's
+        // names survive beside the resolved values.
+        let bound = binder.take();
+        if built.is_ok() {
+            header.bound = bound;
+        }
+        out.operation_feature(header, operation, built, report);
+        if let Some(properties) = out
+            .features
+            .last_mut()
+            .and_then(|row| row.get_mut("source_properties"))
+            .and_then(Value::as_object_mut)
+        {
+            for key in ["historical_face_sketch", "historical_face_profiles"] {
+                if let Some(text) = operation
+                    .pointer(&format!(
+                        "/value/source_settings/dutchman:{key}/value/value"
+                    ))
+                    .and_then(Value::as_str)
+                {
+                    properties.insert(key.to_owned(), json!(text));
+                }
+            }
+        }
+    }
+}
+
+/// Orders the scopes so that a scope comes after every scope that builds a sketch one of its
+/// features uses (designing in the context of an assembly), keeping the design's own order
+/// otherwise, and rewrites the flat order to match. Scopes that use each other's sketches have
+/// no order, and the history is declined.
+fn sort_scopes(
+    design: &Value,
+    features: &BTreeMap<String, Value>,
+    order: &mut timeline::Order,
+) -> Result<(), String> {
+    if order.scopes.len() < 2 {
+        return Ok(());
+    }
+    // The scope that builds each sketch: the one whose timeline holds the sketch's feature, or
+    // its owner.
+    let mut builder: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut scope_of: BTreeMap<&str, usize> = BTreeMap::new();
+    for (index, scope) in order.scopes.iter().enumerate() {
+        for id in &scope.members {
+            scope_of.insert(id, index);
+            if let Some(sketch) = features.get(id).and_then(sketch_of) {
+                builder.insert(sketch, index);
+            }
+        }
+    }
+    for sketch in json::rows(design, "sketches") {
+        if let (Some(id), Some(owner)) = (text(sketch, "id"), text(sketch, "owner")) {
+            if let Some(index) = scope_of.get(owner) {
+                builder.entry(id).or_insert(*index);
+            }
+        }
+    }
+    let mut needs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); order.scopes.len()];
+    for (index, scope) in order.scopes.iter().enumerate() {
+        for id in &scope.members {
+            let Some(feature) = features.get(id) else {
+                continue;
+            };
+            let mut refs = Vec::new();
+            crate::assembly::strings(feature.get("definition").unwrap_or(&Value::Null), &mut refs);
+            if let Some(need) = needs.get_mut(index) {
+                need.extend(
+                    refs.into_iter()
+                        .filter_map(|id| builder.get(id).copied())
+                        .filter(|there| *there != index),
+                );
+            }
+        }
+    }
+    let mut done: BTreeSet<usize> = BTreeSet::new();
+    let mut sorted = Vec::new();
+    while sorted.len() < order.scopes.len() {
+        let next = (0..order.scopes.len())
+            .find(|index| {
+                !done.contains(index) && needs.get(*index).is_some_and(|need| need.is_subset(&done))
+            })
+            .ok_or("the components' histories use each other's sketches, so they have no order")?;
+        done.insert(next);
+        sorted.push(next);
+    }
+    let mut scopes: Vec<Option<timeline::ScopeOrder>> = std::mem::take(&mut order.scopes)
+        .into_iter()
+        .map(Some)
+        .collect();
+    order.scopes = sorted
+        .into_iter()
+        .filter_map(|index| scopes.get_mut(index).and_then(Option::take))
+        .collect();
+    order.members = order
+        .scopes
+        .iter()
+        .flat_map(|scope| scope.members.iter().cloned())
+        .collect();
+    Ok(())
+}
+
+/// Says which entities of a sketch the design defines without a curve: they carry no
+/// geometry, so the sketch has no row for them (not needed, rather than lost).
+fn report_without_geometry(
+    sketches: &sketch::Sketches<'_>,
+    sketch: &str,
+    subject: &str,
+    report: &mut Report,
+) {
+    let unsolved = sketch::unsolved_entities(sketches, sketch);
+    if unsolved.is_empty() {
+        return;
+    }
+    report.push_coded(
+        Severity::Info,
+        subject.to_owned(),
+        CODE_NO_GEOMETRY,
+        format!(
+            "the sketch entities {} are defined by a form that states no curve, so they carry no geometry and have no row",
+            unsolved.join(", ")
+        ),
+    );
+}
+
+fn sketch_operation(sketch: &str) -> Value {
+    json!({"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": sketch}}})
+}
+
+/// The sketch a feature of the `sketch` operation names.
+fn sketch_of(feature: &Value) -> Option<&str> {
+    let operation = feature.pointer("/definition/operation")?;
+    (kind(operation) == Some("sketch")).then(|| payload(operation).as_str())?
+}
+
+/// The id of the feature row that carries a sketch no timeline feature carries: its owner's id
+/// and the sketch's key, so the same document gives the same ids on every decode.
+pub(crate) fn synthetic(owner: &str, sketch: &str) -> String {
+    let key = sketch.split_once('#').map_or(sketch, |(_, key)| key);
+    format!("{owner}/sketch/{key}")
+}
+
+/// The suppression the design states. The inner `None` is a state the source does not state.
+fn suppressed(feature: &Value) -> Result<Option<bool>, String> {
+    let Some(state) = feature.get("suppressed") else {
+        return Ok(None);
+    };
+    match json::literal(state) {
+        Some(Value::Bool(state)) => Ok(Some(*state)),
+        _ => Err("its suppression is bound to a parameter, which is not projected yet".to_owned()),
+    }
+}
+
+/// A refusal for what a feature states outside its operation that changes its result.
+fn unsupported_envelope(feature: &Value) -> Option<String> {
+    for (key, what) in [
+        ("placement", "a placement of its result"),
+        ("driven_by", "a driving feature"),
+    ] {
+        if feature.get(key).is_some() {
+            return Some(format!("it states {what}, which is not projected yet"));
+        }
+    }
+    None
+}
+
+/// The rows written so far.
+#[derive(Default)]
+struct Rows {
+    features: Vec<Value>,
+    spatial_sketches: Vec<Value>,
+    spatial_entities: Vec<Value>,
+    spatial_constraints: Vec<Value>,
+    sketches: Vec<Value>,
+    entities: Vec<Value>,
+    unprojected: usize,
+    rolled_back: usize,
+}
+
+/// What every feature row states about the feature itself.
+struct Header {
+    id: String,
+    name: String,
+    suppressed: Option<bool>,
+    rolled_back: bool,
+    native_ref: Option<String>,
+    /// The names of the parameters the feature's dimensions are bound to.
+    bound: Vec<String>,
+    /// The product definition that owns the feature.
+    owner: Option<String>,
+}
+
+type BuiltSketch = Result<(Value, Value, Vec<Value>, bool), String>;
+type BuiltOperation = Result<(Value, Vec<String>), String>;
+
+impl Rows {
+    fn row(&self, header: &Header) -> Value {
+        let mut properties = serde_json::Map::new();
+        properties.insert("projected_from".to_owned(), json!("design"));
+        if header.rolled_back {
+            properties.insert("rolled_back".to_owned(), json!("true"));
+        }
+        if !header.bound.is_empty() {
+            properties.insert("bound_parameter".to_owned(), json!(header.bound.join(", ")));
+        }
+        let mut row = json!({
+            "id": header.id,
+            "ordinal": self.features.len(),
+            "name": header.name,
+            "dependencies": [],
+            "source_properties": properties,
+            "source_content": [],
+            "outputs": [],
+        });
+        if let Some(object) = row.as_object_mut() {
+            if let Some(state) = header.suppressed {
+                object.insert("suppressed".to_owned(), json!(state));
+            }
+            if let Some(native_ref) = &header.native_ref {
+                object.insert("native_ref".to_owned(), json!(native_ref));
+            }
+            if let Some(owner) = &header.owner {
+                object.insert("product_definition".to_owned(), json!(owner));
+            }
+        }
+        row
+    }
+
+    fn sketch_feature(&mut self, header: Header, built: BuiltSketch, report: &mut Report) {
+        let mut row = self.row(&header);
+        let reason = match built {
+            Ok((operation, sketch, entities, unstated)) => {
+                set_operation(&mut row, operation);
+                if unstated {
+                    if let Some(properties) = row
+                        .get_mut("source_properties")
+                        .and_then(Value::as_object_mut)
+                    {
+                        properties.insert("construction_stated".to_owned(), json!("false"));
+                    }
+                }
+                if admits_sketch(&row, &sketch, &entities) {
+                    if unstated {
+                        let subject = sketch
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .or_else(|| sketch.get("id").and_then(Value::as_str))
+                            .unwrap_or(&header.name)
+                            .to_owned();
+                        report.push_coded(
+                            Severity::Info,
+                            subject,
+                            CODE_CONSTRUCTION,
+                            "the source did not state which sketch entities are construction geometry; they were read as profile geometry",
+                        );
+                    }
+                    self.rolled_back += usize::from(header.rolled_back);
+                    self.features.push(row);
+                    self.sketches.push(sketch);
+                    self.entities.extend(entities);
+                    return;
+                }
+                "its rows are not accepted".to_owned()
+            }
+            Err(reason) => reason,
+        };
+        self.native(
+            &header,
+            "sketch",
+            &native_operation("sketch"),
+            &reason,
+            report,
+        );
+    }
+
+    fn operation_feature(
+        &mut self,
+        header: Header,
+        operation: &Value,
+        built: BuiltOperation,
+        report: &mut Report,
+    ) {
+        let label = kind(operation).unwrap_or("unknown");
+        let reason = match built {
+            Ok((definition, dependencies)) => {
+                let mut row = self.row(&header);
+                set_dependencies(&mut row, &dependencies);
+                set_operation(&mut row, definition);
+                if admits(&row) {
+                    self.rolled_back += usize::from(header.rolled_back);
+                    if label == "datum" {
+                        if let Some(options) = payload(operation)
+                            .get("native_options")
+                            .and_then(Value::as_object)
+                            .filter(|options| !options.is_empty())
+                        {
+                            report.push_coded(
+                                Severity::Info,
+                                &header.name,
+                                "design-history/native-options-kept",
+                                format!(
+                                    "datum provenance kept as notes: {}",
+                                    options.keys().cloned().collect::<Vec<_>>().join(", ")
+                                ),
+                            );
+                        }
+                    }
+                    self.features.push(row);
+                    return;
+                }
+                "its row is not accepted".to_owned()
+            }
+            Err(reason) => reason,
+        };
+        let reason = match (kind(operation), payload(operation).get("kind").and_then(Value::as_str)) {
+            (Some("native"), Some(name)) if name.ends_with(":sheet_metal_attached_plate") =>
+                "attached-plate attachment edges, thickness side, and paired bend correspondence are not supported yet in the design layer".to_owned(),
+            (Some("native"), Some(name)) if name.ends_with(":sheet_metal_bend") =>
+                "attached-plate bend plate identity, attachment edges, relief, and transition correspondence are not supported yet in the design layer".to_owned(),
+            _ => reason,
+        };
+        let native = match kind(operation) {
+            Some("native") => text(payload(operation), "kind").unwrap_or(label).to_owned(),
+            Some("unresolved") => payload(operation)
+                .get("family")
+                .and_then(Value::as_str)
+                .map_or_else(
+                    || "unresolved".to_owned(),
+                    |family| format!("unresolved {family}"),
+                ),
+            _ => label.to_owned(),
+        };
+        self.native(&header, label, &native_operation(&native), &reason, report);
+    }
+
+    /// Writes a feature as an unmapped `native` row and says why.
+    fn native(
+        &mut self,
+        header: &Header,
+        label: &str,
+        operation: &Value,
+        reason: &str,
+        report: &mut Report,
+    ) {
+        let mut row = self.row(header);
+        let mut operation = operation.clone();
+        if let Some(fields) = operation.get_mut("value").and_then(Value::as_object_mut) {
+            fields.insert("projection_reason".into(), json!(reason));
+        }
+        set_operation(&mut row, operation);
+        self.unprojected += 1;
+        report.push_coded(
+            Severity::Degraded,
+            &header.name,
+            CODE_FEATURE,
+            format!(
+                "the {label} feature is not projected from the design layer yet: {reason}; the history stops here"
+            ),
+        );
+        self.features.push(row);
+    }
+
+    fn finish(self, report: &mut Report, plan: &Plan) -> Option<(Value, Projected)> {
+        if self.features.is_empty() {
+            return None;
+        }
+        let written = Projected {
+            features: self.features.len(),
+            sketches: self.sketches.len(),
+            unprojected: self.unprojected,
+        };
+        let constraints = sketch::constraints(&plan.design, &self.sketches);
+        let rows = json!({
+            "sketch_constraints": constraints,
+            "feature_input_topologies": plan.input_topologies,
+            "features": self.features,
+            "sketches": self.sketches,
+            "sketch_entities": self.entities,
+            "spatial_sketches": self.spatial_sketches,
+            "spatial_sketch_entities": self.spatial_entities,
+            "spatial_sketch_constraints": self.spatial_constraints,
+        });
+        if self.rolled_back > 0 {
+            report.push_coded(
+                Severity::Degraded,
+                SUBJECT,
+                CODE_ROLLED_BACK,
+                format!(
+                    "the source rolled its history back before {} of {} features; they are projected as active features because model history has no rolled-back state",
+                    self.rolled_back,
+                    plan.order.members.len()
+                ),
+            );
+        }
+        report.push_coded(
+            Severity::Info,
+            SUBJECT,
+            CODE_PROJECTED,
+            format!(
+                "the history was read from the design layer: {} features and {} sketches; every projected row carries source property projected_from=design",
+                written.features, written.sketches
+            ),
+        );
+        Some((rows, written))
+    }
+}
+
+/// A feature row the mappers cannot run, standing for a feature that is not projected yet.
+fn native_operation(label: &str) -> Value {
+    json!({"kind": "native", "value": {"kind": label, "parameters": {}}})
+}
+
+/// Whether the row reads as a model-history feature: every row is handed to the mappers, which
+/// refuse a row they cannot read with their own reason.
+fn admits(_row: &Value) -> bool {
+    true
+}
+
+fn admits_sketch(_row: &Value, _sketch: &Value, _entities: &[Value]) -> bool {
+    true
+}
+
+fn set_dependencies(row: &mut Value, dependencies: &[String]) {
+    if let Some(object) = row.as_object_mut() {
+        object.insert("dependencies".to_owned(), json!(dependencies));
+    }
+}
+
+fn set_operation(row: &mut Value, operation: Value) {
+    if let Some(object) = row.as_object_mut() {
+        object.insert(
+            "definition".to_owned(),
+            json!({"kind": "operation", "value": operation}),
+        );
+    }
+}

@@ -1,0 +1,269 @@
+//! The order of the history: one scope, one root timeline, nested timelines and groups flattened.
+#[allow(dead_code)]
+pub(crate) mod scoped;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use serde_json::Value;
+
+use super::json::{kind, member, payload, rows, text};
+
+/// How deep timelines nest before the projection declines.
+const MAX_DEPTH: usize = 16;
+
+/// The features of the history in order.
+pub(super) struct Order {
+    /// Every scope's members, scope after scope in the order the design states the scopes.
+    pub members: Vec<String>,
+    /// The members the source rolled back: the one the rollback names and every later one.
+    pub rolled_back: BTreeSet<String>,
+    /// Each scope's own history, in the order the design states the scopes.
+    pub scopes: Vec<ScopeOrder>,
+}
+
+/// The history of one scope.
+pub(super) struct ScopeOrder {
+    /// The product definition whose design the scope is.
+    pub definition: String,
+    pub members: Vec<String>,
+    pub rolled_back: BTreeSet<String>,
+}
+
+/// The order of every scope's history. A design of several scopes, one per product
+/// definition, states each component's own history; a scope with no root container has none.
+pub(super) fn order(design: &Value) -> Result<Order, String> {
+    let scopes: Vec<&Value> = rows(design, "scopes").collect();
+    if scopes.is_empty() {
+        return Err("the design states no scope".to_owned());
+    }
+    let configurations: Vec<&Value> = rows(design, "configurations").collect();
+    let containers: BTreeMap<&str, &Value> = rows(design, "containers")
+        .filter_map(|container| Some((text(payload(container), "id")?, container)))
+        .collect();
+    let several = scopes.len() > 1;
+    let mut flat = Flat {
+        sketches: rows(design, "features")
+            .filter(|feature| {
+                let operation = feature.get("definition").and_then(|d| d.get("operation"));
+                matches!(operation.and_then(kind), Some("sketch" | "spatial_sketch"))
+            })
+            .filter_map(|feature| text(feature, "id").map(str::to_owned))
+            .collect(),
+        ..Flat::default()
+    };
+    let mut order = Order {
+        members: Vec::new(),
+        rolled_back: BTreeSet::new(),
+        scopes: Vec::new(),
+    };
+    for scope in scopes {
+        if let Some(reason) = super::configuration::overridden(&configurations, scope) {
+            return Err(reason);
+        }
+        let definition = text(scope, "definition").unwrap_or_default().to_owned();
+        let roots = scope
+            .get("roots")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice);
+        let first = flat.members.len();
+        let mut rolled_back = BTreeSet::new();
+        match roots {
+            [] if several => {}
+            [root] => {
+                let root_id = root.as_str().ok_or("the scope's root is not an id")?;
+                if let Some(start) = timeline(&containers, root_id, 0, &mut flat)? {
+                    rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                }
+            }
+            // One timeline beside root groups of sketch owners (Creo states its sections no
+            // feature lists as a group beside the feature timeline). The timeline comes first;
+            // a group of sketches builds nothing another sketch reads, so its place after the
+            // timeline changes no result.
+            [_, _, ..] => {
+                let ids = roots
+                    .iter()
+                    .map(|root| root.as_str().ok_or("the scope's root is not an id"))
+                    .collect::<Result<Vec<_>, _>>()?;
+                let (groups, timelines): (Vec<&str>, Vec<&str>) = ids
+                    .into_iter()
+                    .partition(|id| is_group(containers.get(id).copied()));
+                let [only] = timelines.as_slice() else {
+                    return Err(format!(
+                        "the scope has {} root containers and only one timeline is projected",
+                        roots.len()
+                    ));
+                };
+                if let Some(start) = timeline(&containers, only, 0, &mut flat)? {
+                    rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                }
+                for id in groups {
+                    group(&containers, id, &mut flat)?;
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "the scope has {} root containers and only one timeline is projected",
+                    roots.len()
+                ));
+            }
+        }
+        order.rolled_back.extend(rolled_back.iter().cloned());
+        order.scopes.push(ScopeOrder {
+            definition,
+            members: flat.members.get(first..).unwrap_or_default().to_vec(),
+            rolled_back,
+        });
+    }
+    order.members = flat.members;
+    Ok(order)
+}
+
+#[derive(Default)]
+struct Flat {
+    members: Vec<String>,
+    /// The features that only own a sketch, which is all a group may hold.
+    sketches: BTreeSet<String>,
+    seen: BTreeSet<String>,
+    containers: BTreeSet<String>,
+}
+
+/// Whether a container is a group: an unordered container of independent members, each with
+/// its own result. The Fusion decoder holds the owners of sketches that no timeline item
+/// places in one, as the first member of the timeline.
+fn is_group(container: Option<&Value>) -> bool {
+    container.is_some_and(|container| {
+        kind(container) == Some("unordered") && text(payload(container), "kind") == Some("group")
+    })
+}
+
+/// Flattens a group inside a timeline: its features take its place in the history, in the
+/// order the wire form lists them (id order, as a group states no order). Only a group of
+/// sketch owners is projected: a sketch builds nothing another sketch reads, so their order
+/// changes no result. A group of other features could depend on an order it does not state.
+fn group(containers: &BTreeMap<&str, &Value>, id: &str, flat: &mut Flat) -> Result<(), String> {
+    if !flat.containers.insert(id.to_owned()) {
+        return Err(format!("the group {id} is repeated"));
+    }
+    let members = containers
+        .get(id)
+        .map(|container| payload(container))
+        .and_then(|body| body.get("members"))
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    for entry in members {
+        let (what, target) =
+            member(entry).ok_or_else(|| format!("a member of {id} is malformed"))?;
+        if what != "feature" {
+            return Err(format!(
+                "a member of the group {id} is a {what}, and only features in a group are projected"
+            ));
+        }
+        if !flat.sketches.contains(target) {
+            return Err(format!(
+                "the group {id} holds {target}, which is not a sketch, and only a group of sketches is projected"
+            ));
+        }
+        if !flat.seen.insert(target.to_owned()) {
+            return Err(format!("the feature {target} appears twice in the history"));
+        }
+        flat.members.push(target.to_owned());
+    }
+    Ok(())
+}
+
+/// Flattens a timeline. The result is the position the root's rollback names, when it names
+/// one.
+fn timeline(
+    containers: &BTreeMap<&str, &Value>,
+    id: &str,
+    depth: usize,
+    flat: &mut Flat,
+) -> Result<Option<usize>, String> {
+    if depth > MAX_DEPTH {
+        return Err("the timelines nest too deeply".to_owned());
+    }
+    if !flat.containers.insert(id.to_owned()) {
+        return Err(format!("the timeline {id} is repeated or cyclic"));
+    }
+    let container = containers
+        .get(id)
+        .ok_or_else(|| format!("the container {id} is not stated"))?;
+    let body = payload(container);
+    // A source that states no order among its features (Fusion's sketch-only designs keep their
+    // sketches in a group) is read in the order the group lists them. Only a root group is: a
+    // group nested in a timeline would put its members at an order the source does not state.
+    if depth == 0 && kind(container) == Some("unordered") && text(body, "kind") == Some("group") {
+        for entry in body
+            .get("members")
+            .and_then(Value::as_array)
+            .map_or(&[][..], Vec::as_slice)
+        {
+            match member(entry) {
+                Some(("feature", target)) => {
+                    if !flat.seen.insert(target.to_owned()) {
+                        return Err(format!("the feature {target} appears twice in the history"));
+                    }
+                    flat.members.push(target.to_owned());
+                }
+                _ => return Err(format!("a member of the group {id} is not a feature")),
+            }
+        }
+        return Ok(None);
+    }
+    // A body container (a FreeCAD PartDesign body) is an ordered history like a timeline whose
+    // solid features all build one body.
+    if kind(container) != Some("ordered")
+        || !matches!(text(body, "kind"), Some("timeline" | "body"))
+    {
+        return Err(format!(
+            "the container {id} is not a timeline or a body, and only those are projected"
+        ));
+    }
+    let members = body
+        .get("members")
+        .and_then(Value::as_array)
+        .map_or(&[][..], Vec::as_slice);
+    let mut local = BTreeMap::new();
+    for entry in members {
+        let (what, target) =
+            member(entry).ok_or_else(|| format!("a member of {id} is malformed"))?;
+        let position = flat.members.len();
+        local.insert((what.to_owned(), target.to_owned()), position);
+        match what {
+            "feature" => {
+                if !flat.seen.insert(target.to_owned()) {
+                    return Err(format!("the feature {target} appears twice in the history"));
+                }
+                flat.members.push(target.to_owned());
+            }
+            "container" if is_group(containers.get(target).copied()) => {
+                group(containers, target, flat)?;
+            }
+            "container" => {
+                if timeline(containers, target, depth + 1, flat)?.is_some() {
+                    return Err(format!("the nested timeline {target} is rolled back"));
+                }
+            }
+            other => return Err(format!("a member of {id} is a {other}")),
+        }
+    }
+    let Some(rollback) = body.get("rollback") else {
+        return Ok(None);
+    };
+    match kind(rollback) {
+        Some("end") => Ok(None),
+        Some("before") => {
+            let (what, target) = member(payload(rollback)).ok_or("the rollback names no member")?;
+            let at = local
+                .get(&(what.to_owned(), target.to_owned()))
+                .copied()
+                .ok_or("the rollback names a member that is not in the timeline")?;
+            if depth > 0 {
+                Err("a nested timeline is rolled back".to_owned())
+            } else {
+                Ok(Some(at))
+            }
+        }
+        _ => Err(format!("the rollback of {id} is malformed")),
+    }
+}

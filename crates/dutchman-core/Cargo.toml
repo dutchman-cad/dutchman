@@ -15,6 +15,9 @@ base64 = { version = "0.23", optional = true }
 flate2 = { version = "1", optional = true }
 dutchman-launcher.workspace = true
 icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
+cadmpeg-core-design.workspace = true
+cadmpeg-ir-design.workspace = true
+cadmpeg-registry-design.workspace = true
 cadmpeg-core.workspace = true
 cadmpeg-codec-f3d.workspace = true
 cadmpeg-ir.workspace = true
@@ -37,7 +40,7 @@ default = ["formats", "source-reader"]
 source-reader = []
 formats = ["fusion", "inventor", "solidworks", "catia", "creo", "nx", "rhino", "step", "iges", "sat", "pvz", "solidedge", "alibre", "onshape"]
 onshape = ["step", "dep:base64", "dep:flate2"]
-fusion = ["cadmpeg-registry/f3d"]
+fusion = ["cadmpeg-registry/f3d", "cadmpeg-registry-design/f3d"]
 inventor = ["cadmpeg-registry/inventor"]
 solidworks = ["cadmpeg-registry/sldprt"]
 catia = ["cadmpeg-registry/catia"]
