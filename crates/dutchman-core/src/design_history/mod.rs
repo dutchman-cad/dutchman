@@ -308,6 +308,12 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
         .filter_map(|id| outputs_index.input_topology(id))
         .collect();
     let mut out = Rows::default();
+    plan.result_topologies = plan.order.members.iter().filter_map(|id| {
+        let bodies = outputs_index.made_by(id);
+        if bodies.is_empty() { return None; }
+        Some(json!({"id":format!("design-result:{id}"),"output_of":id,
+            "members":bodies.iter().map(|body| json!({"kind":"body","id":body.id})).collect::<Vec<_>>()}))
+    }).collect();
     let sketches = sketch::Sketches::new(&design);
     let binder = parameters::Binder::new(&design);
     for id in &plan.order.members {
@@ -349,6 +355,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 struct Plan {
     design: Value,
     input_topologies: Vec<Value>,
+    result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
     features: BTreeMap<String, Value>,
@@ -424,6 +431,7 @@ impl Plan {
         Ok(Self {
             design: design.clone(),
             input_topologies: Vec::new(),
+            result_topologies: Vec::new(),
             positions,
             order,
             features,
@@ -962,6 +970,7 @@ impl Rows {
         let rows = json!({
             "sketch_constraints": constraints,
             "feature_input_topologies": plan.input_topologies,
+            "feature_result_topologies": plan.result_topologies,
             "features": self.features,
             "sketches": self.sketches,
             "sketch_entities": self.entities,

@@ -1665,3 +1665,10 @@ history conversion. Sections that mix sketches, or regions with holes, are not s
 Inferred partial-history profiles are checked against face counts in the stored design
 evaluation after their feature, when a unique stored body matches the source body id.
 A different face count keeps the original geometry with a named refusal reason.
+
+### Design history body and path identities
+
+Design history keeps stored result body identities for later through-all cuts and shells.
+A path pattern keeps its selected sketch curves, and FreeCAD revolve construction settings
+retain the face-maker checks used by the history writer. Unsupported construction options
+keep the original geometry with a named reason.

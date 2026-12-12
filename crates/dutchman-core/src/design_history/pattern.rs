@@ -651,6 +651,12 @@ fn path(
     }
     let (sketch, _) = profile(layout.get("path"), feature, plan, sketches)
         .map_err(|reason| reason.replace("profile", "path"))?;
+    let selected = sketches.selected(layout.get("path").unwrap_or(&Value::Null), sketch);
+    let selected = if kind(&selected) == Some("sketch_entities") {
+        json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":selected.pointer("/value/entities")}})
+    } else {
+        selected
+    };
     let placed = run(layout.get("run").ok_or("it states no run")?, binder, "path")?;
     let (count, spacing) = match placed {
         Placed::Regular {
@@ -668,10 +674,8 @@ fn path(
             return Err("a path run of listed spacings is not projected yet".to_owned())
         }
     };
-    Ok(
-        json!({"kind": "curve_driven", "path": {"kind": "sketch", "value": sketch},
-        "spacing": spacing, "count": count}),
-    )
+    Ok(json!({"kind": "curve_driven", "path": selected,
+        "spacing": spacing, "count": count}))
 }
 
 fn mirror(layout: &Value) -> Result<Value, String> {

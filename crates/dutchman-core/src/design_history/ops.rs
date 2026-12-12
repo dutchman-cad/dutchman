@@ -626,6 +626,21 @@ fn revolve(
     };
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut construction = Map::new();
+    if let Some(settings) = operation.get("source_settings").and_then(Value::as_object) {
+        for key in [
+            "face_maker_class",
+            "fuse_order",
+            "allow_multi_profile_faces",
+        ] {
+            if let Some(setting) = settings.get(&format!("freecad:{key}")) {
+                let value = setting
+                    .get("value")
+                    .and_then(literal)
+                    .ok_or("its revolve construction option is not resolved")?;
+                construction.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
     // A revolve names its profile without the planar wrapper an extrude puts around it.
     construction.insert("profile".to_owned(), selected);
     if let Some(axis) = operation.get("axis") {

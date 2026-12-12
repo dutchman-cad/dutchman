@@ -98,6 +98,19 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             if let Some(bodies) = declared {
                 outputs = bodies.clone();
             }
+            let generated: Vec<_> = legacy
+                .pointer("/model/feature_result_topologies")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|r| r["output_of"] == feature["id"])
+                .flat_map(|r| r["members"].as_array().into_iter().flatten())
+                .filter(|m| m["kind"] == "body")
+                .map(|m| m["id"].clone())
+                .collect();
+            if outputs.is_empty() {
+                outputs = generated;
+            }
             if outputs.is_empty() && declared.is_none() {
                 continue;
             }
@@ -142,6 +155,19 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
                         .iter()
                         .filter(|r| r["id"].as_str().is_some_and(|id| selected.contains(id)))
                         .collect::<Vec<_>>());
+                }
+            }
+            for body in &held {
+                if !records["bodies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == *body)
+                {
+                    records["bodies"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id":body,"kind":"solid"}));
                 }
             }
             capture_checkpoint(feature, &mut records);

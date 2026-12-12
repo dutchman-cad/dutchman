@@ -7946,7 +7946,11 @@ fn path_patterns_use_mapped_sketch_curves_and_arc_length_spacing() {
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
         );
-        assert!(history_line(&report).starts_with("4 of 4 features rebuilt"));
+        assert!(
+            history_line(&report).starts_with("4 of 4 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
         let pattern = &document["features"][3]["pattern"];
         assert_eq!(pattern["type"], "path");
         assert_eq!(pattern["path_sketch"], document["features"][1]["id"]);

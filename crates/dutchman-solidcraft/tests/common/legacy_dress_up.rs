@@ -239,6 +239,14 @@ fn layout(value: &Value) -> Option<Value> {
                 Some(path) if path["kind"] == "sketch" => {
                     super::profile(path.get("value")?.as_str()?)
                 }
+                Some(path) if path["kind"] == "sketch_curves" => {
+                    let picks: Vec<_> = path["value"]["curves"]
+                        .as_array()?
+                        .iter()
+                        .map(|id| json!({"target":{"kind":"sketch_entity","value":id}}))
+                        .collect();
+                    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
+                }
                 Some(_) => json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}),
                 None => json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[]}}),
             };

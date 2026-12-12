@@ -126,7 +126,24 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
 /// A projected reference sketch has no consumer from which to recover its loop arena.
 /// Reconstruct only unbranched closed line rings, retaining the entity identities and
 /// winding. Open, branching and non-line geometry remains unresolved.
+fn requests_loops(value: &Value, sketch: &Value) -> bool {
+    if value["kind"] == "sketch_regions" && value["value"]["sketch"] == *sketch {
+        return value["value"]["regions"]
+            .as_array()
+            .is_some_and(|regions| regions.iter().any(|r| r["kind"] == "loops"));
+    }
+    match value {
+        Value::Object(fields) => fields.values().any(|v| requests_loops(v, sketch)),
+        Value::Array(rows) => rows.iter().any(|v| requests_loops(v, sketch)),
+        _ => false,
+    }
+}
+
 fn restore_closed_profiles(wire: &mut Value) {
+    let model_features = wire
+        .pointer("/model/features")
+        .cloned()
+        .unwrap_or(Value::Null);
     let entities = wire
         .pointer("/model/sketch_entities")
         .and_then(Value::as_array)
@@ -155,9 +172,10 @@ fn restore_closed_profiles(wire: &mut Value) {
         if !sketch["profiles"].as_array().is_some_and(Vec::is_empty) {
             continue;
         }
-        if sketch["id"]
-            .as_str()
-            .is_some_and(|id| consumers.iter().any(|consumer| references(consumer, id)))
+        if !requests_loops(&model_features, &sketch["id"])
+            && sketch["id"]
+                .as_str()
+                .is_some_and(|id| consumers.iter().any(|consumer| references(consumer, id)))
         {
             continue;
         }
@@ -1147,6 +1165,15 @@ fn revolve(value: &Value) -> Option<Value> {
             "resolved": {"origin": body["axis"]["origin"], "direction": body["axis"]["direction"]}},
         "span": span, "output": output,
         "native_options": {}, "source_settings": {}}});
+    for key in [
+        "face_maker_class",
+        "fuse_order",
+        "allow_multi_profile_faces",
+    ] {
+        if let Some(value) = body.get(key) {
+            operation["value"]["source_settings"][format!("freecad:{key}")] = json!({"kind":if value.is_boolean() {"bool"} else {"text"},"value":lit(value.clone())});
+        }
+    }
     if let Some(reference) = body.pointer("/axis/reference") {
         if reference["kind"] == "sketch_curves" {
             let picks: Vec<_> = reference["value"]["curves"]
