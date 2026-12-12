@@ -77,6 +77,7 @@ jobs:
       # 'true' when our Mac runner is idle (scripts/pick-runners.sh); otherwise macOS jobs use GitHub's.
       mac: ${{ steps.runners.outputs.mac }}
       full: ${{ github.event_name != 'pull_request' && github.event_name != 'merge_group' }}
+      gui: ${{ steps.diff.outputs.gui }}
       rust: ${{ steps.diff.outputs.rust }}
       code: ${{ steps.diff.outputs.code }}
       docker: ${{ steps.diff.outputs.docker }}
@@ -121,6 +122,15 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: |
+          git cat-file -e "$BASE^{commit}" 2>/dev/null || [ "${{ github.event_name }}" != pull_request ]
+          # Screenshot builds only accompany GUI pull requests (or manual dispatch).
+          if [ "${{ github.event_name }}" = pull_request ] && git diff --quiet "$BASE" HEAD -- crates/dutchman-gui/; then
+            echo "gui=false" >> "$GITHUB_OUTPUT"
+          elif [ "${{ github.event_name }}" = pull_request ]; then
+            echo "gui=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "gui=false" >> "$GITHUB_OUTPUT"
+          fi
           if [ "${{ github.event_name }}" = pull_request ] || [ "${{ github.event_name }}" = merge_group ]; then
             git cat-file -e "$BASE^{commit}"
             if git diff --unified=0 "$BASE" HEAD -- Cargo.toml | grep -qE '^[+-]cadmpeg-[^=]+=[[:space:]]*.*rev[[:space:]]*='; then
@@ -214,6 +224,42 @@ jobs:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: python3 scripts/ci-platform-tests.py --base "$BASE" >> "$GITHUB_OUTPUT"
 
+  # Optional screenshots: deliberately excluded from the required ci gate below.
+  gui-shots:
+    needs: changes
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && needs.changes.outputs.gui == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: gui-shots-linux-release
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Graphics for the window tests
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends mesa-vulkan-drivers libvulkan1 > /dev/null
+      - name: Capture GUI screenshots
+        env:
+          DUTCHMAN_GUI_SCREENSHOTS: ${{ runner.temp }}/shots
+          WGPU_BACKEND: vulkan
+        run: |
+          sudo apt-get install -y -qq --no-install-recommends xvfb libxkbcommon-x11-0 libx11-xcb1 libxcursor1 libxi6 libxrandr2 libegl1 > /dev/null
+          mkdir -p /tmp/demo "$DUTCHMAN_GUI_SCREENSHOTS"
+          # Preserve the installed toolchain while giving the app a clean home.
+          cargo_home="${CARGO_HOME:-$HOME/.cargo}"; rustup_home="${RUSTUP_HOME:-$HOME/.rustup}"
+          HOME=/tmp/demo CARGO_HOME="$cargo_home" RUSTUP_HOME="$rustup_home" \
+            xvfb-run -a -s "-screen 0 1280x860x24" \
+            cargo test --release -p dutchman-gui --features test-support --lib screenshots -- --ignored --nocapture --test-threads=1
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: shots
+          path: ${{ runner.temp }}/shots
+          if-no-files-found: error
+
   fmt:
     needs: changes
     if: needs.changes.outputs.code == 'true'
@@ -255,6 +301,7 @@ jobs:
       - run: python3 scripts/changelog.py check
       - run: python3 scripts/check-safe-output.py
       - run: python3 scripts/check-american-english.py
+      - run: python3 scripts/check-oxford-comma.py
       # The installed guidance (docs/, skills/) the archives and installer carry: a change to docs/
       # no longer starts the release builds, so check here that it still stages.
       - run: python3 scripts/package-docs.py "$RUNNER_TEMP/guide" --wix "$RUNNER_TEMP/guide.wxs"
@@ -1073,7 +1120,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           SOLIDCRAFT_CACHE: solidcraft-cache
         run: |
-          # "newest" follows NEWEST_SOLIDCRAFT (0.61); retain the separate 0.18.2 floor job.
+          # "newest" follows NEWEST_SOLIDCRAFT (0.62); retain the separate 0.18.2 floor job.
           if [ "$SOLIDCRAFT_VERSION" = newest ]; then
             SOLIDCRAFT_VERSION=$(sed -n 's/^pub const NEWEST_SOLIDCRAFT: \[u64; 2\] = \[0, \([0-9]*\)\];$/0.\1/p' crates/dutchman-solidcraft/src/verify.rs)
             [[ $SOLIDCRAFT_VERSION =~ ^0\.[0-9]+$ ]] || { echo "NEWEST_SOLIDCRAFT not found" >&2; exit 1; }

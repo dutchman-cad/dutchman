@@ -552,7 +552,7 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 61];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 62];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
 pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 60];
@@ -759,7 +759,7 @@ pub fn target_version_notice(target: SolidCraftVersion, found: &str) -> Option<S
     } else {
         "which Dutchman is writing for"
     };
-    Some(format!("SolidCraft {installed} is older than {}, {context}; update SolidCraft, or choose 0.52 to write for it.", target.minor()))
+    Some(format!("SolidCraft {installed} is older than {}, {context}; update SolidCraft, or choose a target no newer than {found} to write for it.", target.minor()))
 }
 
 /// A discovered version's minor, including releases below the writer's target floor.
@@ -2425,12 +2425,30 @@ fn match_complete_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcom
     if replayed.is_empty() || expected.is_empty() || !replayed.iter().chain(expected).all(complete)
     {
         return Outcome::Unverified(
-            "inference requires finite volume, area, complete bounds and placement for every body"
+            "inference requires finite volume, area, complete bounds, and placement for every body"
                 .to_owned(),
         );
     }
     match_bodies(replayed, expected)
 }
+
+/// How far a comparison got before it refused with `why`: the later the check that failed,
+/// the more of the candidate's measurements matched. Keep in step with [`match_bodies`].
+pub(crate) fn mismatch_stage(why: &str) -> u8 {
+    [
+        "from the original's position",
+        "box differs from the original's",
+        "a body's volume is",
+        "a body's area is",
+    ]
+    .iter()
+    .zip(1..)
+    .find_map(|(text, stage)| why.contains(text).then_some(stage))
+    .unwrap_or(0)
+}
+
+/// The stage of a candidate whose body measures all match but whose surface does not.
+pub(crate) const SURFACE_STAGE: u8 = 5;
 
 /// Whether two sets of bodies match, regardless of body order: in position and box,
 /// volume, and area, within what SolidCraft's measuring meshes can miss.
@@ -3011,7 +3029,7 @@ fn step_bodies(inspect: &Value) -> Result<ReplayedBodies, String> {
 
 fn replayed_edge(row: &Value) -> Result<ReplayedEdge, String> {
     edge_fields(row).ok_or_else(|| {
-        format!("{CLI_NAME} result has an edge without its ends, midpoint or length")
+        format!("{CLI_NAME} result has an edge without its ends, midpoint, or length")
     })
 }
 
@@ -3050,7 +3068,7 @@ fn replayed_face(row: &Value) -> Result<ReplayedFace, String> {
             point: triple(row, "point")?,
         })
     })()
-    .ok_or_else(|| format!("{CLI_NAME} result has a face without its name, area or point"))
+    .ok_or_else(|| format!("{CLI_NAME} result has a face without its name, area, or point"))
 }
 
 fn edge_fields(row: &Value) -> Option<ReplayedEdge> {
@@ -5377,7 +5395,7 @@ mod version_tests {
         assert!(target_version_notice(target, "0.61.0").is_none());
         assert!(target_version_notice(target, "0.62.0").is_none());
         assert!(target_version_notice(target, "0.18.1").is_none());
-        assert!(target_version_notice("0.61".parse().unwrap(), "0.60")
+        assert!(target_version_notice("0.61.0".parse().unwrap(), "0.60")
             .unwrap()
             .contains("older than 0.61"));
     }
@@ -5907,6 +5925,32 @@ mod version_tests {
     }
 
     #[test]
+    fn target_062_keeps_061_writer_capabilities() {
+        // SolidCraft 0.62 saves design format 89; our writer gates stay unchanged.
+        let target: SolidCraftVersion = "0.62.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.61.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         for (found, status) in [
             ("0.27.0", "older_than_target"),
@@ -5960,7 +6004,10 @@ mod version_tests {
             ("0.61.0", "current"),
             ("0.61.1", "current"),
             ("0.61.9", "current"),
-            ("0.62.0", "newer"),
+            ("0.62.0", "current"),
+            ("0.62.1", "current"),
+            ("0.62.9", "current"),
+            ("0.63.0", "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(

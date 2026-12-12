@@ -38,6 +38,7 @@ pub mod repro;
 pub mod saved_report;
 pub(crate) mod schedule;
 pub mod share_links;
+pub mod shutdown;
 pub mod stop;
 pub mod sync;
 pub mod sync_state;
