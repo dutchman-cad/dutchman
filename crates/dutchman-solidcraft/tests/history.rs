@@ -18155,7 +18155,7 @@ fn assert_rest_visible(document: &Value, sketches: usize) {
         assert_eq!(groups[0]["features"], json!(folded));
         assert_eq!(
             groups[0]["name"],
-            format!("Original sketches (not rebuilt yet) ({})", folded.len())
+            format!("Source sketches ({})", folded.len())
         );
         let hidden = document["visibility"]["hidden_sketches"]
             .as_array()
@@ -18440,7 +18440,7 @@ fn sketches_of_features_the_import_holds_are_one_hidden_folder_after_it() {
             .unwrap()
             .contains(&json!(id))));
     assert!(report.losses().iter().any(|l| l.severity == Severity::Info
-        && l.detail.contains("Original sketches (not rebuilt yet)")
+        && l.detail.contains("Source sketches")
         && l.detail.contains("build nothing here")));
 }
 

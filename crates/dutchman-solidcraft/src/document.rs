@@ -466,7 +466,7 @@ pub(crate) fn history_design(
 
 /// The name of the timeline folder holding the sketches of features the import holds.
 pub(crate) fn folded_name(count: usize) -> String {
-    format!("Original sketches (not rebuilt yet) ({count})")
+    format!("Source sketches ({count})")
 }
 
 /// The report line for that folder. SolidCraft's folders keep no description or open state in
@@ -917,7 +917,7 @@ mod history_tests {
         assert_eq!(ids[3..], [2, 4]);
         let groups = doc["timeline_groups"].as_array().unwrap();
         assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0]["name"], "Original sketches (not rebuilt yet) (2)");
+        assert_eq!(groups[0]["name"], "Source sketches (2)");
         assert_eq!(groups[0]["features"], json!([2, 4]));
         assert_eq!(groups[0]["parent"], Value::Null);
         assert_eq!(
