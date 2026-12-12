@@ -12,6 +12,26 @@
 
 use std::path::{Path, PathBuf};
 
+// Registration and publication share a lock so cancellation cannot race a rename.
+static PENDING: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Remove pending temporary outputs before the CLI exits on a handled signal.
+/// Called on an ordinary handler thread, never in a raw signal handler.
+pub fn cancel_pending() {
+    let pending = PENDING.lock().unwrap_or_else(|error| error.into_inner());
+    for path in pending.iter() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+struct Pending(PathBuf);
+impl Drop for Pending {
+    fn drop(&mut self) {
+        let mut pending = PENDING.lock().unwrap_or_else(|error| error.into_inner());
+        pending.retain(|path| path != &self.0);
+    }
+}
+
 /// The side files kept beside a design, by the suffix that replaces its extension.
 pub const SIDE_SUFFIXES: [&str; 3] = ["report.json", "failed.json", "replay.json"];
 
@@ -312,6 +332,11 @@ fn write_unrecorded(
         .prefix(".dutchman-")
         .suffix(".tmp")
         .tempfile_in(parent)?;
+    let registered = Pending(temporary.path().to_path_buf());
+    PENDING
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .push(registered.0.clone());
     fill(temporary.as_file_mut())?;
     // A temporary file is private to its owner; the design is not. A replaced file keeps its mode.
     #[cfg(not(unix))]
@@ -331,6 +356,7 @@ fn write_unrecorded(
             .set_permissions(std::fs::Permissions::from_mode(mode))?;
     }
     temporary.as_file().sync_all()?;
+    let _publication = PENDING.lock().unwrap_or_else(|error| error.into_inner());
     if replace && !retire_old {
         return temporary.persist(path).map(drop).map_err(|e| e.error);
     }
@@ -685,5 +711,22 @@ mod checked_tests {
                 }
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod absent_output_contract {
+    #[test]
+    fn failed_writer_does_not_publish_a_new_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("output.sc");
+        assert!(super::write_with(&output, false, |file| {
+            use std::io::Write;
+            file.write_all(b"partial")?;
+            Err(std::io::Error::other("simulated interrupted write"))
+        })
+        .is_err());
+        assert!(!output.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }

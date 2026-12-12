@@ -947,7 +947,7 @@ impl SolidCraftWriter {
                     .iter()
                     .all(|body| body.center.is_some() && body.size.is_some()) =>
             {
-                match verify::bodies_differ(Some(stored), Some(&bodies)) {
+                match verify::profile_bodies_differ(Some(stored), Some(&bodies)) {
                     None => Fit::Matches(Measure {
                         against: InferredAgainst::StoredBodies,
                         deviation: None,
@@ -2464,9 +2464,9 @@ impl Writer for SolidCraftWriter {
                     GEOMETRY,
                     "the STEP file is passed to SolidCraft as it is",
                 );
-                text.clone()
+                std::borrow::Cow::Borrowed(text.as_str())
             }
-            None => step::restate(model, report)?,
+            None => std::borrow::Cow::Owned(step::restate(model, report)?),
         };
         let (bytes, outcome) = if self.import_only {
             report.push(
@@ -2720,6 +2720,7 @@ impl Writer for SolidCraftWriter {
             }
             (bytes, outcome)
         };
+        drop(step);
         if outcome.mode == Mode::Import {
             self.check_import(model, &bytes, report, progress, final_evaluator.as_ref());
         }

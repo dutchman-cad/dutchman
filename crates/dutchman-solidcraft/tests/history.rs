@@ -736,7 +736,7 @@ fn guide_rails_cannot_be_combined_with_sweep_options() {
             &SolidCraftWriter::new().verification(Verification::Off),
         );
         assert!(history_line(&report).contains(
-            "sweeps combining a guide rail with orientation, twist or scale are not mapped yet"
+            "sweeps combining a guide rail with orientation, twist, or scale are not mapped yet"
         ));
     }
 }
@@ -9585,6 +9585,55 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
         .is_some_and(|reason| reason.contains("stored only as the design ends")));
 }
 
+/// Changing the final cube's location must not change the imported historical cube.
+#[test]
+fn a_base_feature_import_uses_stored_topology_instead_of_final_topology() {
+    fn translate_origins(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                for (key, child) in fields {
+                    if key == "origin" || key == "position" {
+                        if let Some(x) = child.get_mut("x") {
+                            *x = json!(x.as_f64().unwrap() + 100.0);
+                        }
+                    } else {
+                        translate_origins(child);
+                    }
+                }
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(translate_origins),
+            _ => {}
+        }
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let model = based_cube_changed_later(true);
+    let coordinates = |model: &Model| {
+        let (document, _) = convert(model, &writer);
+        assert_eq!(document["features"][0]["type"], "import");
+        let (bytes, _) = written_with(model, &writer);
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut step = String::new();
+        archive
+            .by_name(document["features"][0]["step_blob"].as_str().unwrap())
+            .unwrap()
+            .read_to_string(&mut step)
+            .unwrap();
+        step.lines()
+            .filter(|line| line.contains("CARTESIAN_POINT"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let original = coordinates(&model);
+    assert!(!original.is_empty());
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    translate_origins(&mut wire["geometry"]);
+    let moved = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    assert_eq!(coordinates(&moved), original);
+}
+
 /// A missing recipe with only synthetic cube topology, optionally retained at its producer.
 fn fallback_cube(stored: bool, later: bool, op: &str) -> Model {
     let mut model = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
@@ -15408,7 +15457,7 @@ fn unsupported_modify_options_explain_what_stops_history() {
     for family in ["thread", "detailed_thread"] {
         cases.push((
             json!({"kind": "unresolved", "value": {"family": family}}),
-            "threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces and whether it is cosmetic or modeled are unknown",
+            "threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown",
         ));
     }
     cases.push((
@@ -21600,7 +21649,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
         self.calls.lock().unwrap().push(label.to_owned());
         Ok(json!({
             "bodies": [{"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
-                "area_mm2": 600.0, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
+                "area_mm2": 600.0, "faces": 6, "bbox": {"min": [0, 0, 0], "max": [10, 10, 10]}}],
             "timeline": [{"name": "Original geometry", "error": if rejected { json!("Synthetic candidate refusal") } else { Value::Null },
                 "warning": if self.warning { "1 face(s) could not be meshed" } else { "" }}],
             "total": {"faces": 6}
@@ -21803,6 +21852,69 @@ fn an_open_selected_curve_candidate_can_fall_back_to_a_confirmed_carrier() {
             .count(),
         3
     );
+}
+
+#[test]
+fn an_inferred_partial_profile_checks_stored_shape_measures() {
+    for (faces, different, mapped, reason) in [
+        (Some(6), false, true, ""),
+        (Some(7), false, false, "face count"),
+        (None, true, true, ""),
+    ] {
+        let mut model = unresolved_square_selection(&[]);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["source_properties"] =
+            json!({"body_centers": "cube:5,5,5", "body_centers_exact": "cube"});
+        if let Some(faces) = faces {
+            // Use the same nested B-rep helper as stored base-feature imports.
+            let stored = based_cube_changed_later(true);
+            let nests = dutchman_core::ir_wire::to_value(&stored.ir).unwrap();
+            let mut nest = nests["model"]["history_bodies"][0].clone();
+            nest["produced_by"] = wire["model"]["features"][1]["id"].clone();
+            let body = nest["topology"]["body"]["id"].as_str().unwrap();
+            wire["model"]["features"][1]["source_properties"] = json!({
+                "body_centers": format!("{body}:5,5,5"), "body_centers_exact": body
+            });
+            if faces == 7 {
+                let mut extra = nest["topology"]["faces"][0].clone();
+                extra["id"] = json!("synthetic:nest:face#extra");
+                nest["topology"]["faces"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(extra);
+            }
+            wire["model"]["history_bodies"] = json!([nest]);
+        }
+        wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:cube:feature#later", "ordinal": 2, "name": "Later", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "native", "value": {"kind": "Reference blocker", "parameters": {}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        if let Some(faces) = faces {
+            let nest = &model.ir.model.history_bodies[0];
+            assert_eq!(nest.topology.faces.len(), faces);
+            assert_eq!(
+                nest.produced_by.as_ref(),
+                Some(&model.ir.model.features[1].id)
+            );
+        }
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
+                different_history: different,
+                ..RecordedEvaluator::default()
+            })),
+        );
+        let feature = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            feature.status == dutchman_core::FeatureStatus::Mapped,
+            mapped,
+            "{report:?}"
+        );
+        if !mapped {
+            assert!(
+                feature.reason.as_deref().unwrap().contains(reason),
+                "{report:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -23024,6 +23136,7 @@ struct MeasuringEvaluator {
     missing_measurement: Option<(&'static str, &'static str)>,
     missing_only_second: bool,
     concentric: bool,
+    wrong_measurement: Option<(&'static str, f64)>,
 }
 
 impl MeasuringEvaluator {
@@ -23070,6 +23183,13 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
             Some(None) => vec![Self::body(0.0), Self::body(20.0)],
         };
         let mut result = json!({"bodies": bodies, "timeline": [], "total": {"faces": 6}});
+        if label == "history" {
+            if let Some((field, value)) = self.wrong_measurement {
+                for body in result["bodies"].as_array_mut().unwrap() {
+                    body[field] = json!(value);
+                }
+            }
+        }
         if let Some((_, field)) = self.missing_measurement.filter(|(side, _)| {
             *side == label
                 && (!self.missing_only_second || Self::swept(design) == Some(Some(false)))
@@ -23131,6 +23251,36 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
                 })
             })
             .collect()
+    }
+}
+
+// The second square is measured last and sits elsewhere; the reason must still name the
+// failure of the first, whose position matches. A synthetic evaluator isolates reporting from kernel replay. These are deliberately
+// wrong regions: richer diagnostics must never admit them.
+#[test]
+fn refused_profile_regions_report_the_failed_measurement() {
+    for (field, value, word) in [
+        ("volume_mm3", 2000.0, "volume"),
+        ("area_mm2", 1200.0, "area"),
+    ] {
+        let host = std::sync::Arc::new(MeasuringEvaluator {
+            wrong_measurement: Some((field, value)),
+            ..MeasuringEvaluator::default()
+        });
+        let (_, report) = convert(
+            &two_square_selection(),
+            &SolidCraftWriter::new().evaluator(host),
+        );
+        let extrude = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            extrude.status,
+            dutchman_core::FeatureStatus::Blocked,
+            "{report:?}"
+        );
+        assert!(extrude.inferred.is_none());
+        let reason = extrude.reason.as_deref().unwrap();
+        assert!(reason.contains(word), "{reason}");
+        assert!(reason.contains("closest candidate"), "{reason}");
     }
 }
 

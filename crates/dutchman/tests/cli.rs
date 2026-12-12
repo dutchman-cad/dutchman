@@ -674,6 +674,14 @@ fn formats_markdown_matches_the_formats_page() {
     let out = dutchman(&["formats", "--markdown"]);
     assert!(out.status.success(), "{out:?}");
     let table = String::from_utf8(out.stdout).unwrap();
+    let readme = include_str!("../../../README.md");
+    let generated = readme
+        .split_once("<!-- formats: generated from dutchman formats --markdown -->")
+        .unwrap()
+        .1
+        .split_once("<!-- /formats -->")
+        .unwrap()
+        .0;
     let page = include_str!("../../../docs/formats.md");
     let block = page
         .split_once("<!-- formats: generated from dutchman formats --markdown -->")
@@ -692,6 +700,11 @@ fn formats_markdown_matches_the_formats_page() {
             .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
             .collect::<Vec<_>>()
     };
+    assert_eq!(
+        rows(&table),
+        rows(generated),
+        "Regenerate README.md with dutchman formats --markdown"
+    );
     assert_eq!(
         rows(&table),
         rows(block),

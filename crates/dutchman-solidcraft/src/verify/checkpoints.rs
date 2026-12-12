@@ -62,6 +62,8 @@ pub(crate) fn replay(
                 Some(Placed {
                     center: Some(body.center?),
                     size: Some(body.size?),
+                    volume: None,
+                    faces: None,
                 })
             })
             .collect::<Option<Vec<_>>>()?;
