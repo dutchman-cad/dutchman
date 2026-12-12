@@ -158,7 +158,7 @@ Output is a SolidCraft design (`.sc`), or, experimental, a FreeCAD rebuild macro
 
 Convert v0.5.2 bundles Electronics v0.3.0 with the app and CLI packages. [Electronics v0.4.0](https://github.com/dutchman-cad/dutchman-electronics/releases/tag/v0.4.0) is available in **Settings > Updates** or from the [standalone releases](https://github.com/dutchman-cad/dutchman-electronics/releases). The separately updated module supports KiCad 6–10, Eagle/Fusion Electronics XML .brd, IPC-2581 revision C .xml, millimeter ODB++ folders or .zip/.tar/.tgz/.tar.gz, and Gerber fabrication sets in ZIP, tar, or gzip archives. Ordinary project ZIPs are unpacked for project conversion.
 
-v0.5.2 targets SolidCraft 0.52 by default and supports 0.53 to 0.60. Designs open in SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
+v0.5.2 targets SolidCraft 0.52 by default and supports 0.53 to 0.60. Support for newer releases through 0.62 is in development. Designs open in SolidCraft 0.18.2 and newer. A feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report.
 
 A design Dutchman can't finish reading is stopped after 20 minutes with no progress (60 in all); in a Fusion `.f3z` archive it's left out and named, and the rest converts. Set `DUTCHMAN_DESIGN_TIME_LIMIT` to more minutes to give a large design longer.
 

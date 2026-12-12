@@ -825,3 +825,10 @@ drawing commands. The default Dutchman target remains 0.52. No command or CLI
 changes affect what Dutchman writes, so writer settings and version gates stay
 unchanged. Designs saved by 0.60 rebuild features whose kernel results changed
 once on first open in 0.61, which can make that first open slower.
+
+SolidCraft 0.62.0 saves design format 89 and drawings format 24. Dutchman
+still writes design format 23; SolidCraft writes drawings through its own drawing
+commands. The default target remains 0.52. Joint origins use explicit coordinate
+frames, so the new refusal of ambiguous plane names does not affect Dutchman.
+Existing writer settings and version gates stay unchanged. Designs saved by 0.61
+rebuild features whose kernel results changed once on first open in 0.62.
