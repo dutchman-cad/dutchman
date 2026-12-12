@@ -6082,18 +6082,31 @@ mod tests {
         // Build the sketch and extrusion in the design arena; model history is a view.
         let picks = match selection["kind"].as_str().unwrap() {
             "sketch_profiles" => vec![json!({"target":{"kind":"sketch_region", "value":{
-                "sketch":sketch, "region":{"outer":profile, "holes":[]}}}})],
-            "sketch_regions" => selection["value"]["regions"].as_array().unwrap().iter().map(|region| {
-                let outer = if region["kind"] == "loops" { profile.clone() } else {
-                    region["outer_boundary"].as_array().unwrap().iter().map(|edge|
-                        json!({"entity":edge["entity"], "reversed":edge["reversed"], "interval":edge["parameter_range"]})).collect()
-                };
-                json!({"target":{"kind":"sketch_region", "value":{"sketch":sketch,
+                "sketch":sketch, "region":{"outer":profile.iter().map(|edge| json!({"entity":edge["entity"]})).collect::<Vec<_>>(), "holes":[]}}}})],
+            "sketch_regions" => selection["value"]["regions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|region| {
+                    let outer: Vec<Value> = if region["kind"] == "loops" {
+                        profile
+                            .iter()
+                            .map(|edge| json!({"entity":edge["entity"]}))
+                            .collect()
+                    } else {
+                        region["outer_boundary"]
+                            .as_array()
+                            .unwrap()
+                            .iter()
+                            .map(|edge| json!({"entity":edge["entity"]}))
+                            .collect()
+                    };
+                    json!({"target":{"kind":"sketch_region", "value":{"sketch":sketch,
                     "region":{"outer":outer,"holes":[]}}}})
-            }).collect(),
+                })
+                .collect(),
             "sketch" => vec![json!({"target":{"kind":"sketch", "value":sketch}})],
-            _ => vec![json!({"target":{"kind":"native", "value":{"codec":"synthetic",
-                "value":{"kind":"text","value":selection.to_string()}}}})],
+            _ => vec![json!({"target":{"kind":"native", "value":{}}})],
         };
         let mut operation = crate::design_history::tests::extrude(
             1,
@@ -6120,7 +6133,7 @@ mod tests {
             })
             .collect::<Vec<_>>());
         wire["design"]["scopes"] = json!([{"definition":"synthetic:fixture:definition#file",
-            "roots":["synthetic:fixture:container#history"]}]);
+            "roots":["synthetic:fixture:container#history"],"active_arrangements":[],"occurrences":{},"current":[],"unproduced":[]}]);
         wire["design"]["containers"] = json!([{"kind":"ordered","value":{
             "id":"synthetic:fixture:container#history","kind":"timeline",
             "members":[{"kind":"feature","value":builder},{"kind":"feature","value":id("feature","extrude")}],
@@ -6390,7 +6403,7 @@ mod tests {
             json!({"kind":"apply","op":{"kind":"join"}});
         native["definition"]["operation"]["value"]["profile"]["picks"]["value"] = json!([
             {"target":{"kind":"sketch","value":"synthetic:model:sketch#layout"}},
-            {"target":{"kind":"native","value":{"codec":"synthetic","value":{"kind":"text","value":"native"}}}}
+            {"target":{"kind":"native","value":{}}}
         ]);
         wire["design"]["features"]
             .as_array_mut()
@@ -6771,9 +6784,16 @@ mod tests {
                     movement = compose(&movement, &transform);
                     target = Some(row["id"].clone());
                 }
-                if let Some(target) = target {
-                    // External picks already carry the leaf's own frame.
-                    if value["operand"]["container"]["kind"] != "external" {
+                if let Some(mut target) = target {
+                    // A joint to an inserted design moves the design as a whole. Its
+                    // connector is expressed in that insertion's frame.
+                    if value["operand"]["container"]["kind"] == "external" {
+                        let leaf = occurrences.iter().find(|row| row["id"] == target).unwrap();
+                        target = leaf["parent"]["occurrence"].clone();
+                        let frame: Placement3x4 =
+                            serde_json::from_value(value["frame"].clone()).unwrap();
+                        value["frame"] = json!(compose(&movement, &frame));
+                    } else {
                         let frame: Placement3x4 =
                             serde_json::from_value(value["frame"].clone()).unwrap();
                         value["frame"] =

@@ -547,6 +547,16 @@ fn operation_kind(ir: &CadIr) -> String {
 }
 
 #[test]
+fn alternate_loops_keep_the_existing_nesting_projection() {
+    let ir = block(Some(blind(5.0)));
+    let expected = rows(&ir);
+    let mut wire = serde_json::to_value(&ir).unwrap();
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["loops"] = json!("alternate");
+    let with_nesting = crate::ir_wire::from_value(wire).unwrap();
+    assert_eq!(rows(&with_nesting), expected);
+}
+
+#[test]
 fn stated_loops_refuse_the_feature_by_name() {
     let nesting = json!("one_level");
     let detail = refusal_with(

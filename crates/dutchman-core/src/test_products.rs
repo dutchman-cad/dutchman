@@ -125,6 +125,7 @@ pub(crate) fn read(wire: &Value) -> cadmpeg_ir::CadIr {
         "synthetic:design:product-definition#fixture",
         "synthetic:design:container#fixture",
     );
-    crate::ir_wire::from_str(&wire.to_string())
+    // This helper is also included by integration tests in other crates.
+    dutchman_core::ir_wire::from_str(&wire.to_string())
         .unwrap_or_else(|error| panic!("fixture IR: {error}"))
 }

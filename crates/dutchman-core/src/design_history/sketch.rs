@@ -474,6 +474,21 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 let [a, b] = members.as_slice() else { return None };
                 json!({"kind": "equal", "first": payload(a), "second": payload(b)})
             }
+            "distance" if v.get("doubled").and_then(Value::as_bool) != Some(true) => {
+                let axis = match v.get("along").and_then(kind) {
+                    None | Some("aligned") => "distance_loci",
+                    Some("horizontal") => "horizontal_distance",
+                    Some("vertical") => "vertical_distance",
+                    _ => return None,
+                };
+                let locus = |key: &str| {
+                    let operand = v.get(key)?;
+                    (kind(operand) == Some("entity"))
+                        .then(|| json!({"kind":"entity", "value":payload(operand)}))
+                };
+                json!({"kind":axis, "first":locus("a")?, "second":locus("b")?,
+                    "parameter":parameter()?})
+            }
             "length" => json!({"kind": "distance", "entities": v.get("of")?, "parameter": parameter()?}),
             "radial" => json!({"kind": text(v, "measure")?, "entity": v.get("of")?, "parameter": parameter()?}),
             "angle" => {
@@ -491,6 +506,28 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
 #[cfg(test)]
 mod curve_tests {
     use super::*;
+    #[test]
+    fn point_distances_keep_the_axis_and_parameter() {
+        for (axis, expected) in [
+            ("aligned", "distance_loci"),
+            ("horizontal", "horizontal_distance"),
+            ("vertical", "vertical_distance"),
+        ] {
+            let design = json!({"sketch_constraints":[{"id":"c", "sketch":"s",
+                "relation":{"kind":"distance", "value":{
+                    "a":{"kind":"entity","value":"p"},
+                    "b":{"kind":"entity","value":"q"},
+                    "along":{"kind":axis}, "value":{"kind":"parameter","value":"d"}}}}]});
+            let projected = constraints(&design, &[json!({"id":"s"})]);
+            assert_eq!(
+                projected,
+                vec![json!({"id":"c", "sketch":"s", "definition":{
+                "kind":expected, "first":{"kind":"entity","value":"p"},
+                "second":{"kind":"entity","value":"q"}, "parameter":"d"}})]
+            );
+        }
+    }
+
     #[test]
     fn spline_projection_validates_and_preserves_the_curve() {
         let value = json!({"degree":2,"knots":[0.,0.,0.,1.,1.,1.],"poles":{"kind":"polynomial","points":[{"u":0.,"v":0.},{"u":1.,"v":2.},{"u":2.,"v":0.}]},"periodic":false});

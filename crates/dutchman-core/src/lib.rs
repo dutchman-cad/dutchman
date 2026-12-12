@@ -5,6 +5,9 @@
 //! file and the decoder never sees the target; the [`Report`] carries everything that could
 //! not be carried across. See `docs/ARCHITECTURE.md`.
 
+#[cfg(test)]
+extern crate self as dutchman_core;
+
 pub use dutchman_launcher::{background_command, background_command_with_flags};
 
 pub mod activity;

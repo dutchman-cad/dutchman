@@ -203,7 +203,6 @@ pub(super) fn historical(
     feature: &str,
     plan: &Plan,
 ) -> Result<Value, String> {
-    let faces = named(selection, "face")?;
     let mut states = plan
         .input_topologies
         .iter()
@@ -212,6 +211,7 @@ pub(super) fn historical(
     if states.next().is_some() {
         return Err("its input topology is ambiguous".into());
     }
+    let faces = named(selection, "face")?;
     let held = state
         .get("faces")
         .and_then(Value::as_array)

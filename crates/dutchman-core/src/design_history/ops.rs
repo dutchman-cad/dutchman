@@ -456,9 +456,7 @@ fn swept_profile(
     }
     let (sketch, carrier) = profile(selection, feature, plan, sketches)?;
     Ok((
-        super::sketch::whole_loops_as_profiles(
-            sketches.selected(selection.unwrap_or(&Value::Null), sketch),
-        ),
+        sketches.selected(selection.unwrap_or(&Value::Null), sketch),
         vec![carrier.to_owned()],
     ))
 }
@@ -470,6 +468,14 @@ fn extrude(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
+    // The mapper nests closed sketch loops alternately, matching this explicit rule.
+    let mut operation = operation.clone();
+    if operation.get("loops").and_then(Value::as_str) == Some("alternate") {
+        if let Some(fields) = operation.as_object_mut() {
+            fields.remove("loops");
+        }
+    }
+    let operation = &operation;
     refuse_stated(
         operation,
         EXTRUDE_KEYS,
@@ -597,6 +603,14 @@ fn revolve(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
+    // The mapper nests closed sketch loops alternately, matching this explicit rule.
+    let mut operation = operation.clone();
+    if operation.get("loops").and_then(Value::as_str) == Some("alternate") {
+        if let Some(fields) = operation.as_object_mut() {
+            fields.remove("loops");
+        }
+    }
+    let operation = &operation;
     refuse_stated(
         operation,
         REVOLVE_KEYS,

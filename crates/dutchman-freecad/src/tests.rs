@@ -608,13 +608,19 @@ fn raw_joint_model(definition: Value) -> Model {
     ] {
         wire["model"].as_object_mut().unwrap().remove(arena);
     }
-    wire["design"] = json!({
+    let mut design = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap()["design"].clone();
+    let additions = json!({
         "scopes": [{"definition": "synthetic:test:product#root", "roots": ["synthetic:test:timeline#joints"],
             "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}],
         "containers": [{"kind": "ordered", "value": {"id": "synthetic:test:timeline#joints",
             "kind": "timeline", "members": [], "folders": [], "rollback": {"kind": "end"}}}],
         "features": []
     });
+    design
+        .as_object_mut()
+        .unwrap()
+        .extend(additions.as_object().unwrap().clone());
+    wire["design"] = design;
     let identity = dutchman_core::placement::IDENTITY;
     wire["model"]["product_definitions"] = json!([
         {"id": "synthetic:test:product#part", "kind": "part", "bom_properties": {}, "bodies": [], "sketches": [], "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]},
