@@ -71,14 +71,15 @@ jobs:
           [ -n "$icd" ] || { echo "::error::Mesa's lavapipe Vulkan driver is not installed"; ls /usr/share/vulkan/icd.d/ || true; exit 1; }
           export VK_ICD_FILENAMES="$icd"
           vulkaninfo --summary | head -20 || true
-          # The board-bodies test needs an electronics module on PATH, which a runner lacks;
-          # the default filter leaves it out, and naming it explicitly still runs it.
+          # These manual walkthroughs require external assets, rather than repository fixtures:
+          # board_bodies_screenshots converts boards with a real electronics module;
+          # report_flow_case_screenshots replays DUTCHMAN_REPORT_FLOW_CASES saved reports/files.
+          # Explicit filters can still run either when those dependencies are provided.
           skip=()
-          if [ "$FILTER" = screenshot ]; then skip=(--skip board_bodies_screenshots); fi
-          # Some screenshot tests need things a hosted runner lacks (an installed SolidCraft, the
-          # electronics module) or predate the landscape-size rule. They do not stop the others:
-          # the run renders what it can, names the failed tests in the summary, and fails only
-          # when no screenshot was produced at all (next steps).
+          if [ "$FILTER" = screenshot ]; then
+            skip=(--skip board_bodies_screenshots --skip report_flow_case_screenshots)
+          fi
+          # Keep all rendered images and name failures in the summary for diagnosis.
           set +e
           xvfb-run -a cargo test --locked -p dutchman-gui --features test-support --test ui -- \
             --ignored "$FILTER" "${skip[@]}" --test-threads=1 2>&1 | tee "$RUNNER_TEMP/shots-test.log"

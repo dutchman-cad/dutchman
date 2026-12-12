@@ -276,6 +276,17 @@ mod numeric_tests {
     }
 
     #[test]
+    fn refuses_extreme_nested_custom_sketch_plane_coordinates() {
+        for coordinate in [1e80, -1e80, f64::INFINITY, f64::NAN] {
+            let doc = json!({"features": [{"plane": {"type": "custom", "plane": {
+                "origin": [coordinate, 0.0, 0.0],
+                "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]
+            }}}]});
+            assert!(Container::empty().finish(&doc).is_err());
+        }
+    }
+
+    #[test]
     fn keeps_normal_values_and_parameter_names() {
         let doc = json!({"params": [{"expr": "d1234567890123 + 2.5e-3 mm"}],
             "origin": [10.0, -20.0, 0.0], "count": 12, "angle": 360.0});
