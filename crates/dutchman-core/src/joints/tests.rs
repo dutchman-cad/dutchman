@@ -336,3 +336,21 @@ fn export_reads_joints_in_a_mixed_body_timeline_and_reports_rigid_group_refusal(
         .unwrap()
         .contains("not supported yet"));
 }
+
+#[test]
+fn exporting_an_unsuppressed_placement_keeps_the_scopes_grounding() {
+    let mut placed = feature("place", joint(json!({"kind":"rigid"})));
+    placed.as_object_mut().unwrap().remove("suppressed");
+    placed["definition"]["operation"] = json!({"kind":"place","value":{
+        "occurrence":"a","constraints":[],"base":"parent",
+        "placement":{"inputs":[],"after":[{"kind":"fixed","value":IDENTITY}],"resolved_in":{}}}});
+    let mut wire = document(vec![placed]);
+    wire["design"]["scopes"][0]["occurrences"] = json!({"a":{"grounded":true}});
+    let view = ReadView::from_test_document(wire);
+    let result = read_for_export(&view, "assembly");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 1);
+    assert_eq!(result.rows[0]["id"], "a:ground");
+    // The strict rollout reader still requires explicit suppression evidence.
+    assert_eq!(read(&view, "assembly").source, Source::Declined);
+}

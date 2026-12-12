@@ -414,6 +414,8 @@ A design that places linked components it doesn't contain (a Fusion `.f3d` expor
 without its linked designs) is Incomplete too, even when only its own bodies convert: the
 card, the report and the batch line say how many are missing and to export the design
 from Fusion as `.f3z` (File > Export > Fusion Archive) so they come along.
+Nested assembly joints retain the selected child’s connector frame through rotated parent components.
+An omitted suppression field on a placement keeps the default active state when reading assembly joints.
 Designs with only linked components still convert as assemblies: components embedded in
 the archive supply their geometry. When the design has no geometry of its own, unavailable
 designs remain empty occurrences with a loss explaining how to include them. Designs that

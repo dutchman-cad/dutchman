@@ -98,6 +98,8 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                             .as_bool()
                             .ok_or("joint suppression is not a boolean")?
                     }
+                    // An omitted suppression is the export default, as on native timeline placements.
+                    None if export => false,
                     _ => return Err(format!("joint feature {id} suppression is not stated")),
                 };
                 let operation = field(definition, "operation")?;
@@ -116,7 +118,8 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                         if !occurrences.contains_key(occurrence) {
                             return Err("a placed occurrence is absent".to_owned());
                         }
-                        if place.get("placement").is_some() || place.get("base").is_some() {
+                        // Export uses the neutral occurrence placement, already selected by poses.
+                        if !export && (place.get("placement").is_some() || place.get("base").is_some()) {
                             return Err(
                                 "bound occurrence placement is not supported yet".to_owned()
                             );

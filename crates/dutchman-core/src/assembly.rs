@@ -1552,9 +1552,11 @@ fn joint_container_frames(
                     .and_then(|path| path.last())
                     .and_then(Value::as_str);
                 let Some(key) = key else { continue };
-                if !aliases
-                    .iter()
-                    .any(|(alias, _)| alias.rsplit('#').next() == Some(key))
+                let design_path = paths.contains_key(key);
+                if !design_path
+                    && !aliases
+                        .iter()
+                        .any(|(alias, _)| alias.rsplit('#').next() == Some(key))
                 {
                     continue;
                 }
@@ -1564,12 +1566,13 @@ fn joint_container_frames(
                     unresolved = true;
                     continue;
                 };
-                let bound = aliases.iter().any(|(alias, actual)| {
-                    alias.rsplit('#').next() == Some(key)
-                        && paths
-                            .get(actual.as_str())
-                            .is_some_and(|path| path.own == located.own)
-                });
+                let bound = paths.get(key).is_some_and(|path| path.own == located.own)
+                    || aliases.iter().any(|(alias, actual)| {
+                        alias.rsplit('#').next() == Some(key)
+                            && paths
+                                .get(actual.as_str())
+                                .is_some_and(|path| path.own == located.own)
+                    });
                 if !bound {
                     unresolved = true;
                     continue;
@@ -3360,11 +3363,15 @@ fn side_path(
                 let mut found = paths.iter().filter(|(nested, located)| {
                     nested.rsplit(['#', ':']).next() == Some(key) && within(located)
                 });
-                let nested = match (found.next(), found.next()) {
+                let exact = paths
+                    .get_key_value(key)
+                    .filter(|(_, located)| within(located))
+                    .map(|(id, _)| *id);
+                let nested = exact.or_else(|| match (found.next(), found.next()) {
                     (Some((nested, _)), None) => Some(*nested),
                     (None, None) => prefixed,
                     _ => None,
-                };
+                });
                 if let Some(nested) = nested {
                     named = nested;
                 }
@@ -4664,6 +4671,46 @@ mod tests {
         );
         let legacy = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
         assert_eq!(legacy, rows);
+    }
+
+    #[test]
+    fn nested_design_frames_use_full_occurrence_ids_and_compose_rotation_first() {
+        let paths = BTreeMap::from([
+            (
+                "assembly#parent",
+                Located {
+                    path: vec![0],
+                    own: vec![0],
+                    shared: None,
+                },
+            ),
+            (
+                "assembly#child",
+                Located {
+                    path: vec![0, 0],
+                    own: vec![0, 0],
+                    shared: None,
+                },
+            ),
+        ]);
+        let parent = at([100.0, 20.0, 0.0], std::f64::consts::FRAC_PI_2);
+        let local = at([10.0, 0.0, 0.0], 0.0);
+        let child = compose(&parent, &local);
+        let worlds = BTreeMap::from([("assembly#parent", parent), ("assembly#child", child)]);
+        let rows = vec![json!({"operands":{"kind":"pair","value":{"connectors":[{
+            "operand":{"container":{"kind":"occurrence","occurrence":"assembly#parent","occurrence_path":["assembly#child"]}},
+            "frame":at([3.0,0.0,0.0],0.0)
+        }]}}})];
+        let converted = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
+        let connector = &converted[0]["operands"]["value"]["connectors"][0];
+        let (located, container, leaf) =
+            side_path(&connector["operand"], &paths, &worlds, &BTreeMap::new()).unwrap();
+        assert_eq!(located.own, vec![0, 0]);
+        assert!(same(&leaf, &child));
+        assert!(same(
+            &compose(&container, &matrix(&connector["frame"]).unwrap()),
+            &compose(&child, &at([3.0, 0.0, 0.0], 0.0))
+        ));
     }
 
     #[test]
