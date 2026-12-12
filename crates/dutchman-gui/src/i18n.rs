@@ -1206,9 +1206,13 @@ mod tests {
         ] {
             assert_eq!(super::check_text_in(super::Locale::De, source), expected);
         }
-        assert_eq!(super::check_text_in(super::Locale::De,
-            "2 designs need about 0.9 GB of memory at peak."),
-            "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze.");
+        assert_eq!(
+            super::check_text_in(
+                super::Locale::De,
+                "2 designs need about 0.9 GB of memory at peak."
+            ),
+            "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze."
+        );
         assert!(super::check_text_in(
             super::Locale::De,
             "100 MB, about 3 minutes, including the SolidCraft check"
