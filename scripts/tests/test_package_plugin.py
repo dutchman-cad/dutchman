@@ -1,4 +1,4 @@
-"""The plugin archive carries the vector images referenced by its manifest."""
+"""The plugin archive carries its manifest's images and the importer's file types."""
 import hashlib
 import json
 import tomllib
@@ -55,6 +55,15 @@ class PluginPackage(unittest.TestCase):
                             self.assertEqual(package.read(icon), expected)
                             self.assertEqual((out / icon).read_bytes(), expected)
                         self.assertEqual(package.read("dutchman.wasm"), b"component fixture")
+                        # The packaged importer offers the same files as the source manifest,
+                        # Solid Edge parts, sheet metal and assemblies among them.
+                        source = json.loads((ROOT / "crates/dutchman-plugin/plugin.json").read_text())
+                        importer = manifest["runtime"]["entries"][0]
+                        self.assertEqual(importer["kind"], "importer")
+                        self.assertEqual(importer["extensions"],
+                                         source["runtime"]["entries"][0]["extensions"])
+                        for extension in ("par", "psm", "asm"):
+                            self.assertIn(extension, importer["extensions"])
                         workspace = tomllib.loads((ROOT / "Cargo.toml").read_text())
                         expected_version = version or workspace["workspace"]["package"]["version"]
                         self.assertEqual(manifest["version"], expected_version)
