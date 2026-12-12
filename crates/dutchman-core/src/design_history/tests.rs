@@ -1848,6 +1848,13 @@ fn named_body_producers_bind_final_parts_without_stored_states() {
         );
     }
     ir.design.names = entries.into();
+    let index = super::states::OutputIndex::new(&ir);
+    for id in [feature_id(1), feature_id(2), feature_id(99)] {
+        assert_eq!(
+            index.named_outputs(&id),
+            super::states::named_outputs(&ir, &id)
+        );
+    }
     let mut report = Report::default();
     let (projected, _) = super::project(&ir, &mut report).unwrap();
     let rows = projected["features"].as_array().unwrap();
