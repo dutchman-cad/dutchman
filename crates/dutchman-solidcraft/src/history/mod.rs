@@ -298,10 +298,12 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
     if matches.next().is_some() {
         return;
     }
-    let Ok(state) = ir.resolved_evaluation_state(&evaluation.id, &limits) else {
+    let Some(records) = ctx
+        .states()
+        .and_then(|states| states.records(evaluation.id.as_str()))
+    else {
         return;
     };
-    let records = state.records();
     if [
         records.bodies.len(),
         records.regions.len(),
@@ -453,7 +455,7 @@ pub(crate) fn imported_restated(
         .map_err(|err| dutchman_core::Error::Encode(format!("cannot map appearances: {err}")))?;
     let mut ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
-    ctx.source = Some(model);
+    ctx.set_source(model);
     let ids: Vec<_> = model
         .ir
         .geometry
@@ -842,6 +844,8 @@ type ChildIndex<'a> = OnceCell<HashMap<&'a str, Vec<&'a Value>>>;
 struct Context<'a> {
     /// Source for guarded STEP restatement of stored feature bodies.
     source: Option<&'a Model>,
+    source_parameters: std::rc::Rc<OnceCell<Vec<crate::source_params::DesignParameter>>>,
+    states: Option<std::rc::Rc<dutchman_core::design_history::states::StateIndex<'a>>>,
     /// The CADIR `model` object.
     model: &'a Value,
     /// Current topology, separate from the model records on CADIR v11.
@@ -929,6 +933,18 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
+    fn set_source(&mut self, source: &'a Model) {
+        self.source = Some(source);
+        self.source_parameters = Default::default();
+        self.states = Some(std::rc::Rc::new(
+            dutchman_core::design_history::states::StateIndex::new(&source.ir),
+        ));
+    }
+
+    fn states(&self) -> Option<&dutchman_core::design_history::states::StateIndex<'a>> {
+        self.states.as_deref()
+    }
+
     #[cfg(test)]
     fn testing(model: &'a Value) -> Self {
         Self::new(model).with_geometry(model)
@@ -937,6 +953,8 @@ impl<'a> Context<'a> {
     fn new(model: &'a Value) -> Self {
         Context {
             source: None,
+            source_parameters: Default::default(),
+            states: None,
             model,
             geometry: &Value::Null,
             design: &Value::Null,
@@ -1066,8 +1084,7 @@ impl<'a> Context<'a> {
             return None;
         }
         let producer = feature.get("id")?.as_str()?;
-        let source = self.source?;
-        let made = dutchman_core::design_history::states::made_by(&source.ir, producer);
+        let made = self.states()?.made_by(producer);
         let mut bodies = made
             .iter()
             .filter(|body| body.id == id || body.state_of.as_deref() == Some(id));
@@ -1075,7 +1092,7 @@ impl<'a> Context<'a> {
         if bodies.next().is_some() {
             return None;
         }
-        let records = dutchman_core::design_history::states::topology(&source.ir, nest)?;
+        let records = self.states()?.topology(nest)?;
         let body = records
             .bodies
             .iter()
@@ -1158,7 +1175,10 @@ impl<'a> Context<'a> {
     /// A source parameter of `name` as a length in mm, when the source gives it one.
     fn source_length(&self, name: &str) -> Option<f64> {
         let model = self.source?;
-        for parameter in &crate::source_params::of(model) {
+        for parameter in self
+            .source_parameters
+            .get_or_init(|| crate::source_params::of(model))
+        {
             if parameter.name == name {
                 return match parameter.value.as_ref() {
                     Some(crate::source_params::ParameterValue::Length(length)) => {
@@ -1642,7 +1662,7 @@ fn map_into(
     references.params = params.clone();
     let mut ctx =
         Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
-    ctx.source = Some(model);
+    ctx.set_source(model);
     ctx.design = document.get("design").unwrap_or(&Value::Null);
     ctx.target_version = target_version;
     ctx.confirming_consumed_bodies = confirming_consumed_bodies;
@@ -4549,7 +4569,7 @@ mod tests {
         source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let model = &wire["model"];
         let mut ctx = Context::new(model).with_geometry(&wire["geometry"]);
-        ctx.source = Some(&source);
+        ctx.set_source(&source);
         let outputs: Value = serde_json::from_str(
             &outputs
                 .to_string()
