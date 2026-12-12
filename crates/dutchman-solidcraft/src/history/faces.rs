@@ -520,8 +520,32 @@ fn asset_look(appearance: &Value) -> Option<Value> {
     if let (Some(name), Some(fields)) = (name, look.as_object_mut()) {
         fields.insert("name".to_owned(), json!(name));
     }
+    // Parts-package properties are a Dutchman-defined pair, not native shader values.
+    // Keep that format's existing IOR and SolidCraft roughness floor, then use the
+    // same response mapping as decoded appearances. The package reader supplies
+    // defaults for an omitted member of the pair; an unpainted surface has no pair.
+    let package_properties = appearance
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| id.starts_with("dutchman:parts:appearance#"))
+        .and_then(|_| {
+            let properties = appearance.get("properties")?;
+            let metallic = properties.get("metallic")?.as_f64()?;
+            let roughness = properties.get("roughness")?.as_f64()?;
+            if !(0.0..=1.0).contains(&metallic) || !(0.0..=1.0).contains(&roughness) {
+                return None;
+            }
+            Some(json!({
+                "metallic": metallic,
+                "roughness": roughness.max(0.045),
+                "dielectric_ior": 1.5,
+            }))
+        });
+    let properties = package_properties
+        .as_ref()
+        .or_else(|| appearance.get("properties"));
     let response = (look.get("opacity").and_then(Value::as_f64) == Some(1.0))
-        .then(|| pbr(appearance.get("properties")))
+        .then(|| pbr(properties))
         .flatten();
     if let (Some(response), Some(fields)) = (response, look.as_object_mut()) {
         fields.insert("pbr".to_owned(), response);
@@ -1255,6 +1279,28 @@ mod tests {
         assert_eq!(look["opacity"], 0.4);
         assert!(look.get("pbr").is_none());
         assert_eq!(dropped_fields(&asset, &look).len(), 3);
+    }
+
+    #[test]
+    fn package_response_keeps_its_defaults_without_defaulting_native_appearances() {
+        let mut asset = json!({
+            "id": "dutchman:parts:appearance#synthetic",
+            "base_color": {"r": 0.2, "g": 0.4, "b": 0.6, "a": 1.0},
+            "properties": {"metallic": 0.7, "roughness": 0.0}
+        });
+        let look = asset_look(&asset).unwrap();
+        assert_eq!(
+            look["pbr"],
+            json!({
+                "metallic": 0.7, "roughness": 0.045, "dielectric_ior": 1.5
+            })
+        );
+        assert!(dropped_fields(&asset, &look).is_empty());
+        asset["id"] = json!("native:appearance#synthetic");
+        assert!(asset_look(&asset).unwrap().get("pbr").is_none());
+        asset["id"] = json!("dutchman:parts:appearance#plain");
+        asset["properties"] = json!({});
+        assert!(asset_look(&asset).unwrap().get("pbr").is_none());
     }
 
     #[test]
