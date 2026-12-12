@@ -1326,7 +1326,20 @@ fn local_components_in_document(
         &frame_worlds,
         &inserted,
     );
-    let ordered = joints_in_timeline_order(&normalized, arena("features"));
+    // The design reader already traverses the scoped timeline. Sorting its rows by
+    // identity here would undo that order (joint features have no model-view row).
+    let has_design_joints = model.ir.design.features.iter().any(|feature| {
+        serde_json::to_value(feature).ok().is_some_and(|row| {
+            row.pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("joint")
+        })
+    });
+    let ordered = if has_design_joints {
+        normalized.iter().collect()
+    } else {
+        joints_in_timeline_order(&normalized, arena("features"))
+    };
     let (joints, mut left_out) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
 
     let own_part = if !loose.is_empty() {
@@ -4418,6 +4431,19 @@ fn typed_part(
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
+    let sketch_ids: BTreeSet<&str> = ir
+        .design
+        .sketches
+        .iter()
+        .map(|sketch| sketch.id.as_str())
+        .collect();
+    ir.design.sketch_entities = source
+        .design
+        .sketch_entities
+        .iter()
+        .filter(|entity| sketch_ids.contains(entity.sketch.as_str()))
+        .cloned()
+        .collect();
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
     history_slice::retain(
@@ -6041,10 +6067,52 @@ mod tests {
                 "u_axis": {"x": 0.0, "y": 1.0, "z": 0.0}}},
                 "profiles": [profile, [{"entity": far, "reversed": false}]]}]);
         wire["model"]["sketch_entities"] = json!(entities);
-        wire["model"]["features"] = json!([
-            {"id": builder, "ordinal": 0, "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": sketch}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []},
-            {"id": id("feature", "extrude"), "ordinal": 1, "suppressed": false, "product_definition": "f3d:model:component#block", "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"profile": {"kind":"planar", "value": selection}, "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"}, "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 3.0}}}, "op": "new_body"}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}
+        // Build the sketch and extrusion in the design arena; model history is a view.
+        let picks = match selection["kind"].as_str().unwrap() {
+            "sketch_profiles" => vec![json!({"target":{"kind":"sketch_region", "value":{
+                "sketch":sketch, "region":{"outer":profile, "holes":[]}}}})],
+            "sketch_regions" => selection["value"]["regions"].as_array().unwrap().iter().map(|region| {
+                let outer = if region["kind"] == "loops" { profile.clone() } else {
+                    region["outer_boundary"].as_array().unwrap().iter().map(|edge|
+                        json!({"entity":edge["entity"], "reversed":edge["reversed"], "interval":edge["parameter_range"]})).collect()
+                };
+                json!({"target":{"kind":"sketch_region", "value":{"sketch":sketch,
+                    "region":{"outer":outer,"holes":[]}}}})
+            }).collect(),
+            "sketch" => vec![json!({"target":{"kind":"sketch", "value":sketch}})],
+            _ => vec![json!({"target":{"kind":"native", "value":{"codec":"synthetic",
+                "value":{"kind":"text","value":selection.to_string()}}}})],
+        };
+        let mut operation = crate::design_history::tests::extrude(
+            1,
+            Some(crate::design_history::tests::blind(3.0)),
+            crate::design_history::tests::new_body(),
+        );
+        operation["value"]["profile"] =
+            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
+        wire["design"]["features"] = json!([
+            {"id":builder,"definition":{"operation":{"kind":"sketch","value":sketch}}},
+            {"id":id("feature","extrude"),"component":"f3d:model:component#block", "definition":{"operation":operation}}
         ]);
+        wire["design"]["sketches"] = json!([{"id":sketch,"owner":builder,
+            "plane":{"kind":"placed","resolved":{"origin":{"x":10.0,"y":0.0,"z":0.0},
+                "x_axis":{"x":0.0,"y":1.0,"z":0.0},"y_axis":{"x":0.0,"y":0.0,"z":1.0},
+                "z_axis":{"x":1.0,"y":0.0,"z":0.0}}}}]);
+        wire["design"]["sketch_entities"] = json!(entities
+            .iter()
+            .map(|entity| {
+                let mut geometry = entity["geometry"].clone();
+                let kind = geometry.as_object_mut().unwrap().remove("kind").unwrap();
+                json!({"id":entity["id"],"sketch":sketch,"construction":false,
+                "definition":{"kind":"free","value":{"kind":kind,"value":geometry}}})
+            })
+            .collect::<Vec<_>>());
+        wire["design"]["scopes"] = json!([{"definition":"synthetic:fixture:definition#file",
+            "roots":["synthetic:fixture:container#history"]}]);
+        wire["design"]["containers"] = json!([{"kind":"ordered","value":{
+            "id":"synthetic:fixture:container#history","kind":"timeline",
+            "members":[{"kind":"feature","value":builder},{"kind":"feature","value":id("feature","extrude")}],
+            "rollback":{"kind":"end"}}}]);
         wire["model"]["product_definitions"] = json!([{"id": "f3d:model:component#block", "kind": "part", "bodies": [body], "bom_properties": {}}]);
         wire["model"]["occurrences"] = json!([
             placed(0, "block", root(), instances[0]),
@@ -6093,11 +6161,8 @@ mod tests {
             "instance_bodies": []
         }]);
         wire["model"]["occurrences"] = json!([]);
-        for feature in wire["model"]["features"].as_array_mut().unwrap() {
-            feature
-                .as_object_mut()
-                .unwrap()
-                .remove("product_definition");
+        for feature in wire["design"]["features"].as_array_mut().unwrap() {
+            feature.as_object_mut().unwrap().remove("component");
         }
         let model = Model {
             ir: crate::ir_wire::from_value(wire).unwrap(),
@@ -6124,9 +6189,11 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(json!({"id": "synthetic:model:body#loose", "kind": "general"}));
-        wire["model"]["parameters"] = json!([{
+        wire["design"]["parameters"] = json!([{
             "id": "synthetic:model:parameter#length", "name": "length", "expression": "1 mm",
-            "ordinal": 0, "dependencies": [], "properties": {}
+            "scope":"synthetic:fixture:definition#file", "position":0,
+            "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+            "definition":{"kind":"expression","value":{"kind":"neutral","value":{"text":"1 mm","refs":[],"measures":[]}}}
         }]);
         let with_loose = Model {
             ir: crate::ir_wire::from_value(wire).unwrap(),
@@ -6283,11 +6350,7 @@ mod tests {
         let part = slice_repeated_sketch(&model);
         assert!(!feature_ids(&part).contains(&"synthetic:model:feature#sketch".to_owned()));
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        wire["model"]["sketch_entities"]
-            .as_array_mut()
-            .unwrap()
-            .pop();
-        wire["model"]["sketches"][0]["profiles"]
+        wire["design"]["sketch_entities"]
             .as_array_mut()
             .unwrap()
             .pop();
@@ -6303,8 +6366,28 @@ mod tests {
     fn a_native_selection_of_the_same_sketch_does_not_stop_the_instance_check() {
         let model = repeated_sketch_part([100.0, 10.0], selected_layout_profile());
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:model:feature#native", "ordinal": 2, "suppressed": false, "product_definition": "f3d:model:component#block", "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"profile": {"kind":"planar", "value": {"kind": "sketch_selection",
-                "value": {"sketch": "synthetic:model:sketch#layout", "selections": ["native"]}}}, "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"}, "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 1.0}}}, "op": "join"}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
+        let mut native = wire["design"]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["id"] == "synthetic:model:feature#extrude")
+            .unwrap()
+            .clone();
+        native["id"] = json!("synthetic:model:feature#native");
+        native["definition"]["operation"]["value"]["output"]["boolean"] =
+            json!({"kind":"apply","op":{"kind":"join"}});
+        native["definition"]["operation"]["value"]["profile"]["picks"]["value"] = json!([
+            {"target":{"kind":"sketch","value":"synthetic:model:sketch#layout"}},
+            {"target":{"kind":"native","value":{"codec":"synthetic","value":{"kind":"text","value":"native"}}}}
+        ]);
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(native);
+        wire["design"]["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"feature","value":"synthetic:model:feature#native"}));
         let model = Model {
             ir: crate::test_products::read(&wire),
             ..model
@@ -6653,10 +6736,59 @@ mod tests {
         (part, wire)
     }
 
+    // State fixture picks on their leaf occurrence before the shared recipe writer drops
+    // legacy object/subelement fields. Resolved design connector frames are leaf-local.
+    fn leaf_joint_picks(wire: &mut Value) {
+        let occurrences = wire["model"]["occurrences"].as_array().cloned().unwrap();
+        fn visit(value: &mut Value, occurrences: &[Value]) {
+            if value.get("operand").is_some() && value.get("frame").is_some() {
+                let keys = value["operand"]["subelements"]
+                    .as_array()
+                    .cloned()
+                    .unwrap_or_default();
+                let mut movement = IDENTITY;
+                let mut target = None;
+                for key in keys {
+                    let Some(row) = occurrences.iter().find(|row| {
+                        row["id"].as_str().and_then(|id| id.rsplit('#').next()) == key.as_str()
+                    }) else {
+                        return;
+                    };
+                    let transform: Placement3x4 =
+                        serde_json::from_value(row["transform"].clone()).unwrap();
+                    movement = compose(&movement, &transform);
+                    target = Some(row["id"].clone());
+                }
+                if let Some(target) = target {
+                    // External picks already carry the leaf's own frame.
+                    if value["operand"]["container"]["kind"] != "external" {
+                        let frame: Placement3x4 =
+                            serde_json::from_value(value["frame"].clone()).unwrap();
+                        value["frame"] =
+                            json!(compose(&crate::placement::inverse(&movement), &frame));
+                    }
+                    value["operand"]["container"] =
+                        json!({"kind":"occurrence", "occurrence":target});
+                    value["operand"]["subelements"] = json!([]);
+                }
+                return;
+            }
+            match value {
+                Value::Array(rows) => rows.iter_mut().for_each(|row| visit(row, occurrences)),
+                Value::Object(fields) => {
+                    fields.values_mut().for_each(|row| visit(row, occurrences))
+                }
+                _ => (),
+            }
+        }
+        visit(&mut wire["model"]["assembly_joints"], &occurrences);
+    }
+
     /// `model` with these assembly joints.
     fn with_joints(model: Model, joints: Value) -> Model {
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["assembly_joints"] = joints;
+        leaf_joint_picks(&mut wire);
         Model {
             ir: crate::test_products::read(&wire),
             ..model
@@ -8884,6 +9016,7 @@ mod tests {
             finger,
         ]);
         wire["model"]["assembly_joints"] = joints;
+        leaf_joint_picks(&mut wire);
         wire["native"]["f3d"]["xref_designs"] = json!([
             {"id": "f3d:xref:design#0", "display_name": "Gripper",
              "target_file_name": "gripper.f3d"},

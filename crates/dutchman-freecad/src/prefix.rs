@@ -14,7 +14,7 @@ pub(crate) struct Prefix {
 }
 
 pub(crate) fn recover(
-    _model: &Model,
+    model: &Model,
     rows: Option<Vec<Value>>,
     sketches: Vec<Value>,
     outcomes: &mut [FeatureOutcome],
@@ -26,10 +26,39 @@ pub(crate) fn recover(
         .iter()
         .position(|feature| feature.status == FeatureStatus::Blocked)
         .unwrap_or(outcomes.len());
-    // Rebuilding the history up to the first feature that does not map needs the design layer's
-    // features suppressed from there on, which is not done yet: without the rows the caller
-    // already has, there is no prefix to keep.
-    let rows = rows?;
+    let rows = if let Some(rows) = rows {
+        rows
+    } else {
+        // Outcomes are in timeline order, unlike the identity-sorted design arena.
+        // Suppress by identity so nested timelines and already suppressed members
+        // keep their order and all stored geometry and references stay available.
+        let suffix: BTreeSet<&str> = outcomes
+            .iter()
+            .skip(boundary)
+            .filter_map(|feature| feature.source_id.as_deref())
+            .collect();
+        let mut wire = serde_json::to_value(&model.ir).ok()?;
+        let features = wire.pointer_mut("/design/features")?.as_array_mut()?;
+        if features.len() > 100_000 {
+            return None;
+        }
+        for feature in features {
+            if feature
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| suffix.contains(id))
+            {
+                feature.as_object_mut()?.insert(
+                    "suppressed".to_owned(),
+                    serde_json::json!({"kind": "literal", "value": true}),
+                );
+            }
+        }
+        let mut prefix = model.clone();
+        prefix.ir = dutchman_core::ir_wire::from_value(wire).ok()?;
+        let mapping = dutchman_solidcraft::mapped_history(&prefix, &mut Report::default());
+        mapping.features.unwrap_or(mapping.sketches)
+    };
     let mut accepted = Vec::new();
     let mut names = BTreeSet::new();
     let mut refusal = None;

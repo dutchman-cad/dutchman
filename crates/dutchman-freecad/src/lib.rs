@@ -75,6 +75,18 @@ impl FreeCadWriter {
             mapping.parameter_values
         ))?);
         script.push('\n');
+        let wire = dutchman_core::ir_wire::to_value(&model.ir)
+            .map_err(|error| Error::Encode(error.to_string()))?;
+        if let Some(parameters) = wire
+            .pointer("/model/parameters")
+            .and_then(serde_json::Value::as_array)
+        {
+            if !parameters.is_empty() {
+                script.push_str("parameter_table(");
+                script.push_str(&generate::data(parameters)?);
+                script.push_str(")\n");
+            }
+        }
         let multi = model.ir.geometry.bodies.len() > 1;
         let generated = if self.import_only {
             Err("geometry only was requested".to_owned())
