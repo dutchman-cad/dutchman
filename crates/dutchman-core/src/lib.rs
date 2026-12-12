@@ -22,7 +22,7 @@ mod decode;
 pub use decode::mesh_only_refusal;
 #[cfg(feature = "onshape")]
 #[doc(hidden)]
-pub use decode::read_onshape_in_tree;
+pub use decode::{read_onshape_codec, read_onshape_in_tree};
 pub mod design_history;
 pub mod drawing;
 mod error;

@@ -1,11 +1,5 @@
 # Onshape bundles
 
-Part Studio bundles are decoded by cadmpeg and their editable history follows the shared
-design-layer projection. If the codec refuses a dialect or capability, Dutchman tries its
-legacy Part Studio reader and reports `onshape/in-tree-reader` with the codec’s reason.
-Malformed containers and resource limits do not trigger that fallback. Unsupported individual
-features remain named native operations; they do not switch the entire bundle to the legacy reader.
-
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
 body, face, and edge selections need a unique earlier producer proved by rollback
 transitions; unresolved or ambiguous producers retain `onshape/history.not-supported`.
@@ -81,11 +75,6 @@ again to capture the missing placement. Legacy explicit feature planes and built
 plane behavior remain supported.
 
 ## Editable history
-
-Design-layer history follows the timeline even when final parts cannot be matched to
-producing features. `design-history/parts-unbound` names the missing bindings: rows
-remain, but part identities and colors cannot be attached to those rows. Resolved
-body bindings are retained. Unsupported operations still carry their own named refusal.
 
 | Source construction | Reader mapping | Limits and named losses |
 |---|---|---|
@@ -742,8 +731,3 @@ with legacy `sketches.json` attachment information as a fallback for older bundl
 In the desktop app, open the Part Studio tab in Onshape and copy the browser address, including `/w/<workspace>/e/<element>` or `/v/<version>/e/<element>`; query strings and fragments are accepted. Paste it anywhere or use **From a link**: Dutchman opens the Onshape panel with the link filled in, where you choose to export it without an API key or with your own API keys. A document-only link shows which address to copy.
 
 Unexpected response errors (`onshape/response`) read "Onshape returned an unexpected response (<call> call, <detail>); <hint>." The call is a name such as features or elements. The detail is the HTTP status (`HTTP 404`), `body not JSON`, or a description of the problem, followed by `HTML reply`, `text reply`, `reply of another type` or `reply without a content type` when the reply was not JSON. No document identifiers appear. For HTTP 400 or 404, the hint says to check that the linked tab exists in that workspace or version, update Dutchman, and retry; for server errors (5xx), retry later. When the reply is HTML, text, of another type, or has no content type, something between the computer and Onshape answered (a VPN or an antivirus or company proxy that scans HTTPS); the hint says to turn it off or try another network.
-
-The fallback REST reader uses the STEP member for final geometry only. Its snapshot
-design does not replace the Part Studio timeline, sketches, or parameters. When
-REST history is retained in the Onshape namespace, that history takes precedence
-over STEP snapshot rows in the document view.

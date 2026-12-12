@@ -6,7 +6,7 @@
 use std::io::{Cursor, Read, Write};
 use std::path::PathBuf;
 
-use dutchman_core::{read_bytes, Format, Model, Report};
+use dutchman_core::{read_onshape_codec, Model, Report};
 use serde_json::{json, Value};
 
 // JSON responses are constructed in code from the existing synthetic generator's shapes.
@@ -63,12 +63,7 @@ fn fixture(name: &str) -> Vec<u8> {
 
 fn read(bytes: &[u8]) -> (Result<Model, dutchman_core::Error>, Report) {
     let mut report = Report::default();
-    let model = read_bytes(
-        Format::OnshapeBundle,
-        &PathBuf::from("test.onshape-bundle"),
-        bytes,
-        &mut report,
-    );
+    let model = read_onshape_codec(&PathBuf::from("test.onshape-bundle"), bytes, &mut report);
     (model, report)
 }
 

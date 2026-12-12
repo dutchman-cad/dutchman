@@ -468,10 +468,11 @@ fn with_fallback(
 /// How a failure of cadmpeg's checks begins.
 const CHECKS: &str = "cadmpeg's model of it fails its checks ";
 
-/// Onshape history goes through cadmpeg's Onshape codec and the design layer like every other
-/// format. Only where that codec refuses an intact bundle (an unsupported dialect, or a capability
-/// it does not implement yet) does the in-tree REST reader take over, and the report names the
-/// codec's reason. A malformed bundle or a resource limit is not a refusal: it fails as it did.
+/// cadmpeg's Onshape codec and the design layer, with Dutchman's own reader where the codec
+/// refuses an intact bundle (an unsupported dialect, or a capability it does not implement yet);
+/// the report then names the codec's reason. A malformed bundle or a resource limit is not a
+/// refusal. Conversion does not take this route yet: the codec's history states fillets, holes
+/// and derived inserts less completely than the in-tree reader does.
 #[cfg(feature = "onshape")]
 #[allow(clippy::too_many_arguments)]
 fn decode_onshape(
@@ -514,11 +515,58 @@ fn decode_onshape(
             "cadmpeg's Onshape decoder refused this bundle ({reason}); the Part Studio history is read by Dutchman's own Onshape reader instead"
         ),
     );
-    onshape_in_tree(path, bytes, &policy, planning, report, progress)
+    let model = onshape_in_tree(path, bytes, &policy, planning, report, progress)?;
+    // With neither history nor final geometry there is nothing to convert: the codec's
+    // refusal stands.
+    if model.ir.geometry.bodies.is_empty() && onshape_history_features(&model.ir) == 0 {
+        return Err(error);
+    }
+    Ok(model)
 }
 
-/// Reads an Onshape bundle with Dutchman's own REST reader alone, bypassing cadmpeg's codec. For
-/// tests that pin the reader the fallback uses.
+/// The history features Dutchman's Onshape reader keeps in the `onshape` native namespace.
+#[cfg(feature = "onshape")]
+fn onshape_history_features(ir: &cadmpeg_ir::CadIr) -> usize {
+    ir.native
+        .namespace("onshape")
+        .and_then(|namespace| {
+            namespace
+                .arenas()
+                .iter()
+                .find(|(name, _)| name.as_str() == "features")
+        })
+        .map_or(0, |(_, records)| records.len())
+}
+
+/// Reads an Onshape bundle through cadmpeg's codec and the design layer. For tests that pin
+/// that route.
+#[cfg(feature = "onshape")]
+#[doc(hidden)]
+pub fn read_onshape_codec(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Model, Error> {
+    let format = Format::OnshapeBundle;
+    let codec_id = format.codec_id().ok_or(Error::NotSupportedYet { format })?;
+    catch_unwind(AssertUnwindSafe(|| {
+        decode_onshape(
+            format,
+            codec_id,
+            path,
+            bytes,
+            DecodeDepth::Design,
+            policy(),
+            None,
+            report,
+            None,
+        )
+    }))
+    .unwrap_or_else(|_| {
+        Err(Error::Decode(
+            "the Onshape decoder failed unexpectedly on this file".into(),
+        ))
+    })
+}
+
+/// Reads an Onshape bundle with Dutchman's own REST reader, as conversion does. For tests that
+/// pin what that reader states.
 #[cfg(feature = "onshape")]
 #[doc(hidden)]
 pub fn read_onshape_in_tree(
@@ -536,7 +584,7 @@ pub fn read_onshape_in_tree(
     })
 }
 
-/// Dutchman's own reader of Onshape REST bundles: the fallback where cadmpeg's codec refuses.
+/// Dutchman's own reader of Onshape REST bundles.
 #[cfg(feature = "onshape")]
 fn onshape_in_tree(
     path: &Path,
@@ -559,7 +607,9 @@ fn onshape_in_tree(
     ctx.finish_session().map_err(failure)?;
     let mut model = result?;
     if let Some(planning) = planning {
-        planning.check_features(model.ir.design.features.len())?;
+        planning.check_features(
+            onshape_history_features(&model.ir).max(model.ir.design.features.len()),
+        )?;
     }
     with_fallback(&mut model.ir, report, policy, bytes.len() as u64)?;
     if let Some(planning) = planning {
@@ -583,9 +633,7 @@ fn decode_unguarded(
 ) -> Result<Model, Error> {
     #[cfg(feature = "onshape")]
     if !drawings && format == Format::OnshapeBundle {
-        return decode_onshape(
-            format, codec_id, path, bytes, depth, policy, planning, report, progress,
-        );
+        return onshape_in_tree(path, bytes, &policy, planning, report, progress);
     }
     decode_native(
         format, codec_id, path, bytes, depth, policy, planning, drawings, report, progress,
