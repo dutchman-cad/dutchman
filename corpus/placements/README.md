@@ -168,3 +168,23 @@ Include the inserted document's full ancestor transform; comparing local identit
 origins alone misses nested-frame errors. Keep mismatching or unmatched bodies
 unplaced, with a reason. Source decoding needed to expose independent reference
 poses belongs in cadmpeg.
+
+## Stored-frame fallback body positions
+
+`scripts/stored_frame_positions.py REPORT MEASUREMENTS REFERENCE` compares explicitly
+mapped world body bounding-box centres within 0.1 mm and prints proven/unproven for each
+occurrence. Both measurement files use `unit: "mm"` and an `occurrences` object keyed by
+stable occurrence path. Each entry has `part` (the report's exact unplaced name) and
+`bodies` (stable body key to three world coordinates). The reference additionally requires
+`independent: true` and a nonempty `source` citation. These are assertions the investigator
+must substantiate, not automatic authentication. Use the same centre definition and world
+coordinate system in both exports. Do not match bodies by proximity.
+
+The report's `completeness.unplaced` counts must all be covered; missing occurrences or
+body keys remain unproven. Exit 0 means every comparison passed, 1 means unproven, and 2
+means an input could not be read. This is an offline evidence tool: it does not change
+conversion accounting or waive the placement gate. Body-centre agreement establishes
+position only, not orientation. Measurements must come from evaluated world geometry;
+identity occurrence origins alone cannot prove stored-frame bodies are positioned correctly.
+The existing RailCore golden contains origins from converter output, not independent
+body centres, and cannot serve as this tool's reference.

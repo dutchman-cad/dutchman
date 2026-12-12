@@ -463,3 +463,7 @@ If exact builds are unknown, give the program, desktop, or web, and years the fi
 
 Ask on Dutchman's issues; anything you would rather not ask in public, say so there and we
 will find a private way.
+
+For stored-frame fallback investigations, use the offline body-centre comparison described
+in [the placement corpus guide](../corpus/placements/README.md#stored-frame-fallback-body-positions).
+It requires an independent reference and does not change conversion completeness results.
