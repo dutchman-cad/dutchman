@@ -1283,6 +1283,7 @@ fn keep_first_feature(model: &mut Model) {
 }
 
 /// The Onshape history row of the feature at `ordinal`, in the document's native records.
+#[cfg(feature = "onshape")]
 fn onshape_feature(document: &mut Value, ordinal: u64) -> &mut Value {
     document["native"]["onshape"]["features"]
         .as_array_mut()
