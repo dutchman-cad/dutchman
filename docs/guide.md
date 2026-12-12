@@ -355,6 +355,12 @@ input face is proved. An intermediate result, an unavailable check, or a measure
 mismatch keeps the final imported shape and reports
 `a face extrude on an imported base is not supported yet without a matching source result check`.
 
+Reading a design has a memory limit of its own: half of the memory free on the computer, at
+least 4 GiB and at most 32 GiB. A design that needs more stops with a message naming the limit
+and the free memory. Close other programs, use a computer with more memory, or export the
+design from Fusion in smaller pieces (the designs of a `.f3z`, or a design's components, as
+separate `.f3d` files). `--part` does not help here, because the whole design is read first.
+
 History checks stay on by default and fit themselves to free memory. If a second build
 will not fit after reading the design, conversion still saves a usable original shape
 with retained history unverified; the card and report say
