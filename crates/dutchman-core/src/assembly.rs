@@ -3997,9 +3997,28 @@ fn historical_component(
     if nests.next().is_some() {
         return Ok(None);
     }
-    let mut snapshot = model.clone();
-    snapshot.assembly = None;
-    snapshot.ir.geometry = nest.topology.to_topology();
+    // Keep only the history and the one historical result. In particular, do not
+    // clone the current geometry or the resolved component tree just to replace them.
+    let mut ir = cadmpeg_ir::CadIr::empty();
+    ir.fragment = model.ir.fragment;
+    ir.source.clone_from(&model.ir.source);
+    ir.tolerances = model.ir.tolerances;
+    ir.model.clone_from(&model.ir.model);
+    ir.design.clone_from(&model.ir.design);
+    ir.native.clone_from(&model.ir.native);
+    ir.set_scope(model.ir.scope());
+    ir.geometry = nest.topology.to_topology();
+    let snapshot = Model {
+        ir,
+        fidelity: None,
+        name: model.name.clone(),
+        source_file: model.source_file.clone(),
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    };
     let mut document = crate::ir_wire::to_value(&snapshot.ir).map_err(|e| e.to_string())?;
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
