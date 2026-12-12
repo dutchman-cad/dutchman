@@ -1694,7 +1694,17 @@ pub(crate) fn retain_configuration_geometry(
             });
             snapshot
         });
-        let mut snapshot = snapshot.clone();
+        let mut snapshot = if state.is_some() {
+            // This private template is restored before the next configuration. Clone the
+            // complete CadIr so new fields are preserved, but do not copy the current
+            // geometry only to discard it for the stored state below.
+            let geometry = std::mem::take(&mut snapshot.geometry);
+            let copy = snapshot.clone();
+            snapshot.geometry = geometry;
+            copy
+        } else {
+            snapshot.clone()
+        };
         if let Some(state) = state {
             snapshot.geometry = state.records().clone();
             for definition in &mut snapshot.model.product_definitions {
