@@ -28796,3 +28796,89 @@ fn editing_a_neighbour_preserves_a_typed_feature_definition() {
         assert_eq!(preserved["definition"], feature["definition"]);
     }
 }
+
+/// Exact input identities work even when several bodies are live; no slot inference is needed.
+#[test]
+fn combine_resolves_exact_bodies_in_its_multi_body_input_state() {
+    for operand in ["target", "tools"] {
+        for failure in ["none", "wrong owner", "not held", "duplicate"] {
+            let mut model = combined_spheres("cut", false);
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            let body = if operand == "target" {
+                "synthetic:cube:body#0"
+            } else {
+                "synthetic:tool:body#0"
+            };
+            wire["model"]["feature_input_topologies"] = json!([{
+                "id": "synthetic:combine:input#0",
+                "input_of": "f3d:model:feature#4",
+                "bodies": ["synthetic:cube:body#0", "synthetic:tool:body#0"],
+                "faces": [], "face_owners": [], "face_geometry": [], "body_writers": [],
+                "edges": [], "vertices": [], "edge_geometry": []
+            }]);
+            wire["model"]["features"][2]["definition"]["value"]["value"]["operands"][operand] = json!({
+                "kind": "historical", "value": {"state": "synthetic:combine:input#0",
+                "bodies": if failure == "duplicate" { json!([body, body]) } else { json!([body]) },
+                "native": "synthetic input selection"}
+            });
+            model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+            let mut design = serde_json::to_value(&model.ir).unwrap();
+            let combine = design["design"]["features"]
+                .as_array_mut()
+                .unwrap()
+                .iter_mut()
+                .find(|row| row["id"] == "f3d:model:feature#4")
+                .unwrap();
+            let selection = &mut combine["definition"]["operation"]["value"][operand];
+            if failure == "wrong owner" {
+                selection["at"] = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":"f3d:model:feature#3"}}});
+            } else if failure == "not held" {
+                selection["picks"]["value"][0]["resolved"][0]["value"] =
+                    json!("synthetic:absent:body#0");
+            }
+            model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            let mapped = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["type"] == "combine");
+            assert_eq!(
+                mapped.is_some(),
+                failure == "none",
+                "{operand} {failure}: {report:?}"
+            );
+            if let Some(mapped) = mapped {
+                assert_eq!(mapped["tools"], json!(["Tool"]));
+                assert_eq!(mapped["keep_tools"], false);
+            }
+        }
+    }
+}
+
+#[test]
+fn combine_keeps_a_named_reason_for_opaque_native_operands() {
+    for operand in ["target", "tools"] {
+        let mut model = combined_spheres("cut", false);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][2]["definition"]["value"]["value"]["operands"][operand] =
+            json!({"kind": "native", "value": "synthetic opaque reference"});
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["type"] != "combine"));
+        assert!(
+            history_line(&report).contains("a native body reference is not supported yet"),
+            "{operand}: {report:?}"
+        );
+    }
+}
