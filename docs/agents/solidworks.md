@@ -86,3 +86,8 @@ Read AGENTS.md and docs/agents/solidworks.md, then follow the issue brief.
 Synthetic history fixtures that edit the legacy model view must translate captured input
 states into design evaluations after generating output snapshots. Generated fixture snapshots
 may be rebuilt after edits; explicitly captured design evaluations remain authoritative.
+
+The cadmpeg pin includes main through `40feac02d920e68cda28782df1def1fabe8eda4a`.
+Typed attached plates, attached bends and unchanged corners retain geometry with
+a named history refusal until their design-layer correspondence is supported.
+See `NOTES.md` for the IR compatibility review for this pin update.

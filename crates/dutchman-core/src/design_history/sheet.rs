@@ -207,6 +207,11 @@ fn operation(
             if let (Some(factor), Some(fields)) = (operands.get("neutral_factor"), construction.as_object_mut()) { fields.insert("neutral_factor".into(), factor.clone()); }
             Ok(json!({"kind":"sheet_metal_contour_flange","value":{"construction":construction}}))
         }
+        // Preserve geometry until the design layer can prove the attachment and
+        // preceding-feature correspondence of these typed IR operations.
+        Some("attached_plate") => Err("attached-plate attachment edges, thickness side, and paired bend correspondence are not supported yet in the design layer".into()),
+        Some("attached_bend") => Err("attached-plate bend plate identity, attachment edges, relief, and transition correspondence are not supported yet in the design layer".into()),
+        Some("unchanged_corner") => Err("its unchanged corner's preceding bend correspondence is not supported yet in the design layer".into()),
         Some("flange") => Err("its edge flange needs complete historical input edge geometry".into()),
         // The old attached-plate bend is not the neutral line-bend operation.
         // Refuse this feature until their operand correspondence exists.
