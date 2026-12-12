@@ -6,6 +6,10 @@ three-part assembly) come out at FreeCAD's volume. Before 0.1.5 FreeCAD document
 in the nightly builds only: cadmpeg 0.6.3 stored some faces as replicas of curves, kept each
 feature's intermediate shape as a body of its own and could turn revolved faces inwards.
 
+Construction-helper references stay attached to projected sketch frames and refused
+features. A helper whose consumer lacks a resolved placement continues to block history
+conversion with a named reason.
+
 Faces with internal or external edge uses retain those edges as shell wire geometry.
 Their actual boundary edges still determine shell closure; native face associations that
 cannot be carried are reported.

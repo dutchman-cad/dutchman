@@ -313,6 +313,41 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     for id in &plan.order.members {
         plan.feature(id, &sketches, &binder, &mut out, report);
     }
+    // A resolved sketch frame still consumes its construction helpers. Keep the
+    // design's references even when projection replaces the construction with a frame,
+    // including on refused rows whose consumers must continue to block those helpers.
+    for row in &mut out.features {
+        let Some(id) = row.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut references = Vec::new();
+        if let Some(feature) = plan.features.get(id) {
+            if let Some(definition) = feature.get("definition") {
+                crate::assembly::strings(definition, &mut references);
+            }
+        }
+        let sketch_id = row
+            .pointer("/definition/value/value/sketch/sketch")
+            .and_then(Value::as_str);
+        if let Some(sketch) = sketch_id.and_then(|id| {
+            json::rows(&plan.design, "sketches").find(|sketch| text(sketch, "id") == Some(id))
+        }) {
+            if let Some(plane) = sketch.get("plane") {
+                crate::assembly::strings(plane, &mut references);
+            }
+        }
+        let mut dependencies: BTreeSet<String> = json::rows(row, "dependencies")
+            .filter_map(Value::as_str)
+            .map(str::to_owned)
+            .collect();
+        dependencies.extend(
+            references
+                .into_iter()
+                .filter(|reference| *reference != id && plan.features.contains_key(*reference))
+                .map(str::to_owned),
+        );
+        set_dependencies(row, &dependencies.into_iter().collect::<Vec<_>>());
+    }
     // Output identity is optional: never use it to select timeline members.
     let mut bound = BTreeSet::new();
     for row in &mut out.features {
