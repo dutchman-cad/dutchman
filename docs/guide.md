@@ -1632,11 +1632,3 @@ what the design writer supports. Check the source dimensions and placement, then
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes whose origin is outside the length range (including negative and non-finite
 coordinates) are omitted with a history loss reason.
-
-GUI review screenshots can be rendered by the GitHub screenshots workflow without an
-installed SolidCraft or electronics module: version discovery and module settings use
-executable fixtures, and project ZIP review uses a synthetic cube unless a project is supplied.
-The report-flow walkthrough requires saved reports in `DUTCHMAN_REPORT_FLOW_CASES`;
-without that folder setting it prints a skip reason, including when selected explicitly.
-The default workflow also skips the board conversion walkthrough, which needs a real
-electronics module. Landscape report frames use 1280 × 800 logical pixels.
