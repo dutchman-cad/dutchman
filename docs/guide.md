@@ -101,6 +101,8 @@ Planar up-to-face ends with circular or mixed line/arc boundaries need SolidCraf
 0.52 or newer. Fusion also supports starts at those planar faces and resolved
 analytic curved ends at that version. A recovered Fusion circular start reports
 `history/extent-face-inferred`; review that inferred face in SolidCraft.
+Fusion designs saved without design history keep their imported bodies and planar sketches, without inventing a feature timeline.
+
 Fusion body-state changes without a resolved timeline position stop history with a
 named reason. They retain the imported final shape until cadmpeg associates those
 states with an owning feature; they are not skipped as geometry-neutral records.
@@ -248,7 +250,7 @@ A design stores its geometry compressed, so a large assembly stays small: SolidC
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54 and 0.55; support for newer releases up to 0.60 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54 and 0.55; support for newer releases up to 0.61 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
@@ -1633,3 +1635,9 @@ During checking, the terminal and desktop receive progress every five seconds wi
 elapsed time. `--json` sends progress events on stderr; the final JSON report on stdout
 is unchanged. `--no-verify` skips the SolidCraft check, saving time but leaving the
 converted design unchecked.
+
+When conversion reports a `numeric-range guard`, a decoded or computed measurement exceeds
+what the design writer supports. Check the source dimensions and placement, then retry.
+The writer refuses excessive measurements rather than saving a design that cannot open;
+sketch planes whose origin is outside the length range (including negative and non-finite
+coordinates) are omitted with a history loss reason.

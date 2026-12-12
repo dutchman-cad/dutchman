@@ -567,6 +567,11 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
     }
     let frame = placement.get("frame").unwrap_or(&Value::Null);
     let origin = v3(frame.get("origin")).ok_or("its plane has no origin")?;
+    crate::container::validate_numbers(&json!({"origin": origin}), "sketch plane", "").map_err(
+        |_| {
+            "numeric-range guard: sketch plane origin exceeds the supported length range".to_owned()
+        },
+    )?;
     let normal = unit(v3(frame.get("normal")).ok_or("its plane has no normal")?)
         .ok_or("its plane's normal is zero")?;
     let x = unit(v3(frame.get("u_axis")).ok_or("its plane has no u axis")?)
@@ -1920,6 +1925,13 @@ mod tests {
         json!({"placement": {"kind": "resolved", "frame": {
             "origin": v(origin), "normal": v(normal), "u_axis": v(u)
         }}})
+    }
+
+    #[test]
+    fn refuses_extreme_and_non_finite_plane_origins() {
+        for value in [1e80, -1e80, f64::NAN, f64::INFINITY] {
+            assert!(plane(&frame([value, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0])).is_err());
+        }
     }
 
     #[test]

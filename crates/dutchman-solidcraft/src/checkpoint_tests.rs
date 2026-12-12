@@ -138,6 +138,8 @@ fn fixture() -> (Model, String, history::History) {
                 vec![verify::StoredBody {
                     center: [5.0; 3],
                     exact: true,
+                    volume: None,
+                    faces: None,
                 }],
             );
         }
@@ -384,6 +386,8 @@ fn source_import_body_error_keeps_checkpoint_but_rebuilt_body_error_stops_it() {
         .push(verify::StoredBody {
             center: [25.0; 3],
             exact: true,
+            volume: None,
+            faces: None,
         });
     let host = Host {
         batch: false,
@@ -447,6 +451,8 @@ fn earlier_source_import_body_error_is_unchecked_at_later_checkpoints() {
             stored.push(verify::StoredBody {
                 center: [25.0; 3],
                 exact: true,
+                volume: None,
+                faces: None,
             });
         }
         let host = Host {

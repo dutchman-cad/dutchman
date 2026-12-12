@@ -24,6 +24,110 @@ pub(super) fn unreachable_message() -> &'static str {
     windows::UNREACHABLE
 }
 
+/// Button cards show the failure alone; logs and standalone errors keep recovery advice.
+/// Match only known trailing advice, so periods in OS reasons and paths are preserved.
+pub(crate) fn failure_headline(error: &str) -> &str {
+    for (full, headline) in [
+        (
+            Text::UpdatePackageMetadataTooLarge,
+            Text::UpdatePackageMetadataTooLargeHeadline,
+        ),
+        (
+            Text::UpdatePackageMetadataUnread,
+            Text::UpdatePackageMetadataUnreadHeadline,
+        ),
+        (
+            Text::UpdatePackageScoopNotFound,
+            Text::UpdatePackageScoopNotFoundHeadline,
+        ),
+        (
+            Text::UpdatePackageHomebrewNotFound,
+            Text::UpdatePackageHomebrewNotFoundHeadline,
+        ),
+        (
+            Text::UpdatePackageOutputUnread,
+            Text::UpdatePackageOutputUnreadHeadline,
+        ),
+        (
+            Text::UpdatePackageOutputUncaptured,
+            Text::UpdatePackageOutputUncapturedHeadline,
+        ),
+        (
+            Text::UpdatePackageStartFailed,
+            Text::UpdatePackageStartFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageStdoutUncaptured,
+            Text::UpdatePackageStdoutUncapturedHeadline,
+        ),
+        (
+            Text::UpdatePackageStderrUncaptured,
+            Text::UpdatePackageStderrUncapturedHeadline,
+        ),
+        (
+            Text::UpdatePackageTimedOut,
+            Text::UpdatePackageTimedOutHeadline,
+        ),
+        (
+            Text::UpdatePackageOutputWorkerStopped,
+            Text::UpdatePackageOutputWorkerStoppedHeadline,
+        ),
+        (Text::UpdatePackageExited, Text::UpdatePackageExitedHeadline),
+        (
+            Text::UpdatePackageWaitFailed,
+            Text::UpdatePackageWaitFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageWorkerStopped,
+            Text::UpdatePackageWorkerStoppedHeadline,
+        ),
+        (
+            Text::UpdatePackageWorkerStartFailed,
+            Text::UpdatePackageWorkerStartFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageDownloadWorkerStopped,
+            Text::UpdatePackageDownloadWorkerStoppedHeadline,
+        ),
+        (
+            Text::UpdatePackageDownloadWorkerStartFailed,
+            Text::UpdatePackageDownloadWorkerStartFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageInstallerWorkerStopped,
+            Text::UpdatePackageInstallerWorkerStoppedHeadline,
+        ),
+        (
+            Text::UpdatePackageHelperStartFailed,
+            Text::UpdatePackageHelperStartFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageRestartWorkerStartFailed,
+            Text::UpdatePackageRestartWorkerStartFailedHeadline,
+        ),
+    ] {
+        let full = i18n::text(Locale::default(), full);
+        let headline = i18n::text(Locale::default(), headline);
+        if let Some(advice) = full.strip_prefix(headline) {
+            if let Some(message) = error.strip_suffix(advice) {
+                return message;
+            }
+        }
+    }
+    for advice in [
+        " Retry, or download the installer from dutchmancad.xyz.",
+        " Copy the command to retry in PowerShell.",
+        " Copy the command to retry.",
+        " Close other Dutchman copies and restart before updating this portable folder.",
+        " Use the manual download link to get the new version.",
+    ] {
+        if let Some(message) = error.strip_suffix(advice) {
+            return message;
+        }
+    }
+    error
+}
+
 /// Marks a job as only downloading until finished or dropped (also on a panic), so Dutchman
 /// may close without losing anything.
 struct Downloading(Arc<AtomicBool>);
@@ -574,6 +678,15 @@ fn execute(
     }
 }
 
+fn download_progress_line(downloading: bool, seconds: u64) -> String {
+    let step = if downloading {
+        "Downloading the update: waiting for the server…"
+    } else {
+        "Checking the update and getting it ready…"
+    };
+    format!("{step} ({seconds} seconds elapsed).")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Phase {
     Idle,
@@ -714,6 +827,29 @@ impl Job {
                 // True for the whole download (checksum and package), cleared before the
                 // verification and install, and cleared if this thread panics.
                 let guard = Downloading::start(&downloading);
+                // A separate heartbeat keeps the window informative even during a stalled
+                // read, hashing or disk I/O. Dropping the sender stops it on every exit.
+                let (heartbeat, receiver) = std::sync::mpsc::channel::<()>();
+                let state = progress.clone();
+                let repaint = ctx.clone();
+                let flag = downloading.clone();
+                let started = Instant::now();
+                let _ = std::thread::Builder::new()
+                    .name("update-progress".into())
+                    .spawn(move || {
+                        while matches!(
+                            receiver.recv_timeout(Duration::from_secs(3)),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            if let Ok(mut p) = state.lock() {
+                                p.line(download_progress_line(
+                                    flag.load(Ordering::SeqCst),
+                                    started.elapsed().as_secs(),
+                                ));
+                            }
+                            repaint.request_repaint();
+                        }
+                    });
                 let fetch = ending_download(&guard, &windows::download);
                 let result = windows::prepare(&install, &tag, &fetch).and_then(|package| {
                     if let Some(package) = package {
@@ -726,6 +862,7 @@ impl Job {
                         Ok(Phase::Installed)
                     }
                 });
+                drop(heartbeat);
                 if let Ok(mut p) = progress.lock() {
                     p.phase = result.unwrap_or_else(Phase::Failed);
                 }

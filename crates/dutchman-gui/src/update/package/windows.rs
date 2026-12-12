@@ -64,12 +64,14 @@ fn timed_out(e: &std::io::Error) -> bool {
 }
 
 pub(crate) fn download(url: &str, limit: u64, out: &mut dyn Write) -> Result<(), String> {
-    // The package has no total limit (a slow download that keeps moving must finish); small
-    // files such as the checksum also get a deadline for the whole request.
+    // Bound even a peer that keeps dripping bytes. Small metadata has a shorter deadline.
     let timeouts = if limit <= SMALL_LIMIT {
         Timeouts::SMALL
     } else {
-        Timeouts::DEFAULT
+        Timeouts {
+            total: Some(std::time::Duration::from_secs(30 * 60)),
+            ..Timeouts::DEFAULT
+        }
     };
     download_with(url, limit, out, timeouts)
 }
@@ -80,12 +82,24 @@ pub(super) fn download_with(
     out: &mut dyn Write,
     timeouts: Timeouts,
 ) -> Result<(), String> {
-    let agent = crate::update::agent(timeouts, 0);
+    let deadline = timeouts
+        .total
+        .map(|total| std::time::Instant::now() + total);
     let mut url = url.to_owned();
     for _ in 0..6 {
         if !allowed_url(&url) {
             return Err("The update download host is not allowed. Open the release page.".into());
         }
+        let mut step = timeouts;
+        if let Some(deadline) = deadline {
+            step.total = Some(
+                deadline
+                    .checked_duration_since(std::time::Instant::now())
+                    .filter(|remaining| !remaining.is_zero())
+                    .ok_or(UNREACHABLE)?,
+            );
+        }
+        let agent = crate::update::agent(step, 0);
         dutchman_core::activity::request(&url, "download an update");
         let response = match agent
             .get(&url)
@@ -122,7 +136,7 @@ pub(super) fn download_with(
         if matches!(response.status(), 301 | 302 | 303 | 307 | 308) {
             url = response
                 .header("Location")
-                .ok_or("The update redirect has no location.")?
+                .ok_or("The update redirect has no location. Retry, or download the installer from dutchmancad.xyz.")?
                 .to_owned();
             continue;
         }
@@ -147,9 +161,9 @@ pub(super) fn download_with(
             out.write_all(
                 buffer
                     .get(..n)
-                    .ok_or("Could not read the update download.")?,
+                    .ok_or("Could not read the update download. Retry, or download the installer from dutchmancad.xyz.")?,
             )
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
             count += n as u64;
         }
         if count > limit {
@@ -161,7 +175,9 @@ pub(super) fn download_with(
 }
 
 fn checksum(bytes: &[u8], name: &str) -> Result<String, String> {
-    let text = std::str::from_utf8(bytes).map_err(|_| "Could not read the update checksum.")?;
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        "Could not read the update checksum. Retry, or download the installer from dutchmancad.xyz."
+    })?;
     let mut fields = text.split_whitespace();
     let hash = fields.next().unwrap_or("");
     if hash.len() != 64
@@ -197,25 +213,24 @@ fn prepare_in(
         Install::Msi(_) => asset_url(tag, "msi")?,
         Install::Zip(_) => asset_url(tag, "zip")?,
         Install::AppImage(_) => super::appimage::asset_url(tag, std::env::consts::ARCH)?,
-        _ => return Err("This copy does not use a release package.".into()),
+        _ => return Err("This copy does not use a release package. Retry, or download the installer from dutchmancad.xyz.".into()),
     };
-    let name = url
-        .rsplit('/')
-        .next()
-        .ok_or("The update has no file name.")?;
-    std::fs::create_dir_all(logs).map_err(|e| e.to_string())?;
+    let name = url.rsplit('/').next().ok_or(
+        "The update has no file name. Retry, or download the installer from dutchmancad.xyz.",
+    )?;
+    std::fs::create_dir_all(logs).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     let folder = tempfile::Builder::new()
         .prefix("windows-update-")
         .tempdir_in(logs)
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     let mut hash = Vec::new();
     fetch(&format!("{url}.sha256"), 4096, &mut hash)?;
     if hash.len() > 4096 {
-        return Err("The update checksum is too large.".into());
+        return Err("The update checksum is too large. Retry, or download the installer from dutchmancad.xyz.".into());
     }
     let expected = checksum(&hash, name)?;
     let path = folder.path().join(name);
-    let mut file = std::fs::File::create(&path).map_err(|e| e.to_string())?;
+    let mut file = std::fs::File::create(&path).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     fetch(&url, MAX_PACKAGE, &mut file)?;
     drop(file);
     verify(&path, &expected)?;
@@ -225,7 +240,7 @@ fn prepare_in(
     } else if let Install::Zip(installed) = install {
         let stem = name
             .strip_suffix(".zip")
-            .ok_or("The update is not a ZIP package.")?;
+            .ok_or("The update is not a ZIP package. Retry, or download the installer from dutchmancad.xyz.")?;
         apply_zip(&path, stem, installed)?;
         Ok(None)
     } else {
@@ -234,11 +249,11 @@ fn prepare_in(
 }
 
 fn apply_zip(path: &Path, stem: &str, installed: &Path) -> Result<(), String> {
-    let file = std::fs::File::open(path).map_err(|e| e.to_string())?;
+    let file = std::fs::File::open(path).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     let mut archive =
-        zip::ZipArchive::new(file).map_err(|e| format!("Could not open the update ZIP: {e}"))?;
+        zip::ZipArchive::new(file).map_err(|e| format!("Could not open the update ZIP: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     if archive.len() > 1000 {
-        return Err("The update ZIP has too many entries.".into());
+        return Err("The update ZIP has too many entries. Retry, or download the installer from dutchmancad.xyz.".into());
     }
     // Stage on the destination volume so every rename stays on one filesystem.
     let stage = tempfile::Builder::new()
@@ -253,7 +268,7 @@ fn apply_zip(path: &Path, stem: &str, installed: &Path) -> Result<(), String> {
     for name in PROGRAMS {
         if !installed.join(name).is_file() || installed.join(backup_name(name)).exists() {
             return Err(
-                "Close other Dutchman copies and restart before updating this portable folder."
+                "The portable folder is in use or has unfinished update backups. Close other Dutchman copies and restart before updating this portable folder."
                     .into(),
             );
         }
@@ -275,9 +290,9 @@ fn apply_zip(path: &Path, stem: &str, installed: &Path) -> Result<(), String> {
             );
         }
         let expected = entry.size();
-        let mut file = std::fs::File::create(stage.path().join(name)).map_err(|e| e.to_string())?;
+        let mut file = std::fs::File::create(stage.path().join(name)).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
         let size = std::io::copy(&mut entry.by_ref().take(remaining + 1), &mut file)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
         if size != expected {
             return Err(
                 "The update ZIP program size does not match. Open the release page.".into(),
@@ -291,8 +306,8 @@ fn apply_zip(path: &Path, stem: &str, installed: &Path) -> Result<(), String> {
     let mut guides = [false; 3];
     let mut guide_files: Vec<String> = Vec::new();
     for index in 0..archive.len() {
-        let mut entry = archive.by_index(index).map_err(|e| e.to_string())?;
-        let name = entry.name().map_err(|e| e.to_string())?.into_owned();
+        let mut entry = archive.by_index(index).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
+        let name = entry.name().map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?.into_owned();
         let Some(relative) = name.strip_prefix(&format!("{stem}/")) else {
             continue;
         };
@@ -320,14 +335,14 @@ fn apply_zip(path: &Path, stem: &str, installed: &Path) -> Result<(), String> {
         }
         let target = stage.path().join(relative);
         if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            std::fs::create_dir_all(parent).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
         }
         let expected = entry.size();
-        let mut file = std::fs::File::create(target).map_err(|e| e.to_string())?;
+        let mut file = std::fs::File::create(target).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
         let size = std::io::copy(&mut entry.by_ref().take(remaining + 1), &mut file)
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
         if size != expected {
-            return Err("The update ZIP guide size does not match.".into());
+            return Err("The update ZIP guide size does not match. Retry, or download the installer from dutchmancad.xyz.".into());
         }
         remaining = remaining.saturating_sub(size);
         guide_files.push(relative.to_owned());
@@ -345,7 +360,7 @@ fn apply_zip(path: &Path, stem: &str, installed: &Path) -> Result<(), String> {
             .any(|name| installed.join(backup_name(name)).exists())
     {
         return Err(
-            "Close other Dutchman copies and restart before updating this portable folder.".into(),
+            "The portable folder is in use or has unfinished update backups. Close other Dutchman copies and restart before updating this portable folder.".into(),
         );
     }
     // Written before anything moves: the next start deletes exactly these backups and nothing else.
@@ -354,7 +369,7 @@ fn apply_zip(path: &Path, stem: &str, installed: &Path) -> Result<(), String> {
         .filter(|name| installed.join(name).is_file())
         .map(|name| backup_name(name))
         .collect();
-    std::fs::write(installed.join(STATE), listed.join("\n")).map_err(|e| e.to_string())?;
+    std::fs::write(installed.join(STATE), listed.join("\n")).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     let mut renamed: Vec<&str> = Vec::new();
     let mut replaced: Vec<&str> = Vec::new();
     let result = (|| {
@@ -434,12 +449,12 @@ pub(super) fn cleanup(install: &Install) {
 
 pub(super) fn restart(install: &Install) -> Result<(), String> {
     let Install::Zip(installed) = install else {
-        return Err("This copy is not a portable Windows installation.".into());
+        return Err("This copy is not a portable Windows installation. Retry, or download the installer from dutchmancad.xyz.".into());
     };
     let folder = dutchman::diagnostics::default_folder()?;
-    std::fs::create_dir_all(&folder).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&folder).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     let helper = folder.join("zip-restart.ps1");
-    std::fs::write(&helper, include_str!("zip-restart.ps1")).map_err(|e| e.to_string())?;
+    std::fs::write(&helper, include_str!("zip-restart.ps1")).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
     let mut spec = Spec::new(
         "powershell.exe",
         &[
@@ -468,21 +483,21 @@ mod tests;
 
 /// Verify before changing any installed file.
 pub(crate) fn verify(path: &Path, expected: &str) -> Result<(), String> {
-    let mut file = std::fs::File::open(path).map_err(|e| e.to_string())?;
-    if file.metadata().map_err(|e| e.to_string())?.len() > MAX_PACKAGE {
-        return Err("The update download is too large.".into());
+    let mut file = std::fs::File::open(path).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
+    if file.metadata().map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?.len() > MAX_PACKAGE {
+        return Err("The update download is too large. Retry, or download the installer from dutchmancad.xyz.".into());
     }
     let mut digest = Sha256::new();
     let mut buffer = [0; 64 * 1024];
     loop {
-        let n = file.read(&mut buffer).map_err(|e| e.to_string())?;
+        let n = file.read(&mut buffer).map_err(|e| format!("Could not prepare the update: {e}. Retry, or download the installer from dutchmancad.xyz."))?;
         if n == 0 {
             break;
         }
         digest.update(
             buffer
                 .get(..n)
-                .ok_or("Could not read the update download.")?,
+                .ok_or("Could not read the update download. Retry, or download the installer from dutchmancad.xyz.")?,
         );
     }
     let actual: String = digest

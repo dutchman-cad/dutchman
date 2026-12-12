@@ -593,7 +593,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.52, because 0.53's evaluation is slow). The current window is 0.43–0.60.
+default minor (currently 0.52, because 0.53's evaluation is slow). The current window is 0.43–0.61.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -702,3 +702,32 @@ folder to keep all of them under that folder instead, as `config`, `cache`, `dia
 `modules` and `home` subfolders. Scripts and tests use it so a run never reads or changes the
 machine's own Dutchman settings. Folders that belong to other programs, such as Fusion's add-ins,
 are not moved.
+
+## Calling Dutchman from another application
+
+Run `dutchman convert <file> -o <temporary-output>.sc --json` and read the
+single final JSON report on stdout; progress and diagnostics use stderr.
+Use a unique output path: occupied paths are numbered unless replacement is
+explicitly requested. Read the actual output path from the report.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Successful conversion. Ordinary loss notes can still be present; inspect `losses`. |
+| 1 | Conversion failed. Read the JSON error. |
+| 2 | Usage error or memory-budget refusal. |
+| 3 | Partial conversion: an output was produced with unplaced parts (`verification.status` is `partial`). |
+| 130 | Handled cancellation. |
+
+`dutchman --version` prints the build version. `dutchman version --json`
+returns `version` and `commit` strings (`unknown` when no commit was embedded),
+`report_schemas` (an array of supported schema identifiers), and `formats`
+(the format descriptors used by `formats --json`, including support status).
+A recognized format may have reading or conversion gaps; consult its status.
+
+Outputs are written to temporary files in the destination directory, synced,
+and published atomically only when complete. SIGINT/SIGTERM on Unix and
+Ctrl-C/Ctrl-Break on Windows remove pending temporary outputs on handled exit.
+A forced kill, including Windows TerminateProcess, may leave a hidden
+`.dutchman-*.tmp` file, but never a half-written destination. A cancellation
+racing publication may leave a complete output. Companion outputs and reports
+are published individually, so cancellation is not a multi-file rollback.
