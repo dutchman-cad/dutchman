@@ -9675,6 +9675,151 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
         .is_some_and(|reason| reason.contains("stored only as the design ends")));
 }
 
+#[test]
+fn an_untouched_base_body_imports_the_final_geometry_without_reapplying_features() {
+    let mut model = based_cube();
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|f| f["ordinal"] == 0);
+    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(base.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(!base.reapplied);
+    assert_eq!(document["features"][0]["type"], "import");
+    assert!(document["features"][0]["step_blob"].as_str().is_some());
+}
+
+/// State associations in the design layer use the same body id in the historical and final
+/// topology, with different faces. Keep a second final body so its state is explicitly unrelated.
+fn base_cube_with_associated_states(include_base: bool) -> Model {
+    let mut model = based_cube_changed_later(true);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let final_id = wire["geometry"]["bodies"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let other_geometry: Value = serde_json::from_str(
+        &wire["geometry"]
+            .to_string()
+            .replace("synthetic:cube:", "synthetic:other:"),
+    )
+    .unwrap();
+    let other_id = other_geometry["bodies"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    for (arena, rows) in other_geometry.as_object().unwrap() {
+        if let (Some(target), Some(rows)) =
+            (wire["geometry"][arena].as_array_mut(), rows.as_array())
+        {
+            target.extend(rows.iter().cloned());
+        }
+    }
+    let evaluation = wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|evaluation| evaluation["of"]["value"]["value"]["value"] == "f3d:model:feature#1")
+        .unwrap();
+    let delta = &mut evaluation["content"]["delta"];
+    let old_id = delta["records"]["bodies"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let base_records: Value =
+        serde_json::from_str(&delta["records"].to_string().replace(&old_id, &final_id)).unwrap();
+    let other_records: Value = serde_json::from_str(
+        &delta["records"]
+            .to_string()
+            .replace("synthetic:nest:", "synthetic:other-state:")
+            .replace(
+                &old_id.replace("synthetic:nest:", "synthetic:other-state:"),
+                &other_id,
+            ),
+    )
+    .unwrap();
+    delta["records"] = other_records;
+    if include_base {
+        for (arena, rows) in base_records.as_object().unwrap() {
+            if let (Some(target), Some(rows)) =
+                (delta["records"][arena].as_array_mut(), rows.as_array())
+            {
+                target.extend(rows.iter().cloned());
+            }
+        }
+    }
+    let scope = evaluation["scope"].clone();
+    let delta = &mut evaluation["content"]["delta"];
+    delta["owners"] = json!({});
+    delta["owners"][&other_id] = scope.clone();
+    if include_base {
+        delta["owners"][&final_id] = scope;
+    }
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let states = dutchman_core::design_history::states::made_by(&model.ir, "f3d:model:feature#1");
+    assert_eq!(states.len(), if include_base { 2 } else { 1 });
+    assert!(states.iter().all(|state| state.state_of.is_some()));
+    model
+}
+
+#[test]
+fn a_base_body_uses_its_associated_stored_state_among_other_producer_bodies() {
+    let model = base_cube_with_associated_states(true);
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(
+        base.status,
+        dutchman_core::FeatureStatus::Mapped,
+        "{}",
+        history_line(&report)
+    );
+    assert!(!base.final_body && !base.reapplied);
+    assert_eq!(document["features"][0]["type"], "import");
+}
+
+#[test]
+fn a_base_body_cannot_use_a_stored_state_of_another_body() {
+    let model = base_cube_with_associated_states(false);
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    let reason = base.reason.as_deref().unwrap();
+    assert!(
+        reason.contains("stored only as the design ends"),
+        "{reason}"
+    );
+    assert!(reason.contains("Shell"), "{reason}");
+}
+
 /// A missing recipe with only synthetic cube topology, optionally retained at its producer.
 fn fallback_cube(stored: bool, later: bool, op: &str) -> Model {
     let mut model = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
