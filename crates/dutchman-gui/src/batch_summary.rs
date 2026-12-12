@@ -15,7 +15,12 @@ pub(crate) fn classify(report: &Value) -> Kind {
         let area = loss
             .get("code")
             .and_then(Value::as_str)
-            .and_then(|code| code.split('.').next())
+            .and_then(|code| {
+                code.split_once('/')
+                    .map_or(code, |(_, area)| area)
+                    .split('.')
+                    .next()
+            })
             .or_else(|| {
                 loss.get("subject")
                     .and_then(Value::as_str)
@@ -27,7 +32,7 @@ pub(crate) fn classify(report: &Value) -> Kind {
             })
             .unwrap_or_default();
         let harmless = matches!(
-            area,
+            area.to_ascii_lowercase().as_str(),
             "appearance"
                 | "material"
                 | "presentation"
@@ -59,7 +64,13 @@ pub(crate) fn classify(report: &Value) -> Kind {
                 .or_else(|| report.pointer("/history/total"))
                 .and_then(Value::as_u64),
         )
-        .is_some_and(|(rebuilt, total)| rebuilt < total);
+        .is_some_and(|(rebuilt, total)| {
+            let reapplied = report
+                .pointer("/history/reapplied")
+                .and_then(Value::as_u64)
+                .unwrap_or_default();
+            rebuilt.saturating_add(reapplied) < total
+        });
     let verification = report
         .pointer("/verification/status")
         .and_then(Value::as_str);
@@ -114,6 +125,47 @@ mod tests {
                     expected
                 );
             }
+        }
+    }
+
+    #[test]
+    fn history_stops_and_body_loss_override_verified_history() {
+        for detail in [
+            json!({"history": {"rebuilt": 1, "needing": 2}}),
+            json!({"history": {"mapped": 1, "total": 2}}),
+            json!({"losses": [{"code": "f3d/body.missing", "level": "Dropped"}]}),
+        ] {
+            let mut report =
+                json!({"ok": true, "mode": "history", "verification": {"status": "verified"}});
+            report
+                .as_object_mut()
+                .unwrap()
+                .extend(detail.as_object().unwrap().clone());
+            assert_eq!(classify(&report), Kind::Problem);
+        }
+    }
+
+    #[test]
+    fn reapplied_features_are_kept_history() {
+        assert_eq!(
+            classify(
+                &json!({"ok": true, "mode": "history", "verification": {"status": "verified"}, "history": {"rebuilt": 1, "reapplied": 1, "needing": 2}})
+            ),
+            Kind::Perfect
+        );
+    }
+
+    #[test]
+    fn appearance_notes_follow_the_report_code_area() {
+        for loss in [
+            json!({"code": "f3d/appearance.unsupported", "level": "Dropped"}),
+            json!({"code": "appearance.unsupported", "level": "Degraded"}),
+            json!({"subject": "Color", "level": "Dropped"}),
+        ] {
+            assert_eq!(
+                classify(&json!({"ok": true, "losses": [loss]})),
+                Kind::Notes
+            );
         }
     }
 

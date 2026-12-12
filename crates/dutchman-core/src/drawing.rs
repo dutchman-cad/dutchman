@@ -535,7 +535,7 @@ fn plan_records(
                                 Severity::Info,
                                 "drawing",
                                 code::NOTE_STYLE_NOT_CARRIED,
-                                "notes are written in SolidCraft's drawing font, centered on their source position; their font, color, line spacing and style are not carried, and a capital letter is 0.7 of the source text size",
+                                "notes are written in SolidCraft's drawing font, centered on their source position; their font, color, line spacing, and style are not carried, and a capital letter is 0.7 of the source text size",
                             );
                         }
                         sheet_plan.notes.push(note);
@@ -825,7 +825,7 @@ fn side_of(parent: &ViewPlan, view: &ViewPlan, angle: Angle) -> Result<Side, &'s
     } else if same(view.direction, up) {
         (Side::Below, false)
     } else {
-        return Err("it does not look at the model from the left, right, top or bottom of its group's front view");
+        return Err("it does not look at the model from the left, right, top, or bottom of its group's front view");
     };
     let turned = if keeps_up {
         !same(view.up, up)

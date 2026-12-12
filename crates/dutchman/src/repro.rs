@@ -155,7 +155,7 @@ fn build(input: &Path, out: &Path, kit: &Path, include_local_key: bool) -> Resul
         if let Some(retained) = model {
             narrow(retained, &failure, &writer, &mut narrowed, &mut trials)?;
         } else {
-            narrowed.limit("No decoded model is available at this failure stage; component, body, feature and sketch checks are not possible.");
+            narrowed.limit("No decoded model is available at this failure stage; component, body, feature, and sketch checks are not possible.");
         }
     }
     let result = finish_kit(
@@ -441,7 +441,7 @@ fn narrow(
         .is_some_and(|m| m.is_empty())
     {
         result.limit("No structured finding codes are available. Subset trials compare stage and category only; these are candidates, not a proven isolation of the same failure.");
-        result.limit("Writer trials run mapping, restatement and any replay as one writer operation; separate retries of those steps are not supported here.");
+        result.limit("Writer trials run mapping, restatement, and any replay as one writer operation; separate retries of those steps are not supported here.");
     }
     if !trial_matches(failure, &test_model(&model, failure, writer)) {
         result.limit("The captured model does not reproduce the same structured check codes in isolation. No smaller unit is claimed.");
