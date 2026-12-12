@@ -285,3 +285,27 @@ fn an_unqualified_connector_keeps_its_root_frame() {
     assert_eq!(mapped["operand"]["container"], json!({"kind":"root"}));
     assert_eq!(mapped["frame"][0][3], json!(12.0));
 }
+
+#[test]
+fn export_keeps_independent_bounds_and_relation_values() {
+    let mut cylinder = joint(json!({"kind":"cylindrical","value":{"axis":"z"}}));
+    cylinder["kind"]["value"]["offset"] = json!({"z":{"kind":"literal","value":2.0}});
+    cylinder["kind"]["value"]["limits"] = json!([
+        {"kind":"rotation","axis":"z","limits":{"min":{"kind":"literal","value":-0.5}}},
+        {"kind":"translation","axis":"z","limits":{"max":{"kind":"literal","value":8.0}}}
+    ]);
+    let mut distance = joint(json!({"kind":"rigid"}));
+    distance["kind"] =
+        json!({"kind":"distance","value":{"distance":{"kind":"literal","value":3.0}}});
+    let view = ReadView::from_test_document(document(vec![
+        feature("cylinder", cylinder),
+        feature("distance", distance),
+    ]));
+    let result = read_for_export(&view, "assembly");
+    assert_eq!(result.source, Source::Design);
+    let kind = &result.rows[0]["operands"]["value"]["kind"];
+    assert_eq!(kind["distance"], 2.0);
+    assert_eq!(kind["angular_limits"], json!({"minimum":-0.5}));
+    assert_eq!(kind["linear_limits"], json!({"maximum":8.0}));
+    assert_eq!(result.rows[1]["operands"]["value"]["kind"]["distance"], 3.0);
+}

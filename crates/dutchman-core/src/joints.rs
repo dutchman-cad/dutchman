@@ -20,7 +20,16 @@ const IDENTITY: [[f64; 4]; 3] = [
 /// Return the complete ordered legacy-shaped joint rows for one definition.
 /// The callback owns legacy scope selection; failed prefixes never escape.
 /// This internal rollout reader does not enable design reads in conversion.
+#[cfg(test)]
 pub fn read(view: &ReadView, definition: &str) -> ScopeRead<Value, String> {
+    read_impl(view, definition, false)
+}
+
+pub(crate) fn read_for_export(view: &ReadView, definition: &str) -> ScopeRead<Value, String> {
+    read_impl(view, definition, true)
+}
+
+fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value, String> {
     view.read_design_first(definition, |scope, record| {
         let order = crate::design_history::timeline::scoped::read(view, definition);
         if order.source != Source::Design && order.fallback != Some(Fallback::EmptyDesign) {
@@ -77,6 +86,7 @@ pub fn read(view: &ReadView, definition: &str) -> ScopeRead<Value, String> {
                         suppressed,
                         field(operation, "value")?,
                         &occurrences,
+                        export,
                     )?),
                     "place" => {
                         let place = field(operation, "value")?;
@@ -96,6 +106,7 @@ pub fn read(view: &ReadView, definition: &str) -> ScopeRead<Value, String> {
                                 suppressed,
                                 joint,
                                 &occurrences,
+                                export,
                             )?);
                         }
                     }
@@ -210,8 +221,9 @@ fn project_or_leave_out(
     suppressed: bool,
     joint: &Value,
     occurrences: &BTreeMap<&str, &Value>,
+    export: bool,
 ) -> Result<Value, String> {
-    match project(id, name, suppressed, joint, occurrences) {
+    match project(id, name, suppressed, joint, occurrences, export) {
         Err(reason) if reason.starts_with(LEFT_OUT) => Ok(json!({"id":id,"name":name,
             "suppressed":suppressed,
             "frame_projection_error":reason.trim_start_matches(LEFT_OUT)})),
@@ -225,7 +237,11 @@ fn project(
     suppressed: bool,
     joint: &Value,
     occurrences: &BTreeMap<&str, &Value>,
+    export: bool,
 ) -> Result<Value, String> {
+    if export {
+        return export_joint(id, name, suppressed, joint, occurrences);
+    }
     for key in ["native_options", "source_settings"] {
         if joint.get(key).is_some_and(nonempty) {
             return Err(format!("joint {key} are not supported yet"));
@@ -319,6 +335,14 @@ fn project(
 }
 
 fn connector(value: &Value, occurrences: &BTreeMap<&str, &Value>) -> Result<Value, String> {
+    connector_impl(value, occurrences, false)
+}
+
+fn connector_impl(
+    value: &Value,
+    occurrences: &BTreeMap<&str, &Value>,
+    export: bool,
+) -> Result<Value, String> {
     if text(value, "kind")? != "frame" {
         return Err("joint connector kind is not supported yet".to_owned());
     }
@@ -389,7 +413,7 @@ fn connector(value: &Value, occurrences: &BTreeMap<&str, &Value>) -> Result<Valu
             return Err(format!("{LEFT_OUT}it joins a component of another design"));
         }
         let id = text(occurrence, "value")?;
-        if !occurrences.contains_key(id) {
+        if !export && !occurrences.contains_key(id) {
             return Err(format!(
                 "{LEFT_OUT}it joins a component the design does not place"
             ));
@@ -399,7 +423,7 @@ fn connector(value: &Value, occurrences: &BTreeMap<&str, &Value>) -> Result<Valu
         }
         ids.push(id);
     }
-    if ids.len() > 1 {
+    if !export && ids.len() > 1 {
         return Err("nested joint connector frame composition is not supported yet".to_owned());
     }
     Ok(
@@ -411,3 +435,159 @@ fn connector(value: &Value, occurrences: &BTreeMap<&str, &Value>) -> Result<Valu
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+// Export keeps relation families and independent bounds which the assembly
+// solver's deliberately narrower rollout reader cannot consume.
+fn export_joint(
+    id: &str,
+    name: Option<&Value>,
+    suppressed: bool,
+    joint: &Value,
+    occurrences: &BTreeMap<&str, &Value>,
+) -> Result<Value, String> {
+    let native = joint.get("native_options").and_then(Value::as_object);
+    if native.is_some_and(|options| {
+        options
+            .keys()
+            .any(|key| key != "dutchman:legacy_tangent_contact")
+    }) {
+        return Err("joint native_options are not supported yet".into());
+    }
+    let [a, b] = list(joint, "connectors")? else {
+        return Err("joint needs exactly two connectors".into());
+    };
+    let connectors = [
+        connector_impl(a, occurrences, true)?,
+        connector_impl(b, occurrences, true)?,
+    ];
+    let kind = field(joint, "kind")?;
+    let family = text(kind, "kind")?;
+    let value = kind.get("value");
+    let empty = json!({});
+    let value = value.unwrap_or(&empty);
+    let mut legacy = json!({"kind": family});
+    let mut bounds = Vec::new();
+    match family {
+        "motion" => {
+            if value.get("axes").is_some() || !list(value, "drives")?.is_empty() {
+                return Err("joint axes or drives are not supported yet".into());
+            }
+            let motion = field(value, "motion")?;
+            let motion_kind = text(motion, "kind")?;
+            if !matches!(motion_kind, "rigid" | "ball")
+                && motion.pointer("/value/axis").and_then(Value::as_str) != Some("z")
+            {
+                return Err("joint motion axis is not supported yet".into());
+            }
+            let family = if motion_kind == "rigid" {
+                "fixed"
+            } else {
+                motion_kind
+            };
+            let offset = field(value, "offset")?;
+            let x = optional_number(offset, "x")?;
+            let y = optional_number(offset, "y")?;
+            let z = optional_number(offset, "z")?;
+            legacy = json!({"kind":family,"angle":optional_number(offset,"angle")?,
+                "distance":if matches!(family,"slider"|"cylindrical") {z} else {0.0},
+                "translation_offset":[x,y,if matches!(family,"slider"|"cylindrical") {0.0} else {z}]});
+            for limit in list(value, "limits")? {
+                if text(limit, "axis")? != "z" || limit.get("rest").is_some() {
+                    return Err("joint limit axis or rest is not supported yet".into());
+                }
+                let key = match text(limit, "kind")? {
+                    "rotation" => "angular_limits",
+                    "translation" => "linear_limits",
+                    _ => return Err("joint limit kind is not supported yet".into()),
+                };
+                bounds.push((key, field(limit, "limits")?));
+            }
+        }
+        "distance" | "angle" => {
+            legacy[family] = json!(optional_number(value, family)?);
+            if let Some(range) = value.get("limits") {
+                bounds.push((
+                    if family == "distance" {
+                        "linear_limits"
+                    } else {
+                        "angular_limits"
+                    },
+                    range,
+                ));
+            }
+        }
+        "concentric" => legacy["kind"] = json!("axis_coincidence"),
+        "coincident" => legacy["kind"] = json!("plane_coincidence"),
+        "insert" => legacy["offset"] = json!(optional_number(value, "offset")?),
+        "coupling" => {
+            let coupling = text(field(value, "coupling")?, "kind")?;
+            legacy["kind"] = json!(if coupling == "gear" {
+                "gears"
+            } else {
+                coupling
+            });
+        }
+        "native" => {
+            if value.as_str() == Some("tangent") {
+                legacy["kind"] = json!("tangent");
+            } else {
+                legacy["name"] = value.clone();
+            }
+        }
+        "point_on_axis" => legacy["distance"] = json!(optional_number(value, "distance")?),
+        "parallel" | "perpendicular" | "tangent" => {}
+        _ => return Err("joint relation is not supported yet".into()),
+    }
+    if family == "coupling" {
+        if let Some(parameters) = value.pointer("/coupling/value") {
+            for key in ["ratio", "pitch", "pitch_radius"] {
+                if let Some(number) = parameters.get(key) {
+                    legacy[key] = json!(literal(number)?);
+                }
+            }
+        }
+    }
+    if let Some(contact) = native.and_then(|options| options.get("dutchman:legacy_tangent_contact"))
+    {
+        legacy["contact"] = field(field(contact, "value")?, "value")?.clone();
+    }
+    for (key, range) in bounds {
+        let mut out = json!({});
+        for (design, legacy) in [("min", "minimum"), ("max", "maximum")] {
+            if let Some(number) = range.get(design) {
+                out[legacy] = json!(literal(number)?);
+            }
+        }
+        legacy[key] = out;
+    }
+    if let Some(settings) = joint.get("source_settings").and_then(Value::as_object) {
+        for (key, value) in settings {
+            let Some(suffix) = key.strip_prefix("dutchman:") else {
+                return Err("joint source_settings are not supported yet".into());
+            };
+            let Some((range, bound)) = suffix.rsplit_once('_') else {
+                return Err("joint source setting is not supported yet".into());
+            };
+            if !matches!(range, "angular_limits" | "linear_limits")
+                || !matches!(bound, "minimum" | "maximum")
+            {
+                return Err("joint source setting is not supported yet".into());
+            }
+            if legacy.get(range).is_none() {
+                legacy[range] = json!({});
+            }
+            legacy[range][bound] = json!(literal(field(value, "value")?)?);
+        }
+    }
+    let alignment = joint
+        .pointer("/alignment/kind")
+        .and_then(Value::as_str)
+        .unwrap_or("opposed");
+    if family == "insert" {
+        legacy["sense"] = json!(alignment);
+    }
+    Ok(
+        json!({"id":id,"name":name,"suppressed":suppressed,"operands":{"kind":"pair",
+        "value":{"connectors":connectors,"kind":legacy,"frame_sense":alignment}}}),
+    )
+}

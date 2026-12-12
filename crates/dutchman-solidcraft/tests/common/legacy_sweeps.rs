@@ -282,7 +282,31 @@ fn frame(origin: &Value, z: &Value) -> Option<Value> {
 }
 
 /// Move edited spatial arenas before the compatibility reader strips model-only fields.
+// Move legacy inline operands into the typed design rule arena before decoding.
+fn sheet_rules(design: &mut Value) {
+    let scope = design["scopes"][0]["definition"].clone();
+    let mut rules = design["sheet_metal_rules"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for feature in design["features"].as_array_mut().into_iter().flatten() {
+        let Some(data) = feature.pointer_mut("/definition/operation/value/kind/value") else {
+            continue;
+        };
+        let Some(rule) = data.get("rule").filter(|r| r.is_object()).cloned() else {
+            continue;
+        };
+        let id = format!("test:design:sheet-metal-rule#{}", rules.len() + 1);
+        rules.push(json!({"id":id,"scope":scope,"thickness":data.pointer("/thickness/value/value").or_else(|| data.pointer("/thickness/value")),
+            "bend":data["bend"],"allowance":{"kind":"k_factor","value":rule["k_factor"]},
+            "native_options":{},"source_settings":{}}));
+        data["rule"] = json!(id);
+    }
+    design["sheet_metal_rules"] = json!(rules);
+}
+
 pub(super) fn spatial_arenas(wire: &mut Value) {
+    sheet_rules(&mut wire["design"]);
     for arena in [
         "spatial_sketches",
         "spatial_sketch_entities",
@@ -410,12 +434,18 @@ mod tests {
             }}),
         )
         .unwrap();
-        let _: cadmpeg_ir::design::feature::FeatureOperation =
-            serde_json::from_value(row.clone()).unwrap();
         assert_eq!(
             row["value"]["kind"]["value"]["rule"]["k_factor"],
             lit(json!(0.4))
         );
+        let mut design = json!({"scopes":[{"definition":"test:design:product-definition#1"}],
+            "features":[{"definition":{"operation":row}}]});
+        sheet_rules(&mut design);
+        let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetalRule =
+            serde_json::from_value(design["sheet_metal_rules"][0].clone()).unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(design["features"][0]["definition"]["operation"].clone())
+                .unwrap();
     }
 
     #[test]
