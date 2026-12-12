@@ -1,4 +1,20 @@
 {
+  "batch.consent": {
+    "source": "Review each summary and attached original source file. Nothing is uploaded until Send.",
+    "text": "Prüfen Sie jede Zusammenfassung und die angehängte Originaldatei. Erst mit „Senden“ wird etwas hochgeladen."
+  },
+  "batch.confirm": {
+    "source": "Send",
+    "text": "Senden"
+  },
+  "batch.cancel": {
+    "source": "Cancel",
+    "text": "Abbrechen"
+  },
+  "batch.ready": {
+    "source": "Sent privately to the cloud inbox",
+    "text": "Privat an den Cloud-Posteingang gesendet"
+  },
   "batch.perfect": {
     "source": "{count} files converted perfectly. Open them in SolidCraft",
     "text": "{count} Dateien perfekt konvertiert. In SolidCraft öffnen"

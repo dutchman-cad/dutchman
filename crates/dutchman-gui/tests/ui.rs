@@ -9412,7 +9412,18 @@ fn batch_review_screenshots(private_review: bool) {
                     "{locale}: per-file result clipped"
                 );
             }
-            for label in ["Send", "Close batch review"] {
+            let controls = if locale == "de-DE" {
+                ["Senden", "Abbrechen"]
+            } else {
+                ["Send", "Cancel"]
+            };
+            let consent = if locale == "de-DE" {
+                "Prüfen Sie jede Zusammenfassung und die angehängte Originaldatei. Erst mit „Senden“ wird etwas hochgeladen."
+            } else {
+                "Review each summary and attached original source file. Nothing is uploaded until Send."
+            };
+            harness.get_by_label(consent);
+            for label in controls {
                 assert!(
                     window.contains_rect(harness.get_by_label(label).rect()),
                     "{locale}: {label} clipped"

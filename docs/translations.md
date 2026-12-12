@@ -43,6 +43,9 @@ progress, the pause, and how long it lasts, done or stopped, and the reason an e
 with the **Stop**, **Open**, and **Download CAD Lifeboat** buttons. The message CAD Lifeboat adds
 itself and the errors when the export job can't be written stay English for now.
 
+The batch private-send review uses English and German catalog text for its consent notice,
+**Send** and **Cancel** buttons, and successful-send confirmation.
+
 The saved Onshape API pacing control and queued-batch confirmation, including the call
 and pacing estimate and the confirmation buttons use English and German catalog text.
 The pacing value uses a decimal comma in German and accepts comma input. Batch estimates

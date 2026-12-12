@@ -5118,7 +5118,7 @@ impl App {
                 .or(endpoint);
             if self
                 .batch_private_results
-                .ui(ui, endpoint, &mut self.consent.ids)
+                .ui(ui, locale, endpoint, &mut self.consent.ids)
             {
                 self.batch_confirm = false;
             }

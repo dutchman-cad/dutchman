@@ -723,10 +723,13 @@ impl Batch {
     pub fn ui(
         &mut self,
         ui: &mut egui::Ui,
+        locale: Locale,
         endpoint: Option<String>,
         ids: &mut Vec<String>,
     ) -> bool {
+        let t = |text| i18n::text(locale, text);
         ui.heading("Review private batch upload");
+        ui.label(t(Text::BatchConsent));
         ui.label("Send uploads each summary and attached original source file privately to the cloud inbox. Source files contain private geometry. Logs stay local. Public test permission is off.");
         for entry in &mut self.entries {
             ui.separator();
@@ -751,6 +754,8 @@ impl Batch {
                 });
                 if !card.prepared.can_send_bundle() {
                     ui.label(format!("Too large: {} Use this original file with the private-send card's DM/upload-link route.", report_send::SIZE_NOTICE));
+                } else if card.sent {
+                    ui.label(t(Text::BatchReady));
                 } else if !card.status.is_empty() {
                     ui.label(&card.status);
                 } else {
@@ -759,7 +764,7 @@ impl Batch {
             }
         }
         if ui
-            .add_enabled(!self.started, egui::Button::new("Send"))
+            .add_enabled(!self.started, egui::Button::new(t(Text::BatchConfirm)))
             .clicked()
         {
             self.started = true;
@@ -799,7 +804,7 @@ impl Batch {
                 .entries
                 .iter()
                 .any(|entry| entry.card.as_ref().is_some_and(|card| card.rx.is_some())),
-            egui::Button::new("Close batch review"),
+            egui::Button::new(t(Text::BatchCancel)),
         )
         .clicked()
     }
@@ -838,7 +843,7 @@ mod batch_tests {
             .build_state(
                 |ctx, state: &mut Batch| {
                     egui::CentralPanel::default().show(ctx, |ui| {
-                        state.ui(ui, None, &mut Vec::new());
+                        state.ui(ui, Locale::default(), None, &mut Vec::new());
                     });
                 },
                 batch,
