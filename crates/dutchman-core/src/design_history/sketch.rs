@@ -1255,3 +1255,22 @@ mod principal_placement_tests {
         }
     }
 }
+
+#[cfg(test)]
+mod legacy_loop_tests {
+    use super::*;
+    #[test]
+    fn complete_loops_keep_indices_and_trimmed_or_holed_regions_stay_regions() {
+        let selected = json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[
+            {"kind":"loops","outer":0,"holes":[]}, {"kind":"loops","outer":1,"holes":[]}]}});
+        assert_eq!(
+            whole_loops_as_profiles(selected.clone()),
+            json!({"kind":"sketch_profiles","value":{"sketch":"s","profiles":[0,1]}})
+        );
+        let trimmed =
+            json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[{"kind":"trimmed"}]}});
+        assert_eq!(whole_loops_as_profiles(trimmed.clone()), trimmed);
+        let holed = json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[{"kind":"loops","outer":0,"holes":[1]}]}});
+        assert_eq!(whole_loops_as_profiles(holed.clone()), holed);
+    }
+}

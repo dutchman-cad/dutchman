@@ -412,6 +412,29 @@ fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str
         }
         return required_op(&unscoped);
     }
+    if kind(boolean) == Some("apply") {
+        if let Some(op @ ("join" | "cut" | "intersect")) = boolean.get("op").and_then(kind) {
+            if boolean.get("targets")
+                == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
+            {
+                let mut inputs = plan
+                    .input_topologies
+                    .iter()
+                    .filter(|state| text(state, "input_of") == Some(feature));
+                if let (Some(input), None) = (inputs.next(), inputs.next()) {
+                    if input
+                        .get("bodies")
+                        .and_then(Value::as_array)
+                        .is_some_and(|bodies| {
+                            bodies.len() == 1 && bodies.first().is_some_and(Value::is_string)
+                        })
+                    {
+                        return Ok(op);
+                    }
+                }
+            }
+        }
+    }
     if kind(boolean) != Some("apply")
         || boolean.get("op").and_then(kind) != Some("join")
         || boolean
@@ -646,19 +669,9 @@ pub(super) fn swept_profile(
             .to_owned());
     }
 
-    // Several complete circular boundaries denote a listed set of loops; let the
-    // existing mapper prove their even-odd nesting. Keep general region picks as
-    // regions, including empty, crossed, and partial boundaries.
-    if selected
-        .pointer("/value/regions")
-        .and_then(Value::as_array)
-        .is_some_and(|regions| regions.len() > 1)
-        && sketches.build(sketch)?.1.iter().all(|entity| {
-            entity.pointer("/geometry/kind").and_then(Value::as_str) == Some("circle")
-        })
-    {
-        selected = super::sketch::whole_loops_as_profiles(selected);
-    }
+    // Complete, hole-free boundaries use the legacy profile mapper's nesting proof,
+    // regardless of the curve kinds. Trimmed regions retain their boundary proof.
+    selected = super::sketch::whole_loops_as_profiles(selected);
     Ok((selected, vec![carrier.to_owned()]))
 }
 
@@ -2214,6 +2227,22 @@ mod sheet_output_tests {
 #[cfg(test)]
 mod boolean_target_tests {
     use super::*;
+
+    #[test]
+    fn unread_join_has_one_target_only_with_one_proven_input_body() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+        plan.input_topologies
+            .push(json!({"input_of":"consumer","bodies":["body-a"]}));
+        assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "join");
+        plan.input_topologies[0]["bodies"] = json!(["body-a", "body-b"]);
+        assert!(extrude_op(&output, "consumer", &plan).is_err());
+        plan.input_topologies[0]["bodies"] = json!(["body-a"]);
+        plan.input_topologies.push(plan.input_topologies[0].clone());
+        assert!(extrude_op(&output, "consumer", &plan).is_err());
+    }
 
     #[test]
     fn explicit_targets_must_equal_the_complete_input_body_set() {

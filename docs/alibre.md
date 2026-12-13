@@ -34,3 +34,8 @@ as an empty reference, and the report names it with
 `alibre/assembly.member-unavailable` and the reason. The parts' own feature history is
 still not written, as for a part; the report names it with `alibre/history.not-supported`.
 A diagnostic bundle for an assembly includes the component files beside it.
+
+Whole, hole-free profile boundaries use the existing sketch profile nesting proof,
+including boundaries made of lines and arcs. Trimmed boundaries retain their region proof.
+An extrusion with a stated join and unread targets can use a uniquely recorded single
+input body. Multiple possible target bodies still stop with a named refusal.
