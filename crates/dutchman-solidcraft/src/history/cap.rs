@@ -34,6 +34,21 @@ pub(super) fn check(profile: Option<&Value>, ctx: &Context, end: &End) -> Result
     let Some(swept) = super::profile::swept_area(profile, ctx) else {
         return Ok(false);
     };
+    check_area(swept, ctx, end)
+}
+
+pub(super) fn check_coincident(
+    profile: Option<&Value>,
+    ctx: &Context,
+    end: &End,
+) -> Result<bool, String> {
+    let Some(swept) = super::profile::coincident_area(profile, ctx) else {
+        return Ok(false);
+    };
+    check_area(swept, ctx, end)
+}
+
+fn check_area(swept: f64, ctx: &Context, end: &End) -> Result<bool, String> {
     let Some(cap) = cap_area(ctx, end) else {
         return Ok(false);
     };

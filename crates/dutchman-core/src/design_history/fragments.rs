@@ -114,7 +114,7 @@ impl Curve {
         }
     }
     // Only equivalent bounded carriers can share fragment numbering. Collinear
-    // curves with different extents still need a proof we do not have.
+    // curves with different extents take the endpoint-cut and source-face proof path.
     fn same_carrier(self, other: Self) -> bool {
         match (self, other) {
             (Self::Line(a, b), Self::Line(c, d)) => {
@@ -251,7 +251,13 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
             let det = cross(d, e);
             if det.abs() < EPS {
                 if cross(sub(r, p), d).abs() < EPS {
-                    return Err("coincident fragment carriers are not supported yet".into());
+                    if dot(d, d) <= EPS * EPS || dot(e, e) <= EPS * EPS {
+                        return Err("coincident fragment carriers with zero length are not supported yet".into());
+                    }
+                    // Collinear bounded segments partition one another only at
+                    // their endpoints. Filtering below keeps just the endpoints
+                    // on both segments; overlap itself is not an isolated cut.
+                    return Ok(vec![p, q, r, s]);
                 }
                 return Ok(vec![]);
             }
@@ -367,6 +373,7 @@ pub(super) fn ring(
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let mut uses = Vec::new();
+    let mut needs_face_proof = false;
     for edge in edges {
         let id = text(edge, "entity").ok_or("a fragment has no carrier")?;
         let c = *curves
@@ -389,6 +396,31 @@ pub(super) fn ring(
             for (other, d) in &curves {
                 if other == id || c.same_carrier(*d) {
                     continue;
+                }
+                if let (Curve::Line(p, q), Curve::Line(r, s)) = (c, *d) {
+                    let direction = sub(q, p);
+                    if cross(direction, sub(s, r)).abs() < EPS
+                        && cross(sub(r, p), direction).abs() < EPS
+                    {
+                        needs_face_proof = true;
+                        if std::env::var_os("DUTCHMAN_REGION_CARRIERS").is_some() {
+                            let length2 = dot(direction, direction);
+                            let from = dot(sub(r, p), direction) / length2;
+                            let to = dot(sub(s, p), direction) / length2;
+                            let lo = from.min(to).max(0.);
+                            let hi = from.max(to).min(1.);
+                            let shape = if hi < lo - EPS {
+                                "disjoint"
+                            } else if (hi - lo).abs() <= EPS {
+                                "touching"
+                            } else if lo <= EPS && hi >= 1. - EPS {
+                                "containing"
+                            } else {
+                                "overlapping"
+                            };
+                            eprintln!("REGION_CARRIERS shape={shape} carrier={id} other={other}");
+                        }
+                    }
                 }
                 for p in intersections(c, *d)? {
                     if d.parameter(p).is_some() {
@@ -415,7 +447,8 @@ pub(super) fn ring(
                     );
                 }
                 return Err(format!(
-                    "fragment {id} cut count mismatch: expected {expected}, found {}",
+                    "{}fragment {id} cut count mismatch: expected {expected}, found {}",
+                    if needs_face_proof { "coincident fragment carriers are not supported yet: " } else { "" },
                     cuts.len()
                 ));
             }
@@ -441,7 +474,8 @@ pub(super) fn ring(
                 .get("interval")
                 .and_then(Value::as_array)
                 .and_then(|v| Some((v.first()?.as_f64()? + v.get(1)?.as_f64()?) / 2.));
-            c.same_carrier(*other)
+            (c.same_carrier(*other)
+                || matches!((c, *other), (Curve::Line(..), Curve::Line(..))))
                 && ((near(*start, c.at(a)) && near(*end, c.at(b)))
                     || (near(*end, c.at(a)) && near(*start, c.at(b))))
                 && midpoint.is_some_and(|t| near(other.at(t), c.at((a + b) / 2.)))
@@ -472,6 +506,13 @@ pub(super) fn ring(
     }
     if !near(start, end) {
         return Err("fragment boundary does not close within sketch tolerance".into());
+    }
+    if needs_face_proof {
+        for row in &mut ordered {
+            if let Some(fields) = row.as_object_mut() {
+                fields.insert("_coincident_face_proof".into(), json!(true));
+            }
+        }
     }
     Ok(json!(ordered))
 }
@@ -546,6 +587,28 @@ mod tests {
             .unwrap_err()
             .contains("cut count mismatch"));
     }
+    #[test]
+    fn overlapping_carriers_merge_only_the_same_resolved_span() {
+        let curves = BTreeMap::from([
+            ("long".into(), line((0., 0.), (6., 0.))),
+            ("short".into(), line((2., 0.), (6., 0.))),
+            ("right".into(), line((6., 0.), (6., 2.))),
+            ("top".into(), line((6., 2.), (2., 0.))),
+        ]);
+        let result = ring(&json!([edge("long", 1, 2), edge("short", 0, 1),
+            {"entity":"right"}, {"entity":"top"}]), &curves).unwrap();
+        assert_eq!(result.as_array().unwrap().len(), 3);
+        assert_eq!(result[0]["interval"], json!([1. / 3., 1.]));
+        assert_eq!(result[0]["_coincident_face_proof"], true);
+    }
+
+    #[test]
+    fn zero_length_coincident_carriers_remain_named_refusals() {
+        let a = Curve::Line((0., 0.), (0., 0.));
+        let b = Curve::Line((0., 0.), (2., 0.));
+        assert!(intersections(a, b).unwrap_err().contains("zero length"));
+    }
+
     #[test]
     fn sketch_points_do_not_poison_fragment_arrangements() {
         let mut curves = BTreeMap::from([("a".into(), circle(0.)), ("b".into(), circle(1.))]);

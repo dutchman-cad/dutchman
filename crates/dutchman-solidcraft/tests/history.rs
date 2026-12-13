@@ -29423,3 +29423,121 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
         assert_eq!(extrude["profiles"]["points"].as_array().unwrap().len(), 2);
     }
 }
+
+
+/// All coordinates and source faces here come from the synthetic example cube.
+fn collinear_fragment_design(spans: &[(f64, f64)], count: u64, length: f64) -> Model {
+    let span = design_span(json!({"kind":"at_origin"}), design_amount(length));
+    let model = design_block(span);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut boundary: Vec<Value> = (0..count).map(|index| json!({
+        "entity":"se:design:sketch-entity#10", "fragment":{"index":index,"count":count}
+    })).collect();
+    for k in 1..4 {
+        boundary.push(json!({"entity":format!("se:design:sketch-entity#1{k}")}));
+    }
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"] = json!({
+        "at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{
+            "kind":"sketch_region","value":{"sketch":"se:design:sketch#1",
+                "region":{"outer":boundary,"holes":[]}}}}]}});
+    for (index, &(start, end)) in spans.iter().enumerate() {
+        wire["design"]["sketch_entities"].as_array_mut().unwrap().push(json!({
+            "id":format!("se:design:sketch-entity#extra{index}"),"sketch":"se:design:sketch#1",
+            "definition":{"kind":"free","value":{"kind":"line","value":{
+                "start":{"u":start,"v":0.},"end":{"u":end,"v":0.}}}},
+            "roles":[],"native_options":{},"source_settings":{}}));
+    }
+    Model { ir: common::legacy::from_str(&wire.to_string()).unwrap(), ..model }
+}
+
+#[test]
+fn collinear_fragment_shapes_require_matching_source_faces() {
+    let cases: &[(&str, &[(f64, f64)], u64)] = &[
+        ("disjoint", &[(12., 14.)], 1),
+        ("touching", &[(10., 14.)], 1),
+        ("containing", &[(-2., 12.)], 1),
+        ("partial overlap", &[(5., 14.)], 2),
+        ("three carriers", &[(5., 14.), (2., 8.)], 4),
+    ];
+    for &(shape, spans, count) in cases {
+        for (length, maps) in [(10., true), (5., false)] {
+            let model = collinear_fragment_design(spans, count, length);
+            let (_, report) = projected(model);
+            let outcome = report.outcome().unwrap().features.iter()
+                .find(|row| row.kind == "extrude").unwrap();
+            assert_eq!(outcome.status == dutchman_core::FeatureStatus::Mapped, maps,
+                "{shape}: {}", history_line(&report));
+            if maps {
+                assert!(!outcome.profile_unverified, "{shape}");
+            } else {
+                assert!(outcome.reason.as_deref().unwrap().contains("coincident fragment carriers"), "{shape}");
+            }
+        }
+    }
+}
+
+#[test]
+fn collinear_fragment_source_face_mismatch_is_refused() {
+    let model = collinear_fragment_design(&[(5., 14.)], 2, 10.);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // Keep the source cube, but make the selected region only half as wide.
+    for entity in wire["design"]["sketch_entities"].as_array_mut().unwrap().iter_mut().take(4) {
+        for end in ["start", "end"] {
+            let u = &mut entity["definition"]["value"]["value"][end]["u"];
+            *u = json!(u.as_f64().unwrap() * 0.5);
+        }
+    }
+    // At x=5 the extra carrier now touches the selected bottom instead of splitting it.
+    let boundary = &mut wire["design"]["features"][0]["definition"]["operation"]["value"]
+        ["profile"]["picks"]["value"][0]["target"]["value"]["region"]["outer"];
+    boundary.as_array_mut().unwrap().remove(1);
+    boundary[0]["fragment"]["count"] = json!(1);
+    let (_, report) = projected(Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(), ..model
+    });
+    let outcome = report.outcome().unwrap().features.iter().find(|row| row.kind == "extrude").unwrap();
+    assert_eq!(outcome.status, dutchman_core::FeatureStatus::Blocked);
+    assert!(outcome.reason.as_deref().unwrap().contains("doesn't match the source"));
+}
+
+#[test]
+fn collinear_fragments_use_only_their_own_stored_state_faces() {
+    for (state_feature, copies, maps) in [(1, 1, true), (2, 1, false), (1, 2, false)] {
+        let model = collinear_fragment_design(&[(5., 14.)], 2, 10.);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let mut later = wire["design"]["features"][0].clone();
+        later["id"] = json!("se:design:feature#2");
+        later["name"] = json!("Later block");
+        wire["design"]["features"].as_array_mut().unwrap().push(later);
+        wire["design"]["containers"][0]["value"]["members"].as_array_mut().unwrap()
+            .push(json!({"kind":"feature","value":"se:design:feature#2"}));
+        let delta = cadmpeg_ir::design::evaluation::StateDelta {
+            records: cadmpeg_ir::examples::unit_cube().unwrap().geometry,
+            ..Default::default()
+        };
+        wire["design"]["evaluations"] = json!([{
+            "id":"synthetic:collinear:evaluation#output",
+            "scope":"se:design:product-definition#1", "status":"current",
+            "of":{"kind":"state","value":{"kind":"after","value":{
+                "kind":"feature","value":format!("se:design:feature#{state_feature}")}}},
+            "content":{"base":{"kind":"empty"},"delta":delta}
+        }]);
+        if copies == 2 {
+            let mut duplicate = wire["design"]["evaluations"][0].clone();
+            duplicate["id"] = json!("synthetic:collinear:evaluation#ambiguous");
+            wire["design"]["evaluations"].as_array_mut().unwrap().push(duplicate);
+        }
+        let (_, report) = projected(Model {
+            ir: common::legacy::from_str(&wire.to_string()).unwrap(), ..model
+        });
+        let first = report.outcome().unwrap().features.iter()
+            .find(|row| row.kind == "extrude").unwrap();
+        assert_eq!(first.status == dutchman_core::FeatureStatus::Mapped, maps,
+            "state after feature {state_feature}: {}", history_line(&report));
+        if maps {
+            assert!(!first.profile_unverified);
+        } else {
+            assert!(first.reason.as_deref().unwrap().contains("coincident fragment carriers"));
+        }
+    }
+}

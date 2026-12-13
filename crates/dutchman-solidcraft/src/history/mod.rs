@@ -3708,6 +3708,11 @@ fn restore_sketch_feature_profiles(document: &mut Value, ir: &cadmpeg_ir::CadIr)
 
 /// Run the existing cap proof for a complete feature-bound line ring, without
 /// changing the sketch's loop table or its existing whole-sketch selector.
+fn requires_coincident_face_proof(feature: &Value) -> bool {
+    feature.pointer("/source_properties/coincident_fragment_face_proof")
+        .and_then(Value::as_str) == Some("required")
+}
+
 fn feature_profile_cap(feature: &Value, ctx: &Context) -> Result<bool, String> {
     if !ctx.sole_builder {
         return Ok(false);
@@ -4417,6 +4422,9 @@ fn map_feature(
     }
     if helpers::is_helper(feature) {
         return helpers::map(feature, ctx, report);
+    }
+    if requires_coincident_face_proof(feature) && operation_kind(feature) != Some("extrude") {
+        return Err("coincident fragment carriers are not supported yet without an extrude source-face proof".into());
     }
     match operation_kind(feature) {
         // A folder, a PartDesign Body or another node that orders the tree and builds nothing.

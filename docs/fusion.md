@@ -1195,5 +1195,21 @@ whether the history can be retained; a mismatch keeps the imported final shape.
 Sketch-region fragment picks that resolve to equivalent bounded carriers share one
 selection when their resolved spans agree. Duplicate lines may run in either direction;
 round curves must state the same geometry and parameter bounds. Duplicate carriers do
-not create intersection cuts. Collinear carriers with different extents, inconsistent
-fragment counts, and boundaries that do not close uniquely remain named refusals.
+not create intersection cuts. Collinear line segments with different extents contribute
+only their endpoints as candidate cuts, including disjoint, touching, containing, and
+partly overlapping segments. The stated fragment count and a uniquely closed boundary
+must still agree.
+
+These additional collinear cases require a single linear exterior extruded to a new
+body, with its selected area matching the source's outward end faces. The proof uses
+that feature's own unique stored body when available; another feature's stored state
+cannot prove it. Without a stored body, only a sole body-producing extrude can use the
+final source faces. Missing faces, area disagreement, ambiguous stored bodies, holes,
+curved boundaries, and other operations remain named refusals. This is an end-face area
+check; the existing replay and final-body verification still decide whether to retain
+editable history.
+
+For local diagnosis, `DUTCHMAN_REGION_CARRIERS=1` records the collinear carrier IDs and
+whether their bounded spans are disjoint, touching, containing, or overlapping.
+`lanejob/zl.sh` saves these observations under `.lane/zl/` alongside the conversion report;
+counts can repeat because a conversion projects the same source more than once.

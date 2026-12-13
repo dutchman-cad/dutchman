@@ -442,9 +442,9 @@ pub(crate) fn map(
     }
     let body_names = body_names(feature, ctx, operation);
     if !surface && !face_profile && thin.is_none() {
-        let proven = match (operation, end) {
+        let proven = match (operation, end.as_ref()) {
             ("new_body", Some(end)) if ctx.sole_builder => {
-                match super::cap::check(reference, ctx, &end) {
+                match super::cap::check(reference, ctx, end) {
                     Ok(proven) => proven,
                     Err(reason) => {
                         ctx.profile_mismatch = true;
@@ -455,6 +455,41 @@ pub(crate) fn map(
             _ => false,
         };
         ctx.profile_unverified = !proven;
+    }
+
+    if super::requires_coincident_face_proof(feature) {
+        let refusal = "coincident fragment carriers are not supported yet without matching source end faces";
+        if surface || face_profile || thin.is_some() || operation != "new_body" {
+            return Err(refusal.into());
+        }
+        let end = end.as_ref().ok_or(refusal)?;
+        // A feature-local state is authoritative even when a later operation
+        // changes the body's final faces. Never substitute a different state.
+        let stored = if let (Some(states), Some(id)) = (ctx.states(), feature.get("id").and_then(Value::as_str)) {
+            states.output_topology(id)
+                .map_err(|reason| format!("{refusal}: {reason}"))?
+                .map(|records| serde_json::to_value(records.as_ref()))
+                .transpose()
+                .map_err(|_| format!("{refusal}: its stored output faces cannot be represented"))?
+        } else {
+            None
+        };
+        let proven = if let Some(geometry) = stored.as_ref() {
+            let proof = super::Context::new(ctx.model).with_geometry(geometry);
+            super::cap::check_coincident(reference, &proof, end)
+        } else if ctx.sole_builder {
+            super::cap::check_coincident(reference, ctx, end)
+        } else {
+            Ok(false)
+        };
+        match proven {
+            Ok(true) => ctx.profile_unverified = false,
+            Ok(false) => return Err(refusal.into()),
+            Err(reason) => {
+                ctx.profile_mismatch = true;
+                return Err(format!("coincident fragment carriers are not supported yet: {reason}"));
+            }
+        }
     }
 
     let id = ctx.id();

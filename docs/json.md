@@ -2589,3 +2589,9 @@ Stored design input topology edge samples may additionally include `curve_kind`
 (`line` or `circle`) beside their endpoints, interior point, and tangent. Blend
 witness resolution uses this additive field to check a supplied curve category
 against the feature's input geometry.
+
+
+Collinear sketch-fragment carriers with unequal extents keep the existing history status
+and reason fields. Their extrudes map only after a matching source end-face area proof;
+otherwise the reason names `coincident fragment carriers` and the missing or disagreeing
+evidence. A proved case has `profile_unverified: false`. This adds no report fields.
