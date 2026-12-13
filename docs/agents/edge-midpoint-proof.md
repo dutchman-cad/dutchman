@@ -39,3 +39,50 @@ The probe regression uses generic segments and circles constructed in Python.
 It verifies that an unsupported full circle cannot hide a matching straight edge,
 that a measured full circle has usable distances, that missing states defer to a
 later matching checkpoint, and that enum-only output excludes arbitrary strings.
+
+## Diagnose a one-sided join from a face
+
+The owner-run probe now prints the termination and start enums, offset sign and
+its ratio to stated blind length, taper presence/sign, and direction relative to
+the sketch normal. Direction is a tagged CADIR object; printing that object as a
+string enum previously produced unknown. This did not mean extrude::forward()
+saw an unknown direction: profile_normal maps to positive travel,
+reversed_profile_normal to negative travel, and explicit vectors are checked
+against the sketch normal. Unknown tagged directions are refused by the writer.
+
+For cap diagnosis the probe reads the emitted sketch frame and From pick using
+the report's output ID. It independently obtains the source start plane from the
+resolved source plane or historical input-face boundary. A slanted or missing
+source start plane makes this diagnosis unavailable. The signed difference
+between the written pick and that plane is normalized by stated blind length.
+This can distinguish a wrong start pick from an incorrect extrusion distance.
+
+Deviating source samples are classified by height as start, far cap, or
+side-or-existing-body. The last class is deliberately not a claim that a sample
+belongs to a generated wall: join snapshots can also include the old body's
+edges. The observed extrusion span uses only rebuilt straight edges parallel to
+travel with an endpoint on the independent source start plane. All such spans
+must agree. Otherwise cap diagnosis reports an ambiguous or unavailable span;
+the joined body's overall bounding box is never substituted for extrusion length.
+When unique, the probe prints stated/observed length and short, long, flipped or
+matches. These are diagnostic witnesses, not permission to change geometry.
+
+A top-level to_face extent is supported by the hole writer. The earlier enum
+allowlist omitted hole, so hole rows were printed as unknown. The probe now
+includes hole and its operation enum. In history/hole.rs a to-face hole resolves
+an entry/terminal face and requires the terminal plane to be ahead and normal
+to the hole axis. An ordinary hole writes a To Object pick; a drilled or angled
+bottom uses a computed depth with the bottom-depth convention. Thus a to_face
+extent alone does not identify an extrude, and unknown in the probe does not
+mean the operation was unknown to the writer. The next summary confirms the
+actual operation rather than guessing from the extent alone.
+
+For a blind one-sided join, the current code chooses the profile, validates
+travel, maps the blind distance, binds its parameter, resolves the start face,
+and adds any start offset along travel. The supplied summary establishes the
+first differing checkpoint but does not establish whether its region, start
+face, parameter expression or travel is wrong. Do not reverse travel or move
+a cap solely to fit that summary. Obtain the ratio and classification output
+before constructing a synthetic writer regression. The synthetic probe tests
+exercise wrong starts and short, long and flipped spans using invented geometry;
+they do not establish the cause in a private design.
