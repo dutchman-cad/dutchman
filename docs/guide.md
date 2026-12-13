@@ -1764,3 +1764,7 @@ rebuilt history are not labeled perfect; their detailed result cards remain avai
 
 Design history retains JointOrigin and As-built joint source identities, including when
 users rename them. These assembly helpers do not stop independent part feature history.
+
+A full circle in a 3D sketch keeps its source reference direction. Unread native curves
+remain named omissions alongside the solved curves; a sweep that selects an omitted curve
+stops at that curve. An explicitly empty base feature does not change earlier bodies.

@@ -2084,7 +2084,7 @@ fn a_native_feature_named_as_built_still_stops_history() {
     assert_eq!(features[1].status, dutchman_core::FeatureStatus::Blocked);
     assert_eq!(
         features[1].reason.as_deref(),
-        Some("native is not mapped yet")
+        Some("the source states only its own kind")
     );
     assert_eq!(features[2].status, dutchman_core::FeatureStatus::NotNeeded);
     assert_eq!(features[3].status, dutchman_core::FeatureStatus::Blocked);
@@ -22622,7 +22622,18 @@ fn a_design_history_stops_at_a_first_feature_that_is_not_projected() {
     let (document, report) = projected(design_cube(vec![native, block], &[(1, 2)], None));
     let history = history_line(&report);
     assert!(history.contains("Vendor step"), "{history}");
-    assert!(history.contains("not mapped yet"), "{history}");
+    let blocked = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Vendor step"))
+        .unwrap();
+    assert_eq!(blocked.status, dutchman_core::FeatureStatus::Blocked);
+    assert_eq!(
+        blocked.reason.as_deref(),
+        Some("the source states only its own kind")
+    );
     assert!(
         report
             .losses()
@@ -22711,11 +22722,15 @@ fn a_design_extent_the_design_leaves_unstated_is_refused_not_guessed() {
         .remove("span");
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (_, report) = projected(model);
-    assert!(
-        history_line(&report).contains("native is not mapped yet"),
-        "{}",
-        history_line(&report)
-    );
+    let blocked = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Block"))
+        .unwrap();
+    assert_eq!(blocked.status, dutchman_core::FeatureStatus::Blocked);
+    assert_eq!(blocked.reason.as_deref(), Some("it states no extent"));
 }
 
 #[test]
@@ -28839,7 +28854,7 @@ fn drilled_cube(points: &[[f64; 2]], direction: [f64; 3]) -> Model {
         "shape": {"construction": {"kind": "form", "value": {"kind": {"kind": "simple"}}}, "diameter": 3.0},
         "extent": {"kind": "through_all"}}}}, "source_properties": {}, "source_content": []}));
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base
     }
 }
