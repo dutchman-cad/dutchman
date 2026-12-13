@@ -165,3 +165,7 @@ When turning a reproduction into an in-code history fixture, assemble its comple
 geometry and profile loops before translating it to design records. A selection translated
 while its boundary curves are missing may become an unresolved operation; adding curves
 afterward does not restore that selection.
+
+A repeated radius or diameter dimension can be represented in a synthetic design fixture
+by one radial constraint per curve, all referring to the original parameter. Keep each
+constraint identity distinct so none of the dimensioned curves disappears during decoding.

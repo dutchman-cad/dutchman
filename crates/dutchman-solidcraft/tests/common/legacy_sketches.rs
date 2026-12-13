@@ -12,7 +12,7 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
         .and_then(Value::as_array)
     {
         wire["design"]["sketch_constraints"] =
-            json!(rows.iter().map(constraint).collect::<Vec<_>>());
+            json!(rows.iter().flat_map(constraints).collect::<Vec<_>>());
     }
     let entities: Vec<
         cadmpeg_ir::design::ops::sketch::SketchEntity<cadmpeg_ir::design::ops::sketch::Planar>,
@@ -245,6 +245,31 @@ fn region_picks(
         } else { return None };
         Some(json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}}))
     }).collect()
+}
+
+// A legacy aggregate dimension binds every member to the same source parameter.
+// Design radial constraints each name one curve; expand without copying a solved
+// number or replacing the source parameter with an inferred equality.
+fn constraints(row: &Value) -> Vec<Value> {
+    let definition = &row["definition"];
+    let measure = match definition["kind"].as_str() {
+        Some("repeated_radius") => "radius",
+        Some("repeated_diameter") => "diameter",
+        _ => return vec![constraint(row)],
+    };
+    definition["entities"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, entity)| {
+            let mut member = row.clone();
+            member["id"] = json!(format!("{}-member-{index}", row["id"].as_str().unwrap()));
+            member["definition"] = json!({"kind":measure,"entity":entity,
+                "parameter":definition["parameter"]});
+            constraint(&member)
+        })
+        .collect()
 }
 
 fn constraint(row: &Value) -> Value {
@@ -567,5 +592,41 @@ mod loft_region_regressions {
             serde_json::from_value(picks).unwrap();
         let outer = &selection["picks"]["value"][0]["target"]["value"]["region"]["outer"];
         assert_eq!(outer, &json!([{"entity":"test:design:sketch-entity#2"}]));
+    }
+}
+
+#[cfg(test)]
+mod repeated_radial_regressions {
+    use super::*;
+
+    #[test]
+    fn repeated_radial_members_keep_the_same_parameter_and_distinct_identities() {
+        for (kind, measure) in [
+            ("repeated_radius", "radius"),
+            ("repeated_diameter", "diameter"),
+        ] {
+            let members = constraints(&json!({"id":"test:design:sketch-constraint#1",
+                "sketch":"test:design:sketch#1","definition":{"kind":kind,
+                    "entities":["test:design:sketch-entity#1","test:design:sketch-entity#2"],
+                    "parameter":"test:design:parameter#1"}}));
+            assert_eq!(members.len(), 2);
+            assert_ne!(members[0]["id"], members[1]["id"]);
+            for (index, member) in members.iter().enumerate() {
+                let _: cadmpeg_ir::design::ops::sketch::SketchConstraint<
+                    cadmpeg_ir::design::ops::sketch::Planar,
+                > = serde_json::from_value(member.clone()).unwrap();
+                assert_eq!(member["relation"]["kind"], "radial");
+                assert_eq!(member["relation"]["value"]["measure"], measure);
+                assert_eq!(
+                    member["relation"]["value"]["of"],
+                    format!("test:design:sketch-entity#{}", index + 1)
+                );
+                assert_eq!(
+                    member["relation"]["value"]["value"],
+                    json!({
+                    "kind":"parameter","value":"test:design:parameter#1"})
+                );
+            }
+        }
     }
 }
