@@ -572,7 +572,23 @@ pub(super) fn dependencies(
                 if ids.is_empty() {
                     return Err("feature dependency selection is empty".into());
                 }
-                for native in ids {
+                for (index, native) in ids.iter().enumerate() {
+                    // Fillets accept faces as well as edges. Provenance must use
+                    // the same typed operand as boundary expansion, not search the
+                    // edge history for a face's deterministic id.
+                    let operand = if named.len() == ids.len() {
+                        named.get(index).unwrap_or(&query)
+                    } else {
+                        &query
+                    };
+                    let kind = if operation == Some("fillet")
+                        && key == "entities"
+                        && operand.get("entityType").and_then(Value::as_str) == Some("FACE")
+                    {
+                        topology::OperandKind::Face
+                    } else {
+                        kind
+                    };
                     let producer = inputs.producer_with_explicit(
                         ordinal,
                         native

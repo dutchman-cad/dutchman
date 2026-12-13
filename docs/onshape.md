@@ -806,3 +806,5 @@ Same-document and version-pinned external Variable Studio snapshots seed scalar,
 Empty document and version IDs on a Variable Studio reference mean a same-document import; they are accepted as discriminators, not treated as missing required text. Missing or non-string discriminators and unpinned external imports remain refused.
 
 Fillet FACE picks expand to the selected face’s stored boundary edges at the same rollback position before tangent propagation. Missing faces or edges still refuse; faces with repeated seam coedges are not supported yet.
+
+Fillet dependency provenance uses the query’s stored entity type before expanding a face boundary. A face ID is checked in face history, and every expanded edge is still checked against its own rollback provenance.

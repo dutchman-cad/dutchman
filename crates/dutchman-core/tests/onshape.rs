@@ -3000,6 +3000,7 @@ fn fillet_face_picks_expand_only_their_rollback_boundary() {
                 e["geometry"] = json!({"startPoint":{"x":0.005,"y":0,"z":0},"endPoint":{"x":0.005,"y":0,"z":0},"midPoint":{"x":-0.005,"y":0,"z":0}});
             }
             if path.ends_with("features.json") {
+                let producer = v["features"][1]["featureId"].as_str().unwrap().to_owned();
                 let params = v["features"][2]["parameters"].as_array_mut().unwrap();
                 let query = &mut params
                     .iter_mut()
@@ -3010,7 +3011,7 @@ fn fillet_face_picks_expand_only_their_rollback_boundary() {
                 } else {
                     face
                 }]);
-                let literal = json!({"queryType":"SWEPT_FACE","entityType":if mode == "edge-kind" {"EDGE"} else {"FACE"}});
+                let literal = json!({"queryType":"SWEPT_FACE","entityType":if mode == "edge-kind" {"EDGE"} else {"FACE"},"operationId":[format!("{producer}.extrude")]});
                 query["queryString"] = json!(format!(
                     "query=qCompressed(1.0,{},id);",
                     serde_json::to_string(&format!("%{}", stop_compact(&literal))).unwrap()
