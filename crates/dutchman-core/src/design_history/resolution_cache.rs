@@ -31,6 +31,7 @@ struct Cache {
     failures: BTreeMap<Key, StateResolutionError>,
     projection: Option<(Document, Projection)>,
     projection_bytes: usize,
+    projection_scans: BTreeMap<Document, bool>,
     body_counts: BTreeMap<Key, usize>,
     bytes: usize,
     peak: usize,
@@ -41,6 +42,19 @@ struct Cache {
 }
 
 impl Cache {
+    fn next_projection_scan(&mut self, document: Document) -> bool {
+        if let Some(reverse) = self.projection_scans.get_mut(&document) {
+            let current = *reverse;
+            *reverse = !current;
+            current
+        } else {
+            if self.projection_scans.len() < MAX_FAILURES {
+                self.projection_scans.insert(document, true);
+            }
+            false
+        }
+    }
+
     fn next_stamp(&mut self) -> u64 {
         if let Some(next) = self.clock.checked_add(1) {
             self.clock = next;
@@ -514,10 +528,10 @@ pub(super) fn body_count(
 pub(super) fn projection(
     ir: &CadIr,
     report: &mut Report,
-    work: impl FnOnce(&mut Report) -> Option<(serde_json::Value, Projected)>,
+    work: impl FnOnce(&mut Report, bool) -> Option<(serde_json::Value, Projected)>,
 ) -> Option<(serde_json::Value, Projected)> {
     let Some((cache, binding)) = active(ir) else {
-        return work(report);
+        return work(report, false);
     };
     let saved = cache
         .borrow()
@@ -526,12 +540,13 @@ pub(super) fn projection(
         .filter(|(doc, _)| doc == &binding.document)
         .map(|(_, value)| value.clone());
     if let Some((result, saved_report)) = saved {
-        projection_diagnostic(true, cache.borrow().projection_bytes);
+        projection_diagnostic(true, cache.borrow().projection_bytes, None);
         report.append(saved_report);
         return result;
     }
+    let reverse = cache.borrow_mut().next_projection_scan(binding.document);
     let mut local = Report::default();
-    let result = work(&mut local);
+    let result = work(&mut local, reverse);
     let mut size = ByteCount(0, MAX_PROJECTION_BYTES);
     let fits = serde_json::to_writer(&mut size, &result.as_ref().map(|(rows, _)| rows)).is_ok()
         && size.0 <= MAX_PROJECTION_BYTES;
@@ -540,14 +555,14 @@ pub(super) fn projection(
         cache.projection = Some((binding.document, (result.clone(), local.clone())));
         cache.projection_bytes = size.0;
     }
-    projection_diagnostic(false, cache.borrow().projection_bytes);
+    projection_diagnostic(false, cache.borrow().projection_bytes, Some(reverse));
     report.append(local);
     result
 }
 
-fn projection_diagnostic(hit: bool, bytes: usize) {
+fn projection_diagnostic(hit: bool, bytes: usize, reverse: Option<bool>) {
     if std::env::var_os("DUTCHMAN_PROFILE_STATES").is_some() {
-        let event = serde_json::json!({"dutchman_projection_cache":{"hit":hit,"retained_wire_bytes":bytes}});
+        let event = serde_json::json!({"dutchman_projection_cache":{"hit":hit,"retained_wire_bytes":bytes,"reverse_scan":reverse}});
         let _ = writeln!(std::io::stderr().lock(), "{event}");
     }
 }
@@ -589,6 +604,45 @@ mod tests {
             "content":{"base":{"kind":"empty"},"delta":cadmpeg_ir::design::evaluation::StateDelta::default()}
         })).unwrap());
         (ir, id)
+    }
+
+    #[test]
+    fn reverse_repeated_sweep_reuses_a_byte_bounded_tail() {
+        let (ir, id) = fixture();
+        let state = Rc::new(
+            ir.resolved_evaluation_state(&id, &ResourceLimits::default())
+                .unwrap(),
+        );
+        const COUNT: usize = 597;
+        const RETAINED: usize = 177;
+        let budget = state_bytes(&state).checked_mul(RETAINED).unwrap();
+        let mut cache = Cache::default();
+        let document = [0; 32];
+        for pass in 0..3 {
+            let reverse = cache.next_projection_scan(document);
+            assert_eq!(reverse, pass == 1);
+            let mut order: Vec<_> = (0..COUNT).collect();
+            if reverse {
+                order.reverse();
+            }
+            for n in order {
+                cache
+                    .read_bounded(
+                        (document, format!("test:evaluation#{n}"), 1),
+                        budget,
+                        || Ok(Rc::clone(&state)),
+                    )
+                    .unwrap();
+            }
+            assert_eq!(cache.hits, pass * RETAINED);
+            assert_eq!(cache.misses, COUNT + pass * (COUNT - RETAINED));
+            assert_eq!(cache.peak, RETAINED);
+            assert!(cache.bytes <= budget);
+        }
+        assert!(
+            !cache.next_projection_scan([1; 32]),
+            "another document starts forward"
+        );
     }
 
     #[test]
@@ -826,7 +880,7 @@ mod tests {
         );
         with_document(&ir, "writer", || {
             let (_, binding) = active(&ir).unwrap();
-            let cached = projection(&ir, &mut Report::default(), |_| {
+            let cached = projection(&ir, &mut Report::default(), |_, _| {
                 panic!("projection must be reused")
             });
             assert_eq!(cached, first);

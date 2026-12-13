@@ -283,15 +283,20 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     resolution_cache::with_document(ir, "projection", || {
-        resolution_cache::projection(ir, report, |report| {
+        resolution_cache::projection(ir, report, |report, reverse| {
             let design = serde_json::to_value(&ir.design).ok()?;
-            project_design(ir, &design, report)
+            project_design(ir, &design, report, reverse)
         })
     })
 }
 
 /// Project the serialized design through the same timeline and operation gates.
-fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
+fn project_design(
+    ir: &CadIr,
+    design: &Value,
+    report: &mut Report,
+    reverse: bool,
+) -> Option<(Value, Projected)> {
     if without_design_history(ir) {
         return project_without_history(design, report);
     }
@@ -313,10 +318,15 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         }
     };
     let outputs_index = states::StateIndex::new(ir);
-    plan.datum_inputs = plan
-        .order
-        .members
+    // A new projection has a new local StateIndex. Alternate the internal scan
+    // on recomputation so the previous sweep's LRU tail is consumed first.
+    let mut scan: Vec<&String> = plan.order.members.iter().collect();
+    if reverse {
+        scan.reverse();
+    }
+    plan.datum_inputs = scan
         .iter()
+        .copied()
         .filter(|id| {
             plan.features
                 .get(*id)
@@ -327,10 +337,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .cloned()
         .collect();
     // The faces and edges a pick can only name in the state just before its feature.
-    plan.input_topologies = plan
-        .order
-        .members
+    plan.input_topologies = scan
         .iter()
+        .copied()
         .filter(|id| plan.reads_input_topology(id))
         .filter_map(|id| {
             if plan
@@ -346,6 +355,10 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         })
         .collect();
+    if reverse {
+        // Operation readers and output JSON retain the original timeline order.
+        plan.input_topologies.reverse();
+    }
     // Blends may pin their picks to a specific historical input position. Keep those
     // separate from the implicit input so a missing pin cannot use a nearby state.
     for id in &plan.order.members {
@@ -1461,5 +1474,59 @@ fn input_references(value: &Value, id: &str) -> bool {
             (key == "inputs" && contains_reference(value, id)) || input_references(value, id)
         }),
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod scan_order_tests {
+    #![allow(clippy::unwrap_used)]
+    use super::*;
+
+    #[test]
+    fn reverse_internal_scan_preserves_projected_rows_and_messages() {
+        let mut ir = tests::design_only(
+            (1..=4)
+                .map(|n| {
+                    tests::feature(
+                        n,
+                        "Extrude",
+                        tests::extrude(n, Some(tests::blind(5.0)), tests::new_body()),
+                    )
+                })
+                .collect(),
+            (1..=4).map(|n| tests::square_sketch(n, n)).collect(),
+            None,
+        );
+        let scope = ir.design.scopes.first().unwrap().definition.clone();
+        for n in 1..=4 {
+            let delta = cadmpeg_ir::design::evaluation::StateDelta {
+                records: ir.geometry.clone(),
+                ..Default::default()
+            };
+            ir.design.evaluations.push(serde_json::from_value(json!({
+                "id":format!("test:evaluation#{n}"),"scope":scope,"status":"current",
+                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":tests::feature_id(n)}}},
+                "content":{"base":{"kind":"empty"},"delta":delta}
+            })).unwrap());
+        }
+        let design = serde_json::to_value(&ir.design).unwrap();
+        let mut forward_report = Report::default();
+        let forward = project_design(&ir, &design, &mut forward_report, false);
+        let mut reverse_report = Report::default();
+        let reverse = project_design(&ir, &design, &mut reverse_report, true);
+        assert_eq!(forward, reverse);
+        assert_eq!(
+            format!("{:?}", forward_report.losses()),
+            format!("{:?}", reverse_report.losses())
+        );
+        let rows = &forward.as_ref().unwrap().0;
+        assert!(
+            rows.get("feature_input_topologies")
+                .and_then(Value::as_array)
+                .unwrap()
+                .len()
+                >= 2,
+            "compare several sampled inputs so the row-order check is meaningful"
+        );
     }
 }

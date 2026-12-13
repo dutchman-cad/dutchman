@@ -1217,3 +1217,7 @@ a defensive ceiling of 8192 entries, and one projected-history result under a 12
 serialized-size budget; oversized
 results are used without retention. Evicted full states can require another resolution.
 These budgets describe retained serialized size, rather than a limit on total process RSS.
+
+When a completed projection cannot be retained and must be recomputed, its internal input-state
+scan alternates direction to reuse the last sweep's cached states first. Input rows are restored
+to timeline order before mapping; projected rows and report order remain unchanged.
