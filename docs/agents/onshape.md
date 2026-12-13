@@ -115,3 +115,9 @@ intervals from the carrier. Intersected carriers still require complete cut coun
 Historical rail fixtures distinguish native selection identities without inventing
 which feature generated an edge. Attached bend fixtures supply complete relief
 and transition records when testing the pinned schema.
+
+Synthetic design-history scopes must name a real model product definition. The
+shared core recipe adds an embedded definition for its synthetic scope without
+assigning the cube's unrelated geometry to that definition. Keep neutral
+validation enabled in parameter and hole regressions; a minted scope ID alone
+is not a product record.
