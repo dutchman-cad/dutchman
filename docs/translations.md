@@ -1,6 +1,9 @@
 # Translating the desktop app
 
-The desktop app's text moves into catalogs one window at a time. The diagnosis window
+The desktop app's text moves into catalogs one window at a time.
+The batch results keep counts in their headings and actions on separate lines. The private
+batch upload review uses the English and German catalogs for its title, privacy explanation,
+attachment sizes, summary headers, and readiness labels. Sizes use B, KiB, and MiB. The diagnosis window
 (**Diagnose this file**), the folder check page (**Check a folder**), the problem report
 review (**Send a problem report**), Onshape controls, the Electronics module's version line and
 buttons in Settings, the **Export from Fusion** window's CAD Lifeboat install and open step,
@@ -42,6 +45,13 @@ The Onshape window's CAD Lifeboat export lines use the catalogs too: waiting for
 progress, the pause, and how long it lasts, done or stopped, and the reason an export stopped,
 with the **Stop**, **Open**, and **Download CAD Lifeboat** buttons. The message CAD Lifeboat adds
 itself and the errors when the export job can't be written stay English for now.
+
+The completed batch summary uses English and German catalog text, with count-neutral
+labels for perfect conversions, real problems, notes, and private sends. Translated batch ids
+belong only in the translated catalog, not in the pending catalog.
+
+The batch private-send review uses English and German catalog text for its consent notice,
+**Send** and **Cancel** buttons, and successful-send confirmation.
 
 The saved Onshape API pacing control and queued-batch confirmation, including the call
 and pacing estimate and the confirmation buttons use English and German catalog text.
