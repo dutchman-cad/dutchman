@@ -978,7 +978,7 @@ fn extruded_round(
     axis: V3,
     radius: f64,
     ctx: &Context,
-) -> Option<Round> {
+) -> Result<Round, &'static str> {
     let op = super::operation(previous);
     if radius <= 0.0
         || op.get("op").and_then(Value::as_str) != Some("new_body")
@@ -992,51 +992,67 @@ fn extruded_round(
             .get("start")
             .is_some_and(|s| s.get("kind").and_then(Value::as_str) != Some("profile_plane"))
     {
-        return None;
+        return Err("extrusion_form");
     }
-    let length = number(op.pointer("/extent/side/termination/length"))?;
+    let length =
+        number(op.pointer("/extent/side/termination/length")).ok_or("extrusion_length_missing")?;
     if length <= 0.0 {
-        return None;
+        return Err("extrusion_positive_length");
     }
     let sign = match op.pointer("/direction/kind").and_then(Value::as_str) {
         None | Some("profile_normal") => 1.0,
         Some("reversed_profile_normal") => -1.0,
-        _ => return None,
+        _ => return Err("extrusion_normal_direction"),
     };
-    let (id, selection) = super::profile::profile(op.get("profile"), ctx).ok()?;
+    let (id, selection) = super::profile::profile(op.get("profile"), ctx)
+        .map_err(|_| "extrusion_profile_unresolved")?;
     if selection.get("type").and_then(Value::as_str) != Some("all") {
-        return None;
+        return Err("profile_selection_all");
     }
-    let sketch = ctx.sketches.get(&id)?;
-    let profiles = ctx.row("sketches", &id)?.get("profiles")?.as_array()?;
+    let sketch = ctx.sketches.get(&id).ok_or("mapped_sketch_missing")?;
+    let profiles = ctx
+        .row("sketches", &id)
+        .and_then(|r| r.get("profiles"))
+        .and_then(Value::as_array)
+        .ok_or("profile_loops_missing")?;
     let [profile] = profiles.as_slice() else {
-        return None;
+        return Err("single_filled_profile");
     };
-    let [entry] = profile.as_array()?.as_slice() else {
-        return None;
+    let [entry] = profile.as_array().ok_or("profile_uses_missing")?.as_slice() else {
+        return Err("single_circle_use");
     };
-    let entity = entry.get("entity")?.as_str()?;
-    let curve = sketch.curve(entity)?;
+    let entity = entry
+        .get("entity")
+        .and_then(Value::as_str)
+        .ok_or("profile_entity_missing")?;
+    let curve = sketch.curve(entity).ok_or("mapped_circle_missing")?;
     if curve.kind != "circle" || dot(sketch.normal, axis).abs() < 1.0 - 1e-9 {
-        return None;
+        return Err("circle_and_parallel_axis");
     }
-    let source = ctx.row("sketch_entities", entity)?;
+    let source = ctx
+        .row("sketch_entities", entity)
+        .ok_or("source_circle_missing")?;
     if source.get("sketch").and_then(Value::as_str) != Some(id.as_str())
         || source.pointer("/geometry/kind").and_then(Value::as_str) != Some("circle")
-        || (number(source.pointer("/geometry/radius"))? - radius).abs() > ON
+        || (number(source.pointer("/geometry/radius")).ok_or("source_radius_missing")? - radius)
+            .abs()
+            > ON
     {
-        return None;
+        return Err("source_circle_matches");
     }
-    let (_, center) = sketch.points.get(curve.center?)?;
+    let (_, center) = sketch
+        .points
+        .get(curve.center.ok_or("circle_center_missing")?)
+        .ok_or("circle_center_missing")?;
     let base = sketch.world(*center);
     let delta = sub(base, origin);
     let low = dot(delta, axis);
     let off = sub(delta, add([0.0; 3], axis, low));
     if dot(off, off).sqrt() > ON {
-        return None;
+        return Err("extrusion_coaxial_axis");
     }
     let end = low + sign * length * dot(sketch.normal, axis);
-    Some(Round {
+    Ok(Round {
         origin,
         axis,
         radius,
@@ -1047,29 +1063,56 @@ fn extruded_round(
 
 /// A saved cylinder is usable only when the last mapped builder proves its carrier
 /// and finite extent. The saved result alone may contain faces made by the hole.
-fn saved_round(feature: &Value, selection: &Value, ctx: &Context) -> Option<Round> {
-    let ids = match selection.get("kind")?.as_str()? {
-        "faces" => selection.get("value")?,
-        "resolved" => selection.pointer("/value/faces")?,
-        _ => return None,
+fn saved_round_checked(
+    feature: &Value,
+    selection: &Value,
+    ctx: &Context,
+) -> Result<Round, &'static str> {
+    let ids = match selection
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or("saved_selection_kind")?
+    {
+        "faces" => selection.get("value").ok_or("saved_face_ids_missing")?,
+        "resolved" => selection
+            .pointer("/value/faces")
+            .ok_or("saved_face_ids_missing")?,
+        _ => return Err("saved_selection_kind"),
     }
-    .as_array()?;
+    .as_array()
+    .ok_or("saved_face_ids_missing")?;
     let [id] = ids.as_slice() else {
-        return None;
+        return Err("single_saved_face");
     };
-    let face = ctx.row("faces", id.as_str()?)?;
+    let face = ctx
+        .row("faces", id.as_str().ok_or("saved_face_id_missing")?)
+        .ok_or("saved_face_missing")?;
     if face.get("sense").and_then(Value::as_str) != Some("forward") {
-        return None;
+        return Err("forward_face_sense");
     }
     let surface = ctx
-        .row("surfaces", face.get("surface")?.as_str()?)?
-        .pointer("/geometry/value")?;
-    if surface.get("kind")?.as_str()? != "cylinder" {
-        return None;
+        .row(
+            "surfaces",
+            face.get("surface")
+                .and_then(Value::as_str)
+                .ok_or("saved_surface_missing")?,
+        )
+        .ok_or("saved_surface_missing")?
+        .pointer("/geometry/value")
+        .ok_or("saved_surface_geometry_missing")?;
+    if surface
+        .get("kind")
+        .and_then(Value::as_str)
+        .ok_or("saved_surface_kind_missing")?
+        != "cylinder"
+    {
+        return Err("saved_surface_cylinder");
     }
-    let origin = v3(surface.get("origin"))?;
-    let axis = v3(surface.get("axis")).and_then(unit)?;
-    let radius = number(surface.get("radius"))?;
+    let origin = v3(surface.get("origin")).ok_or("saved_origin_missing")?;
+    let axis = v3(surface.get("axis"))
+        .and_then(unit)
+        .ok_or("saved_axis_missing")?;
+    let radius = number(surface.get("radius")).ok_or("saved_radius_missing")?;
     let previous = ctx
         .arena("features")
         .iter()
@@ -1081,39 +1124,71 @@ fn saved_round(feature: &Value, selection: &Value, ctx: &Context) -> Option<Roun
                     .zip(feature.get("ordinal").and_then(Value::as_u64))
                     .is_some_and(|(before, current)| before < current)
         })
-        .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))?;
+        .max_by_key(|row| row.get("ordinal").and_then(Value::as_u64))
+        .ok_or("preceding_solid_missing")?;
     if !previous
         .get("id")
         .and_then(Value::as_str)
         .is_some_and(|id| ctx.feature_names.contains_key(id))
     {
-        return None;
+        return Err("preceding_solid_mapped");
     }
     if super::operation_kind(previous) == Some("extrude") {
         return extruded_round(previous, origin, axis, radius, ctx);
     }
     if super::operation_kind(previous) != Some("primitive") {
-        return None;
+        return Err("preceding_builder_supported");
     }
     let op = super::operation(previous);
-    if op.get("op")?.as_str()? != "new_body"
-        || op.pointer("/solid/kind")?.as_str()? != "cylinder"
-        || (number(op.pointer("/solid/angle"))? - std::f64::consts::TAU).abs() > 1e-9
-        || (number(op.pointer("/solid/radius"))? - radius).abs() > ON
+    if op
+        .get("op")
+        .and_then(Value::as_str)
+        .ok_or("builder_operation_missing")?
+        != "new_body"
+        || op
+            .pointer("/solid/kind")
+            .and_then(Value::as_str)
+            .ok_or("primitive_kind_missing")?
+            != "cylinder"
+        || (number(op.pointer("/solid/angle")).ok_or("primitive_angle_missing")?
+            - std::f64::consts::TAU)
+            .abs()
+            > 1e-9
+        || (number(op.pointer("/solid/radius")).ok_or("primitive_radius_missing")? - radius).abs()
+            > ON
         || radius <= 0.0
     {
-        return None;
+        return Err("primitive_full_matching_cylinder");
     }
-    let height = number(op.pointer("/solid/height"))?;
+    let height = number(op.pointer("/solid/height")).ok_or("primitive_height_missing")?;
     if height <= 0.0 {
-        return None;
+        return Err("primitive_positive_height");
     }
-    let frame = op.get("placement")?.as_array()?;
+    let frame = op
+        .get("placement")
+        .and_then(Value::as_array)
+        .ok_or("primitive_frame_missing")?;
     let component = |row: usize, column: usize| number(frame.get(row)?.get(column));
-    let base = [component(0, 3)?, component(1, 3)?, component(2, 3)?];
-    let x = [component(0, 0)?, component(1, 0)?, component(2, 0)?];
-    let y = [component(0, 1)?, component(1, 1)?, component(2, 1)?];
-    let along = [component(0, 2)?, component(1, 2)?, component(2, 2)?];
+    let base = [
+        component(0, 3).ok_or("primitive_frame_component_missing")?,
+        component(1, 3).ok_or("primitive_frame_component_missing")?,
+        component(2, 3).ok_or("primitive_frame_component_missing")?,
+    ];
+    let x = [
+        component(0, 0).ok_or("primitive_frame_component_missing")?,
+        component(1, 0).ok_or("primitive_frame_component_missing")?,
+        component(2, 0).ok_or("primitive_frame_component_missing")?,
+    ];
+    let y = [
+        component(0, 1).ok_or("primitive_frame_component_missing")?,
+        component(1, 1).ok_or("primitive_frame_component_missing")?,
+        component(2, 1).ok_or("primitive_frame_component_missing")?,
+    ];
+    let along = [
+        component(0, 2).ok_or("primitive_frame_component_missing")?,
+        component(1, 2).ok_or("primitive_frame_component_missing")?,
+        component(2, 2).ok_or("primitive_frame_component_missing")?,
+    ];
     if [x, y, along]
         .iter()
         .any(|v| (dot(*v, *v) - 1.0).abs() > 1e-9)
@@ -1121,25 +1196,29 @@ fn saved_round(feature: &Value, selection: &Value, ctx: &Context) -> Option<Roun
         || dot(x, along).abs() > 1e-9
         || dot(y, along).abs() > 1e-9
     {
-        return None;
+        return Err("primitive_rigid_frame");
     }
     if dot(along, axis).abs() < 1.0 - 1e-9 {
-        return None;
+        return Err("primitive_parallel_axis");
     }
     let delta = sub(base, origin);
     let low = dot(delta, axis);
     let off = sub(delta, add([0.0; 3], axis, low));
     if dot(off, off).sqrt() > ON {
-        return None;
+        return Err("primitive_coaxial_axis");
     }
     let end = low + height * dot(along, axis);
-    Some(Round {
+    Ok(Round {
         origin,
         axis,
         radius,
         low: low.min(end),
         high: low.max(end),
     })
+}
+
+fn saved_round(feature: &Value, selection: &Value, ctx: &Context) -> Option<Round> {
+    saved_round_checked(feature, selection, ctx).ok()
 }
 
 /// The whole cylinder a historical entry face is, when it is one; `None` for any other
@@ -1276,6 +1355,17 @@ fn earlier_face(
         .and_then(|row| row.pointer("/geometry/value"))
         .ok_or("its face's surface is missing")?;
     if geometry.get("kind").and_then(Value::as_str) != Some("plane") {
+        // Explicit lane diagnostic; emit static check names only, never source names or geometry.
+        if std::env::var("DUTCHMAN_HOLE_SUPPORT_PROBE").as_deref() == Ok("1") {
+            let failed = saved_round_checked(feature, selection, ctx).err();
+            eprintln!(
+                "HOLE_SUPPORT_PROBE {}",
+                json!({
+                    "ordinal": feature.get("ordinal").and_then(Value::as_u64),
+                    "failed_check": failed,
+                })
+            );
+        }
         return Err("a hole referring to a curved face is not mapped yet".to_owned());
     }
     let normal = v3(geometry.get("normal"))
@@ -1695,6 +1785,10 @@ mod tests {
             "a hole referring to a curved face is not mapped yet"
         );
         assert!(saved_round(&feature, &selection, &ctx).is_none());
+        assert_eq!(
+            saved_round_checked(&feature, &selection, &ctx).err(),
+            Some("preceding_solid_mapped")
+        );
         ctx.feature_names.insert("base".into(), "Cylinder".into());
         let definition = hole(json!({"profile":null, "face":selection,
             "placements":[{"kind":"directed", "position":{"x":4,"y":0,"z":6},
@@ -1785,6 +1879,10 @@ mod tests {
         ctx.sketches.insert("s".into(), sketch());
         ctx.feature_names.insert("base".into(), "Extrude".into());
         assert!(placement(&feature, &definition, &mut ctx).is_err());
+        assert_eq!(
+            saved_round_checked(&feature, &definition["face"], &ctx).err(),
+            Some("preceding_solid_mapped")
+        );
     }
 
     /// A sketch 10 mm up on XY with a circle about (3, 4) and a lone point at (-1, 0).
