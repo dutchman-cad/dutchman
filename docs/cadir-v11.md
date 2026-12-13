@@ -302,3 +302,11 @@ Synthetic history fixtures use the shared `dutchman-solidcraft/tests/common` ada
 Sketch consumers and native blockers remain in their stated timeline scope; body ownership
 alone does not move them into another product's timeline when that history has sketches.
 Parameter rows retain their ordinal order, and native profile picks retain their source name.
+
+For a public Fusion regression investigation, `lanejob/amb.sh` builds the CLI and
+`fusion_design_inventory` example, then records RailCore conversion reports and
+decoded design records under `.lane/out`. Run it through buildq with the RailCore
+input directory supplied through `--needs`. The inventory uses the normal reader;
+it does not decode native records separately. Counts of design records and emitted
+history rows must be compared separately because projection follows timeline
+membership, synthesizes owned sketches, and omits Fusion Position snapshots.
