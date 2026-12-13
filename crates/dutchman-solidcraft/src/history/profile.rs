@@ -411,6 +411,43 @@ pub(super) fn swept_area(profile: Option<&Value>, ctx: &Context) -> Option<f64> 
     super::crossing::selected_area(row, &entities, &wanted)
 }
 
+/// Area proof for the newly supported collinear-fragment case only.
+pub(super) fn coincident_area(profile: Option<&Value>, ctx: &Context) -> Option<f64> {
+    let profile = profile?;
+    if profile.get("kind")?.as_str()? != "sketch_regions" {
+        return None;
+    }
+    let value = profile.get("value")?;
+    // The new coincident-line proof deliberately accepts just one
+    // linear exterior. Mixed regions, holes and curved spans retain
+    // their refusal until they have an equally bounded area proof.
+    let regions = value.get("regions")?.as_array()?;
+    let [region] = regions.as_slice() else {
+        return None;
+    };
+    if region.get("kind")?.as_str()? != "trimmed"
+        || !region.get("hole_boundaries")?.as_array()?.is_empty()
+    {
+        return None;
+    }
+    let sketch = value.get("sketch")?.as_str()?;
+    let entities = sketch_entities(ctx, sketch);
+    let boundary = region.get("outer_boundary")?.as_array()?;
+    for edge in boundary {
+        let id = edge.get("entity")?.as_str()?;
+        let entity = entities
+            .iter()
+            .find(|row| row.get("id").and_then(Value::as_str) == Some(id))?;
+        if entity.pointer("/geometry/kind")?.as_str()? != "line" {
+            return None;
+        }
+    }
+    let (rings, _) =
+        super::crossing::sampled_trimmed_rings(&[boundary.as_slice()], &entities, false, &[false])?;
+    let area = super::crossing::ring_area(rings.first()?);
+    (area.is_finite() && area > 0.0).then_some(area)
+}
+
 /// Selected boundary samples in the source sketch's resolved model-space frame.
 pub(super) fn sweep_samples(
     profile: Option<&Value>,

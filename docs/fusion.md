@@ -1195,8 +1195,33 @@ whether the history can be retained; a mismatch keeps the imported final shape.
 Sketch-region fragment picks that resolve to equivalent bounded carriers share one
 selection when their resolved spans agree. Duplicate lines may run in either direction;
 round curves must state the same geometry and parameter bounds. Duplicate carriers do
-not create intersection cuts. Collinear carriers with different extents, inconsistent
-fragment counts, and boundaries that do not close uniquely remain named refusals.
+not create intersection cuts. Collinear line segments with different extents contribute
+only their endpoints as candidate cuts, including disjoint, touching, containing, and
+partly overlapping segments. The stated fragment count and a uniquely closed boundary
+must still agree.
+
+These additional collinear cases require proof of the selected source region or matching
+source end faces. The design projector checks the stated fragment counts and a uniquely
+closed boundary; the writer then checks the boundary geometry and finds a unique interior
+point clear of holes and other curves. This source-region proof also works for supported
+curved boundaries, holes, and extrudes that cut or join an existing body. It does not
+require the source to store a separate end cap. The report retains `profile_unverified`
+when no end-face area comparison succeeded; replay and final-body verification still
+decide whether to retain editable history.
+
+For a new body with one linear exterior, an end-face area check additionally uses that
+feature's own unique stored output state, or the final source faces for a sole body
+producer. It keeps the existing plane and absolute/relative area tolerances. A measured
+area disagreement or ambiguous stored output remains a refusal, even if a source-region
+proof would otherwise succeed. Unsupported or ambiguous regions remain named refusals.
+
+For local diagnosis, `DUTCHMAN_REGION_CARRIERS=1` records the collinear carrier IDs and
+whether their bounded spans are disjoint, touching, containing, or overlapping. It also
+records which proof was used, unavailable area evidence, end-face counts and plane gaps,
+and measured areas with their tolerance. `lanejob/zl.sh` saves these observations under
+`.lane/zl/` alongside the conversion report; observations can repeat across projections.
+It also writes `.lane/out/zl.counts.txt` for the build worker to return: mapped and blocked
+counts followed by up to five distinct non-cascade reasons in report order.
 
 For design-layer picks, the implicit input is the nearest evaluated state before
 the feature in the design's global timeline order, including evaluations stored

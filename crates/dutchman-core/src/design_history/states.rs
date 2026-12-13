@@ -402,6 +402,43 @@ impl<'a> StateIndex<'a> {
         let evaluation = self.evaluations.ids.get(id)?;
         Some(self.resolve(evaluation)?.records.clone())
     }
+    /// The unique, exact stored state after a feature, including a body whose
+    /// faces happen to be unchanged in the final model. Unlike `made_by`, this
+    /// is evidence for a geometric proof, not a request to import a history body.
+    /// Ambiguous or unreadable snapshots must not fall back to final geometry.
+    pub fn output_topology(&self, feature: &str) -> Result<Option<Rc<Topology>>, String> {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return Ok(None);
+        };
+        let (kind, id) = position_key(&place.after);
+        let mut evaluations = self
+            .evaluations
+            .states
+            .get(&(place.scope.definition.as_str(), kind, id))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|evaluation| evaluation.configuration == place.scope.active_configuration);
+        let Some(evaluation) = evaluations.next() else {
+            return Ok(None);
+        };
+        if evaluations.next().is_some() {
+            return Err("several source states describe its output".into());
+        }
+        let state = self
+            .resolve(evaluation)
+            .ok_or("its stored output faces cannot be resolved")?;
+        let [body] = state.records.bodies.as_slice() else {
+            return Err("its stored output does not name one body".into());
+        };
+        if bodies(self, place.scope, &place.before)
+            .is_some_and(|(_, before, _)| before.contains_key(body.id.as_str()))
+        {
+            return Err("its stored output body already exists before the feature".into());
+        }
+        Ok(Some(state.records.clone()))
+    }
+
     /// Records held by a historical body.
     pub fn topology(&self, body: &StateBody) -> Option<Topology> {
         let evaluation = self.evaluations.ids.get(body.evaluation.as_str())?;

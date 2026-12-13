@@ -1200,6 +1200,38 @@ impl Rows {
                         }
                     }
                 }
+                let mut definition = definition;
+                // Fragment proof markers are internal projection data, never
+                // fields of the typed profile reference.
+                fn take_face_proof(value: &mut Value) -> bool {
+                    match value {
+                        Value::Object(fields) => {
+                            let mut required =
+                                fields.remove("_coincident_face_proof") == Some(json!(true));
+                            for value in fields.values_mut() {
+                                required |= take_face_proof(value);
+                            }
+                            required
+                        }
+                        Value::Array(rows) => {
+                            let mut required = false;
+                            for row in rows {
+                                required |= take_face_proof(row);
+                            }
+                            required
+                        }
+                        _ => false,
+                    }
+                }
+                if take_face_proof(&mut definition) {
+                    if let Some(properties) = row
+                        .get_mut("source_properties")
+                        .and_then(Value::as_object_mut)
+                    {
+                        properties
+                            .insert("coincident_fragment_face_proof".into(), json!("required"));
+                    }
+                }
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);

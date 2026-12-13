@@ -629,6 +629,11 @@ impl Sketches<'_> {
                     json!(boundary.as_array().into_iter().flatten().map(|edge| {
                         let mut row = json!({"entity": edge.get("entity"),
                             "reversed": edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)});
+                        if edge.get("_coincident_face_proof") == Some(&json!(true)) {
+                            if let Some(fields) = row.as_object_mut() {
+                                fields.insert("_coincident_face_proof".into(), json!(true));
+                            }
+                        }
                         if let Some(range) = edge.get("interval") {
                             if let Some(fields) = row.as_object_mut() {
                                 fields.insert("parameter_range".into(), range.clone());

@@ -2599,3 +2599,10 @@ boundary in global design timeline order, across streams and scopes.
 Where a design scope stores no evaluation, a blend's `edges` may be `kind: "carrier_edge"`:
 `value.edges` lists each pick's witness `curve` (a `line` or `circle` in model coordinates) and,
 where the source names it, the producing `feature`.
+
+Collinear sketch-fragment carriers with unequal extents keep the existing history status
+and reason fields. Their extrudes can map from a source-region proof (stated fragment
+counts, boundary closure, and a unique interior point), even without separate end faces.
+`profile_unverified` remains true unless an end-face area comparison succeeded. Measured
+area disagreements, ambiguous output states, and regions that cannot be proven keep a
+reason naming `coincident fragment carriers`. This adds no report fields.
