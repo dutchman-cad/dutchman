@@ -53,3 +53,7 @@ design sketch with no geometry or source STEP. Removing records from the old
 `native/onshape/features` arena does not remove features from a decoded design.
 Keep reader and fetch coverage in bundle-based tests; keep no-import, no-STEP-blob,
 and replay checks in the shared writer tests when porting their inputs.
+
+Feature-list mocks for loss-free fetch/read tests must state `rollbackIndex`
+explicitly. A single active sketch has its rollback bar after entry 1; an omitted
+position tests the decoder’s missing-position report instead.

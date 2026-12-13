@@ -1627,7 +1627,7 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
     mock.replies.extend([
         response(
             200,
-            json!({"sourceMicroversion":MID,"features":[sketch_only_features()]}),
+            json!({"sourceMicroversion":MID,"rollbackIndex":1,"features":[sketch_only_features()]}),
         ),
         snapshot_reply(&[]),
         response(200, json!({"microversionId":MID,"bodies":[]})),
