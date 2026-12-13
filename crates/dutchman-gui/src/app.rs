@@ -5081,34 +5081,33 @@ impl App {
                 ui.label(file_name(&row.input));
             }
         }
-        if !problems.is_empty() {
-            if ui
+        if !problems.is_empty()
+            && ui
                 .add_enabled(
                     !self.batch_confirm,
                     egui::Button::new(format(locale, Text::BatchSend, &[("count", &count)])),
                 )
                 .clicked()
-            {
-                self.batch_private_results = Default::default();
-                for index in problems {
-                    let result = self.prepare_consent(index, true);
-                    let card = if result.is_ok() {
-                        self.consent.card.take()
-                    } else {
-                        None
-                    };
-                    if let Some(row) = self.rows.get(index) {
-                        self.batch_private_results.entries.push(
-                            crate::report_consent::BatchEntry::new(
-                                row.input.clone(),
-                                card,
-                                result.err(),
-                            ),
-                        );
-                    }
+        {
+            self.batch_private_results = Default::default();
+            for index in problems {
+                let result = self.prepare_consent(index, true);
+                let card = if result.is_ok() {
+                    self.consent.card.take()
+                } else {
+                    None
+                };
+                if let Some(row) = self.rows.get(index) {
+                    self.batch_private_results.entries.push(
+                        crate::report_consent::BatchEntry::new(
+                            row.input.clone(),
+                            card,
+                            result.err(),
+                        ),
+                    );
                 }
-                self.batch_confirm = true;
             }
+            self.batch_confirm = true;
         }
         if self.batch_confirm {
             let endpoint = dutchman::report_send::endpoint();
