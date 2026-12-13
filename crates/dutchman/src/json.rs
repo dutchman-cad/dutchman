@@ -612,6 +612,10 @@ pub fn full_log(report: &Value, line: &str) -> String {
     let count = developer_details(report).len();
     if count > 0 {
         out.push_str(&format!("Developer details ({count})\n"));
+        for loss in developer_details(report) {
+            let (line, _) = loss_line(loss, true);
+            out.push_str(&format!("  {line}\n"));
+        }
     }
     out
 }
@@ -2392,11 +2396,10 @@ mod tests {
         assert_eq!(
             grouped_lines(&report),
             [
-                "losses: 5 in 4 components",
-                "  the design: history flattened (the design carries no feature history); 1 Info",
+                "losses: 3 in 3 components",
                 "  pin.ipt: 1 Dropped",
                 "  arm.ipt: 1 Degraded",
-                "  base.ipt: history flattened (feature \"Fillet1\": fillet is not mapped yet); 1 Degraded, 1 Info",
+                "  base.ipt: history flattened (feature \"Fillet1\": fillet is not mapped yet); 1 Info",
             ]
         );
         let log = full_log(&report, "converted  top.iam -> top.solidcraft");
@@ -3058,15 +3061,12 @@ mod plain_note_tests {
             .into_iter()
             .map(|(line, _)| line)
             .collect();
-        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with("Degraded: This part's feature history couldn't be read"));
         assert!(!lines[0].contains("delta_state"));
-        // A note the table does not cover keeps its own text.
-        assert_eq!(
-            lines[1],
-            "Info: f3d/new.thing: Words nobody has translated."
-        );
-        assert_eq!(listed_losses(&report, false).len(), 2);
+        // Unknown internal codes wait under Developer details.
+        assert_eq!(listed_losses(&report, false).len(), 1);
+        assert_eq!(developer_details(&report).len(), 4);
     }
 
     #[test]
@@ -3140,9 +3140,10 @@ mod plain_note_tests {
             "Words.",
         ));
         let report = json!({"ok": true, "losses": list});
-        assert_eq!(listed_losses(&report, false).len(), 1);
+        assert!(listed_losses(&report, false).is_empty());
         assert_eq!(listed_losses(&report, true).len(), 15);
-        assert_eq!(grouped_lines(&report)[0], "losses: 1 in 1 component");
+        assert_eq!(grouped_lines(&report), ["losses: 0 in 0 components"]);
+        assert_eq!(developer_details(&report).len(), 15);
         assert_eq!(components(&report)[0].losses.len(), 15);
     }
 
@@ -3328,8 +3329,7 @@ mod missing_first_tests {
         assert!(view.components[0].lines[0].text.contains("Pin"));
         let log = full_log(&report, "converted");
         assert!(log.find("Pin").unwrap() < log.find("Fillet").unwrap());
-        assert!(log.ends_with("Developer details (1)\n"));
-        assert!(!log.contains("face 42"));
+        assert!(log.contains("Developer details (1)\n  Degraded: face 42: surface changed\n"));
         assert_eq!(report, original);
         assert_eq!(listed_losses(&report, true).len(), 4);
     }

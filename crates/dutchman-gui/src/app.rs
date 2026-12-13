@@ -8482,7 +8482,8 @@ mod tests {
         };
         let view = row.view();
         let lines = &view.components[0].lines;
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(view.developer_details.len(), 1);
         for width in [520.0, 1000.0] {
             let mut installed = false;
             let mut harness = egui_kittest::Harness::builder()

@@ -1747,10 +1747,10 @@ mod plain_note_tests {
             .text
             .starts_with("This part's feature history couldn't be read"));
         assert!(!lines[0].text.contains("delta_state"));
-        // Details hold the raw words of the listed note only; the notes that change nothing
-        // are in the full log alone.
-        assert_eq!(view.details.len(), 1);
-        assert!(view.details[0].text.contains("delta_state"));
+        // Raw decoder wording belongs under Developer details, including hidden notes.
+        assert!(view.details.is_empty());
+        assert_eq!(view.developer_details.len(), 3);
+        assert!(view.developer_details[0].text.contains("delta_state"));
         assert!(view.has_log);
     }
 
