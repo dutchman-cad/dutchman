@@ -82,12 +82,19 @@ fn row(feature: &Value) -> Result<Datum, String> {
                 .get("resolved")
                 .filter(|v| !v.is_null())
                 .cloned()
-                .or_else(|| {
-                    (name == "plane")
-                        .then(|| principal_frame(construction))
-                        .flatten()
+                .or_else(|| match name {
+                    "plane" => principal_frame(construction),
+                    "points" => principal_origin(construction),
+                    _ => None,
                 })
-                .ok_or("its plane origin is not resolved")?,
+                .ok_or_else(|| {
+                    match name {
+                        "points" => "its datum point is not resolved",
+                        "axis" => "its datum axis is not resolved",
+                        _ => "its plane origin is not resolved",
+                    }
+                    .to_owned()
+                })?,
         );
     }
     Ok(Datum {
@@ -142,6 +149,22 @@ pub(super) fn coincident_target(construction: &Value) -> Option<&Value> {
         return None;
     }
     pick.get("target")
+}
+
+/// The built-in Origin is a point, not an unresolved plane. Its principal
+/// reference states its position even when cadmpeg omits the resolved cache.
+fn principal_origin(construction: &Value) -> Option<Value> {
+    let target = coincident_target(construction)?;
+    if kind(target)? != "principal" {
+        return None;
+    }
+    let target = payload(target);
+    if target.get("entity")?.as_str()? != "origin"
+        || target.get("container").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    Some(super::json::xyz([0.0; 3]))
 }
 
 /// Preserve the older SolidWorks principal datum frames, including their axis
@@ -271,6 +294,43 @@ pub(super) mod tests {
                     "value":{"entity":entity}}}]}}}
         }]);
         wire
+    }
+
+    #[test]
+    fn stated_principal_origin_projects_as_a_point() {
+        let mut wire = principal("origin");
+        let construction = wire["definition"]["operation"]["value"]["element"]["value"].clone();
+        wire["definition"]["operation"]["value"]["element"] =
+            json!({"kind":"points","value":[construction]});
+        assert_eq!(
+            project(&wire).unwrap(),
+            json!({"kind":"datum_point",
+            "value":{"position":{"x":0.,"y":0.,"z":0.}}})
+        );
+        wire["definition"]["operation"]["value"]["element"]["value"][0]["resolved"] =
+            json!({"x":2.,"y":3.,"z":4.});
+        assert_eq!(
+            project(&wire).unwrap()["value"]["position"],
+            json!({"x":2.,"y":3.,"z":4.})
+        );
+        wire["definition"]["operation"]["value"]["element"]["value"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("resolved");
+        wire["definition"]["operation"]["value"]["element"]["value"][0]["inputs"] = json!([]);
+        assert_eq!(
+            project(&wire).unwrap_err(),
+            "its datum point is not resolved"
+        );
+    }
+
+    #[test]
+    fn a_plane_pick_does_not_supply_a_point_origin() {
+        let mut wire = principal("xy_plane");
+        let construction = wire["definition"]["operation"]["value"]["element"]["value"].clone();
+        wire["definition"]["operation"]["value"]["element"] =
+            json!({"kind":"points","value":[construction]});
+        assert!(project(&wire).is_err());
     }
 
     #[test]
