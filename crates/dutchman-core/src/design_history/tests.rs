@@ -325,6 +325,52 @@ fn a_cut_states_its_boolean() {
 }
 
 #[test]
+fn a_revolve_keeps_its_picked_region_with_a_later_feature() {
+    let (sketch, mut entities) = square_sketch(1, 1);
+    // Three independent loops on one sketch. Select the middle loop and retain
+    // the other two so whole-sketch inference would give a different profile.
+    for n in [2, 3] {
+        let (_, extra) = square_sketch(n, 1);
+        entities.extend(extra.into_iter().map(|mut entity| {
+            entity["sketch"] = json!(sketch_id(1));
+            for end in ["start", "end"] {
+                let u = &mut entity["definition"]["value"]["value"][end]["u"];
+                *u = json!(u.as_f64().unwrap() + f64::from(n) * 20.0);
+            }
+            entity
+        }));
+    }
+    let boundary =
+        |n: u32| {
+            json!((0..4).map(|k|
+        json!({"entity":format!("test:design:sketch-entity#{n}{k}"), "reversed":false})
+    ).collect::<Vec<_>>())
+        };
+    let mut turn = revolve(1, blind(std::f64::consts::TAU));
+    turn["value"]["profile"] = json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":"sketch_region",
+        "value":{"sketch":sketch_id(1),"region":{"outer":boundary(2),"holes":[]}}}}]}});
+    let mut later = extrude(1, Some(blind(2.0)), new_body());
+    later["value"]["profile"] = json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":"sketch_region",
+        "value":{"sketch":sketch_id(1),"region":{"outer":boundary(3),"holes":[]}}}}]}});
+    let mut ir = design_only(
+        vec![feature(1, "Turn", turn), feature(2, "Later", later)],
+        vec![(sketch, entities)],
+        None,
+    );
+    project(&mut ir, &mut Report::default()).unwrap();
+    let projected = rows(&ir);
+    let profile = &operation(&projected[1])["value"]["construction"]["value"]["profile"];
+    assert_eq!(profile["kind"], "sketch_regions");
+    assert_eq!(
+        profile["value"]["regions"],
+        json!([{"kind":"loops","outer":0,"holes":[]}])
+    );
+    assert_eq!(operation(&projected[2])["kind"], "extrude");
+}
+
+#[test]
 fn revolves_state_a_full_and_a_partial_turn() {
     let amount = |v: f64| {
         json!({"kind": "between", "start": {"kind": "at_origin"},
