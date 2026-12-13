@@ -2589,3 +2589,11 @@ Stored design input topology edge samples may additionally include `curve_kind`
 (`line` or `circle`) beside their endpoints, interior point, and tangent. Blend
 witness resolution uses this additive field to check a supplied curve category
 against the feature's input geometry.
+
+Carrier-only Creo blend and shell witnesses (without a point or endpoints) must
+identify exactly one edge or face in the consuming feature's stored input body.
+Stored edge samples may include an additive `curve` field containing the stated IR
+carrier. Lines, planes and cylinders are compared by carrier coincidence within
+1e-8; other IR kinds require matching carrier parameters within that tolerance.
+Zero matches and multiple matches produce named refusals. Consumed picks without
+a witness retain their existing refusal; the final body is never searched.

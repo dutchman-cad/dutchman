@@ -1119,6 +1119,21 @@ fn resolve_blend_edge<'a>(
     if kind(target) == Some("native") && pick.get("witness").is_none_or(Value::is_null) {
         return Err("its edge pick has no resolved input edge or witness".into());
     }
+    if let Some(witness) = pick.get("witness").filter(|w| super::carrier::only(w)) {
+        if let Some(curve) = witness
+            .get("curves")
+            .and_then(Value::as_array)
+            .and_then(|v| {
+                if let [curve] = v.as_slice() {
+                    Some(curve)
+                } else {
+                    None
+                }
+            })
+        {
+            return super::carrier::resolve(curve, state, members, "edge");
+        }
+    }
     let mut candidates = Vec::new();
     for id in members.iter().filter_map(Value::as_str) {
         let matches = match kind(target) {
@@ -1274,6 +1289,20 @@ fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
 #[cfg(test)]
 mod blend_tests {
     use super::*;
+
+    #[test]
+    fn generated_creo_edge_uses_carrier_witness() {
+        let curve = json!({"kind":"line","origin":{"x":-10.,"y":0.,"z":15.},"direction":{"x":1.,"y":0.,"z":0.}});
+        let pick = json!({"target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"edge","feature":"creo:model:feature#40"}}},"native":{"codec":"creo","value":{"kind":"integers","value":[45]}},"witness":{"curves":[curve]}});
+        let state = json!({"edge_geometry":[{"edge":"box-edge","curve":curve}]});
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, &[json!("box-edge")]).unwrap(),
+            "box-edge"
+        );
+        assert!(resolve_blend_edge(&pick, &state, &[json!("final-edge")])
+            .unwrap_err()
+            .contains("matches no edge"));
+    }
 
     #[test]
     fn current_blend_targets_resolve_only_unique_input_edges() {

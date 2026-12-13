@@ -285,8 +285,24 @@ fn selection_ids(
     let mut ids = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
-        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+        super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
         let target = pick.get("target").ok_or("its dress-up target is missing")?;
+        if target_kind == "face" {
+            if let Some(surface) = pick
+                .get("witness")
+                .filter(|w| super::carrier::only(w))
+                .and_then(|w| w.get("surface"))
+            {
+                let id = super::carrier::resolve(surface, topology, members, "face")?;
+                if !seen.insert(id) {
+                    return Err(
+                        "its dress-up picks are not unique members of its input topology".into(),
+                    );
+                }
+                ids.push(id);
+                continue;
+            }
+        }
         let identity = if let Some(resolved) = pick.get("resolved") {
             let [identity] = resolved
                 .as_array()

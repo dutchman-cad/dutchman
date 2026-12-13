@@ -33,6 +33,7 @@
 //! declines the feature, naming the parameter.
 
 mod body;
+mod carrier;
 pub(crate) mod configuration;
 mod datum;
 mod dress_up;

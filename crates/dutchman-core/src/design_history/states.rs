@@ -629,6 +629,23 @@ fn input_topology_in(index: &StateIndex<'_>, feature: &str) -> Option<Value> {
         let same_placement = owning
             .iter()
             .all(|body| placement(body) == placement(edge_body));
+        let mut carrier = None;
+        // Keep every stated carrier, including kinds the point sampler cannot evaluate.
+        // Raw carriers are in body coordinates: use them only for identity placement.
+        if same_placement
+            && placement(edge_body) == Some(cadmpeg_ir::transform::Transform::identity())
+        {
+            if let Some(curve) = stored_edges
+                .get(edge.as_str())
+                .and_then(|row| row.get("curve"))
+                .and_then(Value::as_str)
+                .and_then(|id| records.curves.iter().find(|row| row.id.as_str() == id))
+                .and_then(|row| serde_json::to_value(&row.geometry).ok())
+                .and_then(|row| row.get("value").cloned())
+            {
+                carrier = Some(curve);
+            }
+        }
         match same_placement
             .then(|| crate::input_edges::sample(&geometry_ir, edge, edge_body))
             .flatten()
@@ -636,10 +653,18 @@ fn input_topology_in(index: &StateIndex<'_>, feature: &str) -> Option<Value> {
             Some(mut sample) => {
                 if let Some(fields) = sample.as_object_mut() {
                     fields.insert("faces".to_owned(), json!(beside));
+                    if let Some(curve) = carrier.take() {
+                        fields.insert("curve".to_owned(), curve);
+                    }
                 }
                 sampled.push(sample);
             }
-            None => unsampled.extend(beside.iter().copied()),
+            None => {
+                if let Some(curve) = carrier {
+                    sampled.push(json!({"edge":edge,"curve":curve}));
+                }
+                unsampled.extend(beside.iter().copied());
+            }
         }
     }
     let mut kept = Vec::new();
