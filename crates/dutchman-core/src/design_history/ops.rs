@@ -990,6 +990,11 @@ fn blend(
 }
 
 fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result<Value, String> {
+    // An explicitly unread operand is a known blend with an unresolved pick.
+    // Keep its dimensions and kind so the writer can explain the refusal.
+    if selection == &json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}) {
+        return Ok(json!({"kind":"unresolved"}));
+    }
     if kind(selection) == Some("historical") {
         return Ok(selection.clone());
     }
@@ -1274,6 +1279,30 @@ fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
 #[cfg(test)]
 mod blend_tests {
     use super::*;
+
+    #[test]
+    fn unread_input_edges_keep_the_chamfer_and_its_dimensions() {
+        let operation = json!({"sets":[{
+            "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+            "size":{"kind":"distances","value":{
+                "first":{"kind":"literal","value":0.4},
+                "second":{"kind":"literal","value":0.8}}},
+            "flip":{"kind":"literal","value":false}
+        }],"controls":{"corners":[],"limits":[],"transitions":[]},
+            "native_options":{},"source_settings":{}});
+        let (row, _) = blend("chamfer", &operation, "f", &[], &Binder::new(&Value::Null)).unwrap();
+        assert_eq!(row["kind"], "chamfer");
+        assert_eq!(row["value"]["groups"][0]["edges"]["kind"], "unresolved");
+        assert_eq!(
+            row["value"]["groups"][0]["spec"],
+            json!({"kind":"two_distances","first":0.4,"second":0.8})
+        );
+        let mut native = operation["sets"][0]["edges"].clone();
+        native["native"] = json!(["unresolved source selection"]);
+        assert!(blend_edges(&native, "f", &[]).is_err());
+        let current = json!({"at":{"kind":"current"},"picks":{"kind":"unread"}});
+        assert!(blend_edges(&current, "f", &[]).is_err());
+    }
 
     #[test]
     fn current_blend_targets_resolve_only_unique_input_edges() {

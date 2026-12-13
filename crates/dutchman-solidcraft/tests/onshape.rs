@@ -623,14 +623,23 @@ fn typed_plate(edit: impl FnOnce(&mut Vec<Value>)) -> (Model, Report) {
     (model, report)
 }
 
+#[derive(Clone, Copy)]
+enum ParameterPlate {
+    Millimetres,
+    Inches,
+    UnresolvedSketch,
+}
+
 /// Bind dimensions and expression dependencies by design identity, independently of REST.
-fn typed_parameter_plate(fallback: bool) -> (Model, Report) {
+fn typed_parameter_plate(kind: ParameterPlate) -> (Model, Report) {
+    let fallback = matches!(kind, ParameterPlate::UnresolvedSketch);
+    let inches = !matches!(kind, ParameterPlate::Millimetres);
     let (mut model, report) = typed_plate(|_| {});
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     let reference = |key| json!({"kind":"reference","value":{
         "target":{"kind":"parameter","value":common::parameter_id(key)}
     }});
-    let (first, second, amount, expression) = if fallback {
+    let (first, second, amount, expression) = if inches {
         ("stock", "reach", 25.4, "1 in")
     } else {
         ("span", "thick", 20.0, "20 mm")
@@ -641,15 +650,17 @@ fn typed_parameter_plate(fallback: bool) -> (Model, Report) {
         second,
         "",
         "length",
-        Some(if fallback { 25.4 } else { 2.0 }),
+        Some(if inches { 25.4 } else { 2.0 }),
         None,
     );
     second["definition"]["value"]["value"]["tokens"] = json!([
-        reference(1), {"kind":"text","value":if fallback {" * 1"} else {" / 10"}}
+        reference(1), {"kind":"text","value":if inches {" * 1"} else {" / 10"}}
     ]);
-    if fallback {
+    if inches {
         first["unit"] = json!([{"symbol":"in","power":1}]);
         second["unit"] = first["unit"].clone();
+    }
+    if fallback {
         // A complete typed sketch whose attachment has not been resolved cannot map.
         wire["design"]["sketches"][0]["plane"]
             .as_object_mut()
@@ -661,9 +672,24 @@ fn typed_parameter_plate(fallback: bool) -> (Model, Report) {
         length["definition"]["value"]["value"]["tokens"] = json!([reference(1)]);
         let mut depth = common::parameter(4, "depth", "", "length", Some(2.0), Some(2));
         depth["definition"]["value"]["value"]["tokens"] = json!([reference(2)]);
+        if inches {
+            length["unit"] = first["unit"].clone();
+            depth["unit"] = first["unit"].clone();
+            length["definition"]["value"]["value"]["tokens"] = json!([
+                reference(1), {"kind":"text","value":" * (20 / 25.4)"}
+            ]);
+            depth["definition"]["value"]["value"]["tokens"] = json!([
+                reference(2), {"kind":"text","value":" / 12.7"}
+            ]);
+        }
         wire["design"]["parameters"] = json!([first, second, length, depth]);
         wire["design"]["features"][1]["definition"]["operation"]["value"]["span"]["end"]["value"] =
             json!({"kind":"parameter","value":common::parameter_id(4)});
+        if inches {
+            wire["design"]["features"][1]["definition"]["operation"]["value"]["span"] =
+                json!({"kind":"symmetric","measure":"total",
+                    "amount":{"kind":"parameter","value":common::parameter_id(4)}});
+        }
         wire["design"]["sketch_constraints"] = json!([{
             "id":"synthetic:design:sketch-constraint#1", "sketch":common::sketch_id(1),
             "relation":{"kind":"length","value":{
@@ -763,7 +789,7 @@ fn inch_variables(value: &mut Value) {
 
 #[test]
 fn inch_variables_keep_expressions_units_and_drive_dimensions_and_symmetric_depths() {
-    let (model, mut report) = synthetic_bundle(inch_variables);
+    let (model, mut report) = typed_parameter_plate(ParameterPlate::Inches);
     let doc = write_synthetic(&model, &mut report);
     let params = doc["params"].as_array().unwrap();
     let stock = params.iter().find(|p| p["name"] == "stock").unwrap();
@@ -798,7 +824,7 @@ fn inch_variables_keep_expressions_units_and_drive_dimensions_and_symmetric_dept
 
 #[test]
 fn design_parameters_survive_a_fallback_with_no_mapped_sketch() {
-    let (model, mut report) = typed_parameter_plate(true);
+    let (model, mut report) = typed_parameter_plate(ParameterPlate::UnresolvedSketch);
     let doc = write_synthetic(&model, &mut report);
     assert!(doc["features"]
         .as_array()
@@ -824,17 +850,37 @@ fn design_parameters_survive_a_fallback_with_no_mapped_sketch() {
 #[test]
 fn unequal_chamfers_keep_a_named_loss_when_the_shared_writer_cannot_prove_them() {
     for form in ["TWO_OFFSETS", "DISTANCE_ANGLE"] {
-        let (model, mut report) = synthetic_bundle(|value| {
-            let feature = &mut value["features"][2];
-            feature["featureType"] = json!("chamfer");
-            feature["parameters"].as_array_mut().unwrap().extend([
-                json!({"parameterId":"chamferType","value":form}),
-                json!({"parameterId":"width","expression":"0.4 mm"}),
-                json!({"parameterId":"width1","expression":"0.4 mm"}),
-                json!({"parameterId":"width2","expression":"0.8 mm"}),
-                json!({"parameterId":"angle","expression":"30 deg"}),
-            ]);
-        });
+        let (mut model, mut report) = typed_plate(|_| {});
+        let size = if form == "TWO_OFFSETS" {
+            json!({"kind":"distances","value":{
+                "first":common::lit(json!(0.4)),"second":common::lit(json!(0.8))
+            }})
+        } else {
+            json!({"kind":"distance_angle","value":{
+                "distance":common::lit(json!(0.4)),
+                "angle":common::lit(json!(std::f64::consts::PI / 6.0))
+            }})
+        };
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        // No captured input-edge witness is supplied: replay must not guess a pick.
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(common::feature(
+                3,
+                "Chamfer",
+                json!({"kind":"chamfer","value":{
+                    "sets":[{"edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+                        "size":size,"flip":common::lit(json!(false))}],
+                    "controls":{"corners":[],"limits":[],"transitions":[]},
+                    "native_options":{},"source_settings":{}
+                }}),
+            ));
+        wire["design"]["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"feature","value":common::feature_id(3)}));
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let doc = write_synthetic(&model, &mut report);
         assert!(doc["features"]
             .as_array()
@@ -1031,7 +1077,7 @@ fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
 
 #[test]
 fn part_studio_variables_drive_the_sketch_dimension_and_extrude_depth() {
-    let (model, mut report) = typed_parameter_plate(false);
+    let (model, mut report) = typed_parameter_plate(ParameterPlate::Millimetres);
     let host = Arc::new(Measurements {
         step: model.source_step.clone().unwrap(),
         calls: Mutex::default(),
