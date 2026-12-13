@@ -211,7 +211,7 @@ fn parameters(document: &Document, notes: &mut Notes) -> (Vec<Value>, sym::Param
         notes.push(
             Severity::Info,
             "openscad/customizer-comment",
-            "customizer ranges, choices and groups are kept in each parameter's comment: SolidCraft parameters have no slider".to_owned(),
+            "customizer ranges, choices, and groups are kept in each parameter's comment: SolidCraft parameters have no slider".to_owned(),
         );
     }
     (out, params)
@@ -282,7 +282,7 @@ impl SolidCraftWriter {
         notes.push(
             Severity::Info,
             "openscad/exact-curves",
-            "circles, cylinders, cones and spheres are exact; OpenSCAD's own output is a polygon at its $fn, so volumes differ slightly from the facets OpenSCAD would export".to_owned(),
+            "circles, cylinders, cones, and spheres are exact; OpenSCAD's own output is a polygon at its $fn, so volumes differ slightly from the facets OpenSCAD would export".to_owned(),
         );
         notes.flush(report);
         let mut design = json!({

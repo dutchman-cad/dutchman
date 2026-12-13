@@ -27,7 +27,9 @@ pub(super) fn project(
         .iter()
         .map(|(k, v)| (k.as_str(), *v))
         .collect();
+    let faces = |selection: &Value| super::body::historical(Some(selection), feature, plan);
     let selections = Selections {
+        faces: &faces,
         projected: _sketches,
         sketches: &sketches,
         entities: &entities,
@@ -53,6 +55,8 @@ fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
 }
 
 struct Selections<'a> {
+    /// Proves a face section's picks against the loft's input topology.
+    faces: &'a dyn Fn(&Value) -> Result<Value, String>,
     projected: &'a Sketches<'a>,
     sketches: &'a BTreeMap<&'a str, &'a Value>,
     entities: &'a BTreeMap<&'a str, &'a Value>,
@@ -104,6 +108,15 @@ impl Selections<'_> {
             .as_array()
             .filter(|p| !p.is_empty())
             .ok_or("a loft selection is empty")?;
+        if !path && picks.iter().any(|pick| pick.get("resolved").is_some()) {
+            // A face section keeps its input membership proof; the replay proves the face.
+            let held = json!({"at": selection.get("at"), "picks": selection.get("picks")});
+            let mut row = (self.faces)(&held)?;
+            row.as_object_mut()
+                .ok_or("a loft face section cannot be formed")?
+                .insert("kind".into(), json!("historical_faces"));
+            return Ok(row);
+        }
         let mut sketch = None;
         let mut curves = Vec::new();
         for pick in picks {

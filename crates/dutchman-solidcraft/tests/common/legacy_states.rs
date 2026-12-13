@@ -31,6 +31,16 @@ fn xyz(a: [f64; 3]) -> Value {
 
 /// Recover the line or circular carrier from the three synthetic samples.
 fn carrier(s: &Value) -> (Value, [f64; 2]) {
+    if let Some(curve) = s.pointer("/carrier/curve") {
+        if let Some(range) = s.pointer("/carrier/range").and_then(Value::as_array) {
+            if let (Some(a), Some(b)) = (
+                range.first().and_then(Value::as_f64),
+                range.get(1).and_then(Value::as_f64),
+            ) {
+                return (curve.clone(), [a, b]);
+            }
+        }
+    }
     let a = point(&s["start"]);
     let b = point(&s["end"]);
     let m = point(&s["interior"]);
@@ -72,6 +82,14 @@ fn carrier(s: &Value) -> (Value, [f64; 2]) {
 
 pub(super) fn translate(wire: &mut Value, inputs: Value) {
     let mut evaluations = rows(&wire["design"], "evaluations");
+    // Input snapshots are regenerated from the current projection. Their indices can
+    // move when a fixture inserts a feature; do not keep an old id at another position.
+    evaluations.retain(|evaluation| {
+        !evaluation["id"]
+            .as_str()
+            .is_some_and(|id| id.starts_with("test:input-"))
+    });
+
     for (index, input) in inputs.as_array().into_iter().flatten().enumerate() {
         let feature = &input["input_of"];
         let containers = rows(&wire["design"], "containers");
@@ -205,10 +223,12 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
             let body_index = owner
                 .as_ref()
                 .and_then(|o| bodies.iter().position(|b| *b == o["body"]))
-                .unwrap_or(0);
+                .or_else(|| {
+                    (bodies.len() == 1 && rows(input, "face_owners").is_empty()).then_some(0)
+                });
             // Faces belong to shells through Face.shell; shell members hold only
             // wire edges, free vertices and SubD, not duplicate face references.
-            records["faces"].as_array_mut().unwrap().push(json!({"id":face,"shell":id("shell",body_index),"surface":surface,"sense":if geometry.as_ref().is_some_and(|g|g["reversed"]==true){"reversed"}else{"forward"},"loops":if coedges.is_empty() {json!({"kind":"partial_unspecified","loops":[]})} else {json!({"kind":"classified","outer":ring,"inner":[]})}}));
+            records["faces"].as_array_mut().unwrap().push(json!({"id":face,"shell":body_index.map(|i| id("shell",i)).unwrap_or_else(|| id("shell",bodies.len())),"surface":surface,"sense":if geometry.as_ref().is_some_and(|g|g["reversed"]==true){"reversed"}else{"forward"},"loops":if coedges.is_empty() {json!({"kind":"partial_unspecified","loops":[]})} else {json!({"kind":"classified","outer":ring,"inner":[]})}}));
         }
         // Edges without face adjacency are explicit wire members, not orphan records.
         let wires: Vec<_> = samples
@@ -233,7 +253,7 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
         });
         evaluations.push(json!({"id":id("evaluation",0),"scope":scope["definition"],"status":"current","of":{"kind":"state","value":position},"content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":bodies.iter().filter_map(|b| b.as_str().map(|id| (id.to_owned(), scope["definition"].clone()))).collect::<serde_json::Map<String, Value>>(),"members":{},"instance_bodies":[],"poses":[]}}}));
     }
-    wire["design"]["evaluations"] = json!(evaluations);
+    super::store_evaluations(wire, evaluations);
 }
 
 // Missing surfaces in old sampled rows come from the synthetic body's carriers.

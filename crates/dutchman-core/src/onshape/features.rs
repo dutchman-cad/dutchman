@@ -738,7 +738,7 @@ pub(super) fn map(
                 inputs,
             )?;
             if thin {
-                return Err("thin-wall extrudes are not read through the design layer yet".into());
+                return Err("thin-wall extrudes are not supported yet: the design-history profile does not state the resolved wall boundaries".into());
             }
             if enabled(feature, "symmetric")? && value(feature, "endBound") != Some("BLIND") {
                 return Err("symmetric extrudes with this bound are not supported yet".into());
