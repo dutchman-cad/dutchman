@@ -207,3 +207,7 @@ feature attachment unresolved.
 Reference curves beside an unresolved nonplanar attachment should be separate owned
 spatial design records. Keep their exact bounded geometry and source owner; an ownerless
 model-view row or matching native-reference text does not establish that design relationship.
+
+Synthetic contour-flange travel is a signed design span relative to the solved sketch
+normal. For an opposite-normal source direction, negate the span's literal amount
+endpoints while keeping material side and travel magnitude independent.

@@ -10461,6 +10461,25 @@ fn contour_flange_model(change: Value) -> Model {
     for (key, value) in change.as_object().unwrap() {
         definition[key] = value.clone();
     }
+    let normal = &m["sketches"][0]["placement"]["frame"]["normal"];
+    let travel = &definition["direction"];
+    let normal = [
+        normal["x"].as_f64().unwrap(),
+        normal["y"].as_f64().unwrap(),
+        normal["z"].as_f64().unwrap(),
+    ];
+    let travel = [
+        travel["x"].as_f64().unwrap(),
+        travel["y"].as_f64().unwrap(),
+        travel["z"].as_f64().unwrap(),
+    ];
+    let dot = normal.iter().zip(travel).map(|(a, b)| a * b).sum::<f64>();
+    let cross = [
+        normal[1] * travel[2] - normal[2] * travel[1],
+        normal[2] * travel[0] - normal[0] * travel[2],
+        normal[0] * travel[1] - normal[1] * travel[0],
+    ];
+    let opposite = dot < 0.0 && cross.iter().all(|v| v.abs() < 1e-12);
     m["features"][1]["name"] = json!("Contour flange");
     m["features"][1]["definition"] = json!({
         "kind": "operation", "value": {
@@ -10468,6 +10487,28 @@ fn contour_flange_model(change: Value) -> Model {
         },
     });
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    if opposite {
+        // Design contour spans travel relative to the sketch normal. Preserve
+        // the old fixture's opposite direction in the typed signed endpoints.
+        let mut design = serde_json::to_value(&model.ir).unwrap();
+        let feature = design["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["id"] == "f3d:model:feature#2")
+            .unwrap();
+        if let Some(span) = feature.pointer_mut("/definition/operation/value/kind/value/extent") {
+            if span["kind"] == "between" && span["start"]["kind"] == "at_origin" {
+                for end in ["start", "end"] {
+                    if span[end]["kind"] == "amount" && span[end]["value"]["kind"] == "literal" {
+                        let amount = span[end]["value"]["value"].as_f64().unwrap();
+                        span[end]["value"]["value"] = json!(-amount);
+                    }
+                }
+            }
+        }
+        model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
+    }
     model
 }
 
