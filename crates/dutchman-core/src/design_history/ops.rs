@@ -195,14 +195,14 @@ pub(super) fn profile<'a>(
     let pick = named.first().ok_or("its profile names no sketch")?;
     let target = pick.get("target").unwrap_or(&Value::Null);
     let sketch = match kind(target) {
-        Some("sketch") => payload(target).as_str(),
-        Some("sketch_region") => text(payload(target), "sketch"),
+        Some("sketch") => payload(target).as_str().and_then(|id| sketches.resolve(id)),
+        Some("sketch_region") => text(payload(target), "sketch").and_then(|id| sketches.resolve(id)),
         Some("sketch_entity") => payload(target)
             .as_str()
             .and_then(|id| sketches.sketch_of(id)),
         _ => None,
     }
-    .ok_or("its profile sketch is malformed")?;
+    .ok_or("reading this profile sketch reference is not supported yet")?;
     let entity_profile = named
         .iter()
         .any(|pick| pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_entity"));
@@ -212,8 +212,8 @@ pub(super) fn profile<'a>(
             return Err("mixed curve and region profile picks are not supported yet".into());
         }
         let same = match kind(target) {
-            Some("sketch") => payload(target).as_str() == Some(sketch),
-            Some("sketch_region") => text(payload(target), "sketch") == Some(sketch),
+            Some("sketch") => payload(target).as_str().and_then(|id| sketches.resolve(id)) == Some(sketch),
+            Some("sketch_region") => text(payload(target), "sketch").and_then(|id| sketches.resolve(id)) == Some(sketch),
             Some("sketch_entity") => {
                 payload(target)
                     .as_str()
@@ -243,7 +243,7 @@ pub(super) fn profile<'a>(
     let (sketch, _) = plan
         .sketch_features
         .get_key_value(sketch)
-        .ok_or("its profile sketch is not part of the history")?;
+        .ok_or("a profile sketch outside the history is not supported yet")?;
     Ok((sketch.as_str(), carrier))
 }
 
@@ -257,7 +257,7 @@ pub(super) fn carrier<'a>(
     let carrier = plan
         .sketch_features
         .get(sketch)
-        .ok_or_else(|| format!("its profile sketch {sketch} is not part of the history"))?;
+        .ok_or_else(|| "a profile sketch outside the history is not supported yet".to_owned())?;
     // An input selection can only see a preceding sketch, including a sketch
     // synthesized immediately before its owner. Never turn a forward reference
     // into an apparently editable feature with different evaluation semantics.
@@ -285,7 +285,7 @@ pub(super) fn carrier<'a>(
     }
     sketches
         .build(sketch)
-        .map_err(|reason| format!("its profile sketch {sketch} is not projected: {reason}"))?;
+        .map_err(|reason| format!("reading this profile sketch is not supported yet: {reason}"))?;
     Ok(carrier)
 }
 

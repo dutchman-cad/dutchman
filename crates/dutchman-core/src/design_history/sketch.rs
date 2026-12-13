@@ -117,6 +117,19 @@ impl<'a> Sketches<'a> {
         }
     }
 
+    /// Resolve a member-qualified sketch only when its local identity is unique.
+    pub(super) fn resolve(&self, id: &str) -> Option<&'a str> {
+        if let Some((key, _)) = self.sketches.get_key_value(id) {
+            return Some(*key);
+        }
+        let wanted = super::parameters::unqualified(id);
+        let mut matches = self.sketches.keys().copied().filter(|candidate| {
+            super::parameters::unqualified(candidate) == wanted
+        });
+        let found = matches.next()?;
+        matches.next().is_none().then_some(found)
+    }
+
     /// The sketch a sketch entity belongs to.
     pub(super) fn sketch_of(&self, entity: &str) -> Option<&'a str> {
         let row = self.entity(entity)?;
@@ -882,6 +895,17 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
 
 #[cfg(test)]
 mod curve_tests {
+    #[test]
+    fn sketch_lookup_requires_a_unique_member_identity() {
+        let mut design = json!({"sketches":[{"id":"f3d:model:sketch#1"}]});
+        assert_eq!(Sketches::new(&design).resolve("f3d:member.f3d@model:sketch#1"),
+            Some("f3d:model:sketch#1"));
+        design["sketches"].as_array_mut().unwrap().push(
+            json!({"id":"f3d:other.f3d@model:sketch#1"}));
+        assert_eq!(Sketches::new(&design).resolve("f3d:member.f3d@model:sketch#1"), None);
+        assert_eq!(Sketches::new(&design).resolve("f3d:model:sketch#1"), Some("f3d:model:sketch#1"));
+    }
+
     use super::*;
     #[test]
     fn point_coincidences_use_the_writers_locus_list() {
