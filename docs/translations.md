@@ -166,7 +166,7 @@ this override in an isolated child process.
 The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
 Program names come from the Electronics module and are not translated.
 
-The Sync explanation, conversion offer and About link have German catalog entries.
+The Sync explanation, conversion offer, and About link have German catalog entries.
 `sync_explanation_screenshots` and `sync_conversion_offer_screenshots` render these views
 in English and German, in day and night themes at 1280×800. These ignored UI tests run in
 the GUI screenshots workflow with `test-support` enabled.

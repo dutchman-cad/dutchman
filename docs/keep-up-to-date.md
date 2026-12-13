@@ -137,8 +137,8 @@ Sync share:
 After a single file converts to a design and Dutchman Sync is installed, the file's card also says
 "Will you keep editing this file? Dutchman Sync converts it again whenever it changes." with a
 **Keep it up to date** button. It opens Dutchman Sync with the file's folder as the source folder
-and the folder the design was written to as the output folder, already added and turned on; the
-Sync window opens to show it. It is not shown after a failure, for several files, or when the two
+and the folder the design was written to as the output folder. The pair is already turned on, and
+the Sync window opens to show it. It is not shown after a failure, for several files, or when the two
 folders are inside each other. The **About Dutchman Sync** link beside the **Keep this folder up
 to date** switch opens this page.
 
