@@ -601,7 +601,9 @@ pub(super) fn swept_profile(
         .pointer("/value/regions")
         .and_then(Value::as_array)
         .and_then(|regions| {
-            regions.iter().find(|region| kind(region) == Some("unresolved"))
+            regions
+                .iter()
+                .find(|region| kind(region) == Some("unresolved"))
         })
     {
         return Err(region
