@@ -1266,19 +1266,41 @@ fn repeated_ellipse_intersections_refuse_ties_and_unsolved_endpoints() {
 
 #[test]
 fn fractional_quantity_literals_use_the_unit_suffix_instead_of_the_default_zero() {
+    use crate::design_history::tests::{extrude, feature, feature_id, new_body, sketch_id};
     for (expression, expected) in [
         ("3/8 in", 9.525),
         ("(3/8) in", 9.525),
         ("(2 + 1) / 4 mm", 0.75),
     ] {
-        let bytes = changed(|response| {
-            response["features"][1]["parameters"][4]["expression"] = json!(expression);
-            response["features"][1]["parameters"][4]["value"] = json!(0.0);
-        });
-        let (wire, report) = read(&bytes);
-        assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
+        // The codec resolves source units and expression precedence. Core consumes
+        // the canonical millimetre cache; the old REST numeric default has no role
+        // in the typed design dimension.
+        // Keep the numeric-default regression on the retained quantity adapter too.
+        let resolved = super::features::quantity(
+            &json!({"expression":expression,"value":0.0}),
+            false,
+            &History::default(),
+            &Default::default(),
+        )
+        .unwrap();
+        assert!((resolved - expected).abs() < 1e-12);
+        let mut parameter = design_parameter(1, "Depth", resolved, false);
+        parameter["owner"] = json!({"kind":"feature","value":feature_id(2)});
+        parameter["definition"] = json!({"kind":"expression","value":{"kind":"source","value":{
+            "dialect":{"kind":"fusion"},"tokens":[{"kind":"text","value":expression}],"unplaced":[]}}});
+        let span = json!({"kind":"between","start":{"kind":"at_origin"},
+            "end":{"kind":"amount","value":{"kind":"parameter","value":"test:design:parameter#1"}}});
+        let (wire, report) = super::review::projected_parameter_design(
+            vec![
+                feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                feature(2, "Extrude", extrude(1, Some(span), new_body())),
+            ],
+            vec![parameter],
+        );
+        let model = &wire["model"];
+        assert_eq!(kinds(model), ["sketch", "extrude"], "{:?}", report.losses());
         assert!(
-            (wire["features"][1]["definition"]["value"]["value"]["extent"]["side"]["termination"]
+            (model["features"][1]["definition"]["value"]["value"]["extent"]["side"]["termination"]
                 ["length"]
                 .as_f64()
                 .unwrap()
@@ -1286,6 +1308,20 @@ fn fractional_quantity_literals_use_the_unit_suffix_instead_of_the_default_zero(
                 .abs()
                 < 1e-12
         );
+        let parameters = model["parameters"].as_array().unwrap();
+        assert_eq!(parameters.len(), 1);
+        assert_eq!(parameters[0]["expression"], expression);
+        assert_eq!(parameters[0]["owner"], feature_id(2));
+        assert_eq!(parameters[0]["value"]["kind"], "length");
+        assert!((parameters[0]["value"]["value"].as_f64().unwrap() - expected).abs() < 1e-12);
+        assert_eq!(
+            model["features"][1]["source_properties"]["bound_parameter"],
+            "Depth"
+        );
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(crate::design_history::CODE_FEATURE)));
     }
 }
 
