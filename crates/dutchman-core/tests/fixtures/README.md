@@ -518,3 +518,10 @@ above. Its resolved frame explicitly picks the synthetic datum point through a
 design-layer datum reference; it does not depend on a legacy FreeCAD reader's
 object links. The long-note CLI regression supplies a typed synthetic `Report`
 to the public note renderer; no CAD diagnostic fixture is needed for that check.
+
+The CLI partial-history advice and low-memory history regressions build their
+inputs in code from the synthetic `onshape-unsupported.onshape-bundle` above.
+They preserve the sketch/extrude records and exact STEP reference; the low-memory
+variant removes only the unsupported suffix from the synthetic feature response.
+The tests assert that cadmpeg supplies typed sketch/extrude design records before
+checking advice or retained-history visibility. No private geometry is used.

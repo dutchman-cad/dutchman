@@ -3519,21 +3519,73 @@ fn convert_cuts_a_history_at_the_feature_asked_for() {
     assert_eq!(alone.status.code(), Some(2));
 }
 
+// A synthetic REST bundle decoded into typed design history by cadmpeg. Keep
+// the unsupported suffix only when the test needs a partial editable prefix.
+#[cfg(feature = "freecad")]
+fn editable_history_input(folder: &std::path::Path, partial: bool) -> String {
+    use std::io::{Read, Write};
+    let source = std::fs::read(fixture("onshape-unsupported.onshape-bundle")).unwrap();
+    let mut archive = zip::ZipArchive::new(std::io::Cursor::new(source)).unwrap();
+    let path = folder.join("history.onshape-bundle");
+    let mut output = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    for index in 0..archive.len() {
+        let mut member = archive.by_index(index).unwrap();
+        let name = member.name().unwrap().to_owned();
+        let mut bytes = Vec::new();
+        member.read_to_end(&mut bytes).unwrap();
+        if !partial && name.ends_with("/features.json") {
+            let mut response: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let features = response["features"].as_array_mut().unwrap();
+            assert_eq!(features.len(), 3);
+            assert_eq!(features[0]["featureType"], "newSketch");
+            assert_eq!(features[1]["featureType"], "extrude");
+            features.truncate(2);
+            bytes = serde_json::to_vec(&response).unwrap();
+        }
+        output
+            .start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        output.write_all(&bytes).unwrap();
+    }
+    output.finish().unwrap();
+    // Fail at the input boundary if this no longer exercises editable history.
+    let model = dutchman_core::read(
+        dutchman_core::Format::OnshapeBundle,
+        &path,
+        &mut dutchman_core::Report::default(),
+    )
+    .unwrap();
+    assert_eq!(model.ir.design.features.len(), if partial { 3 } else { 2 });
+    let features = serde_json::to_value(&model.ir.design.features).unwrap();
+    let kinds: Vec<_> = features
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|feature| {
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(serde_json::Value::as_str)
+        })
+        .collect();
+    assert!(
+        kinds.contains(&"sketch") && kinds.contains(&"extrude"),
+        "{kinds:?}"
+    );
+    assert!(model.source_step.is_some());
+    path.to_str().unwrap().to_owned()
+}
+
 #[test]
 #[cfg(feature = "freecad")]
 fn an_unchecked_partial_history_names_no_verify_only_when_it_was_passed() {
     let dir = tempfile::tempdir().unwrap();
+    let input = editable_history_input(dir.path(), true);
     let missing = dir.path().join("no-solidcraft-cli");
     let run = |extra: &[&str]| {
         let output = dir.path().join("cut.sc");
-        let input = fixture("design_history.FCStd");
         let mut args = vec![
             "convert",
             &input,
-            "--part",
-            "1",
-            "--stop-at-feature",
-            "3",
             "-o",
             output.to_str().unwrap(),
             "--replace",
@@ -4002,7 +4054,7 @@ fn history_check_skips_for_low_memory_but_off_and_force_remain_explicit() {
 fn low_memory_keeps_editable_history_unverified_and_the_original_shape_visible() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("history.sc");
-    let input = fixture("design_history.FCStd");
+    let input = editable_history_input(dir.path(), false);
     let (memory, _) = memory_between_conversion_and_check(&input);
     let out = dutchman_with(
         &[
@@ -4012,10 +4064,6 @@ fn low_memory_keeps_editable_history_unverified_and_the_original_shape_visible()
             output.to_str().unwrap(),
             "--solidcraft-version",
             "0.53.2",
-            "--part",
-            "1",
-            "--stop-at-feature",
-            "3",
             "--json",
         ],
         &[("DUTCHMAN_TEST_MEMORY", memory.as_str())],
