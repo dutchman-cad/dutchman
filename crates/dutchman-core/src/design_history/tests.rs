@@ -2541,7 +2541,7 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
         ),
         (
             Some(json!({"kind":"native","value":"synthetic"})),
-            "native fillet corners are not supported yet",
+            r#"native fillet corner value "synthetic" is not supported yet"#,
         ),
     ] {
         let mut operands = json!({
@@ -2691,6 +2691,14 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
                     },
                 ),
                 (
+                    json!({"kind":"native","value":"chamfer"}),
+                    if family == "chamfer" {
+                        "its resolved historical input topology is missing"
+                    } else {
+                        r#"native fillet corner value "chamfer" is not supported yet"#
+                    },
+                ),
+                (
                     json!({"kind":"rolling_ball"}),
                     if family == "fillet" {
                         "its resolved historical input topology is missing"
@@ -2709,9 +2717,9 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
                 (
                     json!({"kind":"native","value":"synthetic"}),
                     if family == "fillet" {
-                        "native fillet corners are not supported yet"
+                        r#"native fillet corner value "synthetic" is not supported yet"#
                     } else {
-                        "native chamfer corners are not supported yet"
+                        r#"native chamfer corner value "synthetic" is not supported yet"#
                     },
                 ),
             ] {

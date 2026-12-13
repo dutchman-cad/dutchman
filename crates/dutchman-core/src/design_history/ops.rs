@@ -1017,11 +1017,21 @@ fn refuse_blend_stated(
         // Keep other corner treatments explicit rather than silently dropping them.
         match (kind, super::json::kind(style)) {
             ("fillet", Some("rolling_ball")) | ("chamfer", Some("chamfer")) => {}
+            // The legacy Fusion writer accepts exactly corner_type="chamfer".
+            // A native spelling of that same enum has identical semantics; do not
+            // guess at numeric enums or accept other codecs' opaque records.
+            ("chamfer", Some("native")) if payload(style).as_str() == Some("chamfer") => {}
             ("fillet", Some("setback")) => {
                 return Err("setback fillet corners are not supported yet".into());
             }
             _ => {
                 let name = super::json::kind(style).unwrap_or("unspecified");
+                if name == "native" && !payload(style).is_null() {
+                    return Err(format!(
+                        "native {kind} corner value {} is not supported yet",
+                        payload(style)
+                    ));
+                }
                 return Err(format!("{name} {kind} corners are not supported yet"));
             }
         }
@@ -1791,7 +1801,11 @@ mod blend_tests {
                 "/groups/0"
             };
             for location in ["", group_path] {
-                for style in [Value::Null, json!({"kind":"chamfer"})] {
+                for style in [
+                    Value::Null,
+                    json!({"kind":"chamfer"}),
+                    json!({"kind":"native","value":"chamfer"}),
+                ] {
                     let mut candidate = operation.clone();
                     candidate.pointer_mut(location).unwrap()["corner_style"] = style;
                     assert_eq!(project(&candidate).unwrap().0, baseline);
@@ -1885,7 +1899,7 @@ mod blend_tests {
             ),
             (
                 json!({"kind":"native","value":"synthetic"}),
-                "native fillet corners are not supported yet",
+                r#"native fillet corner value "synthetic" is not supported yet"#,
             ),
         ] {
             operation["corner_style"] = style;

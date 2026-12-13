@@ -855,7 +855,7 @@ evaluations; late results keep the refusal.
 Fillets with an explicit rolling-ball corner style map like fillets with no corner style,
 for both legacy blend groups and typed blend sets, including corner styles stated
 on blend controls, individual sets, or fillet sections.
-Explicit `chamfer` corner styles likewise map to ordinary chamfers, for typed sets
+Explicit `chamfer` corner styles (including the native string `"chamfer"`) likewise map to ordinary chamfers, for typed sets
 and legacy groups. Miter, blend, setback, and native corner treatments remain refused
 with the style named in the reason; the writer has no matching corner option.
 These defaults require no additional SolidCraft version gate.

@@ -1216,3 +1216,9 @@ Design-layer blend `corner_style.kind` accepts `rolling_ball` for fillets and
 controls and sections). These select the ordinary SolidCraft blend, as the legacy
 Fusion `rolling_ball_corner: true` and `corner_type: "chamfer"` settings did.
 Other corner treatments retain a refusal naming the style.
+
+A native corner-style string `"chamfer"` maps to that same default. Other native
+values are reported verbatim and refused; numeric enums are not guessed. On a build
+machine, `lanejob/probe.sh <files...>` prints decoded corner values and dimension
+kinds alongside retained legacy corner fields and their mapping rule. Diagnostic
+artifacts stay under `.lane/corner-probe/`; the probe never decodes native bytes.
