@@ -1247,8 +1247,21 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
             },
         )
         .and_then(Value::as_array)
-        .filter(|picks| !picks.is_empty() && picks.len() <= 256)
-        .ok_or("its input edge selection is empty or exceeds the blend limit")?;
+        .ok_or("its input edge selection is missing")?;
+    if picks.is_empty() {
+        return Err("its input edge selection is empty".to_owned());
+    }
+    // Bound source work separately from the number of unique resolved edges.
+    if picks.len() > 10_000 {
+        return Err("its input edge selection exceeds the 10000-pick safety limit".to_owned());
+    }
+    let mut unique = Vec::new();
+    for pick in picks {
+        if !unique.contains(&pick) {
+            unique.push(pick);
+        }
+    }
+    let picks = unique;
     let matches_input = |state: &&Value| {
         text(state, "input_of") == Some(feature)
             && if selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
@@ -1274,6 +1287,9 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
             })
             .collect();
         if let Some(edges) = bounded {
+            if edges.len() > 256 {
+                return Err("its input edge selection exceeds the 256-edge blend safety limit".to_owned());
+            }
             return Ok(json!({"kind":"faces_edge","value":{"edges":edges}}));
         }
     }
@@ -1305,7 +1321,17 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         .iter()
         .map(|pick| resolve_blend_edge(pick, state, members))
         .collect();
-    let edges = edges?;
+    let mut unique_edges = Vec::new();
+    for edge in edges? {
+        // Different source picks may resolve to the same member of this state.
+        if !unique_edges.contains(&edge) {
+            unique_edges.push(edge);
+        }
+        if unique_edges.len() > 256 {
+            return Err("its input edge selection exceeds the 256-edge blend safety limit".to_owned());
+        }
+    }
+    let edges = unique_edges;
     Ok(
         json!({"kind": "historical", "value": {"state": state.get("id").ok_or("its input topology has no id")?, "edges": edges, "native": "design input edges"}}),
     )
@@ -1836,6 +1862,48 @@ mod blend_tests {
             row["value"]["groups"][0]["edges"]["value"]["state"],
             "input"
         );
+    }
+
+    #[test]
+    fn blend_selection_limits_count_resolved_identity() {
+        let pick = json!({"target":{"kind":"edge","value":"edge"}});
+        let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
+        let selection = |picks: Vec<Value>| {
+            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
+        };
+        let repeated = selection(vec![pick.clone(); 257]);
+        let result = blend_edges(&repeated, "blend", std::slice::from_ref(&state)).unwrap();
+        assert_eq!(result["value"]["edges"], json!(["edge"]));
+        let mut annotated = pick.clone();
+        annotated["native"] = json!("another source spelling");
+        let result = blend_edges(
+            &selection(vec![pick.clone(), annotated]),
+            "blend",
+            std::slice::from_ref(&state),
+        )
+        .unwrap();
+        assert_eq!(result["value"]["edges"], json!(["edge"]));
+        assert_eq!(
+            blend_edges(&selection(vec![]), "blend", &[]).unwrap_err(),
+            "its input edge selection is empty"
+        );
+        assert!(blend_edges(&selection(vec![pick; 10_001]), "blend", &[])
+            .unwrap_err()
+            .contains("10000-pick safety limit"));
+        for count in [256, 257] {
+            let ids: Vec<_> = (0..count).map(|i| format!("edge{i}")).collect();
+            let picks = ids
+                .iter()
+                .map(|id| json!({"target":{"kind":"edge","value":id}}))
+                .collect();
+            let state = json!({"id":"input","input_of":"blend","edges":ids});
+            let result = blend_edges(&selection(picks), "blend", &[state]);
+            if count == 256 {
+                assert!(result.is_ok());
+            } else {
+                assert!(result.unwrap_err().contains("256-edge blend safety limit"));
+            }
+        }
     }
 
     #[test]

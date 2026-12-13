@@ -278,6 +278,16 @@ FreeCAD signed horizontal and vertical sketch distances convert to positive dime
 magnitudes at their solved positions. Their signed parameters and expressions remain
 available; a dependent magnitude parameter drives each negative distance in SolidCraft.
 
+Blend input selections have a Dutchman safety bound of 256 unique edges per group,
+with a separate 10,000-pick source work bound. This is not a documented SolidCraft
+edge-count restriction: it bounds Dutchman's matching work, rebuilt split coverings,
+and tangent-chain expansion. Identical source picks and picks resolving to the same
+edge ID in one input state count once, in first-occurrence order. Different edge IDs,
+including seam sides and tangent-chain members, remain separate; coincident geometry
+alone does not prove identity. Empty selections, too many unique edges, and too many
+source picks each report a separate reason. Selections previously refused solely
+because they repeated an edge may now retain editable history.
+
 Constant-radius fillets and equal-setback chamfers keep editable history when their own
 feature input topology supplies edge midpoints, tangents, and endpoints, and each midpoint
 can be proven to pick exactly one edge of the pre-feature body, whatever history builds it.

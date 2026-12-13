@@ -55,6 +55,9 @@ use super::sketch::{cross, dot, number, unit, v3, Mapped, V3};
 use super::{describe, name, Context};
 use crate::verify::{ReplayedBodies, ReplayedEdge, ReplayedFace};
 
+// Dutchman's work bound for matching, split coverings and tangent-chain expansion;
+// not a documented SolidCraft edge-count limit. Keep distinct seam/chain members:
+// coincident geometry alone does not establish topological identity.
 const LIMIT: usize = 256;
 /// How far apart, in millimetres, two positions may be and still be the same.
 const TOLERANCE: f64 = crate::tolerances::EDGE_POSITION_MM;
@@ -952,6 +955,27 @@ fn group(
     Ok((Value::Object(out), pending))
 }
 
+// Only identity within the same input state proves a duplicate. Never merge
+// different ids by their midpoint, carrier, or shared seam geometry.
+fn unique_input_edges(ids: &[Value]) -> Result<Vec<&Value>, String> {
+    if ids.is_empty() {
+        return Err("its input edge selection is empty".to_owned());
+    }
+    if ids.len() > 10_000 {
+        return Err("its input edge selection exceeds the 10000-pick safety limit".to_owned());
+    }
+    let mut unique = Vec::new();
+    for id in ids {
+        if !unique.contains(&id) {
+            unique.push(id);
+        }
+        if unique.len() > LIMIT {
+            return Err("its input edge selection exceeds the 256-edge blend safety limit".to_owned());
+        }
+    }
+    Ok(unique)
+}
+
 /// Input edges selected in the blend's own feature input topology, with their midpoints.
 pub(super) fn historical(
     feature: &Value,
@@ -976,8 +1000,8 @@ pub(super) fn historical(
     let ids = selection
         .pointer("/value/edges")
         .and_then(Value::as_array)
-        .filter(|ids| !ids.is_empty() && ids.len() <= LIMIT)
-        .ok_or("its input edge selection is empty or exceeds the blend limit")?;
+        .ok_or("its input edge selection is missing")?;
+    let ids = unique_input_edges(ids)?;
     let members = state
         .get("edges")
         .and_then(Value::as_array)
@@ -4258,6 +4282,41 @@ mod tests {
             code(&error).as_deref(),
             Some("history/fillet-construction-unresolved")
         );
+    }
+
+    #[test]
+    fn blend_selection_limits_count_unique_input_ids() {
+        assert_eq!(
+            super::unique_input_edges(&[]).unwrap_err(),
+            "its input edge selection is empty"
+        );
+        assert_eq!(
+            super::unique_input_edges(&vec![json!("edge"); 257])
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(super::unique_input_edges(&vec![json!("edge"); 10_001])
+            .unwrap_err()
+            .contains("10000-pick safety limit"));
+        let ids: Vec<_> = (0..super::LIMIT)
+            .map(|i| json!(format!("edge{i}")))
+            .collect();
+        assert_eq!(super::unique_input_edges(&ids).unwrap().len(), super::LIMIT);
+        let mut over = ids;
+        over.push(json!("distinct seam member"));
+        assert!(super::unique_input_edges(&over)
+            .unwrap_err()
+            .contains("256-edge blend safety limit"));
+        let single = blend("fillet", json!([rounded(&["a"], 2.0)]), json!({}), None).unwrap();
+        let repeated = blend(
+            "fillet",
+            json!([rounded(&vec!["a"; 257], 2.0)]),
+            json!({}),
+            None,
+        )
+        .unwrap();
+        assert_eq!(single, repeated);
     }
 
     #[test]

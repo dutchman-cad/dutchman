@@ -2599,3 +2599,9 @@ boundary in global design timeline order, across streams and scopes.
 Where a design scope stores no evaluation, a blend's `edges` may be `kind: "carrier_edge"`:
 `value.edges` lists each pick's witness `curve` (a `line` or `circle` in model coordinates) and,
 where the source names it, the producing `feature`.
+
+Blend selection refusals distinguish `its input edge selection is empty` from
+`its input edge selection exceeds the 256-edge blend safety limit`. The latter counts
+unique input edge identities after proven duplicates are removed. More than 10,000
+source picks reports `its input edge selection exceeds the 10000-pick safety limit`
+before resolution. These are reason text changes; the report schema is unchanged.
