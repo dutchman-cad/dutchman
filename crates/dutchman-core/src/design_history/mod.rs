@@ -273,6 +273,22 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
     ))
 }
 
+/// Zero-based source timeline ordinals for anonymous validation diagnostics.
+pub(crate) fn validation_ordinals(ir: &CadIr) -> BTreeMap<String, usize> {
+    serde_json::to_value(&ir.design)
+        .ok()
+        .and_then(|design| timeline::order(&design).ok())
+        .map(|order| {
+            order
+                .members
+                .into_iter()
+                .enumerate()
+                .map(|(n, id)| (id, n))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Builds the model-history rows (`features`, `sketches`, `sketch_entities`) the history
 /// mappers read from `ir.design`, as JSON rows of the document view. The document itself keeps
 /// no such rows: the design layer is its only history.

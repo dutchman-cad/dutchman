@@ -2595,3 +2595,14 @@ the original pinned anchor (`kind: "pinned"`, with its position in `value`). The
 rows have an evaluation-specific id so they remain distinct from the feature's
 implicit input topology. The implicit input uses the nearest preceding evaluated
 boundary in global design timeline order, across streams and scopes.
+
+Neutral design validation emits `history/validation-issue` informational losses
+before attempting feature-local recovery. Their `message` is a JSON object with
+`phase` (`initial` or `candidate`), `kind` (the check), `code` (the validator rule),
+`names_entity`, `related_count`,
+`names_feature_or_pick` (whether an explicit identity or path locates a consumer),
+and `owner_ordinals` (zero-based source timeline positions). No source identities
+or finding text occur in this diagnostic message. An owner may be inferred from a
+missing selection anchor even when `names_feature_or_pick` is false.
+`history/validation-recovery` distinguishes unavailable ownership, a failed
+candidate recheck, and accepted feature-local recovery.

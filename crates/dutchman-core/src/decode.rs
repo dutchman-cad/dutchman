@@ -1895,6 +1895,7 @@ fn validate_decoded_inner(
     ctx.finish_session().map_err(|err| decode_error(&err))?;
     if !validation.is_ok() {
         if localize && depth == DecodeDepth::Design {
+            validation_diagnostics(ir, &validation.findings, report, "initial");
             if let Some(mut candidate) = refuse_validation_features(ir, &validation.findings) {
                 // Never admit a document merely because an error mentioned a feature.
                 // Removing its recipe must leave a fully checked neutral document.
@@ -1911,9 +1912,35 @@ fn validate_decoded_inner(
                 {
                     *ir = candidate;
                     report.append(candidate_report);
+                    report.push_coded_at(
+                        Stage::Project,
+                        Severity::Info,
+                        "validation",
+                        "history/validation-recovery",
+                        "feature recipes refused; remaining document passes",
+                    );
                     return Ok(());
                 }
+                report.append(candidate_report);
+                report.push_coded_at(
+                    Stage::Project,
+                    Severity::Info,
+                    "validation",
+                    "history/validation-recovery",
+                    "candidate still fails neutral validation",
+                );
+            } else {
+                report.push_coded_at(
+                    Stage::Project,
+                    Severity::Info,
+                    "validation",
+                    "history/validation-recovery",
+                    "feature ownership unavailable for one or more issues",
+                );
             }
+        }
+        if !localize && depth == DecodeDepth::Design {
+            validation_diagnostics(ir, &validation.findings, report, "candidate");
         }
         let first = validation
             .findings
@@ -1938,57 +1965,211 @@ fn validate_decoded_inner(
     Ok(())
 }
 
-/// Replace only recipes explicitly identified by validation, then let the normal mapper
-/// stop at those rows. Unattributed and document-wide errors retain the geometry-only retry.
+/// Index selection identities and their consumers, not just `id` fields nested in recipes.
+struct ValidationOwners {
+    declared: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
+    missing_picks: std::collections::BTreeMap<String, std::collections::BTreeSet<usize>>,
+    missing_anchors: std::collections::BTreeSet<usize>,
+    ordinals: std::collections::BTreeMap<usize, usize>,
+}
+
+impl ValidationOwners {
+    fn new(ir: &cadmpeg_ir::CadIr) -> Option<Self> {
+        use serde_json::Value;
+        let features = serde_json::to_value(&ir.design.features).ok()?;
+        let rows = features.as_array()?;
+        let states = crate::design_history::states::StateIndex::new(ir);
+        let ordinals = crate::design_history::validation_ordinals(ir);
+        let mut out = Self {
+            declared: Default::default(),
+            missing_picks: Default::default(),
+            missing_anchors: Default::default(),
+            ordinals: Default::default(),
+        };
+        fn topological(value: &Value) -> bool {
+            match value {
+                Value::Object(fields) => {
+                    fields
+                        .get("target")
+                        .and_then(|target| target.get("kind"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| {
+                            matches!(kind, "body" | "face" | "edge" | "vertex" | "entity")
+                        })
+                        || fields
+                            .get("resolved")
+                            .and_then(Value::as_array)
+                            .is_some_and(|refs| {
+                                refs.iter().any(|r| {
+                                    r.get("kind").and_then(Value::as_str).is_some_and(|kind| {
+                                        matches!(kind, "body" | "face" | "edge" | "vertex")
+                                    })
+                                })
+                            })
+                        || fields.values().any(topological)
+                }
+                Value::Array(values) => values.iter().any(topological),
+                _ => false,
+            }
+        }
+        fn strings(value: &Value, owner: usize, out: &mut ValidationOwners) {
+            match value {
+                Value::String(id) => {
+                    out.missing_picks
+                        .entry(id.clone())
+                        .or_default()
+                        .insert(owner);
+                }
+                Value::Object(fields) => {
+                    for (key, value) in fields {
+                        if key != "kind" {
+                            strings(value, owner, out);
+                        }
+                    }
+                }
+                Value::Array(values) => {
+                    for value in values {
+                        strings(value, owner, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        fn walk(
+            value: &Value,
+            owner: usize,
+            feature: &str,
+            states: &crate::design_history::states::StateIndex<'_>,
+            out: &mut ValidationOwners,
+        ) {
+            match value {
+                Value::Object(fields) => {
+                    if let Some(id) = fields.get("id").and_then(Value::as_str) {
+                        out.declared.entry(id.to_owned()).or_default().insert(owner);
+                    }
+                    if let (Some(at), Some(picks)) = (fields.get("at"), fields.get("picks")) {
+                        if topological(picks) && !states.selection_has_anchor(feature, at) {
+                            out.missing_anchors.insert(owner);
+                            strings(picks, owner, out);
+                        }
+                    }
+                    for value in fields.values() {
+                        walk(value, owner, feature, states, out);
+                    }
+                }
+                Value::Array(values) => {
+                    for value in values {
+                        walk(value, owner, feature, states, out);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (owner, row) in rows.iter().enumerate() {
+            let id = row.get("id")?.as_str()?;
+            if let Some(ordinal) = ordinals.get(id) {
+                out.ordinals.insert(owner, *ordinal);
+            }
+            walk(row, owner, id, &states, &mut out);
+        }
+        Some(out)
+    }
+
+    fn explicit_owners(
+        &self,
+        finding: &cadmpeg_ir::report::check::Finding,
+    ) -> std::collections::BTreeSet<usize> {
+        let mut owners = std::collections::BTreeSet::new();
+        // A validator may append an operand path to a feature or pick identity.
+        if let Some(entity) = &finding.entity {
+            for (id, declared) in &self.declared {
+                if entity == id
+                    || entity.strip_prefix(id.as_str()).is_some_and(|suffix| {
+                        suffix.starts_with('/')
+                            || suffix.starts_with('.')
+                            || suffix.starts_with('[')
+                    })
+                {
+                    owners.extend(declared);
+                }
+            }
+        }
+        if finding
+            .message
+            .contains("document stores no state at its anchor")
+        {
+            for id in finding
+                .entity
+                .iter()
+                .chain(&finding.related)
+                .map(String::as_str)
+                .chain(finding.message.split_whitespace().map(|s| {
+                    s.trim_matches(|c: char| matches!(c, '\'' | '"' | '`' | ',' | '(' | ')'))
+                }))
+            {
+                if let Some(consumers) = self.missing_picks.get(id) {
+                    owners.extend(consumers);
+                }
+                if let Some(declared) = self.declared.get(id) {
+                    owners.extend(declared);
+                }
+            }
+        }
+        owners
+    }
+
+    fn owners(
+        &self,
+        finding: &cadmpeg_ir::report::check::Finding,
+    ) -> std::collections::BTreeSet<usize> {
+        let mut owners = self.explicit_owners(finding);
+        // Some anchor findings name only the selected geometry kind. Locate the actual
+        // selections with absent states; never assign an unrelated document error this way.
+        if owners.is_empty()
+            && finding
+                .message
+                .contains("document stores no state at its anchor")
+        {
+            owners.extend(&self.missing_anchors);
+        }
+        owners
+    }
+}
+
+/// Replace only identified recipes. The caller revalidates the entire candidate.
 fn refuse_validation_features(
     ir: &cadmpeg_ir::CadIr,
     findings: &[cadmpeg_ir::report::check::Finding],
 ) -> Option<cadmpeg_ir::CadIr> {
-    use serde_json::{json, Value};
+    use serde_json::json;
     use std::collections::BTreeMap;
+    let index = ValidationOwners::new(ir)?;
     let mut features = serde_json::to_value(&ir.design.features).ok()?;
     let rows = features.as_array_mut()?;
-    let mut owners = BTreeMap::new();
-    // Only identities declared inside a feature count, never arbitrary referenced ids.
-    fn identities(value: &Value, owner: usize, owners: &mut BTreeMap<String, usize>) {
-        match value {
-            Value::Object(fields) => {
-                if let Some(id) = fields.get("id").and_then(Value::as_str) {
-                    owners.insert(id.to_owned(), owner);
-                }
-                for value in fields.values() {
-                    identities(value, owner, owners);
-                }
-            }
-            Value::Array(values) => {
-                for value in values {
-                    identities(value, owner, owners);
-                }
-            }
-            _ => {}
-        }
-    }
-    for (index, feature) in rows.iter().enumerate() {
-        identities(feature, index, &mut owners);
-    }
     let mut reasons: BTreeMap<usize, Vec<String>> = BTreeMap::new();
     for finding in findings
         .iter()
         .filter(|f| f.severity >= CadmpegSeverity::Error)
     {
-        // A related feature alone does not make a document-wide finding local.
-        let owner = owners.get(finding.entity.as_deref()?)?;
-        reasons
-            .entry(*owner)
-            .or_default()
-            .push(finding.message.clone());
+        let owners = index.owners(finding);
+        if owners.is_empty() {
+            return None;
+        }
+        for owner in owners {
+            reasons
+                .entry(owner)
+                .or_default()
+                .push(finding.message.clone());
+        }
     }
     if reasons.is_empty() {
         return None;
     }
-    for (index, messages) in reasons {
-        let feature = rows.get_mut(index)?.as_object_mut()?;
-        let definition = feature.get_mut("definition")?.as_object_mut()?;
+    for (owner, messages) in reasons {
+        let definition = rows
+            .get_mut(owner)?
+            .get_mut("definition")?
+            .as_object_mut()?;
         definition.insert(
             "operation".into(),
             json!({"kind":"native","value":{
@@ -1999,6 +2180,42 @@ fn refuse_validation_features(
     let mut candidate = ir.clone();
     candidate.design.features = serde_json::from_value(features).ok()?;
     Some(candidate)
+}
+
+fn validation_diagnostics(
+    ir: &cadmpeg_ir::CadIr,
+    findings: &[cadmpeg_ir::report::check::Finding],
+    report: &mut Report,
+    phase: &str,
+) {
+    let index = ValidationOwners::new(ir);
+    for finding in findings {
+        let owners = index
+            .as_ref()
+            .map(|index| index.owners(finding))
+            .unwrap_or_default();
+        let ordinals: Vec<usize> = index
+            .as_ref()
+            .map(|index| {
+                owners
+                    .iter()
+                    .filter_map(|owner| index.ordinals.get(owner).copied())
+                    .collect()
+            })
+            .unwrap_or_default();
+        report.push_coded_at(
+            Stage::Project,
+            Severity::Info,
+            "validation",
+            "history/validation-issue",
+            serde_json::json!({
+                "phase":phase, "kind":finding.check.to_string(), "code":format!("{:?}", finding.rule),
+                "names_entity":finding.entity.is_some(), "related_count":finding.related.len(),
+                "names_feature_or_pick":index.as_ref().is_some_and(|index| !index.explicit_owners(finding).is_empty()), "owner_ordinals":ordinals,
+            })
+            .to_string(),
+        );
+    }
 }
 
 /// Classify structured findings while the private model is still available.
@@ -2575,6 +2792,43 @@ mod tests {
             })
             .collect();
         let mut ir = design_only(features, vec![square_sketch(1, 1)], None);
+        // Exercise the attribution forms the old primary-entity-only lookup missed.
+        for entity in [
+            None,
+            Some(ir.geometry.faces[0].id.clone()),
+            Some(format!("{}/definition/operation/profile", feature_id(3))),
+        ] {
+            use cadmpeg_ir::report::check::{Check, Finding, RuleName};
+            let finding = Finding {
+                check: Check::ParameterDomain,
+                rule: RuleName::from_static("selection.anchor"),
+                severity: CadmpegSeverity::Error,
+                entity,
+                related: Vec::new(),
+                message: "a pick states a face, but the document stores no state at its anchor"
+                    .into(),
+            };
+            let index = ValidationOwners::new(&ir).unwrap();
+            assert_eq!(index.owners(&finding), [2].into_iter().collect());
+            let candidate =
+                refuse_validation_features(&ir, std::slice::from_ref(&finding)).unwrap();
+            let (rows, _) =
+                crate::design_history::project(&candidate, &mut Report::default()).unwrap();
+            let rows = rows["features"].as_array().unwrap();
+            for n in 1..=2 {
+                assert_eq!(
+                    rows.iter().find(|row| row["id"] == feature_id(n)).unwrap()["definition"]
+                        ["value"]["kind"],
+                    "extrude"
+                );
+            }
+            let mut diagnostics = Report::default();
+            validation_diagnostics(&ir, &[finding], &mut diagnostics, "initial");
+            let issue: serde_json::Value =
+                serde_json::from_str(&diagnostics.losses()[0].detail).unwrap();
+            assert_eq!(issue["owner_ordinals"], json!([2]));
+            assert!(!diagnostics.losses()[0].detail.contains("test:design:"));
+        }
         let mut report = Report::default();
         with_fallback(&mut ir, &mut report, &policy(), 0).unwrap();
         assert_eq!(ir.design.features.len(), 4);
