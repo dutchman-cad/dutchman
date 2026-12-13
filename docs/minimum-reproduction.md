@@ -173,3 +173,7 @@ constraint identity distinct so none of the dimensioned curves disappears during
 Keep an explicit trimmed profile boundary explicit even when its interval covers an entire
 curve. In design-record fixtures, retain that interval instead of replacing the operand
 with a whole-loop selection; tests may depend on its interior-point selection behavior.
+
+For a synthetic angle to a sketch axis, use an ordinary angle relation to a fixed
+construction line along that axis. Bind the angle to its original parameter so the
+fixture checks the same driving dimension through typed design records.

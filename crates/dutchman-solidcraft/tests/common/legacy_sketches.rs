@@ -11,8 +11,18 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
         .pointer("/model/sketch_constraints")
         .and_then(Value::as_array)
     {
-        wire["design"]["sketch_constraints"] =
-            json!(rows.iter().flat_map(constraints).collect::<Vec<_>>());
+        let mut translated = Vec::new();
+        for (index, row) in rows.iter().enumerate() {
+            if let Some((axis, relations)) = axis_angle(row, index) {
+                let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
+                entities.retain(|entity| entity["id"] != axis["id"]);
+                entities.push(axis);
+                translated.extend(relations);
+            } else {
+                translated.extend(constraints(row));
+            }
+        }
+        wire["design"]["sketch_constraints"] = json!(translated);
     }
     let entities: Vec<
         cadmpeg_ir::design::ops::sketch::SketchEntity<cadmpeg_ir::design::ops::sketch::Planar>,
@@ -245,6 +255,31 @@ fn region_picks(
         } else { return None };
         Some(json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":region}}}))
     }).collect()
+}
+
+// Design angles bind two ordinary curve operands. Materialize the legacy
+// principal-axis shorthand as a fixed construction line in sketch coordinates.
+fn axis_angle(row: &Value, index: usize) -> Option<(Value, Vec<Value>)> {
+    let definition = row.get("definition")?;
+    if definition.get("kind")?.as_str()? != "angle_to_axis" {
+        return None;
+    }
+    let end = match definition.get("axis")?.as_str()? {
+        "horizontal" => json!({"u":1.0,"v":0.0}),
+        "vertical" => json!({"u":0.0,"v":1.0}),
+        _ => return None,
+    };
+    let id = format!("test:axis:sketch-entity#{index}");
+    let axis = json!({"id":id,"sketch":row["sketch"],"construction":true,
+        "definition":{"kind":"free","value":{"kind":"line","value":{
+            "start":{"u":0.0,"v":0.0},"end":end}}},
+        "roles":[],"native_options":{},"source_settings":{}});
+    let mut angle = row.clone();
+    angle["definition"] = json!({"kind":"angle","first":definition.get("entity")?,
+        "second":id,"parameter":definition.get("parameter")?});
+    let fixed = json!({"id":format!("{}-axis", row.get("id")?.as_str()?),
+        "sketch":row["sketch"],"definition":{"kind":"fixed","entity":id}});
+    Some((axis, vec![constraint(&angle), constraint(&fixed)]))
 }
 
 // A legacy aggregate dimension binds every member to the same source parameter.
@@ -659,5 +694,46 @@ mod explicit_trim_regressions {
         let original = fragment.clone();
         retain_intervals(&mut fragment, &[boundary]);
         assert_eq!(fragment, original);
+    }
+}
+
+#[cfg(test)]
+mod axis_angle_regressions {
+    use super::*;
+
+    #[test]
+    fn principal_axis_angles_use_fixed_typed_construction_lines() {
+        for (axis, end) in [
+            ("horizontal", json!({"u":1.0,"v":0.0})),
+            ("vertical", json!({"u":0.0,"v":1.0})),
+        ] {
+            let (line, relations) = axis_angle(&json!({
+                "id":"test:design:sketch-constraint#1","sketch":"test:design:sketch#1",
+                "definition":{"kind":"angle_to_axis","axis":axis,
+                    "entity":"test:design:sketch-entity#1","parameter":"test:design:parameter#1"}
+            }), 0).unwrap();
+            let _: cadmpeg_ir::design::ops::sketch::SketchEntity<
+                cadmpeg_ir::design::ops::sketch::Planar,
+            > = serde_json::from_value(line.clone()).unwrap();
+            assert_eq!(line["construction"], true);
+            assert_eq!(line["definition"]["value"]["value"]["end"], end);
+            assert_eq!(relations.len(), 2);
+            for relation in &relations {
+                let _: cadmpeg_ir::design::ops::sketch::SketchConstraint<
+                    cadmpeg_ir::design::ops::sketch::Planar,
+                > = serde_json::from_value(relation.clone()).unwrap();
+            }
+            assert_eq!(
+                relations[0]["relation"]["value"]["value"],
+                json!({
+                "kind":"parameter","value":"test:design:parameter#1"})
+            );
+            assert_eq!(
+                relations[0]["relation"]["value"]["between"]["value"][1]["value"],
+                line["id"]
+            );
+            assert_eq!(relations[1]["relation"]["kind"], "fixed");
+            assert_eq!(relations[1]["relation"]["value"]["of"]["value"], line["id"]);
+        }
     }
 }
