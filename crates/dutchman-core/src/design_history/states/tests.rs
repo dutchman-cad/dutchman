@@ -501,7 +501,7 @@ fn body_face_index_matches_scans_at_scale_and_with_duplicate_links() {
         }
         assert!(index.get("synthetic:missing:body#0").is_empty());
         let state = super::StoredState {
-            records: std::rc::Rc::new(topology),
+            records: &topology,
             names: Vec::new(),
             name_count: 0,
             faces: std::cell::OnceCell::new(),
@@ -603,4 +603,30 @@ fn count_only_reads_cache_counts_and_failures_without_copying_topology() {
             "counts retain no StoredState topology copies"
         );
     }
+}
+
+#[test]
+fn projection_visits_share_derived_states_after_full_snapshot_eviction() {
+    let mut ir = history(|_, nothing| (1..=597).map(|n| state(n, 1, nothing)).collect());
+    // Distinct ids deliberately share the same empty shape. Projection state
+    // extraction is independent of the timeline position used to request it.
+    ir.design.evaluations.sort_by(|a, b| a.id.cmp(&b.id));
+    let _session = super::super::resolution_cache::Session::enter();
+    super::super::resolution_cache::with_document(&ir, "projection", || {
+        let first = super::StateIndex::new(&ir);
+        for evaluation in &ir.design.evaluations {
+            first.resolve(evaluation).unwrap();
+        }
+        assert_eq!(first.resolution_calls.get(), 597);
+        super::super::resolution_cache::clear_full_states_for_test(&ir);
+        let second = super::StateIndex::new(&ir);
+        for evaluation in &ir.design.evaluations {
+            let a = first.resolve(evaluation).unwrap();
+            let b = second.resolve(evaluation).unwrap();
+            assert!(std::rc::Rc::ptr_eq(&a, &b));
+        }
+        assert_eq!(second.resolution_calls.get(), 0);
+        let stats = super::super::resolution_cache::stats_for_test(&ir);
+        assert_eq!(stats, (597, 597, 1, 1, 1)); // calls, derived hits, setups, fingerprints, bindings
+    });
 }

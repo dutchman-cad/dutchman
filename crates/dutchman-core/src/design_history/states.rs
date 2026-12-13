@@ -238,7 +238,8 @@ pub struct StateIndex<'a> {
     resolver: Option<super::resolution_cache::Handle>,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
-    resolved: RefCell<BTreeMap<String, Option<Rc<StoredState>>>>,
+    resolved: RefCell<BTreeMap<String, Option<Rc<ProjectionState>>>>,
+    full_records: RefCell<BTreeMap<String, Option<std::rc::Weak<Topology>>>>,
     input_evaluations: BTreeMap<usize, Option<&'a Evaluation>>,
     pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
     final_bodies: BTreeSet<&'a str>,
@@ -247,8 +248,36 @@ pub struct StateIndex<'a> {
     body_counts: RefCell<BTreeMap<String, Option<usize>>>,
 }
 
-struct StoredState {
-    records: Rc<Topology>,
+#[derive(serde::Serialize)]
+pub(super) struct ProjectionState {
+    records: BodyRecords,
+    names: Vec<Value>,
+    has_faces: BTreeSet<String>,
+    matches_final: BTreeSet<String>,
+    #[serde(skip)]
+    sampled: OnceCell<Option<Value>>,
+}
+#[derive(serde::Serialize)]
+struct BodyRecords {
+    bodies: Vec<BodyInfo>,
+}
+#[derive(serde::Serialize)]
+struct BodyInfo {
+    id: String,
+    name: Option<String>,
+}
+impl ProjectionState {
+    pub(super) fn write_cache(
+        &self,
+        mut writer: impl std::io::Write,
+    ) -> Result<(), serde_json::Error> {
+        serde_json::to_writer(&mut writer, self)?;
+        serde_json::to_writer(writer, self.sampled.get())
+    }
+}
+
+struct StoredState<'a> {
+    records: &'a Topology,
     names: Vec<Value>,
     name_count: usize,
     faces: OnceCell<BodyFaces>,
@@ -299,9 +328,9 @@ impl BodyFaces {
     }
 }
 
-impl StoredState {
+impl StoredState<'_> {
     fn faces(&self) -> &BodyFaces {
-        self.faces.get_or_init(|| BodyFaces::new(&self.records))
+        self.faces.get_or_init(|| BodyFaces::new(self.records))
     }
 }
 
@@ -345,6 +374,7 @@ impl<'a> StateIndex<'a> {
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
+            full_records: RefCell::new(BTreeMap::new()),
             input_evaluations,
             pinned_evaluations,
             final_bodies: ir
@@ -364,7 +394,7 @@ impl<'a> StateIndex<'a> {
             .get_or_init(|| BodyFaces::new(&self.ir.geometry))
     }
 
-    fn resolve(&self, evaluation: &Evaluation) -> Option<Rc<StoredState>> {
+    fn resolve(&self, evaluation: &Evaluation) -> Option<Rc<ProjectionState>> {
         let mut resolved = self.resolved.borrow_mut();
         resolved
             .entry(evaluation.id.as_str().to_owned())
@@ -375,6 +405,13 @@ impl<'a> StateIndex<'a> {
                     .get(evaluation.id.as_str())?
                     .content
                     .as_ref()?;
+                if let Some(summary) = super::resolution_cache::derived_get(
+                    self.ir,
+                    &evaluation.id,
+                    self.resolver.as_ref(),
+                ) {
+                    return Some(summary);
+                }
                 self.resolution_calls
                     .set(self.resolution_calls.get().saturating_add(1));
                 let state = super::resolution_cache::resolve_bound(
@@ -384,8 +421,8 @@ impl<'a> StateIndex<'a> {
                     self.resolver.as_ref(),
                 )
                 .ok()?;
-                Some(Rc::new(StoredState {
-                    records: Rc::new(state.records().clone()),
+                let full = StoredState {
+                    records: state.records(),
                     faces: OnceCell::new(),
                     sampled: OnceCell::new(),
                     name_count: state.names().len(),
@@ -403,7 +440,46 @@ impl<'a> StateIndex<'a> {
                     } else {
                         Vec::new()
                     },
-                }))
+                };
+                // Extract both visits' requirements while the full state is live.
+                let _ = full.sampled.get_or_init(|| sample_input(&full));
+                let faces = full.faces();
+                let bodies: Vec<_> = full
+                    .records
+                    .bodies
+                    .iter()
+                    .map(|body| BodyInfo {
+                        id: body.id.as_str().to_owned(),
+                        name: body.name.clone(),
+                    })
+                    .collect();
+                let has_faces = bodies
+                    .iter()
+                    .filter(|body| !faces.get(&body.id).is_empty())
+                    .map(|body| body.id.clone())
+                    .collect();
+                let matches_final = bodies
+                    .iter()
+                    .filter(|body| {
+                        self.final_bodies.contains(body.id.as_str())
+                            && faces.get(&body.id) == self.final_faces().get(&body.id)
+                    })
+                    .map(|body| body.id.clone())
+                    .collect();
+                let summary = Rc::new(ProjectionState {
+                    records: BodyRecords { bodies },
+                    names: full.names,
+                    has_faces,
+                    matches_final,
+                    sampled: full.sampled,
+                });
+                super::resolution_cache::derived_put(
+                    self.ir,
+                    &evaluation.id,
+                    self.resolver.as_ref(),
+                    Rc::clone(&summary),
+                );
+                Some(summary)
             })
             .clone()
     }
@@ -439,12 +515,11 @@ impl<'a> StateIndex<'a> {
                     .iter()
                     .filter_map(|body| {
                         let id = body.id.as_str();
-                        let held_faces = state.faces().get(id);
-                        if held_faces.is_empty() {
+                        if !state.has_faces.contains(id) {
                             return None;
                         }
                         let final_body = self.final_bodies.contains(id);
-                        if final_body && held_faces == self.final_faces().get(id) {
+                        if final_body && state.matches_final.contains(id) {
                             return None;
                         }
                         Some(StateBody {
@@ -464,15 +539,39 @@ impl<'a> StateIndex<'a> {
     pub fn consumed_by(&self, feature: &str) -> Vec<StateBody> {
         consumed_by_in(self, feature)
     }
-    /// Records of a stored evaluation, resolved once for this index.
+    /// Full records, shared weakly while callers hold them; projection uses compact summaries.
     pub fn records(&self, id: &str) -> Option<Rc<Topology>> {
+        if let Some(saved) = self.full_records.borrow().get(id) {
+            match saved {
+                None => return None,
+                Some(weak) => {
+                    if let Some(records) = weak.upgrade() {
+                        return Some(records);
+                    }
+                }
+            }
+        }
         let evaluation = self.evaluations.ids.get(id)?;
-        Some(self.resolve(evaluation)?.records.clone())
+        let records = super::resolution_cache::resolve_bound(
+            self.ir,
+            &evaluation.id,
+            &ResourceLimits::default(),
+            self.resolver.as_ref(),
+        )
+        .ok()
+        .map(|state| Rc::new(state.records().clone()));
+        if records.is_none() {
+            self.resolved.borrow_mut().insert(id.to_owned(), None);
+        }
+        let mut saved = self.full_records.borrow_mut();
+        if saved.len() < 8192 || saved.contains_key(id) {
+            saved.insert(id.to_owned(), records.as_ref().map(Rc::downgrade));
+        }
+        records
     }
-    /// Records held by a historical body.
+    /// Records held by a historical body, fetched only when geometry is requested.
     pub fn topology(&self, body: &StateBody) -> Option<Topology> {
-        let evaluation = self.evaluations.ids.get(body.evaluation.as_str())?;
-        Some(self.resolve(evaluation)?.records.as_ref().clone())
+        Some(self.records(&body.evaluation)?.as_ref().clone())
     }
     pub(super) fn final_outputs(&self, feature: &str) -> Vec<String> {
         final_outputs_at(self, self.outputs.places.get(feature))
@@ -599,7 +698,11 @@ impl<'a> StateIndex<'a> {
 }
 
 /// A stored state's evaluation id, body names by body id, and records.
-type StateBodies = (String, BTreeMap<String, Option<String>>, Rc<StoredState>);
+type StateBodies = (
+    String,
+    BTreeMap<String, Option<String>>,
+    Rc<ProjectionState>,
+);
 
 /// The bodies of the state of `scope` at `position`, with their names, when it is stored and
 /// resolves.
@@ -666,7 +769,7 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
         let state_of = if index.final_bodies.contains(id.as_str()) {
             // The final geometry holds this body: the state is only of use when a later feature
             // has changed it.
-            if index.final_faces().get(&id) == records.faces().get(&id) {
+            if records.matches_final.contains(&id) {
                 continue;
             }
             Some(id.clone())
@@ -708,7 +811,7 @@ fn final_outputs_at(index: &StateIndex<'_>, place: Option<&Place<'_>>) -> Vec<St
         .filter(|id| {
             !before.contains_key(id)
                 && index.final_bodies.contains(id.as_str())
-                && index.final_faces().get(id) == records.faces().get(id)
+                && records.matches_final.contains(id)
         })
         .collect()
 }
@@ -806,7 +909,7 @@ fn input_topology_in(
         (*evaluation)?
     };
     let state = index.resolve(evaluation)?;
-    let mut topology = state.sampled.get_or_init(|| sample_input(&state)).clone()?;
+    let mut topology = state.sampled.get()?.clone()?;
     let fields = topology.as_object_mut()?;
     fields.insert(
         "id".into(),
@@ -820,7 +923,7 @@ fn input_topology_in(
     Some(topology)
 }
 
-fn sample_input(state: &StoredState) -> Option<Value> {
+fn sample_input(state: &StoredState<'_>) -> Option<Value> {
     // A state past the sampling bound is never sampled. Decide that on the typed
     // records before copying them to JSON: the copy of a
     // whole assembly's geometry for each blend ran a large assembly out of memory.
@@ -834,7 +937,7 @@ fn sample_input(state: &StoredState) -> Option<Value> {
         return None;
     }
     let entity_names = &state.names;
-    let records = state.records.as_ref();
+    let records = state.records;
     let rows = serde_json::to_value(records).ok()?;
     let by_id = |arena: &str| -> BTreeMap<&str, &Value> {
         rows.get(arena)

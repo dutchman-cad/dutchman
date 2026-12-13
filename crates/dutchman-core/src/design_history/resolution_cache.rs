@@ -31,7 +31,15 @@ struct Cache {
     failures: BTreeMap<Key, StateResolutionError>,
     projection: Option<(Document, Projection)>,
     projection_bytes: usize,
+    #[cfg(test)]
     projection_scans: BTreeMap<Document, bool>,
+    derived: BTreeMap<Key, (Rc<super::states::ProjectionState>, usize)>,
+    derived_bytes: usize,
+    derived_hits: usize,
+    derived_refused: usize,
+    document_keys: BTreeSet<Document>,
+    fingerprints: usize,
+    binding_entries: usize,
     body_counts: BTreeMap<Key, usize>,
     bytes: usize,
     peak: usize,
@@ -42,6 +50,7 @@ struct Cache {
 }
 
 impl Cache {
+    #[cfg(test)]
     fn next_projection_scan(&mut self, document: Document) -> bool {
         if let Some(reverse) = self.projection_scans.get_mut(&document) {
             let current = *reverse;
@@ -80,6 +89,7 @@ impl Cache {
     }
 
     fn read_bounded(&mut self, key: Key, budget: usize, resolve: impl FnOnce() -> Read) -> Read {
+        let budget = budget.saturating_sub(self.derived_bytes);
         let now = self.next_stamp();
         if let Some(error) = self.failures.get(&key) {
             self.hits = self.hits.saturating_add(1);
@@ -210,6 +220,20 @@ fn document(ir: &CadIr) -> Option<Document> {
     Some(hash.0.finalize().into())
 }
 
+fn scope_document(ir: &CadIr) -> Option<Document> {
+    let key = document(ir)?;
+    CONTEXT.with(|slot| {
+        if let Some(context) = slot.borrow().as_ref() {
+            let mut cache = context.cache.borrow_mut();
+            cache.fingerprints = cache.fingerprints.saturating_add(1);
+            if cache.document_keys.len() < MAX_FAILURES {
+                cache.document_keys.insert(key);
+            }
+        }
+    });
+    Some(key)
+}
+
 #[derive(Clone)]
 struct Binding {
     address: usize,
@@ -256,12 +280,24 @@ pub fn with_document<T>(ir: &CadIr, stage: &'static str, work: impl FnOnce() -> 
     let has_context = CONTEXT.with(|slot| slot.borrow().is_some());
     let _local = (!has_context).then(Session::enter);
     let address = std::ptr::from_ref(ir) as usize;
-    let existing = CONTEXT.with(|slot| slot.borrow().as_ref().and_then(|c| c.binding.clone()));
+    let existing = CONTEXT.with(|slot| {
+        let slot = slot.borrow();
+        let context = slot.as_ref()?;
+        let mut cache = context.cache.borrow_mut();
+        cache.binding_entries = cache.binding_entries.saturating_add(1);
+        context.binding.clone()
+    });
+    if existing
+        .as_ref()
+        .is_some_and(|binding| binding.address == address && binding.stage == stage)
+    {
+        return work();
+    }
     let key = existing
         .as_ref()
         .filter(|b| b.address == address)
         .map(|b| b.document)
-        .or_else(|| document(ir));
+        .or_else(|| scope_document(ir));
     let Some(key) = key else {
         return work();
     };
@@ -307,7 +343,7 @@ pub(super) fn handle(ir: &CadIr) -> Option<Handle> {
         context.0,
         Binding {
             address: std::ptr::from_ref(ir) as usize,
-            document: document(ir)?,
+            document: scope_document(ir)?,
             stage: context.1,
         },
     ))
@@ -491,6 +527,97 @@ pub(super) fn resolve_bound(
     result
 }
 
+fn derived_binding(ir: &CadIr, handle: Option<&Handle>) -> Option<(Rc<RefCell<Cache>>, Binding)> {
+    handle
+        .map(|h| (Rc::clone(&h.0), h.1.clone()))
+        .or_else(|| active(ir))
+}
+
+pub(super) fn derived_get(
+    ir: &CadIr,
+    id: &EvaluationId,
+    handle: Option<&Handle>,
+) -> Option<Rc<super::states::ProjectionState>> {
+    let (cache, binding) = derived_binding(ir, handle)?;
+    let mut cache = cache.borrow_mut();
+    let key = (
+        binding.document,
+        id.as_str().to_owned(),
+        ResourceLimits::default().max_state_chain_depth,
+    );
+    let result = cache.derived.get(&key).map(|(state, _)| Rc::clone(state));
+    if result.is_some() {
+        cache.derived_hits = cache.derived_hits.saturating_add(1);
+        diagnostic(
+            binding.stage,
+            id.as_str(),
+            Some(binding.document),
+            "summary",
+            Some(&cache),
+        );
+    }
+    result
+}
+
+pub(super) fn derived_put(
+    ir: &CadIr,
+    id: &EvaluationId,
+    handle: Option<&Handle>,
+    state: Rc<super::states::ProjectionState>,
+) {
+    let Some((cache, binding)) = derived_binding(ir, handle) else {
+        return;
+    };
+    let mut cache = cache.borrow_mut();
+    let key = (
+        binding.document,
+        id.as_str().to_owned(),
+        ResourceLimits::default().max_state_chain_depth,
+    );
+    if id.as_str().len() > MAX_KEY_BYTES
+        || cache.derived.contains_key(&key)
+        || cache.derived.len() >= MAX_FAILURES
+    {
+        return;
+    }
+    let mut size = ByteCount(0, MAX_BYTES.saturating_sub(cache.derived_bytes));
+    if state.write_cache(&mut size).is_err() {
+        cache.derived_refused = cache.derived_refused.saturating_add(1);
+        diagnostic(
+            binding.stage,
+            id.as_str(),
+            Some(binding.document),
+            "derived_refused",
+            Some(&cache),
+        );
+        return;
+    }
+    let bytes = size.0;
+    while cache
+        .bytes
+        .saturating_add(cache.derived_bytes)
+        .saturating_add(bytes)
+        > MAX_BYTES
+    {
+        let Some((_, old)) = cache.order.pop_first() else {
+            return;
+        };
+        if let Some((_, held, _)) = cache.states.remove(&old) {
+            cache.bytes = cache.bytes.saturating_sub(held);
+            cache.evictions = cache.evictions.saturating_add(1);
+        }
+    }
+    cache.derived_bytes = cache.derived_bytes.saturating_add(bytes);
+    cache.derived.insert(key, (state, bytes));
+    diagnostic(
+        binding.stage,
+        id.as_str(),
+        Some(binding.document),
+        "derived_saved",
+        Some(&cache),
+    );
+}
+
 /// A previously resolved body count remains usable after full topology eviction.
 /// None means uncached; Some(None) is a memoized resolution failure.
 pub(super) fn body_count(
@@ -544,7 +671,8 @@ pub(super) fn projection(
         report.append(saved_report);
         return result;
     }
-    let reverse = cache.borrow_mut().next_projection_scan(binding.document);
+    // Derived projection states are shared across visits; preserve forward order.
+    let reverse = false;
     let mut local = Report::default();
     let result = work(&mut local, reverse);
     let mut size = ByteCount(0, MAX_PROJECTION_BYTES);
@@ -558,6 +686,30 @@ pub(super) fn projection(
     projection_diagnostic(false, cache.borrow().projection_bytes, Some(reverse));
     report.append(local);
     result
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(super) fn clear_full_states_for_test(ir: &CadIr) {
+    let (cache, _) = active(ir).unwrap();
+    let mut cache = cache.borrow_mut();
+    cache.states.clear();
+    cache.order.clear();
+    cache.bytes = 0;
+}
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+pub(super) fn stats_for_test(ir: &CadIr) -> (usize, usize, usize, usize, usize) {
+    let (cache, _) = active(ir).unwrap();
+    let cache = cache.borrow();
+    assert!(cache.bytes.saturating_add(cache.derived_bytes) <= MAX_BYTES);
+    (
+        cache.misses,
+        cache.derived_hits,
+        cache.document_keys.len(),
+        cache.fingerprints,
+        cache.binding_entries,
+    )
 }
 
 fn projection_diagnostic(hit: bool, bytes: usize, reverse: Option<bool>) {
@@ -581,7 +733,14 @@ fn diagnostic(
         "stage":stage,"id":id,"document":document,"outcome":outcome,
         "entries":cache.map_or(0, |c| c.states.len()),
         "peak_entries":cache.map_or(0, |c| c.peak),
-        "retained_wire_bytes":cache.map_or(0, |c| c.bytes),
+        "retained_wire_bytes":cache.map_or(0, |c| c.bytes.saturating_add(c.derived_bytes)),
+        "derived_entries":cache.map_or(0, |c| c.derived.len()),
+        "derived_wire_bytes":cache.map_or(0, |c| c.derived_bytes),
+        "derived_hits":cache.map_or(0, |c| c.derived_hits),
+        "derived_refused":cache.map_or(0, |c| c.derived_refused),
+        "document_setups":cache.map_or(0, |c| c.document_keys.len()),
+        "document_fingerprints":cache.map_or(0, |c| c.fingerprints),
+        "document_binding_entries":cache.map_or(0, |c| c.binding_entries),
         "summary_entries":cache.map_or(0, |c| c.body_counts.len()),
         "failure_entries":cache.map_or(0, |c| c.failures.len()),
         "evictions":cache.map_or(0, |c| c.evictions),
@@ -734,6 +893,26 @@ mod tests {
         assert!(!serde_json::to_string(&probe.counts)
             .unwrap()
             .contains(&first.1));
+    }
+
+    #[test]
+    fn document_setup_is_once_for_many_bound_resolver_lookups() {
+        let (ir, id) = fixture();
+        let _session = Session::enter();
+        with_document(&ir, "projection", || {
+            for _ in 0..100 {
+                with_document(&ir, "projection", || {
+                    resolve(&ir, &id, &ResourceLimits::default()).unwrap();
+                });
+            }
+            let (cache, _) = active(&ir).unwrap();
+            let cache = cache.borrow();
+            assert_eq!(cache.binding_entries, 101);
+            assert_eq!(cache.fingerprints, 1);
+            assert_eq!(cache.document_keys.len(), 1);
+            assert_eq!(cache.misses, 1);
+            assert_eq!(cache.hits, 99);
+        });
     }
 
     #[test]
