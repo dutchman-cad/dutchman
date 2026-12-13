@@ -98,3 +98,8 @@ projecting the fixture. Translate explicit regions into design boundary picks;
 a whole-sketch pick does not preserve a selected region. Historical attached-plate
 edges use resolved entity picks. Sheet rules keep typed thickness operands even
 for centered thickness, and face-pattern seeds carry their selection directly.
+
+The same construction order applies to synthetic split-face histories: install
+all datum or tool-face records and captured input samples before the first design
+projection. A temporary native tool can stop projection and leave no editable
+input topology in the model view for later fixture edits.

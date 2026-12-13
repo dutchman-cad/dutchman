@@ -19658,6 +19658,15 @@ fn face_extrudes_on_imported_history_bases_require_matching_results() {
 /// top (`up`) or bottom face as it was before that extrude: a historical face, known only by
 /// the geometry of the edges around it. `change` edits the extrude's definition.
 fn face_extrude(up: bool, change: impl FnOnce(&mut Value)) -> Model {
+    let (wire, model) = face_extrude_wire(up, change);
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+// Compound fixtures must declare their tools and input samples before projection.
+fn face_extrude_wire(up: bool, change: impl FnOnce(&mut Value)) -> (Value, Model) {
     let model = cube_with_history(10.0, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let z = if up { 10.0 } else { 0.0 };
@@ -19699,10 +19708,7 @@ fn face_extrude(up: bool, change: impl FnOnce(&mut Value)) -> Model {
         .as_array_mut()
         .unwrap()
         .push(json!({"id": "f3d:model:feature#3", "ordinal": 2, "name": "Face extrude", "suppressed": false, "dependencies": ["f3d:model:feature#2"], "definition": {"kind": "operation", "value": definition}, "source_properties": {}, "source_content": [], "outputs": []}));
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        ..model
-    }
+    (wire, model)
 }
 
 #[test]
@@ -27417,7 +27423,7 @@ fn inventor_fixture_geometry_survives_history_planning() {
 /// Synthetic input face on a cube, partitioned by a datum plane; the stored final
 /// solid deliberately has the same volume, because splitting faces removes no material.
 fn datum_split_face() -> Model {
-    let model = face_extrude(true, |definition| {
+    let (mut wire, model) = face_extrude_wire(true, |definition| {
         *definition = json!({"kind": "split_face", "value": {
             "method": {"kind": "surface_intersection", "extend": true},
             "targets": {"kind": "historical", "value": {
@@ -27426,7 +27432,6 @@ fn datum_split_face() -> Model {
             "tool": {"kind": "plane", "value": {"plane": "f3d:model:feature#99"}}
         }});
     });
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let features = wire["model"]["features"].as_array_mut().unwrap();
     features.last_mut().unwrap()["ordinal"] = json!(3);
     features.last_mut().unwrap()["dependencies"] =
@@ -27609,7 +27614,7 @@ fn split_face_history_does_not_guess_projection_or_tool_extension() {
 /// except that its corner at (y1, z = 10) lies at x = `top`; it is flat when they are equal.
 fn faces_split_face(tools: &[(f64, f64, f64, f64)]) -> Model {
     let state = "test:face:feature-input#3";
-    let model = face_extrude(true, |definition| {
+    let (mut wire, model) = face_extrude_wire(true, |definition| {
         *definition = json!({"kind": "split_face", "value": {
             "method": {"kind": "surface_intersection", "extend": true},
             "targets": {"kind": "historical", "value": {
@@ -27618,7 +27623,6 @@ fn faces_split_face(tools: &[(f64, f64, f64, f64)]) -> Model {
             "tool": {"kind": "native", "value": "replaced below"}
         }});
     });
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let topology = &mut wire["model"]["feature_input_topologies"][0];
     let mut names = Vec::new();
     for (n, &(bottom, top, y0, y1)) in tools.iter().enumerate() {
