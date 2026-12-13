@@ -1,7 +1,7 @@
 # Design history readers
 
 The design-layer projection reads extrusions, revolutions, holes, patterns,
-body transforms, splits, lofts and helical sweeps through the current projection
+body transforms, splits, lofts, and helical sweeps through the current projection
 modules. Evaluated input states supply topology rather than final-body guesses.
 Unsupported operands retain their existing refusal and final-geometry fallback.
 
@@ -14,7 +14,7 @@ legacy model history as a fallback. Geometry is serialized only for these explic
 snapshot calls, not for ordinary history reads.
 
 Visibility declines configured scopes and native FreeCAD container visibility.
-Retention declines configured scopes, missing roots or seeds, ambiguous identities
+Retention declines configured scopes, missing roots, missing seeds, ambiguous identities,
 and over-budget dependencies. Both retain the bounds and refusal checks from the
 original design-reader adapters.
 
