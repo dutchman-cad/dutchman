@@ -73,6 +73,21 @@ fn entity_row(entity: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result
             let form = body
                 .get("form")
                 .ok_or("a spatial defining form is missing")?;
+            // An unread native curve still has an identity. Retain that row so
+            // the sketch writer can report its omission and a sweep selecting it
+            // can stop for that curve, without discarding the other solved curves.
+            if kind(form) == Some("native") && body.get("solved").is_none_or(Value::is_null) {
+                let native_kind = payload(form)
+                    .as_str()
+                    .ok_or("a spatial native curve kind is missing")?;
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert(
+                        "geometry".into(),
+                        json!({"kind":"native","native_kind":native_kind}),
+                    );
+                }
+                return Ok(row);
+            }
             if kind(form) != Some("derived")
                 || payload(form).get("mode").and_then(kind) != Some("include")
             {
@@ -274,7 +289,8 @@ fn curve(curve: &Value) -> Result<Value, String> {
                     Ok(json!({"kind":"line","start":at(0)?,"end":at(1)?}))
                 }
                 Some("circle") => {
-                    let mut row = json!({"kind":"circle","center":point(carrier,"center")?,"normal":point(carrier,"axis")?,"radius":scalar(carrier,"radius")?});
+                    let mut row = json!({"kind":"circle","center":point(carrier,"center")?,"normal":point(carrier,"axis")?,"radius":scalar(carrier,"radius")?,
+                        "reference_direction":point(carrier,"ref_direction")?});
                     if let Some(range) = range {
                         let start = range
                             .first()

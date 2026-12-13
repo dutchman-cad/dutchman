@@ -73,3 +73,35 @@ fn parameter_dimensions_keep_their_spatial_operands() {
         }
     }
 }
+
+#[test]
+fn full_circles_retain_their_parameter_zero() {
+    let direction = json!({"x":0.0,"y":-1.0,"z":0.0});
+    let projected = curve(&json!({"kind":"bounded","value":{"carrier":{
+        "kind":"circle","center":{"x":1.0,"y":2.0,"z":3.0},
+        "axis":{"x":0.0,"y":0.0,"z":1.0},"ref_direction":direction,"radius":4.0
+    }}}))
+    .unwrap();
+    assert_eq!(projected["kind"], "circle");
+    assert_eq!(projected["reference_direction"], direction);
+}
+
+#[test]
+fn an_unread_native_curve_keeps_its_identity_and_the_solved_neighbors() {
+    let mut source = design();
+    source["spatial_sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id":"unread","sketch":"s","construction":false,"roles":[],
+            "definition":{"kind":"defined","value":{"form":{"kind":"native","value":"Helix"}}}
+        }));
+    let (_, entities, _) = project(&source, "s").unwrap();
+    assert_eq!(entities.len(), 2);
+    assert_eq!(entities[0]["geometry"]["kind"], "line");
+    assert_eq!(entities[1]["id"], "unread");
+    assert_eq!(
+        entities[1]["geometry"],
+        json!({"kind":"native","native_kind":"Helix"})
+    );
+}

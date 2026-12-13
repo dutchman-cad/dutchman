@@ -580,6 +580,11 @@ fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'
         .arena("features")
         .iter()
         .filter(|row| row.get("suppressed").and_then(Value::as_bool) != Some(true))
+        // An explicitly empty base may share a retained state's body identities,
+        // but it cannot change any of those bodies.
+        .filter(|row| {
+            super::operation_kind(row) != Some("base_feature") || !holds_none(super::operation(row))
+        })
         .filter(|row| {
             row.get("ordinal")
                 .and_then(Value::as_u64)
@@ -981,6 +986,21 @@ mod tests {
             "its body is stored only as the design ends, and the later feature \"Move 1\" changes it; we need a unique stored body from the end of this base feature to replay it, which is not supported yet for this file"
         );
         assert!(ctx.reapplied.is_empty());
+    }
+
+    #[test]
+    fn an_empty_base_does_not_change_bodies_retained_in_its_state() {
+        for empty in [true, false] {
+            let bodies = if empty { json!([]) } else { json!(["body#1"]) };
+            let model = json!({"features":[base(1),{
+                "id":"empty","name":"Base Feature 2","ordinal":2,
+                "definition":{"kind":"operation","value":{"kind":"base_feature",
+                    "value":{"bodies":{"kind":"resolved","value":{"bodies":bodies}}}}},
+                "outputs":["body#1"],"dependencies":[],"source_properties":{},"source_content":[]
+            }]});
+            let ctx = Context::testing(&model);
+            assert_eq!(later_changes(&base(1), &["body#1"], &ctx).is_empty(), empty);
+        }
     }
 
     #[test]

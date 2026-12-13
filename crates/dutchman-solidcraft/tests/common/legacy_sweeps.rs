@@ -242,7 +242,7 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             let edges = v.pointer("/attachment/value/edges")?.as_array()?;
             let picks: Vec<_> = edges
                 .iter()
-                .map(|edge| json!({"target":{"kind":"edge","value":edge}}))
+                .map(|edge| json!({"target":{"kind":"feature_result","value":super::super::feature_id(2)},"resolved":[{"kind":"edge","value":edge}]}))
                 .collect();
             let mut data = json!({"attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}});
             if kind == "sheet_metal_attached_plate" {
@@ -397,8 +397,12 @@ pub(super) fn spatial_arenas(wire: &mut Value) {
                 if let Some(name)=row.get("name") {out["name"]=name.clone();}
             } else if arena=="spatial_sketch_entities" {
                 let g=row.get("geometry")?;
-                let curve=spatial_curve(g)?;
-                out=json!({"id":row.get("id")?,"sketch":row.get("sketch")?,"construction":row.get("construction").and_then(Value::as_bool).unwrap_or(false),"definition":{"kind":"free","value":curve},"roles":row.get("design_roles").cloned().unwrap_or(json!([]))});
+                let definition = if g["kind"] == "native" {
+                    json!({"kind":"defined","value":{"form":{"kind":"native","value":g.get("native_kind")?}}})
+                } else {
+                    json!({"kind":"free","value":spatial_curve(g)?})
+                };
+                out=json!({"id":row.get("id")?,"sketch":row.get("sketch")?,"construction":row.get("construction").and_then(Value::as_bool).unwrap_or(false),"definition":definition,"roles":row.get("design_roles").cloned().unwrap_or(json!([]))});
             } else {
                 let d=row.get("definition")?;
                 let kind = d.get("kind")?.as_str()?;

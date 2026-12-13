@@ -59,10 +59,13 @@ fn parameter_history(ir: &CadIr, document: &mut Value) {
     let view = crate::ir_read::ReadView::from_document(document.clone());
     let mut parameters = crate::design_history::parameters_in(&view);
     parameters.sort_by_key(|parameter| positions.get(&parameter.id).copied().unwrap_or(0));
+    let mut ordinals = std::collections::BTreeMap::new();
     let rows: Vec<Value> = parameters
         .into_iter()
-        .enumerate()
-        .map(|(ordinal, parameter)| {
+        .map(|parameter| {
+            let next = ordinals.entry(parameter.owner.clone()).or_insert(0_u64);
+            let ordinal = *next;
+            *next = next.saturating_add(1);
             let (kind, value) = match parameter.entry.value {
                 Some(ParameterAmount::Number(value)) => match parameter.entry.unit {
                     Some("mm") => ("length", json!(value)),

@@ -976,7 +976,7 @@ fn joint_attachment_offsets_grounding_and_operand_refusals_are_explicit() {
     let mut model = raw_joint_model(json!({"kind": "ball"}));
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["assembly_joints"][0]["operands"]["value"]["connectors"][0]["operand"]
-        ["container"]["occurrence_path"] = json!(["NestedPart"]);
+        ["container"]["occurrence_path"] = json!(["synthetic:test:occurrence#nested-part"]);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (script, report) = written(&model, FreeCadWriter::new());
     assert!(assembly_data(&script)["joints"]

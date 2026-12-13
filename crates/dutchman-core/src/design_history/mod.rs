@@ -940,6 +940,17 @@ impl Rows {
             Ok((definition, dependencies)) => {
                 let mut row = self.row(&header);
                 set_dependencies(&mut row, &dependencies);
+                if kind(operation) == Some("native") {
+                    if let Some(tag @ ("As-built" | "As-built Joint")) = operation
+                        .pointer("/value/kind")
+                        .and_then(Value::as_str)
+                        .and_then(|kind| kind.rsplit(':').next())
+                    {
+                        if let Some(fields) = row.as_object_mut() {
+                            fields.insert("source_tag".into(), json!(tag));
+                        }
+                    }
+                }
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
@@ -1139,7 +1150,8 @@ mod solid_edge_admission {
             tests::extrude(1, Some(tests::blind(10.0)), tests::new_body()),
             tests::revolve(
                 1,
-                json!({"kind":"amount","value":{"kind":"literal","value":std::f64::consts::TAU}}),
+                json!({"kind":"between","start":{"kind":"at_origin"},
+                    "end":{"kind":"amount","value":{"kind":"literal","value":std::f64::consts::TAU}}}),
             ),
         ] {
             let ir = tests::design_only(
@@ -1164,7 +1176,11 @@ mod solid_edge_admission {
     #[test]
     fn parts_use_shared_projection_and_assemblies_are_refused_without_mutation() {
         let ir = tests::design_only(
-            vec![tests::feature(1, "Unsupported hem", tests::native("hem"))],
+            vec![tests::feature(
+                1,
+                "Unsupported hem",
+                tests::native("solid_edge:hem"),
+            )],
             vec![],
             None,
         );

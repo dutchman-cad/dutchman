@@ -856,3 +856,7 @@ When projecting design history, trimmed selected region boundaries retain their 
 parameter ranges on each consuming feature. They are not treated as loops of whole
 sketch curves: several regions may share those curves without making a self-crossing
 whole profile.
+
+SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
+format 23, keeps the default target at 0.52, and preserves all existing writer
+settings and version gates.

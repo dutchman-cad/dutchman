@@ -117,6 +117,19 @@ pub(super) fn project(
         {
             Err("replacing a source shape with its mirror is not supported yet; SolidCraft mirrors keep the original body".into())
         }
+        Some("native")
+            if matches!(
+                text(payload(operation), "kind").and_then(|kind| kind.rsplit(':').next()),
+                Some("JointOrigin" | "As-built" | "As-built Joint")
+            ) =>
+        {
+            // These records carry assembly intent rather than a body recipe. Keep
+            // their source identity so the mapper can classify them as helpers.
+            let source_kind = text(payload(operation), "kind")
+                .and_then(|kind| kind.rsplit(':').next())
+                .ok_or("the source operation kind is not stated")?;
+            Ok((json!({"kind":"native","value":{"kind":source_kind,"parameters":{}}}), Vec::new()))
+        }
         Some("native") => Err("the source states only its own kind".to_owned()),
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),

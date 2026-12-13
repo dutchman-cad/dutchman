@@ -158,6 +158,9 @@ pub(super) fn ring(
     }
     let curves = geometries
         .iter()
+        // Sketch points have no span and cannot split a profile carrier. A point
+        // named by a boundary still fails the carrier lookup below.
+        .filter(|(_, g)| text(g, "kind") != Some("point"))
         .map(|(id, g)| {
             Curve::read(g)
                 .map(|c| (id.clone(), c))
@@ -202,6 +205,16 @@ pub(super) fn ring(
             cuts.dedup_by(|x, y| near(c.at(*x), c.at(*y)));
             let expected = if c.closed() { n } else { n - 1 };
             if cuts.len() as u64 != expected {
+                if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
+                    eprintln!(
+                        "REGION_COUNTS cut_proof closed={} index={} count={} expected={} found={}",
+                        c.closed(),
+                        k,
+                        n,
+                        expected,
+                        cuts.len()
+                    );
+                }
                 return Err(format!(
                     "fragment {id} cut count mismatch: expected {expected}, found {}",
                     cuts.len()
@@ -256,6 +269,18 @@ mod tests {
     }
     fn edge(id: &str, k: u64, n: u64) -> Value {
         json!({"entity":id,"fragment":{"index":k,"count":n}})
+    }
+    #[test]
+    fn sketch_points_do_not_poison_fragment_arrangements() {
+        let mut curves = BTreeMap::from([("a".into(), circle(0.)), ("b".into(), circle(1.))]);
+        let boundary = json!([edge("a", 1, 2), edge("b", 0, 2)]);
+        let expected = ring(&boundary, &curves).unwrap();
+        curves.insert(
+            "p".into(),
+            json!({"kind":"point", "position":{"u":7.,"v":9.}}),
+        );
+        assert_eq!(ring(&boundary, &curves).unwrap(), expected);
+        assert!(ring(&json!([{"entity":"p"}]), &curves).is_err());
     }
     #[test]
     fn overlapping_circles_prove_lens_and_crescent() {
