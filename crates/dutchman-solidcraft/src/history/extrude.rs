@@ -444,6 +444,7 @@ pub(crate) fn map(
     if !surface && !face_profile && thin.is_none() {
         let proven = match (operation, end) {
             ("new_body", Some(end)) if ctx.sole_builder => {
+                ctx.profile_exact = super::cap::exact(reference, ctx, &end).unwrap_or(false);
                 match super::cap::check(reference, ctx, &end) {
                     Ok(proven) => proven,
                     Err(reason) => {

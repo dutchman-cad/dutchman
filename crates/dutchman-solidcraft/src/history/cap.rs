@@ -50,6 +50,75 @@ pub(super) fn check(profile: Option<&Value>, ctx: &Context, end: &End) -> Result
     Ok(true)
 }
 
+/// Exact boundary evidence is deliberately limited to one straight-sided stored loop.
+/// Equal area or centroid alone never establishes an inferred selection.
+pub(super) fn exact(profile: Option<&Value>, ctx: &Context, end: &End) -> Option<bool> {
+    let profile = super::profile::planar(profile?);
+    let value = profile.get("value")?;
+    let (sketch, index) = match profile.get("kind")?.as_str()? {
+        "sketch" => {
+            let sketch = value.as_str()?;
+            if ctx.row("sketches", sketch)?.get("profiles")?.as_array()?.len() != 1 {
+                return None;
+            }
+            (sketch, serde_json::json!(0))
+        }
+        "sketch_profiles" => {
+            let indices = value.get("profiles")?.as_array()?;
+            let [index] = indices.as_slice() else { return None };
+            (value.get("sketch")?.as_str()?, index.clone())
+        }
+        _ => return None,
+    };
+    let members = super::profile::source_members(ctx, sketch, &index).ok()?;
+    let entities = super::profile::sketch_entities(ctx, sketch);
+    for member in members {
+        let id = member.get("entity")?.as_str()?;
+        let entity = entities.iter().find(|entity| entity.get("id").and_then(Value::as_str) == Some(id))?;
+        if entity.pointer("/geometry/kind")?.as_str()? != "line" { return None; }
+    }
+    let ring = super::crossing::loop_ring(members, &entities)?;
+    if super::crossing::crossed_loop(members, &entities) { return None; }
+    let outward = end.normal.map(|c| c * end.travel);
+    let mut caps = Vec::new();
+    for face in ctx.arena("faces") {
+        let surface = ctx.row("surfaces", face.get("surface")?.as_str()?)?;
+        let geometry = surface.pointer("/geometry/value")?;
+        if geometry.get("kind")?.as_str()? != "plane" { continue; }
+        let normal = unit(v3(geometry.get("normal"))?)?;
+        let origin = v3(geometry.get("origin"))?;
+        let sign = if face.get("sense").and_then(Value::as_str) == Some("reversed") { -1.0 } else { 1.0 };
+        if dot(normal, outward) * sign < 1.0 - 1e-6
+            || (dot(sub(origin, end.origin), end.normal) - end.height).abs() > PLANE { continue; }
+        let loops = face_loops(face);
+        let [id] = loops.as_slice() else { return None };
+        let lp = ctx.row("loops", id)?;
+        for id in lp.pointer("/boundary/coedges")?.as_array()? {
+            let coedge = ctx.row("coedges", id.as_str()?)?;
+            let edge = ctx.row("edges", coedge.get("edge")?.as_str()?)?;
+            let curve = ctx.row("curves", edge.pointer("/carrier/curve")?.as_str()?)?;
+            if curve.pointer("/geometry/value/kind")?.as_str()? != "line" { return None; }
+        }
+        if !caps.is_empty() { return None; }
+        caps.push(loop_ring(ctx, lp, end)?);
+    }
+    let [cap] = caps.as_slice() else { return None };
+    Some(same_ring(&ring, cap))
+}
+
+fn same_ring(a: &[P2], b: &[P2]) -> bool {
+    if a.len() != b.len() || a.len() < 3 || a.len() > 4096 { return false; }
+    (0..b.len()).any(|start| [false, true].into_iter().any(|reverse| {
+        a.iter().enumerate().all(|(offset, point)| {
+            let index = if reverse {
+                (start + b.len() - offset) % b.len()
+            } else { (start + offset) % b.len() };
+            b.get(index).is_some_and(|other| point.iter().zip(other).all(|(x,y)|
+                x.is_finite() && y.is_finite() && (x-y).abs() <= PLANE))
+        })
+    }))
+}
+
 /// The area of the final model's outward faces on the end plane, or `None` when there is none
 /// or one cannot be measured.
 fn cap_area(ctx: &Context, end: &End) -> Option<f64> {
@@ -196,4 +265,24 @@ pub(super) fn edge_points(ctx: &Context, edge: &Value) -> Option<Vec<V3>> {
 
 fn sub(a: V3, b: V3) -> V3 {
     [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+#[cfg(test)]
+mod exact_tests {
+    use super::same_ring;
+
+    #[test]
+    fn boundary_equality_checks_position_shape_orientation_and_tolerance() {
+        let square = [[0.0,0.0], [8.0,0.0], [8.0,8.0], [0.0,8.0]];
+        let reversed = [[8.0,8.0], [8.0,0.0], [0.0,0.0], [0.0,8.0]];
+        assert!(same_ring(&square, &reversed));
+        let translated = square.map(|[x,y]| [x+2.0,y]);
+        assert!(!same_ring(&square, &translated));
+        // Same area and centroid, different boundary.
+        let rectangle = [[-4.0,2.0], [12.0,2.0], [12.0,6.0], [-4.0,6.0]];
+        assert!(!same_ring(&square, &rectangle));
+        assert!(same_ring(&square, &square.map(|[x,y]| [x+1e-6,y])));
+        assert!(!same_ring(&square, &square.map(|[x,y]| [x+1e-3,y])));
+        assert!(!same_ring(&square, &square.map(|[_,y]| [f64::NAN,y])));
+    }
 }

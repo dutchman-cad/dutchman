@@ -198,6 +198,15 @@ pub(super) fn map(
         ) else {
             continue;
         };
+        if inferred_profile && candidates.len() == 1 && trial.ctx.profile_exact {
+            let mapped = trial.admit(ctx, history, report, Measure {
+                against: InferredAgainst::OriginalShape, deviation: None,
+            }, 1, 1);
+            report.push_coded(Severity::Degraded, describe(feature),
+                "history/profile-region-inferred",
+                "Dutchman inferred the profile region; its straight boundary matches the stored end cap within tolerance");
+            return Some(Ok(mapped));
+        }
         tried += 1;
         let measure = match check.fit(&trial.prefix, stored.as_deref(), final_state, false) {
             Fit::Matches(measure) => measure,
@@ -396,6 +405,7 @@ impl<'a> Trial<'a> {
         mapping_failure: &mut Option<String>,
     ) -> Option<Self> {
         let mut trial = ctx.clone();
+        trial.profile_exact = false;
         let mut notes = Report::default();
         let mut preceding = history.features.clone();
         let mut mapped = match map_feature(candidate, &mut trial, &mut notes, &mut preceding) {
@@ -507,6 +517,32 @@ fn measured(
         Ok(features) => features,
         Err(why) => return Some(Err(why)),
     };
+    // Inspect every discovered candidate before admitting a boundary match. A tie
+    // remains a refusal, even when each candidate has the same area.
+    let mut exact = Vec::new();
+    for candidate in &features {
+        if started.elapsed() >= MEASURE_BUDGET {
+            return Some(Err(deadline_reason()));
+        }
+        if let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut None) {
+            if trial.ctx.profile_exact {
+                exact.push(trial);
+            }
+        }
+    }
+    if exact.len() > 1 {
+        return Some(Err("its inferred profile is ambiguous: several candidate regions match the stored end cap".to_owned()));
+    }
+    if let Some(trial) = exact.pop() {
+        let mapped = trial.admit(ctx, history, report, Measure {
+            against: InferredAgainst::OriginalShape,
+            deviation: None,
+        }, features.len(), 1);
+        report.push_coded(Severity::Degraded, describe(feature),
+            "history/profile-region-inferred",
+            "Dutchman inferred the profile region; its straight boundary matches the stored end cap within tolerance");
+        return Some(Ok(mapped));
+    }
     let total = features.len();
     let mut found: Vec<(Trial, Measure)> = Vec::new();
     let mut measured = 0usize;

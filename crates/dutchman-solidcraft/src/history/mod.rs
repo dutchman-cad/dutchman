@@ -865,6 +865,7 @@ struct Context<'a> {
     sole_builder: bool,
     /// Set by the feature being mapped: its profile region was not proven against the source.
     profile_unverified: bool,
+    profile_exact: bool,
     /// Set by the feature being mapped: its profile region disagrees with the source.
     profile_mismatch: bool,
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
@@ -932,6 +933,7 @@ impl<'a> Context<'a> {
             extra: Vec::new(),
             sole_builder: false,
             profile_unverified: false,
+            profile_exact: false,
             profile_mismatch: false,
             curved_end: false,
             reapplied: BTreeSet::new(),
