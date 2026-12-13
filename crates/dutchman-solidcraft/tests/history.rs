@@ -11375,15 +11375,37 @@ fn polygon_attached_plate(points: &[[f64; 2]], edge: usize, top: bool) -> Model 
             }
         }
     }
-    for state in m["feature_input_topologies"].as_array_mut().unwrap() {
-        state["edge_geometry"][0]["start"] = point(a[0], a[1], if top { 1.0 } else { 0.0 });
-        state["edge_geometry"][0]["end"] = point(b[0], b[1], if top { 1.0 } else { 0.0 });
-        state["edge_geometry"][0]["interior"] = point(
-            (a[0] + b[0]) / 2.0,
-            (a[1] + b[1]) / 2.0,
-            if top { 1.0 } else { 0.0 },
+    for state in m
+        .get_mut("feature_input_topologies")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+    {
+        // The projected input retains an explicit carrier as well as samples.
+        // Move both to the polygon edge: leaving the square's carrier behind
+        // makes this otherwise consistent synthetic witness contradict itself.
+        let sample = state
+            .get_mut("edge_geometry")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+            .first_mut()
+            .unwrap()
+            .as_object_mut()
+            .unwrap();
+        let z = if top { 1.0 } else { 0.0 };
+        sample.insert("start".to_owned(), point(a[0], a[1], z));
+        sample.insert("end".to_owned(), point(b[0], b[1], z));
+        sample.insert(
+            "interior".to_owned(),
+            point((a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0, z),
         );
-        state["edge_geometry"][0]["tangent"] = point(ux, uy, 0.0);
+        sample.insert("tangent".to_owned(), point(ux, uy, 0.0));
+        sample.insert(
+            "carrier".to_owned(),
+            json!({"curve": {"kind": "line", "origin": point(a[0], a[1], z),
+                "direction": point(ux, uy, 0.0)}, "range": [0.0, length]}),
+        );
     }
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
