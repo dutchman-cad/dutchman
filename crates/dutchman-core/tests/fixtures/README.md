@@ -535,3 +535,8 @@ The missing-source subshape-binder regression in `dutchman-solidcraft/tests/help
 uses the same synthetic typed pad, with a source-native binder record and an explicit
 sketch-plane datum pick. It supplies no resolved binder source geometry, so the
 original helper refusal is checked independently of FreeCAD object decoding.
+
+The historical-face assembly metadata regression authors its rectangular region
+with an independent synthetic typed design consumer in `assembly.rs`. This makes
+the profile index explicit without relying on the removed legacy model profile
+table. Its dimensions, entities and placements are constructed entirely in code.

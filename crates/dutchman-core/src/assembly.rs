@@ -6512,6 +6512,42 @@ mod tests {
             .unwrap();
         assert!(!feature_ids(baseline_part).contains(&"synthetic:model:feature#sketch".to_owned()));
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        // Design sketches do not own legacy profile tables. State the rectangle
+        // through an independent typed consumer so metadata index 0 has real
+        // region evidence, rather than relying on the discarded model table.
+        let mut witness = crate::design_history::tests::extrude(
+            1,
+            Some(crate::design_history::tests::blind(1.0)),
+            crate::design_history::tests::new_body(),
+        );
+        witness["value"]["profile"] = json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":"sketch_region","value":{
+            "sketch":"synthetic:model:sketch#layout",
+            "region":{"outer":(0..4).map(|i| json!({"entity":format!("synthetic:model:sketch-entity#{i}")})).collect::<Vec<_>>(),"holes":[]}
+        }}}]}});
+        let witness_id = "synthetic:model:feature#region-witness";
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":witness_id,"definition":{"operation":witness}
+            }));
+        wire["design"]["containers"][0]["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"feature","value":witness_id}));
+        let witnessed = Model {
+            ir: crate::test_products::read(&wire),
+            ..model.clone()
+        };
+        let without_metadata = local_assembly(&witnessed).unwrap().unwrap();
+        let without_metadata_part = without_metadata
+            .parts
+            .iter()
+            .find(|part| feature_ids(part).contains(&"synthetic:model:feature#extrude".to_owned()))
+            .unwrap();
+        assert!(!feature_ids(without_metadata_part)
+            .contains(&"synthetic:model:feature#sketch".to_owned()));
         let extrude = wire["design"]["features"]
             .as_array_mut()
             .unwrap()
@@ -6526,12 +6562,21 @@ mod tests {
                 "kind":"literal", "value":"0"}}
         });
         model.ir = crate::test_products::read(&wire);
+        let projected = crate::ir_wire::to_value(&model.ir).unwrap();
+        assert_eq!(
+            projected["model"]["sketches"][0]["profiles"][0]
+                .as_array()
+                .unwrap()
+                .len(),
+            4
+        );
         let assembly = local_assembly(&model).unwrap().unwrap();
         let part = assembly
             .parts
             .iter()
             .find(|p| feature_ids(p).contains(&"synthetic:model:feature#extrude".to_owned()))
             .unwrap();
+        assert!(!feature_ids(part).contains(&witness_id.to_owned()));
         let wire = crate::ir_wire::to_value(&part.ir).unwrap();
         let features = wire["model"]["features"].as_array().unwrap();
         assert!(feature_ids(part).contains(&"synthetic:model:feature#sketch".to_owned()));
