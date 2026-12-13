@@ -1561,7 +1561,14 @@ Historical blend edges may match a complete, non-overlapping chain of straight r
 edges on one body, including source edges split across rebuilt faces. Fillets,
 equal-distance chamfers and distance-and-angle chamfers at proven right-angle corners
 can use these partitions. Open circular arcs may also match by both ends, measured
-circular carrier and analytic length when display midpoint samples differ. A 45-degree
+circular carrier and analytic length when display midpoint samples differ. Open circular fillet and chamfer input edges can also be proven against a complete
+partition of measured rebuilt circular arcs on one body. Every piece must have the
+same circular carrier, cover the source span without gaps or overlaps, and supply
+an unambiguous interior pick. Missing carrier measurements, repeated picks and
+coincident paths on several bodies keep the refusal. Sweep paths, trimmed groups
+and unequal chamfers retain their existing proof rules.
+
+A 45-degree
 distance-and-angle chamfer may also run along open circular arcs and the lines beside
 them, or along only those lines, when SolidCraft's replay shows each edge's faces meeting
 square, and those of every edge SolidCraft carries the chamfer on to along a smooth run

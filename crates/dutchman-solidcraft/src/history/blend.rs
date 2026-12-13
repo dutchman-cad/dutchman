@@ -19,6 +19,7 @@
 //!   refused). Their geometry, not their seams, identifies the circle. Picks use
 //!   each proven piece's midpoint.
 //! - A straight edge may match a complete non-overlapping rebuilt partition on one body.
+//!   Open circular arcs may also match a complete measured partition on one body.
 //!   A measured open circular arc may match both ends, carrier and analytic length even
 //!   when its display midpoint differs. Otherwise an open edge's midpoint must lie on
 //!   exactly one rebuilt edge across every body: within the segment
@@ -1357,6 +1358,38 @@ pub(crate) fn prove(
                 continue;
             }
         }
+        if !input.straight && !pending.path && !pending.trimmed && pending.unequal.is_none() {
+            if let Some(chain) = open_arc_chain(input, bodies)? {
+                for (b, e) in chain {
+                    let edges = &bodies.get(b).ok_or(INPUT)?.1;
+                    let edge = edges.get(e).ok_or(INPUT)?;
+                    if chosen.len() >= LIMIT || chosen.contains(&(b, e)) {
+                        return Err(INPUT_MANY.to_owned());
+                    }
+                    if pending.angle_chamfer && !square(input, edge, edges, square_faces(b)) {
+                        return Err(unsquare(pending, input, edge, edges));
+                    }
+                    let hits = bodies
+                        .iter()
+                        .flat_map(|(_, edges)| edges)
+                        .filter(|other| {
+                            if straight(other) {
+                                on_segment(edge.mid, (other.start, other.end))
+                            } else {
+                                near(edge.mid, other.mid)
+                                    || measured_open_arc_point(edge.mid, other)
+                            }
+                        })
+                        .count();
+                    if hits != 1 {
+                        return Err(INPUT_MANY.to_owned());
+                    }
+                    chosen.push((b, e));
+                    picks.push(edge.mid);
+                }
+                continue;
+            }
+        }
         let mut on = Vec::new();
         for (b, (_, edges)) in bodies.iter().enumerate() {
             for (e, edge) in edges.iter().enumerate() {
@@ -1500,6 +1533,122 @@ fn measured_open_arc(input: &Input, edge: &ReplayedEdge) -> bool {
             (angle - start).rem_euclid(std::f64::consts::TAU) <= end - start + ANGLE
         })
     }) && measured_arc_length(edge).is_some_and(|length| same_length(length, input.length))
+}
+
+/// Test a pick against the measured circular span, including arcs with different samples.
+fn measured_open_arc_point(point: V3, edge: &ReplayedEdge) -> bool {
+    let Some(carrier) = edge.circle.as_ref() else {
+        return false;
+    };
+    let Some(normal) = unit(carrier.axis) else {
+        return false;
+    };
+    let Some(x) = unit(sub(edge.start, carrier.center)) else {
+        return false;
+    };
+    let Some(y) = unit(cross(normal, x)) else {
+        return false;
+    };
+    let circle = Circle {
+        center: carrier.center,
+        radius: carrier.radius,
+        normal,
+        x,
+        y,
+    };
+    circle.interval(edge).is_some_and(|(start, end)| {
+        circle.angle(point).is_some_and(|angle| {
+            (angle - start).rem_euclid(std::f64::consts::TAU) <= end - start + ANGLE
+        })
+    })
+}
+
+/// Prove an open circular arc as a measured partition, using arc distance for gaps
+/// and overlaps. This never extends the input to a longer rebuilt arc.
+fn open_arc_chain(
+    input: &Input,
+    bodies: &ReplayedBodies,
+) -> Result<Option<Vec<(usize, usize)>>, String> {
+    let Some((center, normal)) = circle_through(input.point, input.ends) else {
+        return Ok(None);
+    };
+    let radius = distance(input.point, center);
+    let x = unit(sub(input.ends.0, center)).ok_or(INPUT_SOURCE)?;
+    let circle = Circle {
+        center,
+        normal,
+        radius,
+        x,
+        y: unit(cross(normal, x)).ok_or(INPUT_SOURCE)?,
+    };
+    let source = ReplayedEdge {
+        start: input.ends.0,
+        end: input.ends.1,
+        mid: input.point,
+        length: input.length,
+        name: String::new(),
+        index: None,
+        circle: Some(crate::verify::ReplayedCircle {
+            center,
+            axis: normal,
+            radius,
+            length: input.length,
+            whole: false,
+        }),
+    };
+    let Some((start, end)) = circle.interval(&source) else {
+        return Ok(None);
+    };
+    let span = end - start;
+    let mut pieces = Vec::new();
+    let mut body = None;
+    for (b, (_, edges)) in bodies.iter().enumerate() {
+        for (e, edge) in edges.iter().enumerate() {
+            let Some((a, z)) = circle.interval(edge) else {
+                // Missing measurements must not hide an otherwise coincident candidate.
+                if edge.circle.is_none()
+                    && [edge.start, edge.mid, edge.end].into_iter().all(|point| {
+                        circle.angle(point).is_some_and(|angle| {
+                            (angle - start).rem_euclid(std::f64::consts::TAU) <= span + ANGLE
+                        })
+                    })
+                {
+                    return Ok(None);
+                }
+                continue;
+            };
+            let mut offset = (a - start).rem_euclid(std::f64::consts::TAU);
+            if (std::f64::consts::TAU - offset) * radius <= TOLERANCE {
+                offset = 0.0;
+            }
+            let finish = offset + z - a;
+            if offset > span || finish > span + TOLERANCE / radius {
+                continue;
+            }
+            if body.is_some_and(|previous| previous != b) || pieces.len() >= LIMIT {
+                return Err(INPUT_MANY.to_owned());
+            }
+            body = Some(b);
+            pieces.push((offset, finish, b, e));
+        }
+    }
+    if pieces.len() < 2 {
+        return Ok(None);
+    }
+    pieces.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut covered = 0.0;
+    for &(a, z, _, _) in &pieces {
+        if (a - covered).abs() * radius > TOLERANCE {
+            return Err(INPUT.to_owned());
+        }
+        covered = z;
+    }
+    if (covered - span).abs() * radius > TOLERANCE {
+        return Err(INPUT.to_owned());
+    }
+    Ok(Some(
+        pieces.into_iter().map(|(_, _, b, e)| (b, e)).collect(),
+    ))
 }
 
 /// Accept only a complete, non-overlapping partition on exactly one body. Never extend a
@@ -2745,6 +2894,53 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn split_open_arcs_require_a_complete_unique_measured_partition() {
+        let at = |a: f64| [5.0 * a.cos(), 5.0 * a.sin(), 10.0];
+        let mut input = circle_input();
+        input.ends = (at(0.0), at(2.0));
+        input.point = at(1.0);
+        input.tangent = [-1.0_f64.sin(), 1.0_f64.cos(), 0.0];
+        input.length = 10.0;
+        input.circle = None;
+        let piece = |a: f64, z: f64| crate::verify::ReplayedEdge {
+            start: at(a),
+            end: at(z),
+            mid: at((a + z) / 2.0),
+            length: 5.0 * (z - a),
+            name: String::new(),
+            index: None,
+            circle: Some(crate::verify::ReplayedCircle {
+                center: [0.0, 0.0, 10.0],
+                axis: [0.0, 0.0, 1.0],
+                radius: 5.0,
+                length: 5.0 * (z - a),
+                whole: false,
+            }),
+        };
+        let pending = proof(vec![input]);
+        let edges = vec![piece(0.0, 0.8), piece(0.8, 2.0)];
+        let bodies = vec![("Arc".to_owned(), edges.clone())];
+        let selected = super::prove(&pending, &bodies, &[]).unwrap();
+        assert_eq!(
+            selected[0].points,
+            edges.iter().map(|e| e.mid).collect::<Vec<_>>()
+        );
+        for wrong in [
+            vec![piece(0.0, 0.7), piece(0.8, 2.0)],
+            vec![piece(0.0, 0.9), piece(0.8, 2.0)],
+            vec![piece(0.0, 0.8), piece(0.8, 2.1)],
+        ] {
+            assert!(super::prove(&pending, &vec![("Arc".to_owned(), wrong)], &[]).is_err());
+        }
+        let mut missing = edges.clone();
+        missing[0].circle = None;
+        assert!(super::prove(&pending, &vec![("Arc".to_owned(), missing)], &[]).is_err());
+        let mut duplicate = bodies;
+        duplicate.push(("Other".to_owned(), edges));
+        assert!(super::prove(&pending, &duplicate, &[]).is_err());
     }
 
     #[test]

@@ -645,6 +645,13 @@ finite volume, area, complete bounds, and derived placement; unavailable compari
 measurements keep the refusal. The earlier two-reading comparison stays permissive. A final shape that later differs from the source cuts the timeline
 before the first measured feature, so it never keeps fewer features than without measuring.
 
+Open circular fillet and chamfer input edges can also be proven against a complete
+partition of measured rebuilt circular arcs on one body. Every piece must have the
+same circular carrier, cover the source span without gaps or overlaps, and supply
+an unambiguous interior pick. Missing carrier measurements, repeated picks and
+coincident paths on several bodies keep the refusal. Sweep paths, trimmed groups
+and unequal chamfers retain their existing proof rules.
+
 The same applies to the last fillet or chamfer of a history when its input edges cannot be proven
 on the rebuilt body (a midpoint off every edge, or an edge with other ends or length). For each
 source edge the candidates are the up to three nearest rebuilt edges of its kind (straight or
