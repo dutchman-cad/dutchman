@@ -146,7 +146,24 @@ pub(crate) struct Sources {
     pub app_folders: Vec<(&'static str, PathBuf)>,
     /// Whether to read the Windows registry for the install folder.
     pub registry: bool,
+    /// Where to look for a Flatpak install of SolidCraft (Linux), when nothing else is found.
+    pub flatpak: Option<FlatpakSearch>,
 }
+
+/// How to look for a Flatpak install of SolidCraft.
+#[derive(Clone, Debug)]
+#[cfg_attr(not(unix), allow(dead_code))]
+pub(crate) struct FlatpakSearch {
+    /// The app ids to try, newest first.
+    pub app_ids: Vec<&'static str>,
+    /// The folder that holds one small launcher per app id (see [`flatpak_launcher`]).
+    pub launcher_root: PathBuf,
+}
+
+/// The Flatpak app ids SolidCraft has shipped under, newest first.
+const FLATPAK_APP_IDS: [&str; 2] = ["io.tangencylabs.solidcraft", "ai.storyteller.solidcraft"];
+/// The folder under Dutchman's cache folder that holds the Flatpak launchers.
+const FLATPAK_LAUNCHERS: &str = "solidcraft-flatpak";
 
 impl Sources {
     /// The places this system installs SolidCraft.
@@ -189,6 +206,14 @@ impl Sources {
                 }
             }
             sources.registry = true;
+        } else if cfg!(target_os = "linux") {
+            let cache = var("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| var("HOME").map(|home| Path::new(&home).join(".cache")));
+            sources.flatpak = cache.map(|cache| FlatpakSearch {
+                app_ids: FLATPAK_APP_IDS.to_vec(),
+                launcher_root: cache.join("dutchman").join(FLATPAK_LAUNCHERS),
+            });
         }
         sources
     }
@@ -289,6 +314,15 @@ pub(crate) fn discover_in(
             candidates.push(("Windows registry", file));
         }
     }
+    // A Flatpak install exposes no program on PATH, so it is the last resort.
+    if candidates.is_empty() && sources.flatpak.is_some() {
+        labels.push("Flatpak");
+        if let Some(file) = sources.flatpak.as_ref().and_then(|search| {
+            flatpak_launcher(search, sources.path.as_deref().unwrap_or_default())
+        }) {
+            candidates.push(("Flatpak", file));
+        }
+    }
     let mut seen = Vec::new();
     candidates.retain(|(_, file)| {
         let key = std::fs::canonicalize(file).unwrap_or_else(|_| file.clone());
@@ -317,6 +351,86 @@ pub(crate) fn discover_in(
         cli: chosen,
         places,
     }
+}
+
+/// The program `flatpak` on `path`.
+#[cfg(unix)]
+fn flatpak_program(path: &std::ffi::OsStr) -> Option<PathBuf> {
+    std::env::split_paths(path)
+        .map(|dir| dir.join("flatpak"))
+        .find(|file| file.is_file())
+}
+
+/// The app id of the Flatpak SolidCraft whose launcher `cli` is (see [`flatpak_launcher`]).
+pub fn flatpak_app_of(cli: &Path) -> Option<String> {
+    let id = cli.parent()?;
+    let root = id.parent()?;
+    (cli.file_name()? == CLI_NAME && root.file_name()? == FLATPAK_LAUNCHERS)
+        .then(|| id.file_name()?.to_str().map(str::to_owned))?
+}
+
+/// The script that runs `solidcraft-cli` inside the Flatpak app `id`. Every absolute path in
+/// the arguments has its folder shared with the sandbox, so the design and the folder for the
+/// output are visible to the app; the arguments themselves pass through unchanged.
+#[cfg(unix)]
+fn launcher_script(flatpak: &Path, id: &str) -> String {
+    format!(
+        r#"#!/usr/bin/env bash
+# Written by Dutchman: runs solidcraft-cli of the Flatpak app {id}.
+share=()
+for arg in "$@"; do
+  case "$arg" in
+    /*)
+      if [ -d "$arg" ]; then dir="$arg"; else dir=$(dirname -- "$arg"); fi
+      case "$dir" in
+        /|/usr|/usr/*|/etc|/etc/*|/app|/app/*|/bin|/lib|/lib64|/sbin|/proc|/proc/*|/dev|/dev/*|/sys|/sys/*|/run|/run/*|/tmp|/tmp/*|*:*) ;;
+        *) [ -d "$dir" ] && share+=("--filesystem=$dir") ;;
+      esac ;;
+  esac
+done
+exec '{flatpak}' run --command=solidcraft-cli "${{share[@]}}" {id} "$@"
+"#,
+        flatpak = flatpak.display().to_string().replace('\'', "'\\''"),
+    )
+}
+
+/// The launcher for the Flatpak SolidCraft that is installed, if any: for each app id (newest
+/// first), `flatpak info <id>` says whether it is installed, and a small script in the launcher
+/// folder then runs `flatpak run --command=solidcraft-cli <id>` with the arguments it is given.
+/// The launcher is a file, so every caller can run it like any other `solidcraft-cli`.
+#[cfg(unix)]
+fn flatpak_launcher(search: &FlatpakSearch, path: &std::ffi::OsStr) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    let flatpak = flatpak_program(path)?;
+    for id in &search.app_ids {
+        let installed = dutchman_core::background_command(&flatpak)
+            .args(["info", id])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success());
+        if !installed {
+            continue;
+        }
+        let folder = search.launcher_root.join(id);
+        let file = folder.join(CLI_NAME);
+        let script = launcher_script(&flatpak, id);
+        if std::fs::read_to_string(&file).ok().as_deref() != Some(script.as_str()) {
+            std::fs::create_dir_all(&folder).ok()?;
+            let partial = folder.join(format!(".{CLI_NAME}.{}", std::process::id()));
+            std::fs::write(&partial, &script).ok()?;
+            std::fs::set_permissions(&partial, std::fs::Permissions::from_mode(0o755)).ok()?;
+            std::fs::rename(&partial, &file).ok()?;
+        }
+        return Some(file);
+    }
+    None
+}
+
+#[cfg(not(unix))]
+fn flatpak_launcher(_: &FlatpakSearch, _: &std::ffi::OsStr) -> Option<PathBuf> {
+    None
 }
 
 /// How the SolidCraft CLI search went, for the reports: `outcome` is `found` (the CLI answered
@@ -438,7 +552,7 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 58];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 63];
 
 /// The minor targeted when no CLI or explicit target says otherwise. It trails the newest
 /// minor while that release's evaluation is too slow for routine verification.
@@ -519,6 +633,9 @@ pub enum VersionGate {
     ClosedCircleBlend,
     /// Complete spatial hole entries represented by an editable location sketch.
     SpatialHoleLocations,
+    /// Sketch-point holes that keep a stated direction leaving the material (`single`, `flip`).
+    /// 0.54.0 is the oldest release checked to take both.
+    HoleSketchPointSide,
     /// Thread features named by an inch Unified designation such as `1/4-20 UNC-2A`
     /// (solidcraft#20136). No release carries it yet, so it has no minimum version and no
     /// known target supports it. When a release does, give it that release here.
@@ -541,6 +658,7 @@ impl VersionGate {
             Self::MoveBody => SolidCraftVersion::V0_45_0,
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
+            Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
@@ -1392,9 +1510,25 @@ pub(crate) fn replay_named(
                 let placed = eval
                     .bodies
                     .iter()
-                    .map(|body| Placed {
+                    .enumerate()
+                    .map(|(index, body)| Placed {
                         center: body.center,
                         size: body.size,
+                        volume: eval
+                            .raw
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .and_then(|rows| rows.get(index))
+                            .and_then(|row| row.get("volume_mm3"))
+                            .and_then(Value::as_f64)
+                            .filter(|v| v.is_finite()),
+                        faces: eval
+                            .raw
+                            .get("bodies")
+                            .and_then(Value::as_array)
+                            .and_then(|rows| rows.get(index))
+                            .and_then(|row| row.get("faces"))
+                            .and_then(Value::as_u64),
                     })
                     .collect();
                 let names = eval
@@ -1499,9 +1633,25 @@ pub(crate) fn source_checkpoint(
     let placed: Vec<_> = eval
         .bodies
         .iter()
-        .map(|body| Placed {
+        .enumerate()
+        .map(|(index, body)| Placed {
             center: body.center,
             size: body.size,
+            volume: eval
+                .raw
+                .get("bodies")
+                .and_then(Value::as_array)
+                .and_then(|rows| rows.get(index))
+                .and_then(|row| row.get("volume_mm3"))
+                .and_then(Value::as_f64)
+                .filter(|v| v.is_finite()),
+            faces: eval
+                .raw
+                .get("bodies")
+                .and_then(Value::as_array)
+                .and_then(|rows| rows.get(index))
+                .and_then(|row| row.get("faces"))
+                .and_then(Value::as_u64),
         })
         .collect();
     if !notes.is_empty() {
@@ -1988,6 +2138,8 @@ mod extent_surface_tests {
 pub(crate) struct Placed {
     pub center: Option<[f64; 3]>,
     pub size: Option<f64>,
+    pub volume: Option<f64>,
+    pub faces: Option<u64>,
 }
 
 /// A body the source stores in a history state: the centre of its box, and whether that box
@@ -1996,6 +2148,8 @@ pub(crate) struct Placed {
 pub(crate) struct StoredBody {
     pub center: [f64; 3],
     pub exact: bool,
+    pub volume: Option<f64>,
+    pub faces: Option<u64>,
 }
 
 // (Minimum millimetres, share of the replayed box diagonal). A box over the body's own
@@ -2015,6 +2169,22 @@ pub(crate) fn bodies_differ(
     stored: Option<&[StoredBody]>,
     replayed: Option<&[Placed]>,
 ) -> Option<String> {
+    stored_bodies_differ(stored, replayed, false)
+}
+
+/// Profile inference also checks each paired body's available shape measures.
+pub(crate) fn profile_bodies_differ(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+) -> Option<String> {
+    stored_bodies_differ(stored, replayed, true)
+}
+
+fn stored_bodies_differ(
+    stored: Option<&[StoredBody]>,
+    replayed: Option<&[Placed]>,
+    measures: bool,
+) -> Option<String> {
     let (stored, replayed) = (stored?, replayed?);
     let bodies = |count: usize| format!("{count} bod{}", if count == 1 { "y" } else { "ies" });
     if stored.len() > replayed.len() {
@@ -2024,9 +2194,9 @@ pub(crate) fn bodies_differ(
             bodies(stored.len())
         ));
     }
-    let mut free: Vec<([f64; 3], f64)> = Vec::new();
+    let mut free = Vec::new();
     for body in replayed {
-        free.push((body.center?, body.size?));
+        free.push((body.center?, body.size?, body));
     }
     let distance = |a: &[f64; 3], b: &[f64; 3]| {
         a.iter()
@@ -2044,7 +2214,7 @@ pub(crate) fn bodies_differ(
         let nearest = free
             .iter()
             .enumerate()
-            .map(|(slot, (at, size))| {
+            .map(|(slot, (at, size, _))| {
                 (
                     slot,
                     distance(&body.center, at),
@@ -2057,6 +2227,22 @@ pub(crate) fn bodies_differ(
                 "a retained body sits {:.1} mm from where the source has it at the same point",
                 nearest.1
             ));
+        }
+        if measures {
+            let (_, _, got) = free.get(nearest.0)?;
+            if let (Some(want), Some(got)) = (body.volume, got.volume) {
+                if !within(
+                    (want - got).abs(),
+                    VOLUME_TOLERANCE * want.abs().max(got.abs()),
+                ) {
+                    return Some(format!("a retained body's volume is {got:.6} mm³, the source's {want:.6} mm³ at the same point"));
+                }
+            }
+            if let (Some(want), Some(got)) = (body.faces, got.faces) {
+                if want != got {
+                    return Some(format!("a retained body's face count is {got}, the source's {want} at the same point"));
+                }
+            }
         }
         free.remove(nearest.0);
     }
@@ -2163,6 +2349,20 @@ pub(crate) fn check_import(
 fn shown(eval: &Eval, expected: Expected) -> Shown {
     let mut problems: Vec<String> = eval.errors.clone();
     problems.extend(volume_problems(&eval.volumes(), expected));
+    let wanted = expected.solids.saturating_add(expected.sheets);
+    if wanted > 0 && eval.bodies.len() != wanted {
+        problems.push(format!(
+            "SolidCraft shows {} bodies, but the decoded source requires {wanted}; \
+             check the imported geometry before using it",
+            eval.bodies.len()
+        ));
+    }
+    if eval.volumes().iter().any(|volume| !volume.is_finite()) {
+        problems.push(
+            "SolidCraft could not measure a finite volume for every body; check the imported geometry before using it"
+                .to_owned(),
+        );
+    }
     // SolidCraft merges faces that share a surface, so the face count is no measure. An import
     // has no original area or volume to compare, so an open shell is still a fault, except for
     // the design's sheets, which are open by design. SolidCraft may join several warnings.
@@ -2210,12 +2410,30 @@ fn match_complete_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcom
     if replayed.is_empty() || expected.is_empty() || !replayed.iter().chain(expected).all(complete)
     {
         return Outcome::Unverified(
-            "inference requires finite volume, area, complete bounds and placement for every body"
+            "inference requires finite volume, area, complete bounds, and placement for every body"
                 .to_owned(),
         );
     }
     match_bodies(replayed, expected)
 }
+
+/// How far a comparison got before it refused with `why`: the later the check that failed,
+/// the more of the candidate's measurements matched. Keep in step with [`match_bodies`].
+pub(crate) fn mismatch_stage(why: &str) -> u8 {
+    [
+        "from the original's position",
+        "box differs from the original's",
+        "a body's volume is",
+        "a body's area is",
+    ]
+    .iter()
+    .zip(1..)
+    .find_map(|(text, stage)| why.contains(text).then_some(stage))
+    .unwrap_or(0)
+}
+
+/// The stage of a candidate whose body measures all match but whose surface does not.
+pub(crate) const SURFACE_STAGE: u8 = 5;
 
 /// Whether two sets of bodies match, regardless of body order: in position and box,
 /// volume, and area, within what SolidCraft's measuring meshes can miss.
@@ -2796,7 +3014,7 @@ fn step_bodies(inspect: &Value) -> Result<ReplayedBodies, String> {
 
 fn replayed_edge(row: &Value) -> Result<ReplayedEdge, String> {
     edge_fields(row).ok_or_else(|| {
-        format!("{CLI_NAME} result has an edge without its ends, midpoint or length")
+        format!("{CLI_NAME} result has an edge without its ends, midpoint, or length")
     })
 }
 
@@ -2835,7 +3053,7 @@ fn replayed_face(row: &Value) -> Result<ReplayedFace, String> {
             point: triple(row, "point")?,
         })
     })()
-    .ok_or_else(|| format!("{CLI_NAME} result has a face without its name, area or point"))
+    .ok_or_else(|| format!("{CLI_NAME} result has a face without its name, area, or point"))
 }
 
 fn edge_fields(row: &Value) -> Option<ReplayedEdge> {
@@ -3311,10 +3529,14 @@ mod tests {
         let at = |x: f64, size: f64| Placed {
             center: Some([x, 0.0, 0.0]),
             size: Some(size),
+            volume: None,
+            faces: None,
         };
         let approximate = |center: [f64; 3]| StoredBody {
             center,
             exact: false,
+            volume: None,
+            faces: None,
         };
         let one = [approximate([0.0, 12.2, 1.5])];
         assert_eq!(
@@ -3339,6 +3561,8 @@ mod tests {
         let piece = Placed {
             center: Some([0.0, 24.8, 1.5]),
             size: Some(6.6),
+            volume: None,
+            faces: None,
         };
         assert_eq!(
             bodies_differ(Some(&one), Some(&[piece])).as_deref(),
@@ -3348,6 +3572,8 @@ mod tests {
         let near = Placed {
             center: Some([0.0, 26.0, 1.5]),
             size: Some(30.0),
+            volume: None,
+            faces: None,
         };
         assert_eq!(
             bodies_differ(Some(&one), Some(&[near])).as_deref(),
@@ -3358,6 +3584,8 @@ mod tests {
         let exact = [StoredBody {
             center: [0.0, 12.2, 1.5],
             exact: true,
+            volume: None,
+            faces: None,
         }];
         assert_eq!(
             bodies_differ(Some(&exact), Some(&[near])).as_deref(),
@@ -3366,6 +3594,8 @@ mod tests {
         let close = Placed {
             center: Some([0.0, 12.4, 1.5]),
             size: Some(30.0),
+            volume: None,
+            faces: None,
         };
         assert_eq!(bodies_differ(Some(&exact), Some(&[close])), None);
         // Bodies in another order still match.
@@ -3381,12 +3611,16 @@ mod tests {
         let unknown = Placed {
             center: None,
             size: None,
+            volume: None,
+            faces: None,
         };
         assert_eq!(bodies_differ(Some(&one), Some(&[unknown])), None);
         // Unmeasured or extra bodies are no difference, but they are no match either.
         let there = Placed {
             center: Some([0.0, 12.2, 1.5]),
             size: Some(30.0),
+            volume: None,
+            faces: None,
         };
         assert!(bodies_match(Some(&one), Some(&[there])));
         assert!(!bodies_match(Some(&one), Some(&[unknown])));
@@ -3402,11 +3636,15 @@ mod tests {
         let stored = [StoredBody {
             center: [0.0; 3],
             exact: false,
+            volume: None,
+            faces: None,
         }];
         let replayed = |offset: f64| {
             [Placed {
                 center: Some([offset, 0.0, 0.0]),
                 size: Some(56.0),
+                volume: None,
+                faces: None,
             }]
         };
         assert_eq!(
@@ -3508,6 +3746,109 @@ mod tests {
             &|_| None,
         );
         assert_eq!(found.cli, Some(old));
+    }
+
+    /// A `flatpak` on a fresh PATH that reports exactly `installed` as installed, and runs
+    /// `solidcraft-cli` of any app as `solidcraft-cli 0.60.0`.
+    #[cfg(unix)]
+    fn fake_flatpak(dir: &Path, installed: &[&str]) -> Sources {
+        use std::os::unix::fs::PermissionsExt;
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let list = installed.join(" ");
+        let script = format!(
+            "#!/bin/sh\nif [ \"$1\" = info ]; then case \" {list} \" in *\" $2 \"*) exit 0;; esac; exit 1; fi\n\
+             if [ \"$1\" = run ]; then echo \"$@\" > \"{log}\"; echo 'solidcraft-cli 0.60.0'; exit 0; fi\nexit 2\n",
+            log = dir.join("run.log").display()
+        );
+        let file = bin.join("flatpak");
+        std::fs::write(&file, script).unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        Sources {
+            path: Some(bin.into_os_string()),
+            flatpak: Some(FlatpakSearch {
+                app_ids: FLATPAK_APP_IDS.to_vec(),
+                launcher_root: dir.join("cache").join(FLATPAK_LAUNCHERS),
+            }),
+            ..Sources::default()
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_installed_flatpak_is_found_last_and_runs_through_flatpak() {
+        // Not under /tmp: the launcher never shares /tmp with the sandbox, which has its own.
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let sources = fake_flatpak(dir.path(), &["io.tangencylabs.solidcraft"]);
+        let found = discover_in(&sources, &|_| None);
+        let cli = found.cli.clone().unwrap();
+        assert_eq!(
+            flatpak_app_of(&cli).as_deref(),
+            Some("io.tangencylabs.solidcraft")
+        );
+        assert_eq!(
+            outcomes(&found),
+            vec![
+                (CLI_ENV, "unset"),
+                ("PATH", "not_found"),
+                ("beside Dutchman", "not_found"),
+                ("Flatpak", "used"),
+            ]
+        );
+        let design = dir.path().join("designs");
+        std::fs::create_dir_all(&design).unwrap();
+        let out = dutchman_core::background_command(&cli)
+            .arg("--version")
+            .arg(design.join("part.sc"))
+            .output()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&out.stdout).contains("0.60.0"));
+        let log = std::fs::read_to_string(dir.path().join("run.log")).unwrap();
+        assert!(
+            log.contains(&format!("--filesystem={}", design.display())),
+            "{log}"
+        );
+        assert!(log.contains("--command=solidcraft-cli"), "{log}");
+        assert!(
+            log.trim_end()
+                .ends_with("io.tangencylabs.solidcraft --version")
+                || log.contains("io.tangencylabs.solidcraft --version"),
+            "{log}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_older_flatpak_app_id_is_found_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = fake_flatpak(dir.path(), &["ai.storyteller.solidcraft"]);
+        let found = discover_in(&sources, &|_| None);
+        assert_eq!(
+            flatpak_app_of(&found.cli.unwrap()).as_deref(),
+            Some("ai.storyteller.solidcraft")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn no_flatpak_install_is_reported_as_not_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let sources = fake_flatpak(dir.path(), &["org.freecad.FreeCAD"]);
+        let found = discover_in(&sources, &|_| None);
+        assert_eq!(found.cli, None);
+        assert_eq!(outcomes(&found).last(), Some(&("Flatpak", "not_found")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_cli_on_path_wins_over_a_flatpak_install() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut sources = fake_flatpak(dir.path(), &["io.tangencylabs.solidcraft"]);
+        let on_path = touch(&dir.path().join("bin"), CLI_NAME);
+        sources.path = Some(dir.path().join("bin").into_os_string());
+        let found = discover_in(&sources, &|_| None);
+        assert_eq!(found.cli, Some(on_path));
+        assert!(found.places.iter().all(|place| place.label != "Flatpak"));
     }
 
     #[test]
@@ -4067,7 +4408,7 @@ mod tests {
             assert_eq!(shown(&merged, six), Shown::Whole);
         }
         let open = "solid 'cube': imported as an open body (the shell is not closed)";
-        let merged = eval(3, Some(open));
+        let mut merged = eval(3, Some(open));
         assert_eq!(
             match_bodies(&merged.bodies, &original.bodies),
             Outcome::Matches
@@ -4080,6 +4421,7 @@ mod tests {
             sheets: 1,
             ..Expected::default()
         };
+        merged.bodies.extend(body(0.0, 100.0, 10.0));
         assert_eq!(shown(&merged, one_sheet), Shown::Whole);
         for (volume, area, measure) in [(900.0, 600.0, "volume"), (1000.0, 500.0, "area")] {
             let mut missing = eval(3, Some(open));
@@ -4098,7 +4440,14 @@ mod tests {
         );
         let combined = format!("{open}; solid 'cube': 3 face(s) could not be meshed");
         assert_eq!(
-            shown(&eval(3, Some(&combined)), one_sheet),
+            shown(
+                &{
+                    let mut value = eval(3, Some(&combined));
+                    value.bodies.extend(body(0.0, 100.0, 10.0));
+                    value
+                },
+                one_sheet
+            ),
             Shown::Short("solid 'cube': 3 face(s) could not be meshed".to_owned())
         );
         assert_eq!(
@@ -4111,6 +4460,43 @@ mod tests {
             Shown::Short(combined)
         );
         assert!(matches!(shown(&eval(6, Some("odd")), six), Shown::Short(_)));
+    }
+
+    #[test]
+    fn import_checks_non_finite_volumes() {
+        let mut eval = parse(&serde_json::json!({
+            "bodies": [{"volume_mm3": 1000.0}], "timeline": []
+        }))
+        .unwrap();
+        eval.bodies = body(f64::NAN, 600.0, 17.32);
+        assert!(matches!(shown(&eval, Expected::default()),
+            Shown::Short(why) if why.contains("finite volume")));
+    }
+
+    #[test]
+    fn import_checks_body_count_even_when_every_body_has_positive_volume() {
+        let eval = parse(&serde_json::json!({
+            "bodies": [{"volume_mm3": 1000.0}, {"volume_mm3": 1000.0}],
+            "timeline": []
+        }))
+        .unwrap();
+        for solids in [1, 3] {
+            assert!(matches!(shown(&eval, Expected {
+                solids, ..Expected::default()
+            }), Shown::Short(why) if why.contains("bodies")));
+        }
+        assert_eq!(
+            shown(
+                &eval,
+                Expected {
+                    solids: 2,
+                    ..Expected::default()
+                }
+            ),
+            Shown::Whole
+        );
+        // Zero means the source count is unknown.
+        assert_eq!(shown(&eval, Expected::default()), Shown::Whole);
     }
 
     #[test]
@@ -4127,13 +4513,10 @@ mod tests {
             ..Expected::default()
         };
         assert_eq!(shown(&eval(&[1000.0, 8.0]), two), Shown::Whole);
-        assert_eq!(
+        assert!(matches!(
             shown(&eval(&[1000.0, 0.0, 0.0]), two),
-            Shown::Short(
-                "SolidCraft gives 1 of its 2 solids a volume; the others open as empty shells"
-                    .to_owned()
-            )
-        );
+            Shown::Short(why) if why.contains("empty shells") && why.contains("3 bodies")
+        ));
         assert_eq!(
             shown(&eval(&[1000.0, -65.4]), Expected::default()),
             Shown::Short("SolidCraft reads 1 body inside out, with a negative volume".to_owned())
@@ -5457,6 +5840,110 @@ mod version_tests {
     }
 
     #[test]
+    fn target_060_keeps_057_writer_capabilities() {
+        // SolidCraft 0.60 saves design format 85; our writer gates stay unchanged.
+        let target: SolidCraftVersion = "0.60.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.57.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
+    fn target_061_keeps_060_writer_capabilities() {
+        // SolidCraft 0.61 saves design format 88; our writer gates stay unchanged.
+        let target: SolidCraftVersion = "0.61.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.60.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
+    fn target_062_keeps_061_writer_capabilities() {
+        // SolidCraft 0.62 saves design format 89; our writer gates stay unchanged.
+        let target: SolidCraftVersion = "0.62.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.61.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
+    fn target_063_keeps_062_writer_capabilities() {
+        // SolidCraft 0.63 lists no design-format change; writer gates stay unchanged.
+        let target: SolidCraftVersion = "0.63.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.62.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         for (found, status) in [
             ("0.27.0", "current"),
@@ -5501,7 +5988,22 @@ mod version_tests {
             ("0.58.0", "current"),
             ("0.58.1", "current"),
             ("0.58.9", "current"),
-            ("0.59.0", "newer"),
+            ("0.59.0", "current"),
+            ("0.59.1", "current"),
+            ("0.59.9", "current"),
+            ("0.60.0", "current"),
+            ("0.60.1", "current"),
+            ("0.60.9", "current"),
+            ("0.61.0", "current"),
+            ("0.61.1", "current"),
+            ("0.61.9", "current"),
+            ("0.62.0", "current"),
+            ("0.62.1", "current"),
+            ("0.62.9", "current"),
+            ("0.63.0", "current"),
+            ("0.63.1", "current"),
+            ("0.63.9", "current"),
+            ("0.64.0", "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(

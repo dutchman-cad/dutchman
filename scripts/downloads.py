@@ -21,6 +21,8 @@ END = "<!-- /downloads -->"
 DMG_SINCE = (0, 1, 3)
 # The first release after 0.2.6 adds a stable-only Windows installer.
 MSI_SINCE = (0, 2, 7)
+# The first release with a version-named SolidCraft plugin ZIP beside the app downloads.
+PLUGIN_SINCE = (0, 5, 1)
 
 # (who it is for, target, archive extension)
 PLATFORMS = [
@@ -51,11 +53,17 @@ def table(version: str) -> str:
                 tuple(int(n) for n in version.split(".")[:3]) >= MSI_SINCE)):
             name = f"{stem}-{target}.msi"
             url = f"{base}/{name}"
-            rows.append(f"| Windows, 64-bit: installer | [{name}]({url}) | [SHA-256]({url}.sha256) |")
-            who = "Windows, 64-bit: portable ZIP"
+            rows.append(f"| Windows, 64-bit: Dutchman Convert app installer (not the SolidCraft plugin) | [{name}]({url}) | [SHA-256]({url}.sha256) |")
+            who = "Windows, 64-bit: Dutchman Convert app, portable ZIP (not the SolidCraft plugin)"
         name = f"{stem}-{target}.{ext}"
         url = f"{base}/{name}"
         rows.append(f"| {who} | [{name}]({url}) | [SHA-256]({url}.sha256) |")
+    if version == "latest" or (version != "nightly" and
+            tuple(int(n) for n in version.split(".")[:3]) >= PLUGIN_SINCE):
+        name = "dutchman-plugin.zip" if version == "latest" else f"dutchman-plugin-{version}.zip"
+        url = f"{base}/{name}"
+        rows.append(f"| SolidCraft plugin (SolidCraft 0.52 or newer, any computer): use **Install plugin...** in SolidCraft "
+                    f"| [{name}]({url}) | [SHA-256]({url}.sha256) |")
     return "\n".join(rows) + "\n"
 
 

@@ -134,7 +134,7 @@ fn project(sheet: &Value, scope: Scope<'_>, budget: &mut usize) -> Result<Value,
             if text(bend, "radius_side") != Some("inside") {
                 return Err("its contour inside radius is not stated".into());
             }
-            let (extent, reversed) = super::extent::extrude(data.get("extent").ok_or("its contour extent is missing")?)?;
+            let (extent, reversed) = super::extent::extrude(data.get("extent").ok_or("its contour extent is missing")?, &super::parameters::Binder::literal_only())?;
             if reversed { return Err("a reversed contour extent is not supported yet".into()); }
             let selection = data.get("profile").ok_or("its contour profile is missing")?;
             if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") || selection.get("native").is_some() {
@@ -483,8 +483,10 @@ fn cut(data: &Value) -> Result<Value, String> {
         }
         _ => return Err("its cut origin is not completely readable".into()),
     };
-    let (extent, against) =
-        super::extent::extrude(data.get("span").ok_or("its cut span is missing")?)?;
+    let (extent, against) = super::extent::extrude(
+        data.get("span").ok_or("its cut span is missing")?,
+        &super::parameters::Binder::literal_only(),
+    )?;
     reversed ^= against;
     let mut row = json!({"profile":{"kind":"planar","value":profile},"direction":{"kind":if reversed {"reversed_profile_normal"} else {"profile_normal"}},"start":start,"extent":extent,"op":"cut"});
     if let Some(body) = output.get("body") {

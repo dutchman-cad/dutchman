@@ -42,7 +42,7 @@ def job(status, *labels, name=""):
 
 
 class PickRunners(unittest.TestCase):
-    def pick(self, data, token="t", slots=None, run_id="1"):
+    def pick(self, data, token="t", slots=None, run_id="1", online="6"):
         with tempfile.TemporaryDirectory() as tmp:
             gh = Path(tmp) / "gh"
             gh.write_text(FAKE_GH)
@@ -59,6 +59,8 @@ class PickRunners(unittest.TestCase):
                 env["GH_TOKEN"] = token
             if slots is not None:
                 env["FLYER_SLOTS"] = slots
+            if online is not None:
+                env["FLYER_ONLINE"] = online
             done = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
             lines = (Path(tmp) / "out").read_text().split()
@@ -67,6 +69,19 @@ class PickRunners(unittest.TestCase):
     def test_idle_runners_are_ours(self):
         data = {"runs": {"in_progress": [2]}, "jobs": {"2": [job("in_progress", "ubuntu-latest")]}}
         self.assertEqual(self.pick(data), {"mac": "true", "flyer": "true", "flyer_spare": "true"})
+
+    def test_an_offline_flyer_is_never_picked(self):
+        data = {"runs": {}, "jobs": {}}
+        for online in (None, "", "0", "x", "-1"):
+            picked = self.pick(data, online=online)
+            self.assertEqual((picked["flyer"], picked["flyer_spare"]), ("false", "false"), online)
+            self.assertEqual(picked["mac"], "true", online)
+
+    def test_pull_requests_need_four_flyer_runners_online(self):
+        data = {"runs": {}, "jobs": {}}
+        self.assertEqual(self.pick(data, online="3")["flyer_spare"], "false")
+        self.assertEqual(self.pick(data, online="3")["flyer"], "true")
+        self.assertEqual(self.pick(data, online="4")["flyer_spare"], "true")
 
     def test_a_running_or_waiting_mac_job_sends_macos_to_github(self):
         for status in ("in_progress", "queued"):

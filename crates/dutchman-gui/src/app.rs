@@ -218,6 +218,8 @@ pub struct App {
     /// The row whose file the DM step sends privately, and the saved bundle to send instead of
     /// the original, once "Send the whole file privately" was chosen in the review.
     private_send: Option<(usize, PrivateAttachment)>,
+    batch_confirm: bool,
+    batch_private_results: crate::report_consent::Batch,
     /// The row the "Is there a problem?" panel is about, once chosen; else the first that needs
     /// attention.
     report_row: Option<usize>,
@@ -692,7 +694,7 @@ impl App {
             sent_report_bundle: None,
             design_inbox: None,
             sent_design: None,
-            onshape_locale: crate::i18n::Locale::default(),
+            onshape_locale: crate::i18n::current_locale(),
             onshape_note: None,
             board_mask_capability: None,
             layer_dialog: false,
@@ -769,9 +771,11 @@ impl App {
                 stored.as_ref().and_then(|v| v.get("report_policy")),
             ),
             private_send: None,
+            batch_confirm: false,
+            batch_private_results: Default::default(),
             report_row: None,
             report_done: None,
-            report_locale: crate::i18n::Locale::default(),
+            report_locale: crate::i18n::current_locale(),
             reveal_report: false,
             report_heading_visible: false,
             reveal_ai: false,
@@ -967,6 +971,32 @@ impl App {
         self.onshape.preview(user);
     }
 
+    /// Holds synthetic Onshape pacing or batch approval state without fetching (UI screenshots).
+    #[cfg(feature = "test-support")]
+    #[doc(hidden)]
+    pub fn preview_onshape_pacing_for_test(&mut self, batch: bool) {
+        let locale = crate::i18n::current_locale();
+        self.sync_state_path = None;
+        self.preview_onshape(Some("Synthetic designer"));
+        self.onshape_locale = locale;
+        self.onshape.locale = locale;
+        self.onshape.min_interval = 2.5;
+        self.onshape.link.clear();
+        self.onshape.open = !batch;
+        if batch {
+            self.intake.active = true; // Hold the queue; never fetch synthetic links.
+            self.intake.min_interval = 2.5;
+            self.intake
+                .queue
+                .push_back(crate::paste::Source::Onshape("Synthetic plate".into()));
+            self.intake.approval = Some(crate::paste::Approval {
+                link: "Synthetic bracket".into(),
+                estimate: Some(24),
+                resume: false,
+            });
+        }
+    }
+
     /// Shows Enterprise link and API key states without using saved credentials.
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
@@ -1032,14 +1062,14 @@ impl App {
         self.intake.fetch = fetch;
         self.intake.continue_fetch = fetch;
         // No estimate, so no question: the fetch runs as before.
-        self.intake.estimate = |_, _| Ok(0);
+        self.intake.estimate = |_, _, _| Ok(0);
     }
 
     /// Replaces the call estimate for headless UI tests.
     #[doc(hidden)]
     pub fn set_estimate_for_test(
         &mut self,
-        estimate: fn(String, Option<PathBuf>) -> Result<u32, String>,
+        estimate: fn(String, Option<PathBuf>, f64) -> Result<u32, String>,
     ) {
         self.intake.estimate = estimate;
     }
@@ -1136,6 +1166,7 @@ impl App {
 
     fn open_source(&mut self, source: crate::paste::Source, ctx: &egui::Context) {
         self.intake.assembly_step = self.onshape.assembly_step;
+        self.intake.min_interval = self.onshape.min_interval;
         if self.out_dir.is_none() {
             // Local inputs already supply their normal default. Online inputs have no
             // source folder, so use the existing output picker before starting work.
@@ -1310,27 +1341,68 @@ impl App {
         };
         let mut go = false;
         let mut cancel = false;
+        use crate::i18n::{self, Text};
+        let locale = self.onshape_locale;
+        let batch = !approval.resume && !self.intake.queue.is_empty();
         // Centred on the app window and fixed there, like a dialog.
-        egui::Window::new("Onshape API calls")
+        egui::Window::new(i18n::text(locale, Text::OnshapeBatchTitle))
+            .default_width(580.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
             .collapsible(false)
             .resizable(false)
             .movable(false)
             .show(ctx, |ui| {
-                let (before, number, after) =
-                    crate::onshape::approval_parts(approval.estimate, approval.resume);
-                let mut text = egui::text::LayoutJob::default();
-                let plain = egui::TextStyle::Body.resolve(ui.style());
-                let bold =
-                    egui::FontId::new(plain.size, egui::FontFamily::Name(theme::SEMIBOLD.into()));
-                let colour = ui.visuals().text_color();
-                for (part, font) in [(before, &plain), (number, &bold), (after, &plain)] {
-                    text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), colour));
+                if let Some(calls) = approval.estimate.filter(|_| batch) {
+                    let links = self
+                        .intake
+                        .queue
+                        .iter()
+                        .filter(|source| matches!(source, crate::paste::Source::Onshape(_)))
+                        .count()
+                        .saturating_add(1);
+                    let calls_text = dutchman::onshape::calls_text(calls);
+                    let calls_text = if locale == i18n::Locale::De {
+                        calls_text.replace(',', ".")
+                    } else {
+                        calls_text
+                    };
+                    ui.label(i18n::format(
+                        locale,
+                        Text::OnshapeBatchQuestion,
+                        &[
+                            ("links", &links.to_string()),
+                            ("calls", &calls_text),
+                            (
+                                "time",
+                                &i18n::pacing_time(
+                                    locale,
+                                    f64::from(calls.saturating_sub(1)) * self.intake.min_interval,
+                                ),
+                            ),
+                        ],
+                    ));
+                } else {
+                    let (before, number, after) =
+                        crate::onshape::approval_parts(approval.estimate, approval.resume);
+                    let mut text = egui::text::LayoutJob::default();
+                    let plain = egui::TextStyle::Body.resolve(ui.style());
+                    let bold = egui::FontId::new(
+                        plain.size,
+                        egui::FontFamily::Name(theme::SEMIBOLD.into()),
+                    );
+                    let colour = ui.visuals().text_color();
+                    for (part, font) in [(before, &plain), (number, &bold), (after, &plain)] {
+                        text.append(&part, 0.0, egui::TextFormat::simple(font.clone(), colour));
+                    }
+                    ui.label(text);
                 }
-                ui.label(text);
                 ui.horizontal(|ui| {
-                    go = ui.button("Continue").clicked();
-                    cancel = ui.button("Cancel").clicked();
+                    go = ui
+                        .button(i18n::text(locale, Text::OnshapeBatchContinue))
+                        .clicked();
+                    cancel = ui
+                        .button(i18n::text(locale, Text::OnshapeBatchCancel))
+                        .clicked();
                 });
             });
         if cancel {
@@ -1502,6 +1574,11 @@ impl App {
 
     /// Supplies a synthetic result without decoding a design for UI review.
     #[cfg(feature = "test-support")]
+    pub fn preview_batch_for_test(&mut self, rows: Vec<Row>) {
+        self.rows = rows;
+    }
+
+    #[cfg(feature = "test-support")]
     pub fn preview_result_for_test(&mut self, row: Row) {
         self.rows = vec![row];
     }
@@ -1640,6 +1717,10 @@ impl App {
     }
 
     fn open_consent(&mut self, index: usize) -> Result<(), String> {
+        self.prepare_consent(index, false)
+    }
+
+    fn prepare_consent(&mut self, index: usize, attach_source: bool) -> Result<(), String> {
         if self.salt.is_none() {
             self.salt = Some(dutchman::anon::Salt::random()?);
         }
@@ -1675,7 +1756,7 @@ impl App {
             &id,
         );
         let signature = if converted {
-            dutchman::report_send::CONVERTED_PROBLEM_SIGNATURE.to_owned()
+            dutchman::report_send::converted_problem_signature(report)
         } else {
             signature.hash
         };
@@ -1701,19 +1782,26 @@ impl App {
                 folder = saved;
             }
         }
-        let bundle_path = self
-            .rows
-            .get(index)
-            .map(|row| &row.input)
-            .filter(|path| crate::onshape::is_bundle(path) && path.is_file());
+        let bundle_path =
+            self.rows.get(index).map(|row| &row.input).filter(|path| {
+                attach_source || (crate::onshape::is_bundle(path) && path.is_file())
+            });
         let bundle = bundle_path
-            .map(|path| crate::onshape::ReportBundle::read(path))
+            .map(|path| {
+                if attach_source {
+                    crate::report_consent::Source::read(path)
+                } else {
+                    crate::onshape::ReportBundle::read(path).map(|bundle| {
+                        bundle.map(|bundle| crate::report_consent::Source::onshape(bundle.0))
+                    })
+                }
+            })
             .transpose()?
             .flatten();
         if let Some(bundle) = &bundle {
             // Keep each fetched revision separate from earlier report attachments.
             folder = folder
-                .join("onshape")
+                .join(if attach_source { "source" } else { "onshape" })
                 .join(dutchman::report_send::hash(&bundle.0));
         }
         let prepared = if folder.join("prepared.json").exists() {
@@ -1976,6 +2064,8 @@ impl App {
                 self.report_row = None;
                 self.report_done = None;
                 self.private_send = None;
+                self.batch_confirm = false;
+                self.batch_private_results = Default::default();
                 self.consent.card = None;
                 // Queued retries refer to the rows of the previous batch.
                 self.collision_retries.clear();
@@ -2947,6 +3037,7 @@ impl App {
                 });
         });
         ui.scope_builder(egui::UiBuilder::new().max_rect(right), |ui| {
+            ui.set_clip_rect(ui.clip_rect().intersect(right));
             self.unfinished_notice(ui);
             self.results(ui, view, true);
         });
@@ -3503,7 +3594,7 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.add_space(theme::SPACE_4);
                     ui.label(
-                        RichText::new("Drop design files, folders, ZIPs or link shortcuts here")
+                        RichText::new("Drop design files, folders, ZIPs, or link shortcuts here")
                             .heading(),
                     );
                     ui.label(
@@ -3642,6 +3733,8 @@ impl App {
                 self.report_row = None;
                 self.report_done = None;
                 self.private_send = None;
+                self.batch_confirm = false;
+                self.batch_private_results = Default::default();
                 self.consent.card = None;
                 self.output_expanded = false;
                 self.keep_used_downloads();
@@ -3681,7 +3774,7 @@ impl App {
                     .add_enabled(
                         enabled,
                         egui::TextEdit::singleline(&mut self.share_link)
-                            .hint_text("Onshape, public Fusion or Google Drive file link")
+                            .hint_text("Onshape, public Fusion, or Google Drive file link")
                             .char_limit(8192)
                             .desired_width((ui.available_width() - button_room).clamp(120.0, 360.0))
                             .min_size(egui::vec2(0.0, height))
@@ -4609,6 +4702,8 @@ impl App {
         self.report_row = None;
         self.report_done = None;
         self.private_send = None;
+        self.batch_confirm = false;
+        self.batch_private_results = Default::default();
         self.consent.card = None;
         self.rows.clear();
         self.offset = 0;
@@ -4899,6 +4994,7 @@ impl App {
                 self.fusion_export.toggle();
             }
         });
+        self.format_expectation_ui(ui);
         if self.running() && self.diagnostic_stopped {
             ui.label(RichText::new(report_panel::STOPPING).color(p.lantern_text));
         } else if self.running() && self.rows.len() > 1 {
@@ -4925,16 +5021,165 @@ impl App {
 
     /// The results. With `own_scroll` they fill the rest of the column and scroll inside it,
     /// and a placeholder shows until there are any.
+    fn batch_problem_indices(&self) -> Vec<usize> {
+        self.rows
+            .iter()
+            .enumerate()
+            .filter_map(|(index, row)| {
+                (row.status == Status::Failed
+                    || row.report.as_ref().is_some_and(|report| {
+                        crate::batch_summary::classify(report)
+                            == crate::batch_summary::Kind::Problem
+                    }))
+                .then_some(index)
+            })
+            .collect()
+    }
+
+    fn batch_summary(&mut self, ui: &mut egui::Ui) {
+        use crate::i18n::{format, text, Text};
+        let locale = self.report_locale;
+        let perfect: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| {
+                row.status == Status::Converted
+                    && row.report.as_ref().is_some_and(|report| {
+                        crate::batch_summary::classify(report)
+                            == crate::batch_summary::Kind::Perfect
+                    })
+            })
+            .collect();
+        ui.heading(format(
+            locale,
+            Text::BatchPerfect,
+            &[("count", &perfect.len().to_string())],
+        ));
+        ui.label(crate::batch_summary::action(locale, perfect.len(), false));
+        let mut open = None;
+        for row in perfect {
+            ui.horizontal(|ui| {
+                ui.label(file_name(&row.input));
+                if let Some(output) = &row.output {
+                    if ui.button(text(locale, Text::BatchOpen)).clicked() {
+                        open = Some(output.clone());
+                    }
+                }
+            });
+        }
+        if let Some(output) = open {
+            if let Err(error) = self.act(Action::Open(output), ui.ctx()) {
+                self.notice = Some(error);
+            }
+        }
+        let problems = self.batch_problem_indices();
+        let count = problems.len().to_string();
+        ui.heading(format(locale, Text::BatchProblems, &[("count", &count)]));
+        ui.label(crate::batch_summary::action(locale, problems.len(), true));
+        for index in &problems {
+            if let Some(row) = self.rows.get(*index) {
+                ui.label(file_name(&row.input));
+            }
+        }
+        if !problems.is_empty()
+            && ui
+                .add_enabled(
+                    !self.batch_confirm,
+                    egui::Button::new(format(locale, Text::BatchSend, &[("count", &count)])),
+                )
+                .clicked()
+        {
+            self.batch_private_results = Default::default();
+            for index in problems {
+                let result = self.prepare_consent(index, true);
+                let card = if result.is_ok() {
+                    self.consent.card.take()
+                } else {
+                    None
+                };
+                if let Some(row) = self.rows.get(index) {
+                    self.batch_private_results.entries.push(
+                        crate::report_consent::BatchEntry::new(
+                            row.input.clone(),
+                            card,
+                            result.err(),
+                        ),
+                    );
+                }
+            }
+            self.batch_confirm = true;
+        }
+        if self.batch_confirm {
+            let endpoint = dutchman::report_send::endpoint();
+            #[cfg(feature = "test-support")]
+            let endpoint = self
+                .consent
+                .test_transport
+                .as_ref()
+                .map(|(url, _)| url.clone())
+                .or(endpoint);
+            if self
+                .batch_private_results
+                .ui(ui, locale, endpoint, &mut self.consent.ids)
+            {
+                self.batch_confirm = false;
+            }
+        }
+        let notes: Vec<_> = self
+            .rows
+            .iter()
+            .filter(|row| {
+                row.report.as_ref().is_some_and(|report| {
+                    crate::batch_summary::classify(report) == crate::batch_summary::Kind::Notes
+                })
+            })
+            .collect();
+        if !notes.is_empty() {
+            egui::CollapsingHeader::new(format(
+                locale,
+                Text::BatchNotes,
+                &[("count", &notes.len().to_string())],
+            ))
+            .default_open(false)
+            .show(ui, |ui| {
+                ui.label(text(locale, Text::BatchNotesShape));
+                for row in notes {
+                    ui.label(file_name(&row.input));
+                }
+            });
+        }
+    }
+
     fn results(&mut self, ui: &mut egui::Ui, view: &present::RunView, own_scroll: bool) {
+        if own_scroll {
+            // Scroll the summary and private review along with the cards. Leaving them
+            // above the scroll area can push Send/Cancel below the conversion bar.
+            let mut area = ScrollArea::vertical()
+                .id_salt("main-results")
+                .max_height(ui.available_height())
+                .auto_shrink([false, false]);
+            if self.reveal == Some(Reveal::Results) {
+                area = area.vertical_scroll_offset(0.0);
+            }
+            area.show(ui, |ui| self.results_content(ui, view, true));
+        } else {
+            self.results_content(ui, view, false);
+        }
+    }
+
+    fn results_content(&mut self, ui: &mut egui::Ui, view: &present::RunView, own_scroll: bool) {
         let p = *theme::palette(ui);
         let heading = section_label(ui, &p, "Results");
         let reveal = self.reveal.take();
         if reveal == Some(Reveal::Results) {
             heading.scroll_to_me(Some(Align::Min));
         }
+        let log_ready = !self.running();
+        if log_ready && self.rows.len() > 1 {
+            self.batch_summary(ui);
+        }
         let first = (reveal == Some(Reveal::FirstIssue)).then_some(view.first_to_show);
         let mut action = None;
-        let log_ready = !self.running();
         let running = !log_ready || self.diagnosis.is_some() || self.updater.blocks_conversions();
         if own_scroll && self.rows.is_empty() {
             panel(ui, &p, false, |ui| {
@@ -5018,17 +5263,7 @@ impl App {
                 ui.add_space(theme::SPACE_2);
             }
         };
-        if own_scroll && !self.rows.is_empty() {
-            let mut area = ScrollArea::vertical()
-                .id_salt("main-results")
-                .auto_shrink([false, false]);
-            if reveal == Some(Reveal::Results) {
-                area = area.vertical_scroll_offset(0.0);
-            }
-            area.show(ui, |ui| cards(ui));
-        } else {
-            cards(ui);
-        }
+        cards(ui);
         if let Some(action) = action {
             self.notice = None;
             if let Err(err) = self.act(action, ui.ctx()) {
@@ -5519,6 +5754,10 @@ impl eframe::App for App {
     fn save(&mut self, storage: &mut dyn eframe::Storage) {
         let mut settings = saved_choices(&self.options, self.custom);
         if let Some(object) = settings.as_object_mut() {
+            object.insert(
+                "onshape_min_interval".into(),
+                serde_json::json!(self.onshape.min_interval),
+            );
             object.insert(
                 "onshape_assembly_step".into(),
                 serde_json::json!(self.onshape.assembly_step),
@@ -6643,13 +6882,13 @@ fn display_home(path: &Path) -> String {
 fn preset_description(preset: Preset) -> &'static str {
     match preset {
         Preset::Fast => {
-            "Shape only; no feature history, sketches, parameters or joints. Least memory."
+            "Shape only; no feature history, sketches, parameters, or joints. Least memory."
         }
         Preset::Standard => {
-            "Feature history, sketches, parameters and joints that map; leaves history out if it would not fit in free memory."
+            "Feature history, sketches, parameters, and joints that map; leaves history out if it would not fit in free memory."
         }
         Preset::Full => {
-            "Feature history, sketches, parameters and joints that map. Most memory; keeps history regardless of free memory."
+            "Feature history, sketches, parameters, and joints that map. Most memory; keeps history regardless of free memory."
         }
     }
 }
@@ -6699,6 +6938,36 @@ fn board_mask_supported() -> bool {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[test]
+    fn batch_send_selects_only_problem_files_after_confirmation() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| App::new(cc));
+        h.state_mut().file_manager = |_| Ok(());
+        h.state_mut().rows = [
+            serde_json::json!({"ok": true, "mode": "history", "verification": {"status": "verified"}}),
+            serde_json::json!({"ok": true, "verification": {"status": "differs"}}),
+            serde_json::json!({"ok": true, "losses": [{"level": "Info", "subject": "geometry"}]}),
+        ].into_iter().enumerate().map(|(index, report)| Row {
+            input: PathBuf::from(format!("synthetic-{index}.f3d")), output: None,
+            status: Status::Converted, progress: None, report: Some(report), job: None, size: None,
+        }).collect();
+        h.run_steps(4);
+        assert_eq!(h.state().batch_problem_indices(), vec![1]);
+        assert!(h.state().batch_private_results.entries.is_empty());
+        h.get_by_label("Send privately: 1").click();
+        h.run_steps(4);
+        assert_eq!(h.state().batch_private_results.entries.len(), 1);
+        assert_eq!(
+            h.state().batch_private_results.entries[0].file,
+            PathBuf::from("synthetic-1.f3d")
+        );
+        // Missing sources are shown as failures; opening review never submits a summary alone.
+        assert!(h.state().batch_private_results.entries[0].card.is_none());
+        assert!(h.state().consent.ids.is_empty());
+    }
+
     use serde_json::json;
 
     use super::*;
@@ -6929,6 +7198,7 @@ mod tests {
         assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(false));
         // Saved keys: the marker is on, and the next start shows connected without a read.
         harness.state_mut().preview_onshape(Some("Test designer"));
+        harness.state_mut().onshape.min_interval = 1.25;
         let mut storage = Storage::default();
         eframe::App::save(harness.state_mut(), &mut storage);
         let stored: Value =
@@ -6937,6 +7207,7 @@ mod tests {
         assert_eq!(stored[crate::onshape::KEYS_SAVED_KEY], Value::Bool(true));
         let restored = crate::onshape::Panel::new(&harness.ctx).restore_settings(Some(&stored));
         assert!(restored.connected());
+        assert_eq!(restored.min_interval, 1.25);
         assert_eq!(count.load(Ordering::SeqCst), 0);
     }
 
@@ -9209,3 +9480,5 @@ mod replace_screenshots {
         }
     }
 }
+
+mod format_expectations;

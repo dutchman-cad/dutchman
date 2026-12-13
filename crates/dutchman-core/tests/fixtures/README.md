@@ -20,6 +20,15 @@ None is a real design.
 | `freecad_preexisting_error.FCStd` | A FreeCAD 1.1.4 PartDesign Body with a sketch, a Pad and a Fillet whose 500 mm radius fails to recompute: FreeCAD saved that Fillet (labelled "Edge rounding") as `Invalid="1"` with an `Error` message. | Authored for this project in FreeCAD 1.1.4 with a short script (a rectangle sketch, a 5 mm Pad, a 500 mm Fillet on two edges) and dedicated CC0-1.0 (SHA-256 `639895849738afbaf930972323b3c73151b6a9f265c1ecb4e29f9616d134a1b4`). |
 | `inventor_parameter_expressions.ipt` | An Inventor 2016 part: a 40 x 25 x 30 mm block with two through holes (6 and 12 mm; 25758.85 mm³, one body, eight faces), whose user parameters (`Width` = 40 mm, `Height` = Width / 2, `Hole` = 6 mm) and model parameters `d0` to `d6` carry expressions that read each other. | Purpose-made in Inventor Professional 2016 for CC0 CAD fixtures, with the author fields neutral and the file cleaned of builder names, and dedicated CC0-1.0 (SHA-256 `15c8e413…c53fe`). |
 
+`alibre-cc0/` contains an unchanged CC0-1.0 Alibre Design part from cadmpeg's corpus
+(`corpus/alibre/` at `main` `4246c96b3535`, listed in its `corpus/manifest.toml`), authored in
+Alibre Design Expert 28.1.1 by the cadmpeg project with the repository GUID and local times
+scrubbed in place:
+
+| File | What it is | SHA-256 |
+|---|---|---|
+| `P01a.AD_PRT` | P01a: a 20 x 30 mm rectangle sketch extruded 10 mm. | `c29e5781a594201b8ed4eec4768f6a99489d66891d4c02eb6428476c020f6f73` |
+
 `freecad-1.1.4-A01/` contains unchanged CC0-1.0 CAD Fixture Recipes booklet 1.30 files,
 authored in FreeCAD 1.1.4 (`generated/freecad-1.1.4/manifest.json`):
 
@@ -485,6 +494,9 @@ file records the expected terminal table; no native board bytes are included.
 `vias-blind-buried.layers.json` beside it is the module's report (with its via counts, after
 0.3.0) for our CC0 `vias-blind-buried.PcbDoc` Altium test board.
 
+The move-face design-port tests build scope, selection, and evaluation records in code.
+The cross-crate parity test uses `cadmpeg_ir::examples::unit_cube()` for synthetic topology
+and adds generic offset, translation, and rotation motions. No external CAD files are used.
 The Fusion `design_sketch_constraints.f3d` CLI regression contains a synthetic sheet that
 cannot be restated as an importable body; it is not a Solid Edge sketch-only part.
 The design dress-up reader tests construct their input evaluation geometry with

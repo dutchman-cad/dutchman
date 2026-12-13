@@ -30,6 +30,15 @@ impl<'a> Layer<'a> {
             .map_or(&[], Vec::as_slice)
     }
 
+    /// Preserve the distinction between omitted and unreadable model arenas.
+    pub(crate) fn record_rows(self, arena: &str) -> Result<&'a [Value], ()> {
+        match self.value.and_then(|value| value.get(arena)) {
+            None => Ok(&[]),
+            Some(Value::Array(rows)) => Ok(rows),
+            Some(_) => Err(()),
+        }
+    }
+
     /// Match existing row readers: the first row wins when IDs are repeated.
     /// Do not build a map that silently makes the last row authoritative.
     pub(crate) fn find(self, arena: &str, id: &str) -> Option<&'a Value> {
@@ -81,6 +90,10 @@ impl ReadView {
         Ok(Self {
             document: crate::ir_wire::to_value(ir)?,
         })
+    }
+
+    pub(crate) fn snapshot(&self) -> Value {
+        self.document.clone()
     }
 
     pub(crate) fn model(&self) -> Layer<'_> {

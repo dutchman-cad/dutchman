@@ -128,10 +128,10 @@ pub(super) fn map(feature: &Value, ctx: &Context, report: &mut Report) -> Result
             .get("position")
             .is_some_and(Value::is_object),
         Some("datum_axis") => {
-            operation(user).get("origin").is_some_and(Value::is_object)
-                && operation(user)
-                    .get("direction")
-                    .is_some_and(Value::is_object)
+            // The model layer nests the axis under `axis`; older rows state it flat.
+            let axis = operation(user).get("axis").unwrap_or(operation(user));
+            axis.get("origin").is_some_and(Value::is_object)
+                && axis.get("direction").is_some_and(Value::is_object)
         }
         _ => false,
     }) {
