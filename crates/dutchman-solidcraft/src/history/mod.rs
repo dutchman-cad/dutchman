@@ -1874,6 +1874,16 @@ fn map_into(
                 history.mapped += 1;
                 let mut extras = Vec::new();
                 for mut extra in std::mem::take(&mut ctx.extra) {
+                    if let Some(fields) = extra.as_object_mut() {
+                        if fields.remove(extrude::START_PROFILE).is_some() {
+                            report.push_coded(
+                                Severity::Info,
+                                describe(feature),
+                                "history/extrude-start-profile",
+                                "Wrote a translated start profile helper sketch with fixed geometry; source sketch constraints are not copied, so the drafted extrusion's untapered section is on its start plane",
+                            );
+                        }
+                    }
                     let name = ctx.unique_name(&extra, history.features.iter());
                     if let Some(fields) = extra.as_object_mut() {
                         fields.insert("name".to_owned(), Value::String(name));

@@ -12201,7 +12201,7 @@ fn face_ended_extrude(from_face: bool, offset: f64, resolved: bool) -> Model {
 }
 
 #[test]
-fn face_started_inward_draft_keeps_the_original_instead_of_a_shifted_start_section() {
+fn face_started_draft_translates_the_untapered_profile_without_moving_its_curves() {
     // Existing synthetic cube fixture only; these dimensions are unrelated to
     // native examples. The top face is displaced from the profile's sketch.
     for draft in [-0.2_f64.atan(), 0.2_f64.atan()] {
@@ -12216,18 +12216,77 @@ fn face_started_inward_draft_keeps_the_original_instead_of_a_shifted_start_secti
             definition["op"] = json!("join");
             definition["start"] = start;
             definition["extent"]["side"]["draft"] = json!(draft);
+            let height = if definition["start"]["kind"] == "from_face" { 10.0 } else { 7.0 };
             model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
             let (document, report) = convert(&model, &trim_extent_writer());
-            assert!(
-                history_line(&report).contains("cannot anchor the untapered section"),
-                "{}",
-                history_line(&report)
-            );
             let features = document["features"].as_array().unwrap();
-            assert!(!features.iter().any(|feature| {
-                feature["name"] == "Face extent" && feature["type"] == "extrude"
-            }));
-            assert!(features.iter().any(|feature| feature["type"] == "import"));
+            let helper = features.iter().find(|f| f["name"] == "Face extent start profile").unwrap();
+            let extrude = features.iter().find(|f| f["name"] == "Face extent").unwrap();
+            let original = features.iter().find(|f| f["id"] == document["features"][1]["sketch"]).unwrap();
+            assert_eq!(helper["plane"]["plane"]["origin"], json!([0.0, 0.0, height]));
+            let mut fixed_curves = original["sketch"]["curves"].clone();
+            for curve in fixed_curves.as_array_mut().unwrap() {
+                curve["fixed"] = json!(true);
+            }
+            assert_eq!(helper["sketch"]["curves"], fixed_curves);
+            for (copied, source) in helper["sketch"]["points"].as_array().unwrap().iter()
+                .zip(original["sketch"]["points"].as_array().unwrap()) {
+                assert_eq!(copied["pos"], source["pos"]);
+                assert_eq!(copied["fixed"], true);
+            }
+            assert_eq!(helper["sketch"]["constraints"], json!([]));
+            assert_eq!(extrude["sketch"], helper["id"]);
+            assert_eq!(extrude["operation"], "join");
+            assert_eq!(extrude["extent"]["distance"], "2 mm");
+            assert_eq!(extrude["extent"]["direction"], "positive");
+            assert_eq!(extrude["extent"]["taper"], format!("{} deg", draft.to_degrees()));
+            assert!(extrude["extent"].get("from").is_none());
+            assert!(extrude["extent"].get("start_offset").is_none());
+            assert!(helper.get("_start_profile").is_none());
+            assert!(report.losses().iter().any(|loss| loss.code.as_deref() == Some("history/extrude-start-profile")));
+        }
+    }
+}
+
+#[test]
+fn face_started_inward_draft_replays_the_projected_start_and_tapered_far_section() {
+    use dutchman_solidcraft::{CliEvaluator, SolidCraftEvaluator};
+    let Some(cli) = solidcraft() else { return; };
+    let mut model = face_ended_extrude(true, 0.0, true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    definition["op"] = json!("join");
+    definition["extent"]["side"]["draft"] = json!(-0.2_f64.atan());
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let writer = trim_extent_writer();
+    let (document, _) = convert(&model, &writer);
+    let id = document["features"].as_array().unwrap().iter()
+        .find(|f| f["name"] == "Face extent").unwrap()["id"].clone();
+    let mut bytes = Vec::new();
+    writer.write(&model, &mut bytes, &mut Report::default()).unwrap();
+    let evaluator = CliEvaluator::new(cli);
+    let roll = json!({"command":"timeline.roll_to", "params":{"feature":id}});
+    let inspect = evaluator.run(&bytes, &[roll.clone(), json!({"command":"document.inspect", "params":{}})],
+        std::time::Duration::from_secs(60), "start profile caps").unwrap();
+    let bodies = inspect[1]["bodies"].as_array().unwrap();
+    assert_eq!(bodies.len(), 1);
+    let edges = evaluator.run(&bytes, &[roll, json!({"command":"model.edges", "params":{"body":bodies[0]["name"]}})],
+        std::time::Duration::from_secs(60), "start profile edges").unwrap();
+    let points: Vec<[f64; 3]> = edges[1]["edges"].as_array().unwrap().iter()
+        .flat_map(|edge| ["start", "end"].map(|key| {
+            let p = edge[key].as_array().unwrap();
+            [p[0].as_f64().unwrap(), p[1].as_f64().unwrap(), p[2].as_f64().unwrap()]
+        })).collect();
+    // Generic square 0..10, start z=10, length 2, inward taper tan(angle)=-0.2.
+    // At the start the square stays 0..10; each far-cap side moves inward by 0.4.
+    for (height, low, high) in [(10.0, 0.0, 10.0), (12.0, 0.4, 9.6)] {
+        let cap: Vec<_> = points.iter().filter(|p| (p[2]-height).abs() < 1e-6).collect();
+        assert!(cap.len() >= 4, "missing cap at {height}");
+        for axis in [0, 1] {
+            let min = cap.iter().map(|p| p[axis]).fold(f64::INFINITY, f64::min);
+            let max = cap.iter().map(|p| p[axis]).fold(f64::NEG_INFINITY, f64::max);
+            assert!((min-low).abs() < 1e-6 && (max-high).abs() < 1e-6,
+                "cap {height} axis {axis}: {min}..{max}");
         }
     }
 }

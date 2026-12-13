@@ -2552,7 +2552,10 @@ is from the input pick to the nearest rebuilt edge, not a whole-body distance or
 proof that this checkpoint's feature caused the divergence. Check its predecessors
 as well. This clarifies reason text without adding report fields.
 
-A drafted extrusion whose start is displaced from its sketch plane, or slanted,
-can report that the writer cannot anchor the untapered section at the start face
-or offset. This blocks that feature and retains its original geometry rather than
-writing a shifted start boundary. This changes reason text without new fields.
+`history/extrude-start-profile` is an informational loss code for a written,
+translated helper sketch used by a one-sided blind drafted extrusion at a
+parallel displaced start. Its geometry is fixed and its source sketch constraints
+are not copied. The helper appears with the extrusion in that source row's
+`output_ids`. Slanted starts, external links that cannot be frozen, and unsupported
+non-blind or multi-sided combinations keep a specific refusal and the original
+geometry. No report fields or schema versions change.

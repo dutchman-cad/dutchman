@@ -15,6 +15,9 @@ pub(super) const SHAPE_RESULT: &str = "_shape_result";
 /// A face on an imported base needs a result proof as well as an input-face proof.
 pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 
+/// Removed from helper sketches by the history mapper after recording them.
+pub(super) const START_PROFILE: &str = "_start_profile";
+
 /// A work plane or point end after earlier geometry, until the start height turns it into a
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
@@ -111,7 +114,7 @@ pub(crate) fn map(
         .get(&sketch_id)
         .cloned()
         .ok_or("its sketch is not an earlier mapped sketch")?;
-    let sketch_feature = profile_sketch.unwrap_or(sketch.feature);
+    let mut sketch_feature = profile_sketch.unwrap_or(sketch.feature);
     let forward = forward(definition.get("direction"), sketch.normal)?;
     if split_extent(definition, forward)
         && crate::VersionGate::SplitTwoSidedExtrude.supported(ctx.target_version)
@@ -343,10 +346,14 @@ pub(crate) fn map(
             extent.insert("start_offset".to_owned(), json!(mm(offset)));
         }
     }
-    // The draft section is still the sketch, even when From/start_offset moves
-    // the beginning of the solid. No emitted field re-anchors that section at
-    // the source start. Keep the original rather than scale its start boundary.
-    taper_start(&extent, start_height, slanted_start)?;
+    let shifted_draft = taper_start(&extent, start_height, slanted_start)?;
+    if shifted_draft
+        && (definition.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
+            || definition.pointer("/extent/side/termination/kind").and_then(Value::as_str)
+                != Some("blind"))
+    {
+        return Err("extrude draft from a displaced start with a non-blind or multi-sided extent is not supported yet".to_owned());
+    }
     if let Some(plane) = extent.remove(PLANE_END) {
         // SolidCraft has no construction plane to end at, and a To Object point could
         // become a pick of an existing face. The plane is parallel to the sketch, so the
@@ -461,6 +468,23 @@ pub(crate) fn map(
         ctx.profile_unverified = !proven;
     }
 
+    if shifted_draft {
+        let source = ctx.extra.iter().chain(preceding.iter())
+            .find(|row| row.get("id").and_then(Value::as_u64) == Some(sketch_feature))
+            .ok_or("the drafted extrude's start profile sketch is missing")?;
+        let mut helper = translated_start_profile(source, &sketch, start_height)?;
+        let helper_id = ctx.id();
+        let fields = helper.as_object_mut().ok_or("the start profile sketch is missing")?;
+        fields.insert("id".to_owned(), json!(helper_id));
+        fields.insert("name".to_owned(), json!(format!("{} start profile", name(feature).unwrap_or("Extrude"))));
+        fields.insert(START_PROFILE.to_owned(), json!(true));
+        ctx.extra.push(helper);
+        sketch_feature = helper_id;
+        // The helper's plane is now the untapered section, and the stated blind
+        // length begins there. Neither From nor an additional offset remains.
+        extent.remove("from");
+        extent.remove("start_offset");
+    }
     let id = ctx.id();
     ctx.builds = true;
     let mut out = json!({
@@ -871,20 +895,66 @@ fn extent(
     Ok(out)
 }
 
-/// The current writer has no start-relative draft section. Negative taper is
-/// inward along travel, just like the source; reversing its sign cannot fix a
-/// displaced neutral section. A slanted start has no single neutral height.
+/// A displaced parallel start needs a translated untapered section. Negative
+/// taper remains inward along travel; its sign is independent of that translation.
 fn taper_start(
     extent: &Map<String, Value>,
     start_height: f64,
     slanted: bool,
-) -> Result<(), String> {
-    if (slanted || start_height.abs() > 1e-9)
-        && (extent.contains_key("taper") || extent.contains_key("taper2"))
-    {
-        return Err("extrude draft from a displaced or slanted start is not supported yet: the writer cannot anchor the untapered section at the start face or offset; keep the original geometry".to_owned());
+) -> Result<bool, String> {
+    let tapered = extent.contains_key("taper") || extent.contains_key("taper2");
+    if tapered && slanted {
+        return Err("extrude draft from a slanted start is not supported yet: its untapered section cannot be projected onto one parallel start plane; keep the original geometry".to_owned());
     }
-    Ok(())
+    Ok(tapered && start_height.abs() > 1e-9)
+}
+
+/// Copy the exact emitted 2D geometry onto a parallel plane. Local curve IDs and
+/// construction flags stay unchanged, so the existing region selection still
+/// names the same loops. External links cannot be frozen this way.
+fn translated_start_profile(
+    source: &Value,
+    sketch: &super::sketch::Mapped,
+    height: f64,
+) -> Result<Value, String> {
+    if source.get("type").and_then(Value::as_str) != Some("sketch")
+        || source.pointer("/sketch/links").and_then(Value::as_array)
+            .is_some_and(|links| !links.is_empty())
+    {
+        return Err("drafted extrude start profiles with external sketch links are not supported yet".to_owned());
+    }
+    let mut origin = sketch.origin;
+    for (coordinate, normal) in origin.iter_mut().zip(sketch.normal) {
+        *coordinate += normal * height;
+    }
+    if !origin.iter().all(|value| value.is_finite()) {
+        return Err("the drafted extrude's start plane cannot be placed at a finite distance".to_owned());
+    }
+    let mut copy = source.clone();
+    let fields = copy.as_object_mut().ok_or("the start profile sketch is missing")?;
+    fields.insert("plane".to_owned(), json!({"type":"custom", "plane":{
+        "origin":origin, "x_dir":sketch.x_dir, "y_dir":sketch.y_dir
+    }}));
+    let geometry = fields.get_mut("sketch").and_then(Value::as_object_mut)
+        .ok_or("the start profile geometry is missing")?;
+    let points = geometry.get_mut("points").and_then(Value::as_array_mut)
+        .ok_or("the start profile points are missing")?;
+    for point in points {
+        point.get("pos").and_then(Value::as_array)
+            .filter(|pos| pos.len() == 2 && pos.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)))
+            .ok_or("the start profile needs finite fixed point coordinates")?;
+        point.as_object_mut().ok_or("a start profile point is missing")?
+            .insert("fixed".to_owned(), json!(true));
+    }
+    let curves = geometry.get_mut("curves").and_then(Value::as_array_mut)
+        .ok_or("the start profile curves are missing")?;
+    for curve in curves {
+        // Fix independent radii/conic shape as well as defining points.
+        curve.as_object_mut().ok_or("a start profile curve is missing")?
+            .insert("fixed".to_owned(), json!(true));
+    }
+    geometry.insert("constraints".to_owned(), json!([]));
+    Ok(copy)
 }
 
 /// The heights along the sketch normal, `(low, high)`, of a two-sided blind extrude whose
@@ -1289,7 +1359,7 @@ mod tests {
     }
 
     #[test]
-    fn inward_draft_cannot_move_its_untapered_section_to_a_face_start() {
+    fn inward_draft_needs_a_translated_section_at_a_displaced_parallel_start() {
         // Synthetic section projected to a plane 7 mm from its sketch. If the
         // draft remains sketch-relative, its boundary at that plane moves by
         // 7 * tan(angle), although the source's projected start must not move.
@@ -1301,16 +1371,42 @@ mod tests {
             assert!(mapped["taper"].as_str().unwrap().starts_with('-'));
             assert!((7.0 * angle.tan() + 1.4).abs() < 1e-12);
             for height in [7.0, -7.0] {
-                assert!(taper_start(&mapped, height, false)
-                    .unwrap_err()
-                    .contains("untapered section"));
+                assert_eq!(taper_start(&mapped, height, false), Ok(true));
             }
             assert!(taper_start(&mapped, 0.0, true).is_err());
-            assert!(taper_start(&mapped, 0.0, false).is_ok());
+            assert_eq!(taper_start(&mapped, 0.0, false), Ok(false));
         }
         let plain = extent(Some(&json!({"kind":"one_sided", "side":blind(4.0)})), true).unwrap();
-        assert!(taper_start(&plain, 7.0, false).is_ok());
-        assert!(taper_start(&plain, 0.0, true).is_ok());
+        assert_eq!(taper_start(&plain, 7.0, false), Ok(false));
+        assert_eq!(taper_start(&plain, 0.0, true), Ok(false));
+    }
+
+    #[test]
+    fn start_profile_freezes_circle_shape_and_rejects_external_links() {
+        let sketch = super::super::sketch::Mapped {
+            feature: 1,
+            normal: [0.0, 0.0, -1.0],
+            origin: [2.0, 3.0, 4.0],
+            x_dir: [1.0, 0.0, 0.0],
+            y_dir: [0.0, -1.0, 0.0],
+            points: Vec::new(),
+            point_displacement: 0.0,
+            shapes: Default::default(),
+        };
+        let source = json!({"id":1, "type":"sketch", "sketch":{
+            "points":[{"id":"p0", "pos":[2.0,3.0]}],
+            "curves":[{"id":"c0", "type":"circle", "c":"p0", "r":2.0}],
+            "constraints":[{"type":"diameter", "curve":"c0", "value":"4 mm"}]
+        }});
+        let copy = translated_start_profile(&source, &sketch, -7.0).unwrap();
+        assert_eq!(copy["plane"]["plane"]["origin"], json!([2.0,3.0,11.0]));
+        assert_eq!(copy["sketch"]["curves"][0]["r"], 2.0);
+        assert_eq!(copy["sketch"]["curves"][0]["fixed"], true);
+        assert_eq!(copy["sketch"]["points"][0]["pos"], source["sketch"]["points"][0]["pos"]);
+        assert_eq!(copy["sketch"]["constraints"], json!([]));
+        let mut linked = source;
+        linked["sketch"]["links"] = json!([{"id":"external"}]);
+        assert!(translated_start_profile(&linked, &sketch, -7.0).unwrap_err().contains("external sketch links"));
     }
 
     #[test]

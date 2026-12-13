@@ -86,3 +86,20 @@ a cap solely to fit that summary. Obtain the ratio and classification output
 before constructing a synthetic writer regression. The synthetic probe tests
 exercise wrong starts and short, long and flipped spans using invented geometry;
 they do not establish the cause in a private design.
+
+## Re-anchor the drafted section
+
+Once a parallel displaced start is established as the cause, the one-sided blind
+writer copies the selected emitted sketch onto the start plane. Local curve IDs,
+construction flags and profile region selection stay the same. Points and curves
+are fixed, dimension constraints are dropped, and external links are refused.
+Only the helper's plane changes: its origin is the source sketch origin plus its
+unit normal times the resolved signed start height, including any start offset.
+This also handles travel opposite to the normal without changing taper sign.
+The extrusion then has no From pick or start offset; its original blind length,
+direction and operation run from that helper. Existing target gates and face
+proofs remain. Slanted starts and non-blind/multi-sided displaced drafts refuse.
+
+The helper is reported with history/extrude-start-profile and linked to its source
+row's output IDs. A replay test constructs an inward-tapered join on a synthetic
+cube and checks both the unchanged projected start and the tapered far section.

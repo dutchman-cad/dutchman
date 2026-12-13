@@ -1154,11 +1154,16 @@ discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
 
-Extrude draft at a displaced start face, start plane or profile offset is not
-supported yet. The current writer cannot anchor the untapered profile section at
-that start; a sketch-relative taper can move its start edges even when the far cap
-matches. These features keep the original geometry with a reason naming the
-untapered section. Slanted starts with draft are refused too. Negative taper
-remains inward along travel; reversing its sign does not fix the reference plane.
-Untapered displaced starts and draft beginning at the sketch plane retain their
-existing mapping rules.
+A one-sided blind drafted extrusion starting on a displaced parallel face, plane,
+or profile offset uses a written helper named `<feature> start profile`. Its
+sketch plane is translated to the start plane, with identical local curves and
+region selection, fixed geometry and no source sketch constraints. The original
+sketch remains; its dimension constraints do not drive the helper. The extrusion
+keeps its stated length, direction, taper sign and join/cut/new-body operation.
+Negative taper remains inward along travel. This keeps the start section equal
+to the projected profile instead of tapering it from the original sketch plane.
+The report notes the written helper with `history/extrude-start-profile`.
+Slanted starts, external sketch links that cannot be frozen, and displaced draft
+with non-blind or multi-sided extents retain the original geometry with a named
+reason. Existing target-version checks still apply. Untapered starts and draft
+beginning at the sketch plane keep their existing mapping rules.
