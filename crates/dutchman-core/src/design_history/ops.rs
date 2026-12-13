@@ -429,7 +429,11 @@ fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str
                             bodies.len() == 1 && bodies.first().is_some_and(Value::is_string)
                         })
                     {
-                        return Ok(op);
+                        return Ok(match op {
+                            "join" => "join",
+                            "cut" => "cut",
+                            _ => "intersect",
+                        });
                     }
                 }
             }
