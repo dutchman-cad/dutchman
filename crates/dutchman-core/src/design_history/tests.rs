@@ -2735,3 +2735,14 @@ fn non_origin_taper_neutral_planes_remain_refused() {
         .unwrap()
         .contains("neutral plane"));
 }
+
+/// A schema-checked synthetic planar carrier for focused region resolver tests.
+pub(crate) fn typed_region_carrier(sketch: &str, id: &str, kind: &str, value: Value) -> Value {
+    let entity: cadmpeg_ir::design::ops::sketch::SketchEntity<
+        cadmpeg_ir::design::ops::sketch::Planar,
+    > = serde_json::from_value(json!({"id":id,"sketch":sketch,
+            "definition":{"kind":"free","value":{"kind":kind,"value":value}},
+            "roles":[],"native_options":{},"source_settings":{}}))
+    .unwrap();
+    serde_json::to_value(entity).unwrap()
+}

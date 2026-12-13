@@ -1062,34 +1062,46 @@ mod selection_tests {
 
     #[test]
     fn selected_regions_keep_holes_and_consumer_identity() {
-        let region = json!({"outer":[{"entity":"outer"}],"holes":[[{"entity":"inner"}]]});
-        let other = json!({"outer":[{"entity":"other"}],"holes":[]});
+        let region = json!({"outer":[{"entity":"test:design:sketch-entity#outer"}],"holes":[[{"entity":"test:design:sketch-entity#inner"}]]});
+        let other = json!({"outer":[{"entity":"test:design:sketch-entity#other"}],"holes":[]});
         let selection = |region: Value| {
             json!({"picks":{"kind":"named","value":[
-            {"target":{"kind":"sketch_region","value":{"sketch":"s","region":region}}}]}})
+            {"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":region}}}]}})
         };
-        let design = json!({"features":[
+        let carriers: Vec<_> = [("outer", 0., 10.), ("inner", 0., 5.), ("other", 30., 2.)]
+            .into_iter()
+            .map(|(name, x, r)| {
+                crate::design_history::tests::typed_region_carrier(
+                    "test:design:sketch#1",
+                    &format!("test:design:sketch-entity#{name}"),
+                    "circle",
+                    json!({"center":{"u":x,"v":0.},"radius":r}),
+                )
+            })
+            .collect();
+        let design = json!({"sketch_entities":carriers,"features":[
             {"definition":{"operation":{"value":{"profile":selection(region.clone())}}}},
             {"definition":{"operation":{"value":{"profile":selection(other.clone())}}}}
         ]});
         let sketches = Sketches::new(&design);
         assert_eq!(
-            sketches.selected(&selection(region), "s"),
+            sketches.selected(&selection(region), "test:design:sketch#1"),
             json!({"kind":"sketch_regions",
-            "value":{"sketch":"s","regions":[{"kind":"loops","outer":0,"holes":[1]}]}})
+            "value":{"sketch":"test:design:sketch#1","regions":[{"kind":"loops","outer":0,"holes":[1]}]}})
         );
         assert_eq!(
-            sketches.selected(&selection(other), "s")["value"]["regions"][0]["outer"],
+            sketches.selected(&selection(other), "test:design:sketch#1")["value"]["regions"][0]
+                ["outer"],
             2
         );
-        assert_eq!(sketches.boundaries("s").len(), 3);
+        assert_eq!(sketches.boundaries("test:design:sketch#1").len(), 3);
         assert_eq!(
             sketches.selected(
                 &json!({"picks":{"kind":"named","value":[
-            {"target":{"kind":"sketch","value":"s"}}]}}),
-                "s"
+            {"target":{"kind":"sketch","value":"test:design:sketch#1"}}]}}),
+                "test:design:sketch#1"
             ),
-            json!({"kind":"sketch","value":"s"})
+            json!({"kind":"sketch","value":"test:design:sketch#1"})
         );
     }
 }
@@ -1100,20 +1112,35 @@ mod trimmed_boundary_tests {
 
     #[test]
     fn trimmed_region_carriers_are_not_whole_sketch_loops() {
-        let region = json!({"outer":[{"entity":"a","interval":[0.,0.5]},
-            {"entity":"b","interval":[0.5,1.]}],"holes":[]});
+        let region = json!({"outer":[{"entity":"test:design:sketch-entity#a","interval":[0.,0.5]},
+            {"entity":"test:design:sketch-entity#b","interval":[0.5,1.]}],"holes":[]});
         let selection = json!({"picks":{"kind":"named","value":[{"target":{
-            "kind":"sketch_region","value":{"sketch":"s","region":region}}}]}});
-        let design = json!({"features":[{"definition":{"operation":{"value":{
+            "kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":region}}}]}});
+        let carriers: Vec<_> = [("a", 0., 10.), ("b", 10., 0.)]
+            .into_iter()
+            .map(|(name, start, end)| {
+                crate::design_history::tests::typed_region_carrier(
+                    "test:design:sketch#1",
+                    &format!("test:design:sketch-entity#{name}"),
+                    "line",
+                    json!({"start":{"u":start,"v":0.},"end":{"u":end,"v":0.}}),
+                )
+            })
+            .collect();
+        let design = json!({"sketch_entities":carriers,"features":[{"definition":{"operation":{"value":{
             "profile":selection}}}}]});
         let sketches = Sketches::new(&design);
-        assert!(sketches.boundaries("s").is_empty());
+        assert!(sketches.boundaries("test:design:sketch#1").is_empty());
         assert_eq!(
             sketches
-                .selected(&selection, "s")
+                .selected(&selection, "test:design:sketch#1")
                 .pointer("/value/regions/0/kind"),
             Some(&json!("trimmed"))
         );
+        let selected = sketches.selected(&selection, "test:design:sketch#1");
+        let boundary = selected.pointer("/value/regions/0/outer_boundary").unwrap();
+        assert_eq!(boundary[0]["parameter_range"], json!([0., 0.5]));
+        assert_eq!(boundary[1]["parameter_range"], json!([0.5, 1.]));
     }
 }
 

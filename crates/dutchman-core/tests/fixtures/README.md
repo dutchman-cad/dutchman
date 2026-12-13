@@ -572,3 +572,9 @@ before calling the retained complete-profile admission checker. Its target plane
 retain the original missing-boundary-evidence cases; a closed profile and supported
 ADD operation are checked first so refusal exercises target coverage. A typed
 native operation separately verifies fallback and neutral validity.
+
+Region resolver unit fixtures in `design_history/sketch.rs` and
+`design_history/loft/tests.rs` supply synthetic circles and lines deserialized as
+cadmpeg typed planar sketch entities. Whole-loop, hole and consumer selections
+therefore have real carriers; the resolved-interval unit case checks that its
+partial carriers remain trimmed rather than becoming whole sketch profiles.
