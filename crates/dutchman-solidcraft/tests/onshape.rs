@@ -16,6 +16,7 @@ use dutchman_solidcraft::{solidcraft_version, VersionGate};
 use dutchman_solidcraft::{SolidCraftEvaluator, SolidCraftVersion, SolidCraftWriter, Verification};
 use serde_json::{json, Value};
 
+#[allow(clippy::panic)]
 fn model(name: &str) -> (Model, Report) {
     if name == "sketch-axis-revolve" {
         return synthetic_bundle_named("revolve", |response| {
@@ -536,6 +537,7 @@ fn synthetic_bundle(edit: impl FnMut(&mut Value)) -> (Model, Report) {
     synthetic_bundle_named("plate-fillet", edit)
 }
 
+#[allow(clippy::panic)]
 fn synthetic_bundle_named(name: &str, mut edit: impl FnMut(&mut Value)) -> (Model, Report) {
     use std::io::Write;
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join(format!(

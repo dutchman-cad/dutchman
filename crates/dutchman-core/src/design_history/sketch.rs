@@ -306,6 +306,21 @@ fn scalar(value: &Value, key: &str) -> Result<f64, String> {
         .ok_or_else(|| format!("the curve's {key} is malformed"))
 }
 
+/// Whether one projected curve closes on itself.
+fn closed_carrier(geometry: &Value) -> bool {
+    match kind(geometry) {
+        Some("circle") => true,
+        Some("nurbs") => {
+            geometry.pointer("/curve/periodic").and_then(Value::as_bool) == Some(true)
+                || geometry
+                    .pointer("/curve/poles/points")
+                    .and_then(Value::as_array)
+                    .is_some_and(|poles| poles.len() > 2 && poles.first() == poles.last())
+        }
+        _ => false,
+    }
+}
+
 fn curve(curve: &Value) -> Result<Value, String> {
     let body = payload(curve);
     match kind(curve) {
@@ -475,6 +490,12 @@ impl Sketches<'_> {
                 curves.insert(id.to_owned(), geometry.clone());
             }
         }
+        // A closed spline is its own loop; the fragment reader only orders analytic curves.
+        if let ([_], Some((id, geometry))) = (edges.as_slice(), curves.first_key_value()) {
+            if kind(geometry) == Some("nurbs") && closed_carrier(geometry) {
+                return Some(json!([{"entity":id,"reversed":hole}]));
+            }
+        }
         let ordered = fragments::ring(ring, &curves).ok()?;
         let edges = ordered.as_array()?;
         Some(json!(edges
@@ -523,7 +544,7 @@ impl Sketches<'_> {
                 }
             }
         }
-        // A closed circle supplies its own whole boundary even when no consumer
+        // A closed curve supplies its own whole boundary even when no consumer
         // has a resolved region. The writer still proves nesting and uniqueness
         // before interpreting a native selection as an even-odd region.
         if boundaries.is_empty() {
@@ -538,9 +559,7 @@ impl Sketches<'_> {
                 if entity_row(entity, sketch)
                     .ok()
                     .flatten()
-                    .is_some_and(|row| {
-                        row.pointer("/geometry/kind").and_then(Value::as_str) == Some("circle")
-                    })
+                    .is_some_and(|row| row.get("geometry").is_some_and(closed_carrier))
                 {
                     boundaries.push(json!([{"entity":entity.get("id"),"reversed":false}]));
                 } else {

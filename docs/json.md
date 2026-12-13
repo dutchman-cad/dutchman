@@ -2595,3 +2595,7 @@ the original pinned anchor (`kind: "pinned"`, with its position in `value`). The
 rows have an evaluation-specific id so they remain distinct from the feature's
 implicit input topology. The implicit input uses the nearest preceding evaluated
 boundary in global design timeline order, across streams and scopes.
+
+Where a design scope stores no evaluation, a blend's `edges` may be `kind: "carrier_edge"`:
+`value.edges` lists each pick's witness `curve` (a `line` or `circle` in model coordinates) and,
+where the source names it, the producing `feature`.

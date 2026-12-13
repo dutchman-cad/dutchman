@@ -250,8 +250,15 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
             let e = sub(s, r);
             let det = cross(d, e);
             if det.abs() < EPS {
+                let length = dot(d, d);
                 if cross(sub(r, p), d).abs() < EPS {
-                    return Err("coincident fragment carriers are not supported yet".into());
+                    // Collinear segments that are apart, or meet end to end, cut nothing.
+                    let along = |point| dot(sub(point, p), d) / length;
+                    let (from, to) = (along(r), along(s));
+                    let shared = from.max(to).min(1.) - from.min(to).max(0.);
+                    if length <= EPS * EPS || shared * length.sqrt() > EPS {
+                        return Err("coincident fragment carriers are not supported yet".into());
+                    }
                 }
                 return Ok(vec![]);
             }
@@ -308,7 +315,10 @@ pub(super) fn whole_ring(
     let edges = boundary
         .as_array()
         .ok_or("the selected boundary is not stated")?;
-    if edges.is_empty() || edges.len() > 4096 {
+    if edges.is_empty() {
+        return Err("it selects a sketch profile that does not exist".into());
+    }
+    if edges.len() > 4096 {
         return Err("the selected boundary exceeds the supported size".into());
     }
     let mut selected = BTreeMap::new();

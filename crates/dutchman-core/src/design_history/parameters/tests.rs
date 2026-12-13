@@ -429,3 +429,76 @@ fn length_display_units_do_not_change_canonical_caches_or_bound_dimensions() {
         );
     }
 }
+
+#[test]
+fn undeclared_quantity_units_use_canonical_display_and_bind_canonical_values() {
+    for (quantity, cache, unit) in [
+        (Quantity::LENGTH, 7.0, Some("mm")),
+        (Quantity::ANGLE, std::f64::consts::FRAC_PI_2, Some("rad")),
+        (Quantity::REAL, 3.0, None),
+    ] {
+        let mut row = parameter("p", 0, None);
+        row["kind"] = serde_json::to_value(ValueKind::Quantity(quantity)).unwrap();
+        row.as_object_mut().unwrap().remove("unit");
+        row["value"]["value"] = json!(cache);
+        let result = read(&document(vec![row.clone()]), "part");
+        assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+        assert_eq!(
+            result.rows[0].entry.value,
+            Some(ParameterAmount::Number(cache))
+        );
+        assert_eq!(result.rows[0].entry.unit, unit);
+        assert_eq!(result.rows[0].display_unit, unit);
+        let design = json!({"parameters":[row]});
+        let binder = Binder::new(&design);
+        assert_eq!(
+            binder
+                .number(&json!({"kind":"parameter","value":"p"}))
+                .unwrap(),
+            cache
+        );
+    }
+}
+
+#[test]
+fn declared_units_keep_their_display_and_validation() {
+    let mut row = parameter("p", 0, None);
+    row["unit"] = json!([{"symbol":"in","power":1}]);
+    let result = read(&document(vec![row.clone()]), "part");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows[0].display_unit, Some("in"));
+    assert_eq!(result.rows[0].entry.unit, Some("mm"));
+    assert_eq!(
+        result.rows[0].entry.value,
+        Some(ParameterAmount::Number(7.0))
+    );
+    row["unit"] = json!([{"symbol":"rad","power":1}]);
+    assert_eq!(read(&document(vec![row]), "part").source, Source::Declined);
+}
+
+#[test]
+fn composite_and_unsupported_quantities_still_decline_without_units() {
+    for quantity in [
+        json!({"length":2,"mass":0,"angle":0,"time":0}),
+        json!({"length":1,"mass":0,"angle":0,"time":-1}),
+        json!({"length":0,"mass":1,"angle":0,"time":0}),
+    ] {
+        let mut row = parameter("p", 0, None);
+        row["kind"]["value"] = quantity;
+        row.as_object_mut().unwrap().remove("unit");
+        let result = read(&document(vec![row]), "part");
+        assert_eq!(result.source, Source::Declined);
+        assert!(
+            matches!(result.fallback, Some(Fallback::Incomplete(ref reason))
+            if reason.contains("quantity is not supported yet"))
+        );
+    }
+}
+
+#[test]
+fn composite_declared_units_keep_the_existing_fallback() {
+    let mut row = parameter("p", 0, None);
+    row["kind"]["value"] = json!({"length":2,"mass":0,"angle":0,"time":0});
+    row["unit"] = json!([{"symbol":"mm","power":2}]);
+    assert_eq!(read(&document(vec![row]), "part").source, Source::Declined);
+}

@@ -172,7 +172,13 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                     } else {
                         p
                     };
-                    out[key] = json!({"point":resolved(p.clone())});
+                    let position = if p.get("kind").and_then(Value::as_str) == Some("native_point")
+                    {
+                        Value::Null
+                    } else {
+                        p.clone()
+                    };
+                    out[key] = json!({"point":resolved(position)});
                 } else {
                     let mut form = pick(s.get("value")?)?;
                     form["kind"] = json!("profile");
@@ -372,7 +378,11 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
     out["native_options"] = json!({});
     if kind == "sweep" {
         for key in ["transformation", "path_tangent", "linearize"] {
-            if let Some(value) = v.get(key) {
+            // The design layer states only settings that differ from a plain sweep.
+            if let Some(value) = v
+                .get(key)
+                .filter(|value| **value != json!(false) && **value != json!("constant"))
+            {
                 out["native_options"][format!("dutchman:{key}")] = json!({
                     "kind":if value.is_boolean() {"bool"} else {"text"},"value":lit(value.clone())});
             }

@@ -150,6 +150,8 @@ impl<'a> OutputIndex<'a> {
 /// Borrowed evaluation lookups. Keep source order within buckets, including duplicate ids:
 /// the former scans selected the first matching record.
 struct Evaluations<'a> {
+    /// The scopes with any evaluation at all.
+    scopes: BTreeSet<&'a str>,
     ids: BTreeMap<&'a str, &'a Evaluation>,
     states: BTreeMap<(&'a str, u8, &'a str), Vec<&'a Evaluation>>,
     tools: BTreeMap<&'a str, Vec<&'a Evaluation>>,
@@ -169,6 +171,7 @@ impl<'a> Evaluations<'a> {
     fn new(evaluations: &'a [Evaluation]) -> Self {
         let mut index = Self {
             ids: BTreeMap::new(),
+            scopes: evaluations.iter().map(|e| e.scope.as_str()).collect(),
             states: BTreeMap::new(),
             tools: BTreeMap::new(),
             #[cfg(test)]
@@ -306,6 +309,34 @@ impl<'a> StateIndex<'a> {
     }
 
     /// Bodies made by a feature, using the shared state resolutions.
+    /// The bodies a feature's tool result names without stating any geometry for them. They
+    /// prove which body the feature made, and nothing about its shape.
+    pub(super) fn identity_results(&self, feature: &str) -> Vec<String> {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return Vec::new();
+        };
+        let mut found = BTreeSet::new();
+        for evaluation in self.evaluations.tools.get(feature).into_iter().flatten() {
+            if evaluation.scope != place.scope.definition
+                || evaluation.configuration != place.scope.active_configuration
+            {
+                continue;
+            }
+            let Some(state) = self.resolve(evaluation) else {
+                continue;
+            };
+            for body in &state.records.bodies {
+                let id = body.id.as_str();
+                if faces(&state.records, id).is_empty()
+                    && !self.ir.geometry.bodies.iter().any(|b| b.id.as_str() == id)
+                {
+                    found.insert(id.to_owned());
+                }
+            }
+        }
+        found.into_iter().collect()
+    }
+
     pub fn made_by(&self, feature: &str) -> Vec<StateBody> {
         let mut found = made_by_in(self, feature);
         // A producer may have both a state-transition output and a separately
@@ -438,6 +469,15 @@ impl<'a> StateIndex<'a> {
                 evaluation.status == cadmpeg_ir::design::evaluation::EvaluationStatus::Current
                     && self.resolve(evaluation).is_some()
             })
+    }
+
+    /// Whether the design layer stores any evaluation in `feature`'s scope.
+    pub(super) fn has_evaluations(&self, feature: &str) -> bool {
+        self.outputs.places.get(feature).is_some_and(|place| {
+            self.evaluations
+                .scopes
+                .contains(place.scope.definition.as_str())
+        })
     }
 
     pub(super) fn input_topology(&self, feature: &str) -> Option<Value> {

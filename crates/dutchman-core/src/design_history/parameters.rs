@@ -24,7 +24,8 @@ pub struct Parameter {
     pub cell: Option<String>,
     /// The parameters its expression names, by identity, in order of first use.
     pub dependencies: Vec<String>,
-    /// The declared length display unit; evaluated lengths remain in millimeters.
+    /// The declared length display unit, or the canonical display unit when undeclared.
+    /// Evaluated values remain in canonical units.
     pub display_unit: Option<&'static str>,
     pub entry: ParameterEntry,
 }
@@ -227,8 +228,11 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
                     Some("m") => Some("m"),
                     Some("in") => Some("in"),
                     Some("ft") => Some("ft"),
+                    _ if row.get("unit").is_none() => Some("mm"),
                     _ => None,
                 }
+            } else if unit == Some("rad") {
+                Some("rad")
             } else {
                 None
             },
@@ -266,26 +270,28 @@ fn amount(row: &Value) -> Result<(Option<ParameterAmount>, Option<&'static str>)
         .map_err(|e| e.to_string())?;
     let display = match declared {
         ValueKind::Quantity(quantity) => {
-            let unit = unit.ok_or("a quantity parameter has no unit")?;
-            if unit.0.len() > 16 {
-                return Err("a parameter unit has too many factors".into());
-            }
-            // Admit the simple dimensions legacy readers represent; composite units fall back.
-            let matches = if quantity == Quantity::REAL {
-                unit.0.is_empty()
-            } else {
-                unit.0.len() == 1
-                    && unit.0.first().is_some_and(|factor| {
-                        factor.power.get() == 1 && factor.symbol.canonical().1 == quantity
-                    })
-            };
-            if !matches {
-                return Err("a parameter unit does not match its quantity".into());
+            if let Some(unit) = &unit {
+                if unit.0.len() > 16 {
+                    return Err("a parameter unit has too many factors".into());
+                }
+                // A declaration must still match. Its absence says nothing about
+                // the cache, which the schema stores in canonical units.
+                let matches = if quantity == Quantity::REAL {
+                    unit.0.is_empty()
+                } else {
+                    unit.0.len() == 1
+                        && unit.0.first().is_some_and(|factor| {
+                            factor.power.get() == 1 && factor.symbol.canonical().1 == quantity
+                        })
+                };
+                if !matches {
+                    return Err("a parameter unit does not match its quantity".into());
+                }
             }
             if quantity == Quantity::LENGTH {
                 Some("mm")
             } else if quantity == Quantity::ANGLE {
-                Some("deg")
+                Some(if unit.is_some() { "deg" } else { "rad" })
             } else if quantity == Quantity::REAL {
                 None
             } else {

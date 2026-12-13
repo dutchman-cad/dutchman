@@ -375,12 +375,27 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    // Blends with neither a stored state of their scope nor one found elsewhere.
+    plan.unevaluated_blends = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| !outputs_index.has_evaluations(id))
+        .filter(|id| {
+            !plan
+                .input_topologies
+                .iter()
+                .any(|state| text(state, "input_of") == Some(id.as_str()))
+        })
+        .cloned()
+        .collect();
     let mut out = Rows::default();
     plan.result_topologies = plan.order.members.iter().filter_map(|id| {
-        let bodies = outputs_index.made_by(id);
+        let mut bodies: Vec<String> = outputs_index.made_by(id).into_iter().map(|body| body.id).collect();
+        if bodies.is_empty() { bodies = outputs_index.identity_results(id); }
         if bodies.is_empty() { return None; }
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
-            "members":bodies.iter().map(|body| json!({"kind":"body","id":body.id})).collect::<Vec<_>>()}))
+            "members":bodies.iter().map(|body| json!({"kind":"body","id":body})).collect::<Vec<_>>()}))
     }).collect();
     let mut design = design.clone();
     // Attached sketches may pick a linked plane rather than carry a second
@@ -459,8 +474,23 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     let mut bound = BTreeSet::new();
     for row in &mut out.features {
         if let Some(id) = row.get("id").and_then(Value::as_str) {
-            let mut outputs = outputs_index.final_outputs(id);
-            if outputs.is_empty() {
+            // Stored geometry names the bodies it holds in its own operation.
+            let held = plan
+                .features
+                .get(id)
+                .and_then(|f| f.pointer("/definition/operation"))
+                .filter(|op| op["kind"] == "stored" && ops::is_imported_solid(&op["value"]))
+                .and_then(|op| op["value"]["bodies"].as_array())
+                .map(|bodies| {
+                    bodies
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect::<Vec<_>>()
+                });
+            let named = held.is_none();
+            let mut outputs = held.unwrap_or_else(|| outputs_index.final_outputs(id));
+            if named && outputs.is_empty() {
                 outputs = outputs_index.named_outputs(id);
                 if plan
                     .features
@@ -514,6 +544,7 @@ struct Plan {
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     datum_inputs: BTreeSet<String>,
+    unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -602,6 +633,7 @@ impl Plan {
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             datum_inputs: BTreeSet::new(),
+            unevaluated_blends: BTreeSet::new(),
             result_topologies: Vec::new(),
             positions,
             order,

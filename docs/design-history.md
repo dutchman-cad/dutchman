@@ -222,7 +222,7 @@ that replay confirms the result against the source body.
 The typed draft convention narrows material for a positive angle. Projection
 converts that sign to the writer's outward taper convention on each travel side.
 Inner loops stated to taper with the outer loop remain a named unsupported case.
-Unsupported sweep interpolation and path options, flange widths and height limits,
+Unsupported sweep interpolation and path options, flange widths, and height limits,
 and placed holes constrained to sketch picks also retain their specific refusals.
 
 Synthetic cached sketch placements carry prerequisite feature picks in construction
@@ -237,3 +237,34 @@ Attached sheet-metal bends read the design schema's separate `transition_form`
 and `transition_radius` fields and retain both in the projected transition.
 Repeated resolved body picks keep a plain-language refusal even when typed
 selection validation rejects the repeated identities first.
+
+Some sources keep only the final body and store no evaluation for a design. Their picked edge
+ids belong to that final body, so a fillet or chamfer finds each edge on the body SolidCraft
+rebuilds just before the blend, by the line or circle the pick's witness states. Exactly one
+rebuilt edge must lie on it, and a stated producing feature must be written earlier in the
+history. Otherwise the blend is refused with the reason: no rebuilt edge or more than one lies on
+the carrier, or the carrier is another kind of curve. A pick with no witness carrier, and a design
+scope that has evaluations but none holding the pick, still report that the historical input
+topology is missing. Curvature-continuous fillets, distance-and-angle chamfers, and unequal
+chamfers are not supported with these picks yet.
+
+## Imported solids
+
+A design feature that stores geometry records where the geometry came from. An imported or
+copied solid is brought over as an imported solid, and a part that holds nothing else is
+reported as having no feature history. A base feature keeps its place in the timeline.
+
+## Parameters without a unit
+
+A source can state a length or an angle without declaring a unit. Its value is read in
+millimeters or degrees, and the history carries on.
+
+## Tapered extrudes
+
+A taper on one side, on both sides of a symmetric span, or a different taper on each side of a
+two-sided span is carried. The taper must be measured from the profile. A taper where inner
+loops follow the outer loop is refused by name.
+
+## Bodies named without geometry
+
+A feature result can name a body without its shape. Later features can still target that body.
