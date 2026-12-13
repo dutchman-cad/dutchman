@@ -952,12 +952,21 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         return Ok(selection.clone());
     }
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        || !matches!(
+            selection.pointer("/picks/kind").and_then(Value::as_str),
+            Some("named" | "rule")
+        )
     {
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
     let picks = selection
-        .pointer("/picks/value")
+        .pointer(
+            if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule") {
+                "/picks/value/resolved"
+            } else {
+                "/picks/value"
+            },
+        )
         .and_then(Value::as_array)
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)
         .ok_or("its input edge selection is empty or exceeds the blend limit")?;
@@ -981,12 +990,6 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         if let Some(edges) = bounded {
             return Ok(json!({"kind":"faces_edge","value":{"edges":edges}}));
         }
-    }
-    if picks
-        .iter()
-        .any(|pick| pick.pointer("/target/kind").and_then(Value::as_str) == Some("native"))
-    {
-        return Err("its generated edge identity has no resolved source geometry, which is not supported yet".into());
     }
     if topologies.len() > 10_000 {
         return Err("its input topology exceeds the blend resolution limit".to_owned());
@@ -1050,6 +1053,30 @@ fn resolve_blend_edge<'a>(
         })
     };
     let resolved = pick.get("resolved").and_then(Value::as_array);
+    if let Some(rows) = resolved {
+        if rows.len() > 256 {
+            return Err("its resolved edge list exceeds the blend limit".into());
+        }
+        let ids: Vec<_> = rows
+            .iter()
+            .filter(|row| kind(row) == Some("edge"))
+            .filter_map(|row| payload(row).as_str())
+            .collect();
+        if let [id] = ids.as_slice() {
+            if let Some(member) = members
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|member| member == id)
+            {
+                return Ok(member);
+            }
+        } else if !ids.is_empty() {
+            return Err("its whole-edge pick resolves to multiple edges".into());
+        }
+    }
+    if kind(target) == Some("native") && pick.get("witness").is_none_or(Value::is_null) {
+        return Err("its edge pick has no resolved input edge or witness".into());
+    }
     let mut candidates = Vec::new();
     for id in members.iter().filter_map(Value::as_str) {
         let matches = match kind(target) {
@@ -1128,6 +1155,7 @@ fn resolve_blend_edge<'a>(
     }
     match candidates.as_slice() {
         [id] => Ok(*id),
+        [] if kind(target) == Some("native") => Err("its witness differs from the input edge endpoints, point, direction or curve kind (or that geometry is missing)".into()),
         [] => Err("its selected edges are not in its historical input topology".into()),
         _ => Err("its historical input topology is ambiguous".into()),
     }
@@ -1161,7 +1189,43 @@ fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
     ) else {
         return false;
     };
-    close(point, interior)
+    let direction_matches = witness
+        .get("direction")
+        .filter(|v| !v.is_null())
+        .is_none_or(|direction| {
+            sample.get("tangent").is_some_and(|tangent| {
+            close(direction, tangent) || {
+                let opposite = json!({"x": -tangent.get("x").and_then(Value::as_f64).unwrap_or(0.0),
+                    "y": -tangent.get("y").and_then(Value::as_f64).unwrap_or(0.0),
+                    "z": -tangent.get("z").and_then(Value::as_f64).unwrap_or(0.0)});
+                close(direction, &opposite)
+            }
+        })
+        });
+    let curves_match = witness
+        .get("curves")
+        .and_then(Value::as_array)
+        .is_none_or(|curves| {
+            curves.len() <= 1
+                && curves.iter().all(|curve| {
+                    let mut curve = curve;
+                    for _ in 0..64 {
+                        if kind(curve) != Some("transformed") {
+                            break;
+                        }
+                        let Some(basis) = curve.pointer("/value/basis") else {
+                            return false;
+                        };
+                        curve = basis;
+                    }
+                    kind(curve).is_some_and(|kind| {
+                        sample.get("curve_kind").and_then(Value::as_str) == Some(kind)
+                    })
+                })
+        });
+    direction_matches
+        && curves_match
+        && close(point, interior)
         && ((close(a, start) && close(b, end)) || (close(a, end) && close(b, start)))
 }
 
@@ -1232,6 +1296,44 @@ mod blend_tests {
             &json!({"endpoints":witness["endpoints"]}),
             &sample
         ));
+    }
+
+    #[test]
+    fn native_blend_picks_prove_input_edges_and_rule_results() {
+        let sample = json!({"edge":"input-edge","start":{"x":0.,"y":0.,"z":0.},"end":{"x":2.,"y":0.,"z":0.},"interior":{"x":1.,"y":0.,"z":0.},"tangent":{"x":1.,"y":0.,"z":0.},"curve_kind":"line"});
+        let witness = json!({"point":sample["interior"],"endpoints":[sample["start"],sample["end"]],"direction":sample["tangent"],"curves":[{"kind":"line","value":{}}]});
+        let state = json!({"id":"before","input_of":"blend","edges":["input-edge"],"edge_geometry":[sample]});
+        let mut pick = json!({"target":{"kind":"native"},"resolved":[{"kind":"edge","value":"input-edge"}],"witness":witness});
+        let selection =
+            |pick: &Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+        let check =
+            |pick: &Value| blend_edges(&selection(pick), "blend", std::slice::from_ref(&state));
+        assert_eq!(
+            check(&pick).unwrap()["value"]["edges"],
+            json!(["input-edge"])
+        );
+        pick["resolved"][0]["value"] = json!("final-only");
+        assert_eq!(
+            check(&pick).unwrap()["value"]["edges"],
+            json!(["input-edge"])
+        );
+        let rule = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[{"seeds":[{"target":{"kind":"native"}}]}],"excluded":[],"resolved":[pick]}}});
+        assert_eq!(
+            blend_edges(&rule, "blend", std::slice::from_ref(&state)).unwrap()["value"]["edges"],
+            json!(["input-edge"])
+        );
+        for field in ["point", "direction", "endpoints", "curves"] {
+            let mut bad = pick.clone();
+            bad["witness"][field] = match field {
+                "endpoints" => json!([sample["start"], sample["start"]]),
+                "curves" => json!([{"kind":"circle"}]),
+                _ => json!({"x":0.,"y":1.,"z":0.}),
+            };
+            assert!(check(&bad).unwrap_err().contains("differs"), "{field}");
+        }
+        assert!(check(&json!({"target":{"kind":"native"}}))
+            .unwrap_err()
+            .contains("no resolved input edge or witness"));
     }
 
     #[test]

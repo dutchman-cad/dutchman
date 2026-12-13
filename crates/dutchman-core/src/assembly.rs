@@ -4497,6 +4497,7 @@ fn typed_part(
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
+    history_slice::parameters(&mut ir.design, &source.design)?;
     let sketch_ids: BTreeSet<&str> = ir
         .design
         .sketches
@@ -6213,8 +6214,8 @@ mod tests {
             {"id":builder,"definition":{"operation":{"kind":"sketch","value":sketch}}},
             {"id":id("feature","extrude"),"component":"f3d:model:component#block", "definition":{"operation":operation}}
         ]);
-        wire["design"]["sketches"] = json!([{"id":sketch,"owner":builder,
-            "plane":{"kind":"placed","resolved":{"origin":{"x":10.0,"y":0.0,"z":0.0},
+        wire["design"]["sketches"] = json!([{"id":sketch,"owner":builder,"solve":{"status":"current"},"native_options":{},"source_settings":{},
+            "plane":{"kind":"placed","inputs":[],"after":[],"resolved_in":{},"resolved":{"origin":{"x":10.0,"y":0.0,"z":0.0},
                 "x_axis":{"x":0.0,"y":1.0,"z":0.0},"y_axis":{"x":0.0,"y":0.0,"z":1.0},
                 "z_axis":{"x":1.0,"y":0.0,"z":0.0}}}}]);
         wire["design"]["sketch_entities"] = json!(entities
@@ -6264,6 +6265,64 @@ mod tests {
             "Part".to_owned(),
         )
         .unwrap()
+    }
+
+    fn slice_design_parameter_binding(id: &str) {
+        let model = repeated_sketch_part([0.0, 0.0], selected_layout_profile());
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["id"] == "synthetic:model:feature#extrude")
+            .unwrap()["definition"]["operation"]["value"]["span"]["end"]["value"] =
+            json!({"kind":"parameter","value":id});
+        for feature in wire["design"]["features"].as_array_mut().unwrap() {
+            feature["component"] = json!("f3d:model:component#block");
+        }
+        // No source position: the complete parameter-table reader declines this scope.
+        // History still has the resolved dimension and must retain its design binding.
+        let parameter = |id: &str| {
+            json!({"id":id,"name":"Depth",
+            "scope":"synthetic:fixture:definition#file",
+            "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+            "unit":[{"symbol":"mm","power":1}],"definition":{"kind":"driven"},
+            "value":{"kind":"number","value":3.0},"native_options":{},"source_settings":{}})
+        };
+        wire["design"]["parameters"] = json!([
+            parameter(id),
+            parameter("synthetic:model:parameter#unrelated")
+        ]);
+        let model = Model {
+            ir: crate::ir_wire::from_value(wire).unwrap(),
+            ..model
+        };
+        let part = slice_repeated_sketch(&model);
+        assert_eq!(part.ir.design.parameters.len(), 1);
+        assert_eq!(part.ir.design.parameters[0].id.as_str(), id);
+        let (rows, _) = crate::design_history::project(&part.ir, &mut Report::default()).unwrap();
+        let extrude = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["id"] == "synthetic:model:feature#extrude")
+            .unwrap();
+        assert_eq!(
+            extrude["definition"]["value"]["kind"], "extrude",
+            "{extrude}"
+        );
+    }
+
+    #[test]
+    fn a_slice_keeps_a_bulkstream_dimension_parameter() {
+        slice_design_parameter_binding(
+            "f3d:member.f3d@model:parameter#52:f3d%3ASynthetic/Design1/BulkStream.dat123",
+        );
+    }
+
+    #[test]
+    fn a_slice_keeps_a_path_dimension_parameter() {
+        slice_design_parameter_binding("f3d:model:parameter#52:f3d%3ASynthetic[path]");
     }
 
     #[test]

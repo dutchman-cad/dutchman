@@ -1140,3 +1140,16 @@ missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
+
+Component history keeps the design parameters its features reference, including their
+parameter dependencies, even when the complete parameter table cannot be projected.
+Bindings use the full parameter identity, including member-document qualifiers and source
+paths; similarly named parameters in other components are not substitutes. A binding still
+needs a resolved numeric value.
+
+Design-layer fillet and chamfer selections use cached resolved edges only when they
+belong to the feature's input state. Native picks and resolved rule-chain members
+can also identify a unique input edge by their historical witness: endpoints and
+interior point, with direction and curve kind checked when supplied. Final-body
+edge identities alone do not establish input geometry; missing or mismatched
+witnesses leave the feature blocked with a reason.
