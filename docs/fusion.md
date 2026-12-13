@@ -1222,3 +1222,10 @@ values are reported verbatim and refused; numeric enums are not guessed. On a bu
 machine, `lanejob/probe.sh <files...>` prints decoded corner values and dimension
 kinds alongside retained legacy corner fields and their mapping rule. Diagnostic
 artifacts stay under `.lane/corner-probe/`; the probe never decodes native bytes.
+
+The build-machine corner probe includes rule operands, seed kinds and input-state
+membership, resolved edge results, and the stored carrier and witness for each
+resolved edge. Its summary is saved to `.lane/out/probe.counts.txt`. Rules with an
+explicit resolved result map by input edge identity; unresolved rules stay named
+blockers. Stored circles now keep their exact carriers when input topology is
+sampled; ellipse and spline blends remain not supported yet.

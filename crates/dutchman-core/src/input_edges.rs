@@ -51,13 +51,46 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
                 .find(|p| p.id == vertex.point)
                 .map(|p| p.position())
         };
-        let sample = json!({"edge": id, "interior": placed(interior)?, "tangent": tangent,
+        let mut sample = json!({"edge": id, "interior": placed(interior)?, "tangent": tangent,
             "curve_kind": if circular { "circle" } else { "line" }, "faces": [], "supports": [], "start": placed(position(edge.start()?)?)?, "end": placed(position(edge.end()?)?)?});
+        if circular {
+            let carrier = circle_carrier(curve.geometry.solved()?, transform)?;
+            sample.as_object_mut()?.insert("carrier".into(), json!({"range":[a,b],"curve":carrier}));
+        }
         ctx.finish_session().ok()?;
         Some(sample)
     }))
     .ok()
     .flatten()
+}
+
+/// Preserve the stored analytic circle in the same frame as its samples.
+/// Never reconstruct a carrier from sample points.
+fn circle_carrier(
+    mut geometry: &SolvedCurveGeometry,
+    placement: cadmpeg_ir::transform::Transform,
+) -> Option<Value> {
+    let mut transforms = vec![placement];
+    for _ in 0..64 {
+        match geometry {
+            SolvedCurveGeometry::Circle(circle) => {
+                let mut center = circle.center().get();
+                let mut axis = *circle.frame().axis().as_raw();
+                for transform in transforms.iter().rev() {
+                    center = transform.apply_point(center)?.get();
+                    axis = transform.apply_vector(axis)?.get();
+                }
+                return Some(json!({"kind":"circle", "center":center,
+                    "axis":axis,"radius":circle.radius().get()}));
+            }
+            SolvedCurveGeometry::Transformed(placed) if rigid(*placed.transform()) => {
+                transforms.push(*placed.transform());
+                geometry = placed.basis();
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 fn circular(mut geometry: &SolvedCurveGeometry) -> Option<bool> {
@@ -86,4 +119,34 @@ fn rigid(transform: cadmpeg_ir::transform::Transform) -> bool {
         }
     }
     cadmpeg_ir::transform::Transform::affine(rows).is_some_and(|t| t.is_proper_rigid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stored_circle_carriers_keep_their_analytic_geometry() {
+        let geometry: SolvedCurveGeometry = serde_json::from_value(json!({
+            "kind":"circle", "center":{"x":2.0,"y":3.0,"z":4.0},
+            "axis":{"x":0.0,"y":0.0,"z":1.0},
+            "ref_direction":{"x":1.0,"y":0.0,"z":0.0}, "radius":5.0
+        })).unwrap();
+        let placed = cadmpeg_ir::transform::Transform::affine([
+            [1.0, 0.0, 0.0, 10.0],
+            [0.0, 1.0, 0.0, 20.0],
+            [0.0, 0.0, 1.0, 30.0],
+        ]).unwrap();
+        let carrier = circle_carrier(&geometry, placed).unwrap();
+        let center = carrier.get("center").unwrap();
+        // The geometry vector wire form is shared with the input samples.
+        assert_eq!(center, &json!({"x":12.0,"y":23.0,"z":34.0}));
+        assert_eq!(carrier["radius"], 5.0);
+        assert_eq!(carrier["kind"], "circle");
+        let line: SolvedCurveGeometry = serde_json::from_value(json!({
+            "kind":"line", "origin":{"x":0.0,"y":0.0,"z":0.0},
+            "direction":{"x":1.0,"y":0.0,"z":0.0}
+        })).unwrap();
+        assert!(circle_carrier(&line, placed).is_none());
+    }
 }

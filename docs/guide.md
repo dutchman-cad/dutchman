@@ -1854,3 +1854,10 @@ geometry still require the existing source-body confirmation.
 
 Native body operand limits and diagnostic scripts are described in
 [native body operands](native-body-reference.md).
+
+Resolved blend rules retain the exact edge references stated by the design layer,
+checked against the stored input state. Rule seeds alone are not an edge set;
+unresolved rules stay blocked with their stated rule in the reason. No geometric
+proximity search expands a rule. Stored input circles retain their analytic carrier
+and parameter range, including rigid placement, for the existing closed-circle
+blend mapping (SolidCraft 0.44.1 or newer). Other closed curve types remain refused.

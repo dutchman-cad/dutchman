@@ -9,6 +9,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Format::FusionArchive
     };
     let model = read(format, Path::new(&input), &mut Report::default())?;
-    serde_json::to_writer(std::io::stdout(), &model.ir)?;
+    let index = dutchman_core::design_history::states::StateIndex::new(&model.ir);
+    let states: Vec<_> = model
+        .ir
+        .design
+        .features
+        .iter()
+        .filter_map(|feature| index.input_topology(feature.id.as_str()))
+        .collect();
+    let mut wire = serde_json::to_value(&model.ir)?;
+    if let Some(fields) = wire.as_object_mut() {
+        fields.insert("lane_input_topologies".into(), serde_json::to_value(states)?);
+    }
+    serde_json::to_writer(std::io::stdout(), &wire)?;
     Ok(())
 }

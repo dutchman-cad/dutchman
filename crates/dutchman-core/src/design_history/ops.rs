@@ -1263,6 +1263,43 @@ fn blend(
     Ok((json!({"kind": kind, "value": result}), Vec::new()))
 }
 
+/// Resolved rule results may be edge references or picks. Their order and
+/// completeness come from the design layer; seeds alone do not establish a set.
+fn blend_picks(selection: &Value) -> Result<Vec<Value>, String> {
+    let rule = selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule");
+    let path = if rule {
+        "/picks/value/resolved"
+    } else {
+        "/picks/value"
+    };
+    let rows = selection.pointer(path).and_then(Value::as_array);
+    let Some(rows) = rows.filter(|rows| !rows.is_empty() && rows.len() <= 256) else {
+        if rule {
+            let value = selection.pointer("/picks/value").unwrap_or(&Value::Null);
+            let names: Vec<_> = value
+                .get("terms")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .take(256)
+                .map(|term| term.get("rule").unwrap_or(term).clone())
+                .collect();
+            return Err(format!("its blend rule {} has no bounded resolved edge set; evaluating this rule is not supported yet", json!(names)));
+        }
+        return Err("its input edge selection is empty or exceeds the blend limit".into());
+    };
+    Ok(rows
+        .iter()
+        .map(|row| {
+            if rule && kind(row) == Some("edge") {
+                json!({"target":row})
+            } else {
+                row.clone()
+            }
+        })
+        .collect())
+}
+
 fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result<Value, String> {
     // An explicitly unread operand is a known blend with an unresolved pick.
     // Keep its dimensions and kind so the writer can explain the refusal.
@@ -1281,17 +1318,8 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     ) {
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
-    let picks = selection
-        .pointer(
-            if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule") {
-                "/picks/value/resolved"
-            } else {
-                "/picks/value"
-            },
-        )
-        .and_then(Value::as_array)
-        .filter(|picks| !picks.is_empty() && picks.len() <= 256)
-        .ok_or("its input edge selection is empty or exceeds the blend limit")?;
+    let rule = selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule");
+    let picks = blend_picks(selection)?;
     let matches_input = |state: &&Value| {
         text(state, "input_of") == Some(feature)
             && if selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
@@ -1302,7 +1330,8 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     };
     // Keep the source topology proof when available. Otherwise preserve bounded
     // face identities for proof against the writer's replayed input body.
-    if !topologies.iter().any(|state| matches_input(&state))
+    if !rule
+        && !topologies.iter().any(|state| matches_input(&state))
         && selection.pointer("/at/kind").and_then(Value::as_str) == Some("input")
     {
         let bounded: Option<Vec<&Value>> = picks
@@ -1346,7 +1375,42 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     }
     let edges: Result<Vec<_>, _> = picks
         .iter()
-        .map(|pick| resolve_blend_edge(pick, state, members))
+        .map(|pick| {
+            if rule {
+                // A resolved rule is a complete edge set, not a request to search
+                // for nearby geometry. Require each edge's identity in this state.
+                if ["context", "domain"]
+                    .iter()
+                    .any(|key| pick.get(*key).is_some_and(|v| !v.is_null()))
+                {
+                    return Err("its resolved blend rule is not a whole-edge selection".into());
+                }
+                let target = pick.get("target").unwrap_or(&Value::Null);
+                let direct = (kind(target) == Some("edge")).then(|| payload(target));
+                let resolved = pick.get("resolved").and_then(Value::as_array);
+                let id = direct
+                    .or_else(|| {
+                        let rows = resolved?;
+                        match rows.as_slice() {
+                            [row] if kind(row) == Some("edge") => Some(payload(row)),
+                            _ => None,
+                        }
+                    })
+                    .ok_or("its resolved blend rule has no unique input edge identity")?;
+                let mut matches = members
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .filter(|member| id.as_str() == Some(*member));
+                let edge = matches.next().ok_or_else(|| {
+                    "its resolved rule edge is not in the historical input topology".to_owned()
+                })?;
+                if matches.next().is_some() {
+                    return Err("its resolved rule edge is repeated in the historical input topology".into());
+                }
+                return Ok(edge);
+            }
+            resolve_blend_edge(pick, state, members)
+        })
         .collect();
     let edges = edges?;
     Ok(
@@ -1361,12 +1425,12 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
         return None;
     }
+    // Rules must prove their results by identity in the stored input state.
+    if selection.pointer("/picks/kind")?.as_str()? != "named" {
+        return None;
+    }
     let picks = selection
-        .pointer(match selection.pointer("/picks/kind")?.as_str()? {
-            "named" => "/picks/value",
-            "rule" => "/picks/value/resolved",
-            _ => return None,
-        })?
+        .pointer("/picks/value")?
         .as_array()
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
     let mut edges = Vec::new();
@@ -1774,6 +1838,24 @@ mod blend_tests {
         assert!(check(&json!({"target":{"kind":"native"}}))
             .unwrap_err()
             .contains("no resolved input edge or witness"));
+    }
+
+    #[test]
+    fn resolved_blend_rules_use_input_edge_identity() {
+        let state = json!({"id":"before","input_of":"blend","edges":["a","b"]});
+        for result in [
+            json!([{"kind":"edge","value":"a"}]),
+            json!([{"target":{"kind":"native"},"resolved":[{"kind":"edge","value":"a"}]}]),
+        ] {
+            let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[{"rule":{"kind":"native","value":"synthetic:unknown"}}],"resolved":result}}});
+            assert_eq!(blend_edges(&selection,"blend",std::slice::from_ref(&state)).unwrap()["value"]["edges"], json!(["a"]));
+            selection["picks"]["value"]["resolved"] = json!([{"kind":"edge","value":"not-input"}]);
+            assert!(blend_edges(&selection,"blend",std::slice::from_ref(&state)).unwrap_err().contains("not in"));
+            selection["picks"]["value"]["resolved"] = json!([]);
+            assert!(blend_edges(&selection,"blend",std::slice::from_ref(&state)).unwrap_err().contains("synthetic:unknown"));
+            selection["picks"]["value"]["resolved"] = json!([{"target":{"kind":"native"},"witness":{"point":{"x":0.,"y":0.,"z":0.}}}]);
+            assert!(blend_edges(&selection,"blend",std::slice::from_ref(&state)).unwrap_err().contains("identity"));
+        }
     }
 
     #[test]
