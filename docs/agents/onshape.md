@@ -76,3 +76,8 @@ refusal; native provenance and final-state selections still need their own proof
 Source-STEP verification tests assert that the synthetic plate’s original export
 bytes reach `Model::source_step` unchanged before running the writer’s mismatch
 cases. These writer fixtures do not replace bundle-decoder integration coverage.
+
+Unsupported-operation bundle tests inspect decoded design history and the writer
+refusal rather than expecting an empty design arena. Retain the source diagnostic,
+all option combinations, absence of the unsupported editable feature, and the
+imported final geometry checks.

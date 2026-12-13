@@ -1439,12 +1439,21 @@ fn unresolved_onshape_thin_walls_keep_final_geometry_with_verification_off() {
                     json!({"parameterId":"flipWall","value":flip}),
                 ]);
             });
-            assert!(model.ir.design.features.is_empty());
+            // The design layer retains the sketch and the refused operation;
+            // absence from this arena was only a legacy reader storage detail.
+            assert_eq!(model.ir.design.features.len(), 2);
+            assert_eq!(model.ir.design.sketches.len(), 1);
             assert!(report
                 .losses()
                 .iter()
                 .any(|l| l.code.as_deref() == Some("onshape/extrude.thin-not-supported")));
             let doc = write_synthetic_latest(&model, &mut report);
+            let outcome = report.outcome().unwrap();
+            assert_ne!(outcome.mode, dutchman_core::Mode::History);
+            assert!(outcome
+                .features
+                .iter()
+                .any(|feature| feature.status == FeatureStatus::Blocked));
             assert!(!doc["features"]
                 .as_array()
                 .unwrap()
