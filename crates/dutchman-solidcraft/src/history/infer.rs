@@ -1,6 +1,6 @@
 //! Selections the source does not record, inferred by measuring candidates in SolidCraft.
 //!
-//! Two plausible readings of an unresolved sketch pick come first, each admitted by the
+//! Plausible readings of an unresolved sketch pick come first, each admitted by the
 //! source body check as soon as one passes. When neither does, every region of the sketch
 //! the pick can name is rebuilt in SolidCraft and measured against the source; the one
 //! candidate that matches is kept, and a tie or no match keeps the refusal.
@@ -876,12 +876,15 @@ fn unchanged_join_targets(
 
 /// Try the selected neutral curve identities first, then the whole carrier sketch. Native
 /// strings are opaque: only exact matches to mapped entity ids can supply curve identities.
-/// There are at most two trials, including when a loft has several unresolved sections.
+/// Retained source loops provide a third reading when later operations share the carrier.
+/// Every reading still needs the same source body confirmation.
 fn candidates(feature: &Value, ctx: &Context) -> Vec<Value> {
     let Some(refs) = unresolved(feature, ctx) else {
         return Vec::new();
     };
     let mut readings = Vec::new();
+    let mut retained = feature.clone();
+    let mut has_retained = true;
     for (path, selection) in refs {
         let Some(sketch) = selection.pointer("/value/sketch").and_then(Value::as_str) else {
             return Vec::new();
@@ -904,6 +907,23 @@ fn candidates(feature: &Value, ctx: &Context) -> Vec<Value> {
         } else {
             whole.clone()
         };
+        let loops = ctx
+            .row("sketches", sketch)
+            .and_then(|row| row.get("profiles"))
+            .and_then(Value::as_array);
+        if let Some(loops) =
+            loops.filter(|loops| !loops.is_empty() && loops.len() <= MAX_CANDIDATES)
+        {
+            if let Some(slot) = retained.pointer_mut(&path) {
+                *slot = json!({"kind": "sketch_profiles", "value": {
+                    "sketch": sketch, "profiles": (0..loops.len()).collect::<Vec<_>>()
+                }});
+            } else {
+                has_retained = false;
+            }
+        } else {
+            has_retained = false;
+        }
         readings.push((path, selected, whole));
     }
     let mut out = Vec::new();
@@ -918,6 +938,9 @@ fn candidates(feature: &Value, ctx: &Context) -> Vec<Value> {
         if !out.contains(&candidate) {
             out.push(candidate);
         }
+    }
+    if has_retained && !out.contains(&retained) {
+        out.push(retained);
     }
     out
 }

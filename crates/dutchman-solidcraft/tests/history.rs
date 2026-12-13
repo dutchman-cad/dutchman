@@ -21606,6 +21606,7 @@ struct RecordedEvaluator {
     calls: std::sync::Mutex<Vec<String>>,
     different_history: bool,
     reject_curve_candidate: bool,
+    reject_whole_candidate: bool,
     warning: bool,
     require_untransformed: bool,
 }
@@ -21646,6 +21647,17 @@ impl dutchman_solidcraft::SolidCraftEvaluator for RecordedEvaluator {
                         && feature.pointer("/profiles/type").and_then(Value::as_str)
                             == Some("curves")
                 });
+        let rejected = rejected
+            || (self.reject_whole_candidate
+                && document["features"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|feature| {
+                        feature.get("suppressed").and_then(Value::as_bool) != Some(true)
+                            && feature.pointer("/profiles/type").and_then(Value::as_str)
+                                == Some("all")
+                    }));
         self.calls.lock().unwrap().push(label.to_owned());
         Ok(json!({
             "bodies": [{"volume_mm3": if label == "history" && self.different_history {900.0} else {1000.0},
@@ -24926,6 +24938,36 @@ fn unresolved_revolve_does_not_take_extra_regions_needed_by_later_cuts_and_a_fil
         .unwrap()
         .iter()
         .all(|f| f["type"] != "revolve" && f["type"] != "fillet"));
+}
+
+#[test]
+fn unresolved_revolve_tries_retained_loops_only_with_source_confirmation() {
+    for (checkpoint, differs, expected) in [
+        (true, false, true),
+        (false, false, false),
+        (true, true, false),
+    ] {
+        let mut model = unresolved_revolve_before_trimmed_cuts(false);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        if checkpoint {
+            wire["model"]["features"][1]["source_properties"] = json!({
+                "body_centers": if differs { "synthetic:blank:50,50,50" } else { "synthetic:blank:5,5,5" }, "body_centers_exact": "synthetic:blank"
+            });
+        }
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
+                reject_whole_candidate: true,
+                ..RecordedEvaluator::default()
+            })),
+        );
+        assert_eq!(
+            report.outcome().unwrap().features[1].status == dutchman_core::FeatureStatus::Mapped,
+            expected,
+            "{report:?}"
+        );
+    }
 }
 
 #[test]
