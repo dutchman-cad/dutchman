@@ -1832,3 +1832,7 @@ edges remain refused.
 A whole-sketch loft section still refuses several closed loops when other consumers only
 name part of the sketch's boundaries. A bounded proof of closed line rings supplies the
 missing count; selecting one explicit region keeps its existing behavior.
+
+An unsupported native feature keeps its plain-language reason under the feature's name,
+without an internal kind-tag prefix. A sweep selected by native records asks for resolved
+sketch curves rather than reporting a missing neutral target.

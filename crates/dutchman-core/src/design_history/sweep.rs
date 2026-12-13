@@ -221,6 +221,12 @@ impl Selections<'_> {
         }
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("its {what} is not resolved"))?;
+        if picks
+            .iter()
+            .any(|pick| pick.get("target").and_then(kind) == Some("native"))
+        {
+            return Err(format!("its {what} uses native selection records, which are not supported yet; select resolved sketch curves"));
+        }
         if picks.iter().any(|pick| {
             pick.get("target").and_then(kind) == Some("edge")
                 || pick

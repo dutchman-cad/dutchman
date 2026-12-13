@@ -493,10 +493,18 @@ fn a_sweep_along_a_curve_a_spatial_sketch_could_not_carry_stops_the_history_ther
 
 #[test]
 fn a_sweep_selecting_spatial_curves_by_native_records_is_a_precise_reason() {
-    let model = spatial_sweep_history(|_, definition| {
-        definition["path"] = json!({"kind": "spatial_sketch_selection",
-            "value": {"sketch": SPATIAL, "selections": ["native"]}});
-    });
+    let mut model = spatial_sweep_history(|_, _| {});
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let sweep = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#2")
+        .unwrap();
+    sweep["definition"]["operation"]["value"]["path"] = json!({
+        "at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}}}]}});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
