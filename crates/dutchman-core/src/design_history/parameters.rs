@@ -240,7 +240,8 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             },
             retain_without_sketches: row
                 .pointer("/source_settings/dutchman:retain_without_sketches/value/value")
-                .and_then(Value::as_bool) == Some(true),
+                .and_then(Value::as_bool)
+                == Some(true),
             entry: ParameterEntry {
                 name: name.into(),
                 value,

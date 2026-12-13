@@ -143,7 +143,8 @@ fn design(model: &Model) -> Vec<DesignParameter> {
                 (ParameterAmount::Boolean(b), _) => ParameterValue::Boolean(b),
                 (ParameterAmount::Text(t), _) => ParameterValue::String(t),
             });
-            let retain_without_sketches = parameter.owner.is_none() && parameter.retain_without_sketches;
+            let retain_without_sketches =
+                parameter.owner.is_none() && parameter.retain_without_sketches;
             DesignParameter {
                 id: Id(parameter.id),
                 owner: parameter.owner.map(Id),

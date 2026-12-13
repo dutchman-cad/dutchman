@@ -109,17 +109,30 @@ fn supported_sweep_defaults_are_admitted_and_unknown_options_still_refuse() {
             ("dutchman:transformation", json!("constant")),
         ] {
             let mut operation = json!({"native_options":{},"source_settings":{}});
-            operation.get_mut(arena).unwrap().as_object_mut().unwrap().insert(
-                key.to_owned(), json!({"kind":if value.is_boolean() {"bool"} else {"text"},
+            operation
+                .get_mut(arena)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(
+                    key.to_owned(),
+                    json!({"kind":if value.is_boolean() {"bool"} else {"text"},
                     "value":{"kind":"literal","value":value}}),
-            );
+                );
             native_options(&operation).unwrap();
         }
         let mut operation = json!({"native_options":{},"source_settings":{}});
-        operation.get_mut(arena).unwrap().as_object_mut().unwrap().insert(
-            "synthetic:unknown".to_owned(),
-            json!({"kind":"bool","value":{"kind":"literal","value":false}}),
-        );
-        assert!(native_options(&operation).unwrap_err().contains("not supported yet"));
+        operation
+            .get_mut(arena)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "synthetic:unknown".to_owned(),
+                json!({"kind":"bool","value":{"kind":"literal","value":false}}),
+            );
+        assert!(native_options(&operation)
+            .unwrap_err()
+            .contains("not supported yet"));
     }
 }
