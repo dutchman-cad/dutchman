@@ -54,6 +54,24 @@ fn arena(model: &Model, name: &str) -> Vec<Value> {
         .unwrap_or_default()
 }
 
+#[test]
+fn rest_history_replaces_the_step_members_snapshot_design() {
+    let (model, _) = read(&fixture("plate-fillet")).unwrap();
+    assert!(model.ir.design.features.is_empty());
+    assert!(model.ir.design.containers.is_empty());
+    assert!(!model.ir.geometry.bodies.is_empty());
+    assert!(model.source_step.is_some());
+    let mut features = arena(&model, "features");
+    features.sort_by_key(|row| row["ordinal"].as_u64());
+    assert_eq!(
+        features
+            .iter()
+            .map(|row| row["definition"]["value"]["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["sketch", "extrude", "fillet"]
+    );
+}
+
 fn timeline(model: &Model) -> Value {
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["features"]

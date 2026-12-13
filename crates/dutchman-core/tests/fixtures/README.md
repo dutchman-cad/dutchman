@@ -507,3 +507,7 @@ public synthetic `onshape-plate-fillet.onshape-bundle` above. They duplicate tha
 studio under two invented element IDs and add invented instances, a quarter-turn,
 and optional missing references. No private document contributes geometry, names,
 identifiers or dimensions.
+
+Alibre assembly fixtures in `alibre-asm-cc0/` are copied from cadmpeg’s public
+`corpus/alibre`; dimensions, authorship, and SHA-256 hashes are recorded in that
+directory’s README, carried by Dutchman commit 631d9775 (PR #1569).

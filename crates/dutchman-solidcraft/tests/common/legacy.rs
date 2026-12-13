@@ -83,6 +83,7 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
         states::translate(&mut wire, inputs.clone());
     }
     sweeps::spatial_arenas(&mut wire);
+    outputs::bind_names(&mut wire, &legacy);
     let scope = wire
         .pointer("/design/scopes/0/definition")
         .and_then(Value::as_str)
@@ -97,7 +98,96 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     let mut last = String::new();
     for _ in 0..64 {
         match dutchman_core::ir_wire::from_value(wire.clone()) {
-            Ok(ir) => return Ok(ir),
+            Ok(mut ir) => {
+                // Output bindings remain names even when a sampled input replaces
+                // the evaluation at the producer's timeline position.
+                use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+                use cadmpeg_ir::design::refs::EntityRef;
+                let mut entries = ir.design.names.entries().clone();
+                entries.retain(|_, entry| match &entry.name {
+                    Some(TopoName::Generated {
+                        feature,
+                        kind: NameKind::Body,
+                        ..
+                    }) => !legacy["model"]["features"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|row| {
+                            row["id"].as_str() == Some(feature.as_str())
+                                && row["outputs"].as_array().is_some_and(Vec::is_empty)
+                        }),
+                    _ => true,
+                });
+                let mut seen = std::collections::BTreeSet::new();
+                for feature in legacy["model"]["features"].as_array().into_iter().flatten() {
+                    if feature
+                        .pointer("/definition/value/value/op")
+                        .and_then(Value::as_str)
+                        != Some("new_body")
+                    {
+                        continue;
+                    }
+                    for output in feature["outputs"].as_array().into_iter().flatten() {
+                        let Some(body) = ir
+                            .geometry
+                            .bodies
+                            .iter()
+                            .find(|b| Some(b.id.as_str()) == output.as_str())
+                        else {
+                            continue;
+                        };
+                        if !seen.insert(body.id.clone()) {
+                            continue;
+                        }
+                        let Some(producer) = ir
+                            .design
+                            .features
+                            .iter()
+                            .find(|f| Some(f.id.as_str()) == feature["id"].as_str())
+                        else {
+                            continue;
+                        };
+                        entries.insert(
+                            EntityRef::Body(body.id.clone()),
+                            NameEntry {
+                                name: Some(TopoName::Generated {
+                                    kind: NameKind::Body,
+                                    feature: producer.id.clone(),
+                                    role: Some(GenerationRole::Body),
+                                    generator: None,
+                                    index: None,
+                                }),
+                                native: None,
+                            },
+                        );
+                    }
+                }
+                for feature in &mut ir.design.features {
+                    if let Some(slots) = legacy["model"]["features"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .find(|row| row["id"].as_str() == Some(feature.id.as_str()))
+                        .and_then(|row| row.pointer("/source_properties/affected_bodies"))
+                        .and_then(Value::as_str)
+                    {
+                        if let cadmpeg_ir::design::feature::FeatureOperation::Extrude(extrude) =
+                            &mut feature.definition.operation
+                        {
+                            extrude.source_settings.insert(
+                                serde_json::from_value(json!("dutchman:affected_bodies")).unwrap(),
+                                serde_json::from_value(
+                                    json!({"kind":"text","value":{"kind":"literal","value":slots}}),
+                                )
+                                .unwrap(),
+                            );
+                        }
+                    }
+                }
+                ir.design.names = entries.into();
+                return Ok(ir);
+            }
             Err(message) => {
                 // A row of the model view that the document no longer has a field for.
                 if sort_arena(&mut wire, &message) {
@@ -125,7 +215,24 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
 /// A projected reference sketch has no consumer from which to recover its loop arena.
 /// Reconstruct only unbranched closed line rings, retaining the entity identities and
 /// winding. Open, branching and non-line geometry remains unresolved.
+fn requests_loops(value: &Value, sketch: &Value) -> bool {
+    if value["kind"] == "sketch_regions" && value["value"]["sketch"] == *sketch {
+        return value["value"]["regions"]
+            .as_array()
+            .is_some_and(|regions| regions.iter().any(|r| r["kind"] == "loops"));
+    }
+    match value {
+        Value::Object(fields) => fields.values().any(|v| requests_loops(v, sketch)),
+        Value::Array(rows) => rows.iter().any(|v| requests_loops(v, sketch)),
+        _ => false,
+    }
+}
+
 fn restore_closed_profiles(wire: &mut Value) {
+    let model_features = wire
+        .pointer("/model/features")
+        .cloned()
+        .unwrap_or(Value::Null);
     let entities = wire
         .pointer("/model/sketch_entities")
         .and_then(Value::as_array)
@@ -154,9 +261,10 @@ fn restore_closed_profiles(wire: &mut Value) {
         if !sketch["profiles"].as_array().is_some_and(Vec::is_empty) {
             continue;
         }
-        if sketch["id"]
-            .as_str()
-            .is_some_and(|id| consumers.iter().any(|consumer| references(consumer, id)))
+        if !requests_loops(&model_features, &sketch["id"])
+            && sketch["id"]
+                .as_str()
+                .is_some_and(|id| consumers.iter().any(|consumer| references(consumer, id)))
         {
             continue;
         }
@@ -525,9 +633,16 @@ fn to_design(wire: &mut Value) {
                 json!({"definition": owner, "roots": [container], "active_arrangements": [],
                 "occurrences": {}, "current": [], "unproduced": []}),
             );
+            // Fixture edits to features must retain an explicitly stated rollback bar.
+            let rollback = original_design["containers"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["value"]["id"] == container))
+                .and_then(|row| row.pointer("/value/rollback"))
+                .cloned()
+                .unwrap_or_else(|| json!({"kind":"end"}));
             containers.push(
                 json!({"kind": "ordered", "value": {"id": container, "kind": "timeline",
-                "members": members, "folders": [], "rollback": {"kind": "end"}}}),
+                "members": members, "folders": [], "rollback": rollback}}),
             );
         }
         // Keep the default scope first: callers add legacy joints to its timeline.
@@ -756,6 +871,26 @@ fn operation(op: &Value) -> Value {
         "revolve" => revolve(value),
         "sphere" | "torus" | "block" | "primitive" => primitives::operation(kind, value),
         "stored_geometry" | "insert_bodies" => Some(json!({"kind":"stored","value":{"bodies":[],"tessellations":[],"origin":{"kind":"base"},"native_options":{},"source_settings":{}}})),
+        "unresolved" if matches!(value["family"].as_str(), Some("thread" | "detailed_thread")) => Some(json!({"kind":"unresolved","value":{"family":"thread","native_options":{},"source_settings":{}}})),
+        "sheet_metal_hem" => {
+            let form = &value["form"];
+            let mut data = Map::new();
+            for key in ["length", "gap", "radius", "angle"] {
+                if let Some(v) = form.get(key) { data.insert(key.into(), lit(v.clone())); }
+            }
+            let form = match form["kind"].as_str()? {
+                "gap_length" => json!({"kind":"native","value":"gap_length"}),
+                "flat" | "open" => json!({"kind":"native","value":format!("{} developed length", form["kind"].as_str()?)}),
+                kind => json!({"kind":kind,"value":data}),
+            };
+            let mut hem = json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},"form":form});
+            match value["direction"].as_str() {
+                Some("forward") => hem["side"] = json!("selected_edge_face"),
+                Some("reverse") => hem["side"] = json!("opposite_face"),
+                _ => {}
+            }
+            Some(json!({"kind":"sheet_metal","value":{"kind":{"kind":"hem","value":hem},"native_options":{},"source_settings":{}}}))
+        },
         "hole" => hole(value),
         "cosmetic_thread" => cosmetic_thread(value),
         "sheet_metal_base_flange" => {
@@ -966,7 +1101,11 @@ fn side_end(side: &Value) -> Option<Value> {
     let termination = &side["termination"];
     match termination["kind"].as_str() {
         Some("to_plane") => Some(json!({"kind":"to_plane","value":extent_plane(termination)})),
-        Some("blind") => Some(amount(termination["length"].as_f64()?)),
+        Some("blind") => Some(match termination.get("length_parameter") {
+            // A length the design binds to a parameter states no value of its own.
+            Some(bound) => json!({"kind": "amount", "value": bound}),
+            None => amount(termination["length"].as_f64()?),
+        }),
         Some("through_all") => Some(json!({"kind": "through_all"})),
         Some("through_next") => Some(json!({"kind":"next"})),
         Some("to_vertex") => {
@@ -1019,21 +1158,13 @@ fn swept_profile(value: &Value) -> Option<Value> {
     }
     if value["kind"] == "sketch_selection" {
         let sketch = value["value"]["sketch"].as_str()?;
-        let mut picks = Vec::new();
+        // Candidate curve identities recovered from a native pick are hints, not
+        // an exact neutral entity selection. The mapper must still prove the
+        // candidate region against the stored body before keeping it.
+        let mut picks = vec![json!({"target":{"kind":"sketch","value":sketch}})];
         for id in value["value"]["selections"].as_array()? {
-            let target = if id.as_str().is_some_and(|id| id.contains(":sketch-entity#")) {
-                json!({"kind":"sketch_entity","value":id})
-            } else {
-                json!({"kind":"native","value":{}})
-            };
-            if target["kind"] == "native" {
-                picks.push(json!({"target":target,"native":{"codec":"test","value":{"kind":"text","value":id}}}));
-            } else {
-                picks.push(json!({"target":target}));
-            }
-        }
-        if picks.iter().any(|p| p["target"]["kind"] == "native") {
-            picks.insert(0, json!({"target":{"kind":"sketch","value":sketch}}));
+            picks.push(json!({"target":{"kind":"native","value":{}},
+                "native":{"codec":"test","value":{"kind":"text","value":id}}}));
         }
         return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
     }
@@ -1147,6 +1278,15 @@ fn revolve(value: &Value) -> Option<Value> {
             "resolved": {"origin": body["axis"]["origin"], "direction": unit_vector(&body["axis"]["direction"])}},
         "span": span, "output": output,
         "native_options": {}, "source_settings": {}}});
+    for key in [
+        "face_maker_class",
+        "fuse_order",
+        "allow_multi_profile_faces",
+    ] {
+        if let Some(value) = body.get(key) {
+            operation["value"]["source_settings"][format!("freecad:{key}")] = json!({"kind":if value.is_boolean() {"bool"} else {"text"},"value":lit(value.clone())});
+        }
+    }
     if let Some(reference) = body.pointer("/axis/reference") {
         if reference["kind"] == "sketch_curves" {
             let picks: Vec<_> = reference["value"]["curves"]
@@ -1333,7 +1473,7 @@ fn hole(value: &Value) -> Option<Value> {
         return None;
     }
     match value.get("placements").and_then(Value::as_array) {
-        Some(placements) if value.get("profile").is_none_or(Value::is_null) => {
+        Some(placements) => {
             let mut points = Vec::new();
             for placement in placements {
                 if placement["kind"] == "axis" {
@@ -1362,7 +1502,6 @@ fn hole(value: &Value) -> Option<Value> {
                 json!({"kind": "placed", "value": points}),
             );
         }
-        Some(_) => return None,
         None => {
             let profile = &value["profile"];
             let centers = match value["profile_filter"].as_str().unwrap_or("all") {
@@ -2026,8 +2165,54 @@ mod native_selection_tests {
             serde_json::from_value(selection.clone()).unwrap();
         let picks = selection["picks"]["value"].as_array().unwrap();
         assert_eq!(picks[0]["target"]["kind"], "sketch");
-        assert_eq!(picks[1]["target"]["kind"], "sketch_entity");
+        assert_eq!(picks[1]["target"]["kind"], "native");
+        assert_eq!(
+            picks[1]["native"]["value"]["value"],
+            "test:model:sketch-entity#1"
+        );
         assert_eq!(picks[2]["target"]["kind"], "native");
+        assert_eq!(
+            picks[2]["native"]["value"]["value"],
+            "test:native:selection#1"
+        );
+    }
+    #[test]
+    fn native_curve_candidates_remain_distinct_from_exact_entity_picks() {
+        let ids = json!(["test:model:sketch-entity#1", "test:model:sketch-entity#2"]);
+        let candidate = swept_profile(&json!({"kind":"sketch_selection","value":{
+            "sketch":"test:model:sketch#1","selections":ids
+        }}))
+        .unwrap();
+        let exact = swept_profile(&json!({"kind":"sketch_entities","value":{
+            "sketch":"test:model:sketch#1","entities":ids
+        }}))
+        .unwrap();
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(candidate.clone()).unwrap();
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(exact.clone()).unwrap();
+        let hints: Vec<_> = candidate["picks"]["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .map(|pick| {
+                assert_eq!(pick["target"]["kind"], "native");
+                pick["native"]["value"]["value"].clone()
+            })
+            .collect();
+        assert_eq!(json!(hints), ids);
+        let selected: Vec<_> = exact["picks"]["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pick| {
+                assert_eq!(pick["target"]["kind"], "sketch_entity");
+                assert!(pick.get("native").is_none());
+                pick["target"]["value"].clone()
+            })
+            .collect();
+        assert_eq!(json!(selected), ids);
     }
 }
 

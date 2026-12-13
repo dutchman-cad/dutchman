@@ -107,6 +107,13 @@ even when volume and area fall within their allowances. Missing regions still fa
 per-piece checks apply. Single-region bodies and designs with multiple source bodies
 keep their existing one-to-one comparisons.
 
+When the source rolls its history back to an earlier feature, Dutchman writes that position as
+SolidCraft's timeline marker. The features after the rollback bar are written unsuppressed past
+the marker, so they stay editable, and the replay is compared with the body at the marker. A
+suppressed feature is still left out and reported, separate from the rolled-back features. The
+marker is written when the history is `verified` or the whole design; a `partial`, `flattened`
+or `unverified` result writes none.
+
 ### Verification tolerances
 
 Every number below is a constant in `crates/dutchman-solidcraft/src/tolerances.rs`, and the
@@ -837,3 +844,19 @@ commands. The default target remains 0.52. Joint origins use explicit coordinate
 frames, so the new refusal of ambiguous plane names does not affect Dutchman.
 Existing writer settings and version gates stay unchanged. Designs saved by 0.61
 rebuild features whose kernel results changed once on first open in 0.62.
+
+Typed CADIR sheet-metal walls and full-edge flanges can use named sheet-metal rules.
+Unresolved rules and unsupported relief or bend allowances keep the original geometry
+with a specific reason.
+
+The internal Corner Join mapper accepts only fully known, unassumed seam controls.
+Native Inventor corner seams remain unsupported until cadmpeg supplies those controls.
+
+When projecting design history, trimmed selected region boundaries retain their curve
+parameter ranges on each consuming feature. They are not treated as loops of whole
+sketch curves: several regions may share those curves without making a self-crossing
+whole profile.
+
+SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
+format 23, keeps the default target at 0.52, and preserves all existing writer
+settings and version gates.

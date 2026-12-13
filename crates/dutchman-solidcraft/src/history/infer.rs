@@ -869,6 +869,13 @@ fn unchanged_join_targets(
         return None;
     }
     let targets = body_scope(feature, ctx).filter(|targets| targets.len() == 1)?;
+    if let Some((before, after)) = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.states()?.body_counts(id))
+    {
+        return (before > 0 && before == after).then_some(targets);
+    }
     let after = stored_body_centers(feature)?;
     let before = history.stored_bodies_at_end()?;
     (after.len() == before.len()).then_some(targets)

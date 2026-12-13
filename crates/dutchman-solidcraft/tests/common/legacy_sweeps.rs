@@ -8,6 +8,13 @@ fn pick(value: &Value) -> Option<Value> {
     } else {
         value
     };
+    // A face section keeps its picks, for the projector to prove at the loft's input.
+    if value["kind"] == "historical_faces" {
+        return super::body::selection(
+            &json!({"kind":"faces","value":value["value"]["faces"]}),
+            "face",
+        );
+    }
     // Region boundaries are installed by sketches::translate once all entities exist.
     if matches!(
         value["kind"].as_str(),
@@ -231,7 +238,47 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             }},"native_options":{},"source_settings":{}}}),
             );
         }
+        "sheet_metal_attached_plate" | "sheet_metal_bend" => {
+            let edges = v.pointer("/attachment/value/edges")?.as_array()?;
+            let picks: Vec<_> = edges
+                .iter()
+                .map(|edge| json!({"target":{"kind":"feature_result","value":super::super::feature_id(2)},"resolved":[{"kind":"edge","value":edge}]}))
+                .collect();
+            let mut data = json!({"attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}});
+            if kind == "sheet_metal_attached_plate" {
+                data["profile"] = pick(v.get("profile")?)?;
+                data["thickness"] = lit(v.get("thickness")?.clone());
+                data["side"] = json!(match v.get("side")?.as_str()? {
+                    "forward" => "along",
+                    "reverse" => "against",
+                    s => s,
+                });
+            } else {
+                data["plate"] = v.get("plate")?.clone();
+                data["inside_radius"] = lit(v.get("inside_radius")?.clone());
+                for key in ["relief", "transition"] {
+                    if let Some(value) = v.get(key) {
+                        let mut value = value.clone();
+                        for (name, operand) in value.as_object_mut()?.iter_mut() {
+                            if name != "form" {
+                                *operand = lit(operand.clone());
+                            }
+                        }
+                        data[key] = value;
+                    }
+                }
+            }
+            return Some(
+                json!({"kind":"sheet_metal","value":{"kind":{"kind":if kind == "sheet_metal_attached_plate" { "attached_plate" } else { "bend" },"value":data},"native_options":{},"source_settings":{}}}),
+            );
+        }
         "sheet_metal_edge_flange" => {
+            // Plain `edges` name the final body, so they are not picks at the input.
+            let at = if v.get("edges")?.get("kind")?.as_str()? == "edges" {
+                "current"
+            } else {
+                "input"
+            };
             let edges = v.get("edges")?.get("value")?;
             let edges = edges
                 .as_array()
@@ -240,7 +287,7 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 .iter()
                 .map(|id| json!({"target":{"kind":"feature_result","value":super::super::feature_id(1)},"resolved":[{"kind":"edge","value":id}]}))
                 .collect();
-            let mut data = json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
+            let mut data = json!({"edges":{"at":{"kind":at},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
             if let Some(r) = v.get("bend_radius") {
                 data["bend"]["radius"] = lit(r.clone());
             }
@@ -350,8 +397,12 @@ pub(super) fn spatial_arenas(wire: &mut Value) {
                 if let Some(name)=row.get("name") {out["name"]=name.clone();}
             } else if arena=="spatial_sketch_entities" {
                 let g=row.get("geometry")?;
-                let curve=spatial_curve(g)?;
-                out=json!({"id":row.get("id")?,"sketch":row.get("sketch")?,"construction":row.get("construction").and_then(Value::as_bool).unwrap_or(false),"definition":{"kind":"free","value":curve},"roles":row.get("design_roles").cloned().unwrap_or(json!([]))});
+                let definition = if g["kind"] == "native" {
+                    json!({"kind":"defined","value":{"form":{"kind":"native","value":g.get("native_kind")?}}})
+                } else {
+                    json!({"kind":"free","value":spatial_curve(g)?})
+                };
+                out=json!({"id":row.get("id")?,"sketch":row.get("sketch")?,"construction":row.get("construction").and_then(Value::as_bool).unwrap_or(false),"definition":definition,"roles":row.get("design_roles").cloned().unwrap_or(json!([]))});
             } else {
                 let d=row.get("definition")?;
                 let kind = d.get("kind")?.as_str()?;
