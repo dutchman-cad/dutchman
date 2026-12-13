@@ -46,7 +46,7 @@ while IFS=$'\t' read -r run workflow; do
     # A full page may hide a reservation or a later Mac matrix job. Fail safe.
     if .total_count >= 100 then error("job list may be truncated") else
     def mac_name:
-      (.name // "") | test("^(test [(]macos-latest[)]|macos-build( [(].*[)])?|macOS [(].*[)]|macos)$");
+      (.name // "") | test("^(macos-build( [(].*[)])?|macOS [(].*[)]|macos)$");
     [.jobs[] | select(.status == "in_progress" or .status == "queued" or .status == "waiting")
              | select((.labels // []) | index("self-hosted"))] as $ours
     | [.jobs[] | select(mac_name)] as $mac
@@ -58,7 +58,8 @@ while IFS=$'\t' read -r run workflow; do
   # Job outputs are not exposed by the jobs API. A completed picker with no Mac
   # job yet is an unknown reservation: prefer GitHub until the job becomes visible.
   case "$workflow" in
-    .github/workflows/ci.yml|.github/workflows/nightly.yml|.github/workflows/first-run.yml)
+    # ci.yml's test (macos-latest) always runs hosted, so only these two can hold our Mac runner.
+    .github/workflows/nightly.yml|.github/workflows/first-run.yml)
       if [ "$picked" -gt 0 ] && [ "$seen" -eq 0 ]; then m=$((m + 1)); fi ;;
     "") pick false false false "missing workflow for run $run" ;;
   esac
