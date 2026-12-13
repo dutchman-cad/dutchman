@@ -458,3 +458,140 @@ mod tests {
         assert_eq!(range, [0., std::f64::consts::TAU]);
     }
 }
+
+/// Explicit captured B-reps consumed by a feature state its input, not its output.
+pub(super) fn consumed_captures(wire: &mut Value, source: &Value) {
+    let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
+    for capture in source
+        .pointer("/model/history_bodies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if let Some(consumer) = capture["consumed_by"].as_str() {
+            groups
+                .entry(consumer.to_owned())
+                .or_default()
+                .push(capture["topology"].clone());
+        }
+    }
+    let mut evaluations = rows(&wire["design"], "evaluations");
+    for (consumer, captures) in groups {
+        let Some(container) = wire["design"]["containers"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|container| {
+                rows(&container["value"], "members")
+                    .iter()
+                    .any(|member| member["kind"] == "feature" && member["value"] == consumer)
+            })
+        else {
+            continue;
+        };
+        let Some(scope) = wire["design"]["scopes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|scope| rows(scope, "roots").contains(&container["value"]["id"]))
+        else {
+            continue;
+        };
+        let mut records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        let mut owners = serde_json::Map::new();
+        for mut capture in captures {
+            let body = capture["body"].take();
+            capture.as_object_mut().unwrap().remove("body");
+            owners.insert(
+                body["id"].as_str().unwrap().to_owned(),
+                scope["definition"].clone(),
+            );
+            capture["bodies"] = json!([body]);
+            for (arena, additions) in capture.as_object().unwrap() {
+                let Some(additions) = additions.as_array() else {
+                    continue;
+                };
+                let target = records
+                    .as_object_mut()
+                    .unwrap()
+                    .entry(arena.clone())
+                    .or_insert_with(|| json!([]));
+                for row in additions {
+                    if !target
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|existing| existing["id"] == row["id"])
+                    {
+                        target.as_array_mut().unwrap().push(row.clone());
+                    }
+                }
+                target
+                    .as_array_mut()
+                    .unwrap()
+                    .sort_by_key(|row| row["id"].as_str().unwrap_or_default().to_owned());
+            }
+        }
+        let mut delta =
+            serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+        delta["records"] = records;
+        delta["owners"] = json!(owners);
+        let members = rows(&container["value"], "members");
+        let at = members
+            .iter()
+            .position(|member| member["kind"] == "feature" && member["value"] == consumer)
+            .unwrap();
+        let position = if at == 0 {
+            json!({"kind":"start","value":container["value"]["id"]})
+        } else {
+            json!({"kind":"after","value":members[at-1]})
+        };
+        let of = json!({"kind":"state","value":position});
+        let evaluation_id = format!("test:consumed:evaluation#{}", consumer.replace('#', "_"));
+        evaluations.retain(|evaluation| {
+            evaluation["id"] != evaluation_id
+                && (evaluation["scope"] != scope["definition"] || evaluation["of"] != of)
+        });
+        evaluations.push(json!({"id":evaluation_id,
+            "scope":scope["definition"],"of":of,"status":"current",
+            "content":{"base":{"kind":"empty"},"delta":delta}}));
+    }
+    super::store_evaluations(wire, evaluations);
+}
+
+#[cfg(test)]
+mod consumed_capture_tests {
+    use super::*;
+
+    #[test]
+    fn consumed_snapshots_keep_distinct_bodies_before_the_consumer() {
+        let consumer = "test:design:feature#split";
+        let scope = "test:design:product-definition#1";
+        let container = "test:design:container#1";
+        let mut wire = json!({"geometry":{"bodies":[{"id":"test:geometry:body#final","kind":"solid"}]},
+            "design":{"containers":[{"kind":"ordered","value":{"id":container,"members":[{"kind":"feature","value":consumer}]}}],
+            "scopes":[{"definition":scope,"roots":[container]}], "evaluations":[]}});
+        let capture =
+            |id: &str| json!({"consumed_by":consumer,"topology":{"body":{"id":id,"kind":"solid"}}});
+        let source = json!({"model":{"history_bodies":[capture("test:geometry:body#a"),
+            capture("test:geometry:body#a"),capture("test:geometry:body#b")]}});
+        consumed_captures(&mut wire, &source);
+        let evaluation = &wire["design"]["evaluations"][0];
+        assert_eq!(
+            evaluation["of"],
+            json!({"kind":"state","value":{"kind":"start","value":container}})
+        );
+        let _: cadmpeg_ir::design::evaluation::Evaluation =
+            serde_json::from_value(evaluation.clone()).unwrap();
+        let delta = &evaluation["content"]["delta"];
+        let _: cadmpeg_ir::design::evaluation::StateDelta =
+            serde_json::from_value(delta.clone()).unwrap();
+        assert_eq!(delta["records"]["bodies"].as_array().unwrap().len(), 2);
+        assert_eq!(delta["owners"].as_object().unwrap().len(), 2);
+        assert!(delta["records"]["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|body| body["id"] != "test:geometry:body#final"));
+    }
+}

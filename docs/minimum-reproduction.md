@@ -216,3 +216,8 @@ To reproduce ambiguous captured bodies, give each candidate its own synthetic bo
 topology identities in a typed tool evaluation, with explicit scope ownership. Repeating
 a wrapper around one body does not state two candidates. Build from an explicit historical
 B-rep rather than using final geometry as an earlier state.
+
+A captured body consumed by a feature belongs in an owned design state immediately before
+that feature. Use its captured topology identity in resolved selections. An ambiguous
+unresolved selection needs two distinct captured bodies in that input state; a consumed-only
+record does not supply a producer for a tool evaluation. Do not substitute final geometry.

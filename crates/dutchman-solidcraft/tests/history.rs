@@ -9648,7 +9648,7 @@ fn based_cube_changed_later_fixture(nested: bool) -> (Model, Value) {
 
 // A second candidate needs a distinct body identity, not merely a second
 // wrapper around the same body. Use only the fixture's explicit captured B-rep.
-fn with_alternative_capture(model: &Model, producer: &Value, topology: &Value) -> Model {
+fn with_alternative_capture(model: &Model, producer: &str, topology: &Value) -> Model {
     let mut wire = serde_json::to_value(&model.ir).unwrap();
     let scope = wire["design"]["scopes"][0]["definition"].clone();
     let body = topology["body"]["id"].as_str().unwrap();
@@ -9732,7 +9732,9 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
     let wire = dutchman_core::ir_wire::to_value(&doubled.ir).unwrap();
     doubled = with_alternative_capture(
         &doubled,
-        &wire["model"]["history_bodies"][0]["produced_by"],
+        wire["model"]["history_bodies"][0]["produced_by"]
+            .as_str()
+            .unwrap(),
         &wire["model"]["history_bodies"][0]["topology"],
     );
     let (_, report) = convert(&doubled, &writer);
@@ -15110,7 +15112,7 @@ fn split_of_a_consumed_cube_fixture(kept: bool) -> (Model, Value) {
     features.retain(|feature| feature["ordinal"].as_u64() >= Some(2));
     let split = features.iter_mut().find(|f| f["name"] == "Split").unwrap();
     split["definition"]["value"]["value"]["targets"] = json!({"kind": "historical", "value": {
-        "state": "synthetic:history-input:state#0", "bodies": ["synthetic:history-input:body#0"], "native": "n"}});
+        "state": "synthetic:history-input:state#0", "bodies": ["synthetic:nest:body#0"], "native": "n"}});
     if kept {
         wire["model"]["history_bodies"] = json!([{
             "id": "synthetic:history-body:nest#h0",
@@ -15353,12 +15355,32 @@ fn a_split_reuses_a_base_import_selected_by_the_final_body_identity() {
 
 #[test]
 fn a_split_with_several_consumed_history_bodies_is_refused_by_name() {
-    let (model, wire) = split_of_a_consumed_cube_fixture(true);
-    let model = with_alternative_capture(
-        &model,
-        &wire["model"]["history_bodies"][0]["produced_by"],
-        &wire["model"]["history_bodies"][0]["topology"],
-    );
+    let (model, mut wire) = split_of_a_consumed_cube_fixture(true);
+    let mut other = wire["model"]["history_bodies"][0].clone();
+    other["id"] = json!("synthetic:history-body:other#h1");
+    other["topology"] = serde_json::from_str::<Value>(
+        &serde_json::to_string(&other["topology"])
+            .unwrap()
+            .replace("synthetic:nest:", "synthetic:alternative:"),
+    )
+    .unwrap();
+    wire["model"]["history_bodies"]
+        .as_array_mut()
+        .unwrap()
+        .push(other);
+    let split = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["name"] == "Split")
+        .unwrap();
+    // The source does not identify which of its two consumed bodies is selected.
+    split["definition"]["value"]["value"]["targets"] =
+        json!({"kind":"native","value":"unresolved consumed body"});
+    let model = Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
     let (document, report) = convert(&model, &split_writer());
     assert!(
         history_line(&report).contains("several consumed history bodies"),
