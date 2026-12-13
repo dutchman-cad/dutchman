@@ -5530,6 +5530,65 @@ mod tests {
     }
 
     #[test]
+    fn unordered_modelling_group_keeps_the_built_prefix() {
+        let mut model = design::with_design(
+            cube(),
+            vec![
+                design::feature(
+                    1,
+                    "Block",
+                    design::extrude(
+                        1,
+                        Some(
+                            json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"amount","value":{"kind":"literal","value":1.0}}}),
+                        ),
+                        json!({"kind":"new_body"}),
+                    ),
+                ),
+                design::native(2, "Refused", "unknown_operation"),
+                design::native(3, "Later", "unknown_operation"),
+            ],
+            vec![design::square_sketch(1, 1, 1.0)],
+            Vec::new(),
+        );
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["design"]["containers"][0]["value"]["members"] = json!([
+            {"kind":"feature","value":design::feature_id(1)},
+            {"kind":"container","value":"synthetic:group"},
+            {"kind":"feature","value":design::feature_id(3)}]);
+        wire["design"]["containers"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+            "kind":"unordered","value":{"id":"synthetic:group","kind":"group",
+                "members":[{"kind":"feature","value":design::feature_id(2)}]}}));
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        let history = mapping.result.unwrap();
+        assert!(history.stop.as_deref().unwrap().contains("unordered group"));
+        assert!(mapping
+            .features
+            .iter()
+            .any(|f| f.status == FeatureStatus::Mapped));
+        let refused = mapping
+            .features
+            .iter()
+            .find(|f| f.name.as_deref() == Some("Refused"))
+            .unwrap();
+        assert_eq!(refused.status, FeatureStatus::Blocked);
+        let later = mapping
+            .features
+            .iter()
+            .find(|f| f.name.as_deref() == Some("Later"))
+            .unwrap();
+        assert_eq!(later.status, FeatureStatus::Blocked);
+    }
+
+    #[test]
     fn tree_nodes_build_nothing_and_block_nothing() {
         let body = design::native(2, "Body", "tree_node");
         let unsupported = design::native(3, "Unsupported", "unknown_operation");

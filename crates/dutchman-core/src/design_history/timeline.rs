@@ -15,6 +15,7 @@ const MAX_DEPTH: usize = 16;
 pub(super) struct Order {
     /// Every scope's members, scope after scope in the order the design states the scopes.
     pub members: Vec<String>,
+    pub refusals: BTreeMap<String, String>,
     /// The members the source rolled back: the one the rollback names and every later one.
     pub rolled_back: BTreeSet<String>,
     /// Each scope's own history, in the order the design states the scopes.
@@ -62,6 +63,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
     };
     let mut order = Order {
         members: Vec::new(),
+        refusals: BTreeMap::new(),
         rolled_back: BTreeSet::new(),
         scopes: Vec::new(),
     };
@@ -124,11 +126,13 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
         });
     }
     order.members = flat.members;
+    order.refusals = flat.refusals;
     Ok(order)
 }
 
 #[derive(Default)]
 struct Flat {
+    refusals: BTreeMap<String, String>,
     members: Vec<String>,
     /// Independent sketch owners and structural nodes a group may hold.
     sketches: BTreeSet<String>,
@@ -159,6 +163,12 @@ fn group(containers: &BTreeMap<&str, &Value>, id: &str, flat: &mut Flat) -> Resu
         .and_then(|body| body.get("members"))
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice);
+    // Refuse the whole unordered group at its boundary, not the ordered prefix.
+    // Even independent members cannot be replayed ahead of an unknown group member.
+    let unsupported = members.iter().any(|entry| {
+        member(entry)
+            .is_some_and(|(what, target)| what == "feature" && !flat.sketches.contains(target))
+    });
     for entry in members {
         let (what, target) =
             member(entry).ok_or_else(|| format!("a member of {id} is malformed"))?;
@@ -167,10 +177,9 @@ fn group(containers: &BTreeMap<&str, &Value>, id: &str, flat: &mut Flat) -> Resu
                 "a member of the group {id} is a {what}, and only features in a group are projected"
             ));
         }
-        if !flat.sketches.contains(target) {
-            return Err(format!(
-                "the group {id} holds {target}, which is not a sketch or structural node, and only independent groups are projected"
-            ));
+        if unsupported {
+            flat.refusals.insert(target.to_owned(),
+                "its unordered group contains dependent features; their modelling order is not supported yet".to_owned());
         }
         if !flat.seen.insert(target.to_owned()) {
             return Err(format!("the feature {target} appears twice in the history"));

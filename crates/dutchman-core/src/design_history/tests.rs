@@ -748,17 +748,39 @@ fn only_a_group_of_sketches_inside_a_timeline_is_projected() {
         let error = super::timeline::order(&design).err().unwrap();
         assert!(error.contains(reason), "{error}");
     };
-    // A feature that builds something could depend on an order the group does not state.
-    declined(
-        ordered_with(
-            json!([{"kind": "container", "value": "sketches"}]),
-            vec![group(
-                "sketches",
-                json!([{"kind": "feature", "value": "sketch-a"},
-                    {"kind": "feature", "value": "extrude"}]),
-            )],
+    // Unknown modelling order blocks at the group, while keeping the ordered prefix.
+    let design = ordered_with(
+        json!([{"kind":"feature","value":"base"},
+            {"kind":"container","value":"sketches"},
+            {"kind":"feature","value":"sketch-b"}]),
+        vec![group(
+            "sketches",
+            json!([
+            {"kind":"feature","value":"sketch-a"},
+            {"kind":"feature","value":"extrude"}]),
+        )],
+    );
+    let order = super::timeline::order(&design).unwrap();
+    assert_eq!(order.members, ["base", "sketch-a", "extrude", "sketch-b"]);
+    assert!(!order.refusals.contains_key("base"));
+    assert_eq!(order.refusals.len(), 2);
+    let mut report = Report::default();
+    let (rows, projected) = super::project_design(
+        &design_only(
+            vec![feature(1, "History", native("unknown"))],
+            Vec::new(),
+            None,
         ),
-        "only independent groups are projected",
+        &design,
+        &mut report,
+    )
+    .unwrap();
+    assert_eq!(projected.features, 4);
+    assert!(
+        rows["features"][1]["definition"]["value"]["value"]["projection_reason"]
+            .as_str()
+            .unwrap()
+            .contains("unordered group")
     );
     declined(
         ordered_with(

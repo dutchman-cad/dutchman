@@ -712,7 +712,7 @@ impl Plan {
             .unwrap_or(&Value::Null);
         let (suppressed, refusal) = match (&state, unsupported_envelope(feature)) {
             (Err(reason), _) => (None, Some(reason.clone())),
-            (Ok(state), refusal) => (*state, refusal),
+            (Ok(state), refusal) => (*state, self.order.refusals.get(id).cloned().or(refusal)),
         };
         let mut header = Header {
             id: id.to_owned(),

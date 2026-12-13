@@ -860,3 +860,8 @@ whole profile.
 SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
 format 23, keeps the default target at 0.52, and preserves all existing writer
 settings and version gates.
+
+A nested unordered group containing modelling features stops editable history at
+that group. Features before the group retain their history; the group and the
+remaining modelling features use the original geometry because the source states
+no safe modelling order within the group.
