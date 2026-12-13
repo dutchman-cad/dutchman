@@ -9,6 +9,7 @@ use crate::input_edges::stored_state::Forest;
 
 const LIMIT: usize = 10_000;
 type Position = (u64, bool);
+mod scope;
 
 /// Geometry available around one feature. The topology values contain geometry arenas,
 /// not a current-document substitution for missing evaluation records.
@@ -39,33 +40,16 @@ struct Index<'a> {
     ordered: BTreeMap<Position, &'a Value>,
     unpositioned: Vec<&'a Value>,
     forest: Forest<'a>,
+    timeline: Vec<Value>,
 }
 
 impl<'a> Index<'a> {
-    fn new(design: &'a Value, features: &[Value], feature: &Value) -> Result<Self, String> {
+    fn new(design: &'a Value, features: &[Value], feature: &Value, model: &Value) -> Result<Self, String> {
         if features.len() > LIMIT {
             return Err("evaluation timeline exceeds the feature limit".into());
         }
-        let scopes = design
-            .get("scopes")
-            .and_then(Value::as_array)
-            .ok_or("evaluation scope is missing")?;
-        let owner = feature.get("product_definition").and_then(Value::as_str);
-        if scopes.len() > LIMIT {
-            return Err("evaluation scope count exceeds the limit".into());
-        }
-        let selected: Vec<_> = scopes
-            .iter()
-            .filter(|scope| {
-                owner.is_none_or(|owner| {
-                    scope.get("definition").and_then(Value::as_str) == Some(owner)
-                })
-            })
-            .collect();
-        let scope: &'a Value = match selected.as_slice() {
-            [scope] => *scope,
-            _ => return Err("evaluation scope is missing or ambiguous".into()),
-        };
+        let selected = scope::select(design,model,feature)?;
+        let scope = selected.row;
         let scope_id = scope
             .get("definition")
             .and_then(Value::as_str)
@@ -77,32 +61,47 @@ impl<'a> Index<'a> {
             .ok_or("evaluations are missing")?;
         let forest =
             Forest::new(evaluations).map_err(|_| "stored evaluation index could not be read")?;
-        let current = feature
-            .get("ordinal")
-            .and_then(Value::as_u64)
-            .ok_or("feature ordinal is missing")?;
-        let mut positions = BTreeMap::new();
-        let mut ordinals = BTreeMap::new();
-        for row in features {
-            let id = row
-                .get("id")
-                .and_then(Value::as_str)
-                .ok_or("timeline feature identity is missing")?;
-            let ordinal = row
-                .get("ordinal")
-                .and_then(Value::as_u64)
-                .ok_or("timeline feature ordinal is missing")?;
-            if positions.insert(id, ordinal).is_some() || ordinals.insert(ordinal, id).is_some() {
-                return Err("evaluation timeline is ambiguous".into());
+        // Restrict ordinal validation to the selected scope. An unrelated component's
+        // missing or repeated local ordinal must not disable a part's witnesses.
+        let mut timeline = if selected.members.is_empty() {
+            features.to_vec()
+        } else {
+            let mut by_id: BTreeMap<&str,&Value> = BTreeMap::new();
+            for row in features {
+                if let Some(id) = row.get("id").and_then(Value::as_str) {
+                    if let Some(previous) = by_id.get(id).copied() {
+                        let same = row.get("definition").is_some() && row.get("definition") == previous.get("definition");
+                        if !same && row != previous {
+                            return Err("feature identity has 2 conflicting model records".into());
+                        }
+                        let owner = scope.get("definition").and_then(Value::as_str);
+                        if row.get("product_definition").and_then(Value::as_str) == owner {
+                            by_id.insert(id,row);
+                        }
+                    } else { by_id.insert(id,row); }
+                }
+            }
+            selected.members.iter().map(|id| by_id.get(id.as_str()).map(|row| (*row).clone())
+                .unwrap_or_else(|| json!({"id":id,"suppressed":false,"definition":{"kind":"operation","value":{"kind":"native"}}})))
+                .collect::<Vec<_>>()
+        };
+        let mut used = std::collections::BTreeSet::new();
+        let has_ordinals = timeline.iter().all(|row| row.get("ordinal").and_then(Value::as_u64).is_some_and(|at|used.insert(at)));
+        if !has_ordinals {
+            if selected.members.is_empty() || !selected.ordered { return Err("implied scope timeline has missing or repeated ordinals and no unique order".into()); }
+            for (ordinal,row) in timeline.iter_mut().enumerate() {
+                let fields = row.as_object_mut().ok_or("timeline feature is not an object")?;
+                fields.insert("ordinal".to_owned(),json!(ordinal));
             }
         }
-        let feature_id = feature
-            .get("id")
-            .and_then(Value::as_str)
-            .ok_or("feature identity is missing")?;
-        if positions.get(feature_id) != Some(&current) {
-            return Err("feature position does not match the evaluation timeline".into());
+        let mut positions = BTreeMap::new();
+        for row in &timeline {
+            let id = row.get("id").and_then(Value::as_str).ok_or("timeline feature identity is missing")?;
+            let ordinal = row.get("ordinal").and_then(Value::as_u64).ok_or("timeline feature ordinal is missing")?;
+            if positions.insert(id.to_owned(),ordinal).is_some() { return Err("timeline feature identities are ambiguous".into()); }
         }
+        let feature_id = feature.get("id").and_then(Value::as_str).ok_or("feature identity is missing")?;
+        let current = positions.get(feature_id).copied().ok_or("feature position is absent from the selected scope timeline")?;
         let mut ordered = BTreeMap::new();
         let mut unpositioned = Vec::new();
         for evaluation in evaluations {
@@ -159,6 +158,7 @@ impl<'a> Index<'a> {
             ordered,
             unpositioned,
             forest,
+            timeline,
         })
     }
 
@@ -191,7 +191,14 @@ pub fn resolve(
     features: &[Value],
     feature: &Value,
 ) -> Result<ProfileStates, String> {
-    let mut index = Index::new(design, features, feature)?;
+    let model = json!({"features":features});
+    resolve_in(design,&model,feature)
+}
+
+/// Resolve scoped states with component sketch/body ownership available.
+pub fn resolve_in(design: &Value, model: &Value, feature: &Value) -> Result<ProfileStates,String> {
+    let features = model.get("features").and_then(Value::as_array).map_or(&[][..],Vec::as_slice);
+    let mut index = Index::new(design, features, feature, model)?;
     let current = index.current;
     let input = index
         .ordered
@@ -202,7 +209,7 @@ pub fn resolve(
     let mut output = ProfileStates {
         input: input.and_then(|row| index.geometry(row)),
         own_exists: own.is_some(),
-        final_unchanged: suffix_unchanged(features, current),
+        final_unchanged: suffix_unchanged(&index.timeline, current),
         ..ProfileStates::default()
     };
     if let Some(geometry) = own.and_then(|row| index.geometry(row)).filter(has_bodies) {
@@ -219,7 +226,7 @@ pub fn resolve(
         .next()
         .map(|(position, row)| (*position, *row));
     if let Some(((ordinal, after), row)) = next {
-        let intervenes = features.iter().any(|row| {
+        let intervenes = index.timeline.iter().any(|row| {
             row.get("suppressed").and_then(Value::as_bool) != Some(true)
                 && row
                     .get("ordinal")
@@ -275,7 +282,14 @@ pub fn around(
     features: &[Value],
     feature: &Value,
 ) -> Result<Vec<EvaluationSummary>, String> {
-    let mut index = Index::new(design, features, feature)?;
+    let model = json!({"features":features});
+    around_in(design,&model,feature)
+}
+
+/// Anonymous availability using the same ownership-aware scope selection as conversion.
+pub fn around_in(design: &Value, model: &Value, feature: &Value) -> Result<Vec<EvaluationSummary>,String> {
+    let features = model.get("features").and_then(Value::as_array).map_or(&[][..],Vec::as_slice);
+    let mut index = Index::new(design,features,feature,model)?;
     let rows: Vec<_> = index
         .ordered
         .iter()
@@ -304,6 +318,15 @@ pub fn around(
         });
     }
     Ok(summaries)
+}
+
+/// Scope/timeline failure details and evaluation keys without source identities.
+pub fn scope_diagnostics(design: &Value, model: &Value, feature: &Value) -> Value {
+    let mut report = scope::diagnostics(design,model,feature);
+    if let Err(reason) = Index::new(design,model.get("features").and_then(Value::as_array).map_or(&[][..],Vec::as_slice),feature,model) {
+        if let Some(fields) = report.as_object_mut() { fields.insert("lookup_failure".to_owned(),json!(reason)); }
+    }
+    report
 }
 
 #[cfg(test)]
@@ -426,5 +449,112 @@ mod tests {
         failed["status"] = json!("failed");
         let result = resolve(&design(json!([failed])), &features, &features[0]).unwrap();
         assert!(result.own_exists && result.result.is_none());
+    }
+}
+
+#[cfg(test)]
+mod scope_tests {
+    use super::*;
+
+    fn feature(id: &str, ordinal: u64) -> Value {
+        json!({"id":id,"ordinal":ordinal,"suppressed":false,"definition":{"kind":"operation",
+            "value":{"kind":"extrude","value":{"profile":{"kind":"sketch","value":"sketch"}}}}})
+    }
+    fn evaluation(scope: &str, id: &str, feature: &str, marker: &str) -> Value {
+        json!({"id":id,"scope":scope,"status":"current","of":{"kind":"state",
+            "value":{"kind":"after","value":{"kind":"feature","value":feature}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":{"bodies":[{"id":"body","marker":marker}]},
+            "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}})
+    }
+    fn container(id: &str) -> Value {
+        json!({"kind":"ordered","value":{"id":id,"members":[{"kind":"feature","value":"before"},
+            {"kind":"feature","value":"consumer"}],"rollback":{"kind":"end"}}})
+    }
+    fn fixture() -> (Value,Value,Value) {
+        let current = feature("consumer",1);
+        let model = json!({"features":[feature("before",0),current],"product_definitions":[
+            {"id":"part","kind":"part","sketches":["sketch"],"bodies":[]} ]});
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[container("root")],"features":[{"id":"consumer","definition":{"operation":{"kind":"extrude"}}}],
+            "evaluations":[evaluation("part","input","before","input"),evaluation("part","own","consumer","result")]});
+        (design,model,current)
+    }
+
+    #[test]
+    fn single_part_scope_resolves_unscoped_features_by_timeline_identity() {
+        let (design,model,current) = fixture();
+        assert!(current.get("scope").is_none() && current.get("product_definition").is_none());
+        let states = resolve_in(&design,&model,&current).unwrap();
+        assert_eq!(states.input.unwrap()["bodies"][0]["marker"],"input");
+        assert_eq!(states.result.unwrap()["bodies"][0]["marker"],"result");
+        let probe = scope_diagnostics(&design,&model,&current);
+        assert_eq!(probe["timelines_containing_feature"],1);
+        assert_eq!(probe["feature_found_in_timeline"],true);
+        assert_eq!(probe["scope_count"],1);
+        assert_eq!(probe["component_count"],1);
+        assert!(probe.get("lookup_failure").is_none());
+    }
+
+    #[test]
+    fn part_scope_wins_over_a_flattened_copy_and_unrelated_ordinals_do_not_interfere() {
+        let (mut design,mut model,mut current) = fixture();
+        current["product_definition"] = json!("flat");
+        design["scopes"].as_array_mut().unwrap().insert(0,json!({"definition":"flat","roots":["flat-root"]}));
+        design["containers"].as_array_mut().unwrap().push(container("flat-root"));
+        design["evaluations"].as_array_mut().unwrap().push(evaluation("flat","flat-eval","consumer","wrong"));
+        model["product_definitions"].as_array_mut().unwrap().push(json!({"id":"flat","kind":"assembly"}));
+        model["features"].as_array_mut().unwrap().push(json!({"id":"unrelated","ordinal":1}));
+        model["features"].as_array_mut().unwrap().push(json!({"id":"also-unrelated"}));
+        let mut copy = current.clone();
+        copy["ordinal"] = json!(0);
+        model["features"].as_array_mut().unwrap().push(copy);
+        let states = resolve_in(&design,&model,&current).unwrap();
+        assert_eq!(states.result.unwrap()["bodies"][0]["marker"],"result");
+        let probe = scope_diagnostics(&design,&model,&current);
+        assert_eq!(probe["timelines_containing_feature"],2);
+        assert_eq!(probe["selection_reason"],"preferred part-owned scope over flattened timeline");
+        assert_eq!(probe["selected_scope"],1);
+        let text = serde_json::to_string(&probe).unwrap();
+        assert!(!text.contains("consumer") && !text.contains("flat-root") && !text.contains("flat-eval"));
+    }
+
+    #[test]
+    fn a_part_root_nested_in_a_flattened_part_scope_identifies_the_inner_owner() {
+        let (mut design,mut model,current) = fixture();
+        design["scopes"].as_array_mut().unwrap().insert(0,json!({"definition":"flat-part","roots":["flat-root"]}));
+        design["containers"].as_array_mut().unwrap().push(json!({"kind":"ordered","value":{"id":"flat-root",
+            "members":[{"kind":"container","value":"root"}],"rollback":{"kind":"end"}}}));
+        model["product_definitions"].as_array_mut().unwrap().push(json!({"id":"flat-part","kind":"part","sketches":["sketch"]}));
+        let result = resolve_in(&design,&model,&current).unwrap();
+        assert_eq!(result.result.unwrap()["bodies"][0]["marker"],"result");
+        assert_eq!(scope_diagnostics(&design,&model,&current)["selected_scope"],1);
+    }
+
+    #[test]
+    fn genuinely_ambiguous_part_scopes_report_the_count_and_keep_evaluation_keys() {
+        let (mut design,mut model,current) = fixture();
+        design["scopes"].as_array_mut().unwrap().push(json!({"definition":"other-part","roots":["other-root"]}));
+        design["containers"].as_array_mut().unwrap().push(container("other-root"));
+        model["product_definitions"].as_array_mut().unwrap().push(json!({"id":"other-part","kind":"part","sketches":["sketch"]}));
+        let reason = resolve_in(&design,&model,&current).unwrap_err();
+        assert!(reason.contains("2 candidate timelines"),"{reason}");
+        let probe = scope_diagnostics(&design,&model,&current);
+        assert_eq!(probe["timelines_containing_feature"],2);
+        assert_eq!(probe["evaluation_count"],2);
+        assert_eq!(probe["evaluation_keys"][0]["ordinal"],0);
+        assert!(probe["lookup_failure"].as_str().unwrap().contains("2 candidate timelines"));
+    }
+
+    #[test]
+    fn scope_can_be_implied_by_a_single_part_or_by_its_body() {
+        let (mut design,mut model,mut current) = fixture();
+        design["scopes"][0]["roots"] = json!([]);
+        assert!(resolve_in(&design,&model,&current).unwrap().result.is_some());
+        design["scopes"].as_array_mut().unwrap().push(json!({"definition":"other-part","roots":[]}));
+        model["product_definitions"][0]["sketches"] = json!([]);
+        model["product_definitions"][0]["bodies"] = json!(["owned-body"]);
+        model["product_definitions"].as_array_mut().unwrap().push(json!({"id":"other-part","kind":"part"}));
+        current["outputs"] = json!(["owned-body"]);
+        assert!(resolve_in(&design,&model,&current).unwrap().result.is_some());
     }
 }

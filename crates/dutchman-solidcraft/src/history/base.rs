@@ -1041,10 +1041,9 @@ mod tests {
 /// Resolve evaluated topology before consulting the legacy captured-body adapter.
 pub(crate) fn profile_models(model: &Model, feature: &Value) -> Option<(Model, Option<Model>)> {
     let document = dutchman_core::ir_wire::to_value(&model.ir).ok()?;
-    let features = document.pointer("/model/features")?.as_array()?;
-    let states = dutchman_core::evaluation_states::resolve(
+    let states = dutchman_core::evaluation_states::resolve_in(
         document.get("design").unwrap_or(&Value::Null),
-        features,
+        document.get("model")?,
         feature,
     )
     .unwrap_or_default();

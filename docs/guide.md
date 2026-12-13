@@ -1739,3 +1739,20 @@ visible diagnostics, never substitutes for complete result states.
 It also reports `input_state`, `result_state`, `final_unchanged`, and `evaluation_lookup`.
 An absent evaluation is distinct from one that exists but has no usable bodies. No evaluation
 or feature identities are printed.
+
+
+The profile probe's `scope_diagnostics` remains available when evaluated-state lookup fails.
+It shows scope/component counts, part counts, timeline membership by exact feature identity,
+which scope owns the feature's sketch or body, and the selected scope and selection reason.
+`evaluation_keys` lists numeric scope indices, feature ordinals and relative ordinals without
+printing source identities. Unknown evaluation scopes receive distinct numeric indices.
+`failure_reason` and `lookup_failure` state the failed selection or indexing step; ambiguity
+messages include the candidate count. Incomplete membership scans are marked as incomplete,
+and a null ordinal means an evaluation could not be associated with a projected feature.
+
+An unscoped feature can use the single implied part scope, its sketch/body owner's scope, or
+its unique timeline membership. If the same feature identity occurs in a flattened timeline
+and the part's own timeline, a uniquely identified part scope takes precedence and the probe
+says so. Ordinals are validated within that scope rather than across unrelated components;
+an ordered scope timeline supplies order when projected ordinals are missing or repeated.
+Conflicting definitions or equally supported part scopes remain refusals.

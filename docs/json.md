@@ -2555,3 +2555,10 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+
+The development profile probe also emits `scope_diagnostics` on failed lookups: anonymous
+scope/component counts, per-scope feature membership and ownership, evaluation scope indices
+and ordinals, and count-bearing ambiguity reasons. These diagnostics contain no source
+identities and are separate from the versioned conversion report. Implied part-scope
+selection changes no conversion report fields or schema versions.

@@ -29,7 +29,7 @@ pub(super) fn states(
     feature: &Value,
     ctx: &Context,
 ) -> dutchman_core::evaluation_states::ProfileStates {
-    dutchman_core::evaluation_states::resolve(ctx.design, ctx.arena("features"), feature)
+    dutchman_core::evaluation_states::resolve_in(ctx.design, ctx.model, feature)
         .unwrap_or_default()
 }
 
@@ -609,6 +609,51 @@ mod tests {
         )
         .unwrap();
         inspect(feature, &ctx, volume)
+    }
+
+    #[test]
+    fn an_unscoped_feature_in_a_single_part_timeline_confirms_its_inferred_profile() {
+        let (mut wire,mut feature) = fixture(std::f64::consts::FRAC_PI_2,true);
+        feature["ordinal"] = json!(1);
+        feature["definition"]["value"]["value"]["construction"]["value"]["profile"] = json!({
+            "kind":"sketch_selection","value":{"sketch":"s","selections":["synthetic:opaque"]}
+        });
+        let mut result = wire["history_bodies"][0]["topology"].clone();
+        result["bodies"] = json!([{"id":"result-body"}]);
+        wire["history_bodies"] = json!([]);
+        let points = [[8.0,0.0],[10.0,0.0],[10.0,3.0],[8.0,3.0]];
+        let mut members = Vec::new();
+        for (i,(a,b)) in points.iter().zip(points.iter().cycle().skip(1)).take(4).enumerate() {
+            let id = format!("other-{i}");
+            wire["sketch_entities"].as_array_mut().unwrap().push(json!({"id":id,"sketch":"s","construction":false,
+                "geometry":{"kind":"line","start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}},"endpoint_refs":[]}));
+            members.push(json!({"entity":id,"reversed":false}));
+        }
+        wire["sketches"][0]["profiles"].as_array_mut().unwrap().push(json!(members));
+        let sketch = json!({"id":"sketch-feature","ordinal":0,"name":"Sketch","suppressed":false,
+            "definition":{"kind":"operation","value":{"kind":"sketch","value":{"sketch":{"kind":"planar","sketch":"s"}}}}});
+        wire["features"] = json!([sketch,feature]);
+        wire["product_definitions"] = json!([{"id":"part","kind":"part","sketches":["s"],"bodies":[]}]);
+        let evaluation = |id: &str, after: bool, records: Value| json!({"id":id,"scope":"part","status":"current",
+            "of":{"kind":"state","value":{"kind":if after {"after"} else {"before"},"value":{"kind":"feature","value":"f"}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}});
+        wire["design"] = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":"sketch-feature"},{"kind":"feature","value":"f"}],"rollback":{"kind":"end"}}}],
+            "features":[{"id":"f","definition":{"operation":{"kind":"revolve"}}}],
+            "evaluations":[evaluation("input",false,json!({"bodies":[]})),evaluation("result",true,result)]});
+        assert!(feature.get("product_definition").is_none() && feature.get("scope").is_none());
+        let mut ctx = Context::testing(&wire);
+        ctx.design = &wire["design"];
+        let resolved = states(&feature,&ctx);
+        assert!(resolved.input.is_some() && resolved.result.is_some());
+        let mut report = dutchman_core::Report::default();
+        let mut history = super::super::History::default();
+        let mapped = super::super::map_feature(&sketch,&mut ctx,&mut report,&mut history.features).unwrap();
+        if let super::super::Mapped::Feature(mapped) = mapped { history.features.push(mapped); }
+        let mapped = super::super::infer::map(&feature,&mut ctx,&mut report,&mut history,&[],false,&mut super::super::infer::Unmeasured);
+        assert!(matches!(mapped,Some(Ok(super::super::Mapped::Feature(_)))),"{report:?}");
+        assert_eq!(ctx.inferred.as_ref().unwrap().matches,1);
+        assert_eq!(ctx.inferred.as_ref().unwrap().against,dutchman_core::InferredAgainst::StoredBodies);
     }
 
     #[test]
