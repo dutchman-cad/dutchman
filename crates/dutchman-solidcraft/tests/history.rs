@@ -3749,7 +3749,7 @@ fn a_hole_on_the_face_of_a_box_primitive_maps() {
 fn a_hole_on_a_face_the_box_primitive_lacks_still_refuses() {
     // The box stops at z = 8, so the face at z = 10 is not one of its faces.
     let why = mapped_hole(&holed_box(8.0)).unwrap_err();
-    assert!(why.contains("not proven to exist before the hole"), "{why}");
+    assert!(why.contains("SolidCraft's replay"), "{why}");
 }
 
 #[test]
@@ -4580,7 +4580,7 @@ fn a_hole_on_a_historical_plane_the_cube_never_had_is_refused() {
         ..model
     };
     let why = mapped_hole(&model).unwrap_err();
-    assert!(why.contains("not proven to exist before the hole"), "{why}");
+    assert!(why.contains("does not drill into its entry face"), "{why}");
 }
 
 /// A synthetic 10 mm box with a 2 mm fillet on its vertical origin edge, or
@@ -4714,6 +4714,57 @@ fn curved_hole_entries_require_replay_even_when_the_plane_is_known() {
         reason.contains("SolidCraft's replay") && reason.contains("verification turned off"),
         "{reason}"
     );
+}
+
+/// The cube's wall at x = 10, which no extrusion cap accounts for.
+fn side_wall_hole() -> Model {
+    let model = historical_hole(false, directed([10.0, 5.0, 5.0], [-1.0, 0.0, 0.0]));
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for row in wire["model"]["feature_input_topologies"][0]["edge_geometry"]
+        .as_array_mut()
+        .unwrap()
+    {
+        for key in ["start", "interior", "end", "tangent"] {
+            let [x, y] = ["x", "y"].map(|axis| row[key][axis].clone());
+            row[key] = json!({"x": if key == "tangent" { json!(0.0) } else { json!(10.0) },
+                "y": x, "z": y});
+        }
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn a_hole_on_an_extrusions_side_wall_waits_for_replay_to_prove_the_face() {
+    let (_, report) = convert(
+        &side_wall_hole(),
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .replay(Verification::Off)
+            .target_version(Some("0.40.0".parse().unwrap())),
+    );
+    let reason = report.outcome().unwrap().features[3]
+        .reason
+        .as_deref()
+        .unwrap();
+    assert!(
+        reason.contains("SolidCraft's replay") && reason.contains("verification turned off"),
+        "{reason}"
+    );
+}
+
+#[test]
+fn solidcraft_replays_a_hole_on_an_extrusions_side_wall() {
+    let Some(cli) = curved_hole_cli() else { return };
+    let (bytes, report) = written_with(&side_wall_hole(), &replaying(&cli));
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    assert_eq!(volumes(&cli, &bytes).len(), 1);
 }
 
 /// Circular entry boundaries need replay support from SolidCraft 0.40 or newer.
