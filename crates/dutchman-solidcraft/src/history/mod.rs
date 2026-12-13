@@ -3709,8 +3709,10 @@ fn restore_sketch_feature_profiles(document: &mut Value, ir: &cadmpeg_ir::CadIr)
 /// Run the existing cap proof for a complete feature-bound line ring, without
 /// changing the sketch's loop table or its existing whole-sketch selector.
 fn requires_coincident_face_proof(feature: &Value) -> bool {
-    feature.pointer("/source_properties/coincident_fragment_face_proof")
-        .and_then(Value::as_str) == Some("required")
+    feature
+        .pointer("/source_properties/coincident_fragment_face_proof")
+        .and_then(Value::as_str)
+        == Some("required")
 }
 
 fn feature_profile_cap(feature: &Value, ctx: &Context) -> Result<bool, String> {

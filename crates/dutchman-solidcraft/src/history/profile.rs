@@ -429,12 +429,8 @@ pub(super) fn coincident_area(profile: Option<&Value>, ctx: &Context) -> Option<
             return None;
         }
     }
-    let (rings, _) = super::crossing::sampled_trimmed_rings(
-        &[boundary.as_slice()],
-        &entities,
-        false,
-        &[false],
-    )?;
+    let (rings, _) =
+        super::crossing::sampled_trimmed_rings(&[boundary.as_slice()], &entities, false, &[false])?;
     let area = super::crossing::ring_area(rings.first()?);
     (area.is_finite() && area > 0.0).then_some(area)
 }

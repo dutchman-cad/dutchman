@@ -1103,7 +1103,8 @@ impl Rows {
                 fn take_face_proof(value: &mut Value) -> bool {
                     match value {
                         Value::Object(fields) => {
-                            let mut required = fields.remove("_coincident_face_proof") == Some(json!(true));
+                            let mut required =
+                                fields.remove("_coincident_face_proof") == Some(json!(true));
                             for value in fields.values_mut() {
                                 required |= take_face_proof(value);
                             }
@@ -1120,8 +1121,12 @@ impl Rows {
                     }
                 }
                 if take_face_proof(&mut definition) {
-                    if let Some(properties) = row.get_mut("source_properties").and_then(Value::as_object_mut) {
-                        properties.insert("coincident_fragment_face_proof".into(), json!("required"));
+                    if let Some(properties) = row
+                        .get_mut("source_properties")
+                        .and_then(Value::as_object_mut)
+                    {
+                        properties
+                            .insert("coincident_fragment_face_proof".into(), json!("required"));
                     }
                 }
                 set_operation(&mut row, definition);

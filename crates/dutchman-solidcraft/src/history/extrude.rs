@@ -458,15 +458,19 @@ pub(crate) fn map(
     }
 
     if super::requires_coincident_face_proof(feature) {
-        let refusal = "coincident fragment carriers are not supported yet without matching source end faces";
+        let refusal =
+            "coincident fragment carriers are not supported yet without matching source end faces";
         if surface || face_profile || thin.is_some() || operation != "new_body" {
             return Err(refusal.into());
         }
         let end = end.as_ref().ok_or(refusal)?;
         // A feature-local state is authoritative even when a later operation
         // changes the body's final faces. Never substitute a different state.
-        let stored = if let (Some(states), Some(id)) = (ctx.states(), feature.get("id").and_then(Value::as_str)) {
-            states.output_topology(id)
+        let stored = if let (Some(states), Some(id)) =
+            (ctx.states(), feature.get("id").and_then(Value::as_str))
+        {
+            states
+                .output_topology(id)
                 .map_err(|reason| format!("{refusal}: {reason}"))?
                 .map(|records| serde_json::to_value(records.as_ref()))
                 .transpose()
@@ -487,7 +491,9 @@ pub(crate) fn map(
             Ok(false) => return Err(refusal.into()),
             Err(reason) => {
                 ctx.profile_mismatch = true;
-                return Err(format!("coincident fragment carriers are not supported yet: {reason}"));
+                return Err(format!(
+                    "coincident fragment carriers are not supported yet: {reason}"
+                ));
             }
         }
     }

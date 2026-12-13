@@ -252,7 +252,10 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
             if det.abs() < EPS {
                 if cross(sub(r, p), d).abs() < EPS {
                     if dot(d, d) <= EPS * EPS || dot(e, e) <= EPS * EPS {
-                        return Err("coincident fragment carriers with zero length are not supported yet".into());
+                        return Err(
+                            "coincident fragment carriers with zero length are not supported yet"
+                                .into(),
+                        );
                     }
                     // Collinear bounded segments partition one another only at
                     // their endpoints. Filtering below keeps just the endpoints
@@ -448,7 +451,11 @@ pub(super) fn ring(
                 }
                 return Err(format!(
                     "{}fragment {id} cut count mismatch: expected {expected}, found {}",
-                    if needs_face_proof { "coincident fragment carriers are not supported yet: " } else { "" },
+                    if needs_face_proof {
+                        "coincident fragment carriers are not supported yet: "
+                    } else {
+                        ""
+                    },
                     cuts.len()
                 ));
             }
@@ -474,8 +481,7 @@ pub(super) fn ring(
                 .get("interval")
                 .and_then(Value::as_array)
                 .and_then(|v| Some((v.first()?.as_f64()? + v.get(1)?.as_f64()?) / 2.));
-            (c.same_carrier(*other)
-                || matches!((c, *other), (Curve::Line(..), Curve::Line(..))))
+            (c.same_carrier(*other) || matches!((c, *other), (Curve::Line(..), Curve::Line(..))))
                 && ((near(*start, c.at(a)) && near(*end, c.at(b)))
                     || (near(*end, c.at(a)) && near(*start, c.at(b))))
                 && midpoint.is_some_and(|t| near(other.at(t), c.at((a + b) / 2.)))
@@ -595,8 +601,12 @@ mod tests {
             ("right".into(), line((6., 0.), (6., 2.))),
             ("top".into(), line((6., 2.), (2., 0.))),
         ]);
-        let result = ring(&json!([edge("long", 1, 2), edge("short", 0, 1),
-            {"entity":"right"}, {"entity":"top"}]), &curves).unwrap();
+        let result = ring(
+            &json!([edge("long", 1, 2), edge("short", 0, 1),
+            {"entity":"right"}, {"entity":"top"}]),
+            &curves,
+        )
+        .unwrap();
         assert_eq!(result.as_array().unwrap().len(), 3);
         assert_eq!(result[0]["interval"], json!([1. / 3., 1.]));
         assert_eq!(result[0]["_coincident_face_proof"], true);
