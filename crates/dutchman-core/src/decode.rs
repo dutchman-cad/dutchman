@@ -373,7 +373,7 @@ fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Repo
             Severity::Degraded,
             "feature history",
             "alibre/history.not-supported",
-            "the assembly's components are written with their placements, grounding, joints and configurations, and their bodies as geometry; writing the Alibre feature models of its parts as editable history, sketches and parameters is not supported yet. Edit the geometry in SolidCraft or keep the original Alibre files for history edits",
+            "the assembly's components are written with their placements, grounding, joints, and configurations, and their bodies as geometry; writing the Alibre feature models of its parts as editable history, sketches, and parameters is not supported yet. Edit the geometry in SolidCraft or keep the original Alibre files for history edits",
         );
         return;
     }
@@ -2125,7 +2125,7 @@ mod tests {
         super::alibre_history_note(crate::Format::AlibreAssembly, &ir, &mut assembly);
         let loss = assembly.losses().first().unwrap();
         assert_eq!(loss.code.as_deref(), Some("alibre/history.not-supported"));
-        assert!(loss.detail.contains("joints and configurations"));
+        assert!(loss.detail.contains("joints, and configurations"));
         assert!(
             super::no_geometry_message(crate::Format::AlibreAssembly).contains("component files")
         );
