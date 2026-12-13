@@ -1690,11 +1690,14 @@ rebuilt history are not labeled perfect; their detailed result cards remain avai
 ### Saved cylindrical hole supports
 
 A radial hole referring to one forward saved cylindrical face can be rebuilt on
-SolidCraft 0.62 or newer when the face belongs to the hole's input checkpoint at
-its timeline ordinal. The saved surface supplies the cylinder's axis, origin and
+SolidCraft 0.62 or newer when the face belongs to the latest stored evaluation
+before the hole, even when that evaluation is several features earlier. A unique
+legacy input checkpoint remains a fallback when no prior evaluation is stored. The saved surface supplies the cylinder's axis, origin and
 radius, so a preceding join, cut or multi-curve profile need not reconstruct it.
 The spatial placement must lie on the cylinder within tolerance, and its drilling
 axis must be radial and point inward. Ambiguous unsigned entries remain refused.
+A support first recorded in this hole's result or later remains refused with
+"the support face first appears after this hole".
 
 Without that input-state evidence, the existing proof remains available: the
 immediately preceding solid must establish the full cylinder and finite height

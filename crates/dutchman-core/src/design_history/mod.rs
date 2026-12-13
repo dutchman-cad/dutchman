@@ -28,6 +28,8 @@ mod datum;
 #[allow(dead_code)]
 mod dress_up;
 mod extent;
+/// Shared latest-before evaluation evidence for saved topology selections.
+pub mod input_evaluation;
 mod json;
 #[allow(dead_code)]
 mod move_face;

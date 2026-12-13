@@ -294,5 +294,29 @@ fn update(target: &mut BTreeMap<String, Value>, id: String, value: &Value) {
     }
 }
 
+/// Shared bounded state composition for timeline input lookups and diagnostics.
+pub(crate) fn resolve_evaluation_faces(
+    rows: &[Value],
+    requests: &[(&str, &str, Option<&str>)],
+    face: &str,
+) -> Vec<Option<bool>> {
+    let Ok(mut forest) = Forest::new(rows) else {
+        return vec![None; requests.len().min(MAX_RECORDS)];
+    };
+    requests
+        .iter()
+        .take(MAX_RECORDS)
+        .map(|(id, scope, configuration)| {
+            let state = forest.resolve(id, scope, *configuration).ok()?;
+            Some(
+                state
+                    .records
+                    .get("faces")
+                    .is_some_and(|faces| faces.contains_key(face)),
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests;

@@ -1174,7 +1174,29 @@ fn saved_round_checked(
         .and_then(unit)
         .ok_or("saved_axis_missing")?;
     let radius = number(surface.get("radius")).ok_or("saved_radius_missing")?;
-    if saved_face_in_input(feature, id, ctx) {
+    let temporal = dutchman_core::design_history::input_evaluation::face(
+        ctx.design,
+        ctx.arena("features"),
+        feature
+            .get("id")
+            .and_then(Value::as_str)
+            .ok_or("hole_id_missing")?,
+        id.as_str().ok_or("saved_face_id_missing")?,
+    );
+    if temporal.first_appears_after_hole {
+        return Err("support_first_appears_after_hole");
+    }
+    let in_input = if temporal.has_input_evaluation {
+        // A selected state is authoritative: neither an older evaluation nor
+        // builder reconstruction may override absence or unresolved membership.
+        if temporal.input_contains_face != Some(true) {
+            return Err("support_not_proven_in_latest_input");
+        }
+        true
+    } else {
+        saved_face_in_input(feature, id, ctx)
+    };
+    if in_input {
         if radius <= 0.0 {
             return Err("saved_positive_radius");
         }
@@ -1291,6 +1313,7 @@ fn saved_round_checked(
     })
 }
 
+#[cfg(test)]
 fn saved_round(feature: &Value, selection: &Value, ctx: &Context) -> Option<Round> {
     saved_round_checked(feature, selection, ctx).ok()
 }
@@ -1302,7 +1325,18 @@ fn round_face(
     selection: Option<&Value>,
     ctx: &Context,
 ) -> Result<Option<Round>, String> {
-    if let Some(round) = selection.and_then(|s| saved_round(feature, s, ctx)) {
+    let saved =
+        selection.and_then(
+            |selection| match saved_round_checked(feature, selection, ctx) {
+                Ok(round) => Some(Ok(round)),
+                Err("support_first_appears_after_hole") => Some(Err(
+                    "the support face first appears after this hole".to_owned(),
+                )),
+                Err(_) => None,
+            },
+        );
+    if let Some(saved) = saved {
+        let round = saved?;
         if round.radial_only && !crate::VersionGate::SavedCylinderHole.supported(ctx.target_version)
         {
             return Err("a hole on a saved input cylinder needs SolidCraft 0.62 or newer; keep the original geometry for this target".to_owned());
@@ -2056,6 +2090,36 @@ mod tests {
         multiple["face"]["value"] = json!(["wall", "wall"]);
         ctx.target_version = crate::SolidCraftVersion::from_minor(0, 62);
         assert!(placement(&feature, &multiple, &mut ctx).is_err());
+    }
+
+    #[test]
+    fn a_saved_cylinder_from_two_features_earlier_uses_the_shared_input_lookup() {
+        let (mut model, feature, definition) = joined_input_cylinder();
+        model["feature_input_topologies"] = json!([]);
+        model["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"base", "ordinal":0}));
+        let evaluation = json!({"id":"old", "scope":"part", "status":"current",
+            "of":{"kind":"state", "value":{"kind":"after", "value":{"kind":"feature", "value":"base"}}},
+            "content":{"base":{"kind":"empty"}, "delta":{"records":{"faces":[{"id":"wall"}]},
+                "removed":[], "names":[], "owners":{}, "members":{}, "instance_bodies":[], "poses":[]}}});
+        let mut design = json!({"scopes":[{"definition":"part"}], "evaluations":[evaluation]});
+        {
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.target_version = crate::SolidCraftVersion::from_minor(0, 62);
+            assert!(map(&feature, &definition, &mut ctx, &mut Report::default()).is_ok());
+        }
+        // A face introduced by this hole's result must not supply its own entry.
+        design["evaluations"][0]["of"]["value"]["value"]["value"] = json!("hole");
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        ctx.target_version = crate::SolidCraftVersion::from_minor(0, 62);
+        assert_eq!(
+            placement(&feature, &definition, &mut ctx).unwrap_err(),
+            "the support face first appears after this hole"
+        );
     }
 
     /// A sketch 10 mm up on XY with a circle about (3, 4) and a lone point at (-1, 0).

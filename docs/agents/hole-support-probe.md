@@ -21,16 +21,29 @@ only the check names in `writer_failed_checks`. Retries may produce multiple
 checks, which are deduplicated. `raw_structure_first_failed_check` is supplemental:
 it does not establish mapping success or reproduce profile normalization.
 
-Input-state membership prefers a current design evaluation explicitly before the
-hole at its feature ordinal. It materializes the base evaluation chain and face
-deltas; missing bases, ambiguous evaluations or unhandled removals yield unknown.
-`support_in_design_evaluation_at_hole_ordinal` reports this separately.
-The legacy fallback requires an input state for the hole and resolves its
-`input_of` feature to the hole's timeline ordinal before checking the selected face
-in that state's face list. It never infers membership from the face's body owner.
-Without such a state, membership is `null`, rather than a guessed `false`.
-`input_ordinal_evidence` states the evidence used; it does not claim that the legacy
-input topology supplies an independent evaluation timestamp.
+Input-state membership selects the latest eligible evaluation before the hole's
+input boundary, even when that evaluation belongs to a feature several steps
+earlier. It uses `design_history::input_evaluation::face` in both the writer and
+reader example. State composition reuses main's bounded stored-state resolver
+used by blend and dress-up readers. Selection follows #1583's latest-before rule;
+#1583's `StateIndex` itself is not present on main at this pin.
+
+`support_containing_evaluations` lists every resolved containing evaluation in
+the active scope/configuration, with relative position `before`, `own` (the hole's
+result), or `after`. `evaluation_lookup_trace` also includes noncontaining and
+unresolved evaluations and marks which one supplies input. These lists expose no
+IDs or absolute ordinals. `writer_input_lookup` names the lookup used. Delta/base
+chains are composed, including removals; the lookup never searches past a later
+noncontaining input just to find an older matching face. Stale, ambiguous or
+unresolved states do not prove membership. Unknown container boundaries remain
+unresolved rather than inventing an order.
+
+When no prior design evaluation is available, the existing legacy hole input
+checkpoint remains a fallback. Its `input_of` feature must resolve to the hole's
+ordinal; body ownership is not evidence. A support whose first resolved occurrence
+is the hole's own result or a later evaluation is refused with
+`the support face first appears after this hole`. The runner includes that refusal
+as well as the original generic curved-face refusal.
 
 `axis_relation` is `radial`, `parallel`, `skew`, or `unknown`. `radial` requires both
 perpendicular axes and the same cylinder-axis crossing tolerance the writer uses.
@@ -41,9 +54,10 @@ axis uses its origin for that distance; a directed placement uses its entry poin
 ## Saved-input cylinder proof
 
 The saved surface now supplies the carrier directly when exactly one saved,
-forward cylinder face belongs to a unique input checkpoint for the hole. The
-checkpoint's input feature must resolve uniquely and have the same ordinal as
-the hole. Face membership must occur exactly once; body ownership is insufficient.
+forward cylinder face belongs to the latest resolved input evaluation before the
+hole, or to its unique legacy input checkpoint when no prior evaluation exists.
+The input boundary comes from timeline order, with explicit legacy ordinals used
+only when the design timeline is absent. Body ownership is insufficient.
 The surface must give a finite origin, finite positive radius and nonzero axis.
 This path requires SolidCraft 0.62 or newer and does not reconstruct the preceding
 builder or derive a finite height from it. The directed placement must be on the
