@@ -238,9 +238,30 @@ fn a_tapped_hole_keeps_its_designation_hand_class_and_thread_length() {
     }));
     assert_eq!(
         row["value"]["shape"]["construction"]["value"]["specification"],
-        json!({"kind": "threaded", "designation": "M6", "class": "6H", "pitch": 1.0,
+        json!({"kind": "threaded", "standard": "ISO", "designation": "M6", "class": "6H", "pitch": 1.0,
             "hand": "left", "modeled": false, "depth": {"kind": "blind", "depth": 8.0}})
     );
+}
+
+#[test]
+fn tapped_holes_keep_the_selected_standard_and_its_designation_together() {
+    for own_standard in [false, true] {
+        let row = hole_row(hole(bore(5.0), |hole| {
+            hole["standard"] = json!({"standard":"ISO", "size":lit(json!("M6"))});
+            hole["thread"] = json!({"modeled":lit(json!(false))});
+            if own_standard {
+                hole["thread"]["standard"] =
+                    json!({"standard":"ANSI", "size":lit(json!("1/4-20"))});
+            }
+        }));
+        let spec = &row["value"]["shape"]["construction"]["value"]["specification"];
+        assert_eq!(spec["standard"], if own_standard { "ANSI" } else { "ISO" });
+        assert_eq!(
+            spec["designation"],
+            if own_standard { "1/4-20" } else { "M6" }
+        );
+        assert_eq!(spec["modeled"], false);
+    }
 }
 
 #[test]

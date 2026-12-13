@@ -157,3 +157,7 @@ or include unselected sketch geometry.
 Assembly completeness counts a component refused for missing placement once.
 Bodies covered by that refusal do not add duplicate missing-occurrence entries;
 independent decoded bodies with no written occurrence still count as omissions.
+
+Tapped-hole history retains the named thread standard beside its designation.
+An explicitly stated thread standard takes precedence over the hole's standard;
+when the thread has none, both the name and size use the hole standard.

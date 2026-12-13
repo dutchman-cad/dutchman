@@ -765,6 +765,13 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
     let standard = thread.get("standard").or_else(|| operation.get("standard"));
     let mut spec = Map::new();
     spec.insert("kind".to_owned(), json!("threaded"));
+    if let Some(name) = standard
+        .and_then(|standard| standard.get("standard"))
+        .and_then(Value::as_str)
+    {
+        spec.insert("standard".to_owned(), json!(name));
+    }
+
     if let Some(size) = standard.and_then(|standard| standard.get("size")) {
         let size = literal(size)
             .and_then(Value::as_str)
