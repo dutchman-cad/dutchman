@@ -301,7 +301,9 @@ pub(super) fn map(
         return Some(Err(reason));
     }
     Some(Err(if tried > 0 {
-        unconfirmed.to_owned()
+        if inferred_profile && super::profile_evidence::result(feature,ctx).is_none() {
+            format!("{unconfirmed}: {}",super::profile_evidence::missing_states(feature,ctx))
+        } else { unconfirmed.to_owned() }
     } else {
         mapping_failure.unwrap_or_else(|| unconfirmed.to_owned())
     }))
@@ -340,7 +342,9 @@ fn source_confirmed(
     params: &[Value],
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
-    if super::profile_evidence::result(feature, ctx).is_none() {
+    let states = super::profile_evidence::states(feature, ctx);
+    let using_final = super::profile_evidence::result(feature, ctx).is_none();
+    if using_final && !(states.input.is_some() && states.final_unchanged) {
         return None;
     }
     let started = Instant::now();
@@ -401,7 +405,7 @@ fn source_confirmed(
         history,
         report,
         Measure {
-            against: InferredAgainst::StoredBodies,
+            against: if using_final { InferredAgainst::OriginalShape } else { InferredAgainst::StoredBodies },
             deviation: None,
         },
         candidates.len(),
@@ -409,7 +413,7 @@ fn source_confirmed(
     );
     ctx.profile_unverified = false;
     report.push_coded(Severity::Degraded, describe(feature), "history/profile-region-inferred",
-        "Dutchman inferred a unique profile region from the feature's own stored result: matching sweep caps, Pappus volume, or complete stored-state replay");
+        "Dutchman inferred a unique profile region from evaluated source geometry: matching sweep caps, Pappus volume, or input-state replay");
     Some(Ok(mapped))
 }
 
@@ -423,6 +427,7 @@ pub(crate) fn probe(model: &dutchman_core::Model, check: &mut Check<'_>) -> Valu
     let mut ctx =
         Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
     ctx.source = Some(model);
+    ctx.design = document.get("design").unwrap_or(&Value::Null);
     let mut history = History::default();
     let mut rows = Vec::new();
     let mut features: Vec<_> = ctx.arena("features").iter().collect();
@@ -457,9 +462,7 @@ pub(crate) fn probe(model: &dutchman_core::Model, check: &mut Check<'_>) -> Valu
             .map(|candidate| {
                 let evidence = super::profile_evidence::inspect(candidate, &ctx, volume);
                 let mut row = serde_json::to_value(&evidence).unwrap_or(Value::Null);
-                let step = if !evidence.stored_result {
-                    "no stored result state"
-                } else if evidence.confirmed {
+                let step = if evidence.confirmed {
                     "source evidence matches"
                 } else if let Some(trial) =
                     Trial::map(candidate, None, &ctx, &history, &[], &mut None)
@@ -483,7 +486,12 @@ pub(crate) fn probe(model: &dutchman_core::Model, check: &mut Check<'_>) -> Valu
                 row
             })
             .collect();
-        rows.push(json!({"kind":kind,"candidate_regions":candidates.len(),"candidates":evidence}));
+        let evaluations = dutchman_core::evaluation_states::around(ctx.design,ctx.arena("features"),feature).ok();
+        let lookup = if evaluations.is_some() { "available" } else { "scope or timeline unavailable or ambiguous" };
+        let states = super::profile_evidence::states(feature,&ctx);
+        rows.push(json!({"kind":kind,"candidate_regions":candidates.len(),"candidates":evidence,
+            "evaluations":evaluations,"evaluation_lookup":lookup,"input_state":states.input.is_some(),
+            "result_state":states.result_kind,"final_unchanged":states.final_unchanged}));
     }
     json!({"features":rows})
 }

@@ -1715,3 +1715,27 @@ boundary distance, area and volume ratios, axis placement and planar end-face co
 Unavailable measurements are null; missing stored geometry is distinct from an evaluation
 result reference whose geometry was not captured. A probe context cannot invent missing
 preceding target bodies, so a candidate can report that it cannot be mapped in that context.
+
+
+Profile confirmation resolves design evaluations through the bounded state composer shared
+with input-state readers, within the feature's scope and active configuration. It prefers the
+feature's own evaluation; otherwise it can use the first later evaluation when no other
+unsuppressed feature intervenes (for example, an evaluation just before the next feature).
+Legacy captured history bodies remain a fallback. Repeated or failed evaluations cannot
+silently supply a different state.
+
+When no such result exists, a captured input can be imported and the candidate sweep or
+boolean applied to it. The final body is a comparison witness only when every later active
+feature is known to leave geometry unchanged. Explicit body scopes that cannot be rebound
+are refused rather than dropped. Missing input and result states are named in the refusal;
+unknown later effects and ambiguous matching candidates retain the original geometry.
+
+The anonymous profile probe now lists `evaluations` for each feature: `relative_ordinal`
+(negative before the feature, zero at it, positive after), `after_feature` (before/after the
+referenced feature at that ordinal), and `has_bodies` (null if composition is unavailable).
+Tool results and state positions that cannot be placed on the feature timeline are listed
+with null relative ordinals and before/after flags, and a static `position_kind`. They are
+visible diagnostics, never substitutes for complete result states.
+It also reports `input_state`, `result_state`, `final_unchanged`, and `evaluation_lookup`.
+An absent evaluation is distinct from one that exists but has no usable bodies. No evaluation
+or feature identities are printed.

@@ -25,17 +25,30 @@ pub(crate) struct Evidence {
     pub(crate) planar_end_faces: Option<usize>,
 }
 
-pub(super) fn result<'a>(feature: &Value, ctx: &'a Context) -> Option<&'a Value> {
+pub(super) fn states(feature: &Value, ctx: &Context) -> dutchman_core::evaluation_states::ProfileStates {
+    dutchman_core::evaluation_states::resolve(ctx.design, ctx.arena("features"), feature)
+        .unwrap_or_default()
+}
+
+pub(super) fn result(feature: &Value, ctx: &Context) -> Option<Value> {
+    if let Some(result) = states(feature, ctx).result { return Some(result); }
     let id = feature.get("id")?;
-    let mut results = ctx
-        .arena("history_bodies")
-        .iter()
+    let mut results = ctx.arena("history_bodies").iter()
         .filter(|nest| nest.get("produced_by") == Some(id));
     let result = results.next()?;
-    if results.next().is_some() {
-        return None;
+    if results.next().is_some() { return None; }
+    result.get("topology").cloned()
+}
+
+pub(super) fn missing_states(feature: &Value, ctx: &Context) -> &'static str {
+    let states = states(feature, ctx);
+    if states.input.is_none() {
+        "its inferred profile could not be confirmed: the input evaluation and own or attributable result evaluation are missing"
+    } else if states.final_unchanged {
+        "its inferred profile could not be confirmed: own and attributable result evaluations are missing; replay from the input against the final body is unavailable or differs"
+    } else {
+        "its inferred profile could not be confirmed: own and attributable result evaluations are missing; later geometry changes prevent using the final body"
     }
-    result.get("topology")
 }
 
 /// A single simple straight boundary. Curved or compound profiles remain replay candidates.
@@ -105,27 +118,42 @@ pub(super) fn inspect(feature: &Value, ctx: &Context, volume: Option<f64>) -> Ev
         .iter()
         .filter(|nest| nest.get("produced_by") == feature.get("id"))
         .count();
+    let resolved = states(feature, ctx);
     let mut evidence = Evidence {
         step: if count > 1 {
             "several stored result bodies or states"
         } else {
-            "no stored result state"
+            "input evaluation and own or attributable result evaluation are missing"
         },
         stored_result: count > 0,
         stored_result_bodies: count,
-        own_evaluation_result: ctx
+        own_evaluation_result: resolved.own_exists || ctx
             .arena("feature_result_topologies")
             .iter()
             .any(|result| result.get("output_of") == feature.get("id")),
         ..Evidence::default()
     };
     let Some(topology) = result(feature, ctx) else {
+        if resolved.own_exists {
+            evidence.step = "own evaluation has no usable result bodies";
+        } else if resolved.input.is_some() {
+            evidence.step = "own and attributable result evaluations are missing; input state is available";
+        } else {
+            evidence.step = "input evaluation and own or attributable result evaluation are missing";
+        }
         return evidence;
     };
     evidence.stored_result = true;
+    evidence.stored_result_bodies = topology.get("bodies").and_then(Value::as_array).map_or(1, Vec::len);
+    let transformed = topology.get("bodies").and_then(Value::as_array).into_iter().flatten()
+        .chain(topology.get("body")).any(|body| body.get("transform").is_some_and(|v| !v.is_null()));
+    if transformed {
+        evidence.step = "transformed stored bodies require replay; direct cap proof is not supported yet";
+        return evidence;
+    }
     // A history topology stores one body rather than a bodies arena. The boundary
     // reader needs only its face/loop/edge/carrier arenas.
-    let local = Context::new(ctx.model).with_geometry(topology);
+    let local = Context::new(ctx.model).with_geometry(&topology);
     let op = super::operation(feature);
     let revolve = super::operation_kind(feature) == Some("revolve");
     let definition = if revolve {
@@ -551,6 +579,7 @@ mod tests {
 
     fn evidence(wire: &Value, feature: &Value, volume: Option<f64>) -> Evidence {
         let mut ctx = Context::testing(wire);
+        ctx.design = wire.get("design").unwrap_or(&Value::Null);
         super::super::sketch::map(
             &json!({"id":"sketch-feature","name":"Sketch"}),
             &json!({"sketch":{"kind":"planar","sketch":"s"}}),
@@ -559,6 +588,44 @@ mod tests {
         )
         .unwrap();
         inspect(feature, &ctx, volume)
+    }
+
+    #[test]
+    fn evaluated_own_and_attributable_later_caps_do_not_need_legacy_history_bodies() {
+        for own in [true,false] {
+            let (mut wire,mut feature) = fixture(std::f64::consts::FRAC_PI_2,true);
+            feature["ordinal"] = json!(1);
+            let mut geometry = wire["history_bodies"][0]["topology"].clone();
+            geometry["bodies"] = json!([{"id":"body"}]);
+            wire["history_bodies"] = json!([]);
+            wire["features"] = json!([
+                {"id":"sketch-feature","ordinal":0},feature,
+                {"id":"next","ordinal":2,"suppressed":false,"definition":{"kind":"operation","value":{"kind":"native"}}}
+            ]);
+            wire["design"] = json!({"scopes":[{"definition":"part"}],"evaluations":[{
+                "id":"result","scope":"part","status":"current",
+                "of":{"kind":"state","value":{"kind":if own {"after"} else {"before"},
+                    "value":{"kind":"feature","value":if own {"f"} else {"next"}}}},
+                "content":{"base":{"kind":"empty"},"delta":{"records":geometry,
+                    "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+            }]});
+            let fit = evidence(&wire,&feature,None);
+            assert!(fit.confirmed,"{}",fit.step);
+            assert!(fit.stored_result);
+            assert_eq!(fit.own_evaluation_result,own);
+            wire["design"]["evaluations"] = json!([]);
+            let absent = evidence(&wire,&feature,None);
+            assert!(!absent.confirmed);
+            assert!(absent.step.contains("input evaluation") && absent.step.contains("result evaluation"));
+        }
+    }
+
+    #[test]
+    fn missing_input_and_result_states_name_both_missing_witnesses() {
+        let (wire,feature) = fixture(std::f64::consts::TAU,false);
+        let ctx = Context::testing(&wire);
+        let reason = missing_states(&feature,&ctx);
+        assert!(reason.contains("input evaluation") && reason.contains("result evaluation"));
     }
 
     #[test]
@@ -575,7 +642,7 @@ mod tests {
         wire["history_bodies"] = json!([]);
         assert_eq!(
             evidence(&wire, &feature, None).step,
-            "no stored result state"
+            "input evaluation and own or attributable result evaluation are missing"
         );
     }
 

@@ -29143,3 +29143,14 @@ fn an_intermediate_extrude_chooses_one_of_several_regions_from_its_own_result() 
         dutchman_core::FeatureStatus::Blocked
     );
 }
+
+#[test]
+fn an_inferred_profile_without_evaluated_witnesses_names_the_missing_states() {
+    let model = unresolved_square_selection(&[]);
+    let (_,report) = convert(&model,&SolidCraftWriter::new().verification(Verification::Off));
+    let feature = &report.outcome().unwrap().features[1];
+    assert_eq!(feature.status,dutchman_core::FeatureStatus::Blocked);
+    let reason = feature.reason.as_deref().unwrap();
+    assert!(reason.contains("input evaluation"),"{reason}");
+    assert!(reason.contains("own or attributable result evaluation"),"{reason}");
+}

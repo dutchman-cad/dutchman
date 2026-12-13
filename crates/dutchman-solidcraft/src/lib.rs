@@ -1781,37 +1781,23 @@ impl history::infer::Host for Measuring<'_, '_> {
         budget: Duration,
     ) -> history::infer::Fit {
         use history::infer::Fit;
-        let Some(id) = feature.get("id").and_then(Value::as_str) else {
-            return Fit::Unknown;
-        };
-        let mut nests = self.model.ir.model.history_bodies.iter().filter(|nest| {
-            nest.produced_by
-                .as_ref()
-                .is_some_and(|producer| producer.as_str() == id)
-        });
-        let Some(nest) = nests.next() else {
-            return Fit::Unknown;
-        };
-        if nests.next().is_some() {
-            return Fit::Unknown;
-        }
         let started = dutchman_core::time::Instant::now();
-        let model = history::base::nested_model(self.model, nest, "Stored result");
+        let Some((model,input)) = history::base::profile_models(self.model,feature) else { return Fit::Unknown };
+        let replay;
+        let prefix = if let Some(input) = input {
+            if !VersionGate::HistoryBody.supported(self.writer.resolved_version()) { return Fit::Unknown; }
+            let Some(on_input) = history::base::profile_input(prefix,&input) else { return Fit::Unknown };
+            replay = on_input;
+            &replay
+        } else { prefix };
         let Ok(step) = step::restate(&model, &mut Report::default()) else {
             return Fit::Unknown;
         };
         let Some(remaining) = budget.checked_sub(started.elapsed()) else {
             return Fit::Unknown;
         };
-        match self.writer.bounded_profile_check(
-            &model,
-            prefix,
-            &step,
-            None,
-            true,
-            remaining,
-            self.progress,
-        ) {
+        let mut measuring = Measuring { writer: self.writer, model: &model, step: &step, progress: self.progress };
+        match history::infer::Host::extent_fit(&mut measuring, prefix, remaining) {
             Fit::Matches(mut measure) => {
                 measure.against = dutchman_core::InferredAgainst::StoredBodies;
                 Fit::Matches(measure)
@@ -1821,18 +1807,9 @@ impl history::infer::Host for Measuring<'_, '_> {
     }
 
     fn result_volume(&mut self, feature: &Value, budget: Duration) -> Option<f64> {
-        let id = feature.get("id")?.as_str()?;
-        let mut nests = self.model.ir.model.history_bodies.iter().filter(|nest| {
-            nest.produced_by
-                .as_ref()
-                .is_some_and(|producer| producer.as_str() == id)
-        });
-        let nest = nests.next()?;
-        if nests.next().is_some() {
-            return None;
-        }
         let started = dutchman_core::time::Instant::now();
-        let model = history::base::nested_model(self.model, nest, "Stored result");
+        let (model,_) = history::base::profile_models(self.model,feature)?;
+        if model.ir.geometry.bodies.len() != 1 { return None; }
         let step = step::restate(&model, &mut Report::default()).ok()?;
         let design = self
             .writer

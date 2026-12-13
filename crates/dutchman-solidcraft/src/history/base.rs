@@ -1036,3 +1036,106 @@ mod tests {
         assert!(later_changes(&base(1), &["body#1"], &ctx).is_empty());
     }
 }
+
+/// Expected profile result and, when available, the exact input geometry to replay on.
+/// Resolve evaluated topology before consulting the legacy captured-body adapter.
+pub(crate) fn profile_models(model: &Model, feature: &Value) -> Option<(Model, Option<Model>)> {
+    let document = dutchman_core::ir_wire::to_value(&model.ir).ok()?;
+    let features = document.pointer("/model/features")?.as_array()?;
+    let states = dutchman_core::evaluation_states::resolve(
+        document.get("design").unwrap_or(&Value::Null), features, feature,
+    ).unwrap_or_default();
+    let from_geometry = |geometry: Value| -> Option<Model> {
+        let mut ir = cadmpeg_ir::CadIr::empty();
+        ir.source.clone_from(&model.ir.source);
+        ir.tolerances.clone_from(&model.ir.tolerances);
+        ir.geometry = serde_json::from_value(geometry).ok()?;
+        let mut part = model.clone();
+        part.ir = ir;
+        part.name = "Profile state".to_owned();
+        part.source_file = None;
+        part.source_step = None;
+        part.assembly = None;
+        part.configuration_geometry.clear();
+        part.merge_bodies = false;
+        part.openscad = None;
+        Some(part)
+    };
+    let input = match states.input {
+        Some(geometry) => Some(from_geometry(geometry)?),
+        None => None,
+    };
+    if let Some(geometry) = states.result {
+        return Some((from_geometry(geometry)?, input));
+    }
+    let id = feature.get("id")?.as_str()?;
+    let mut nests = model.ir.model.history_bodies.iter().filter(|nest|
+        nest.produced_by.as_ref().is_some_and(|producer| producer.as_str() == id));
+    if let Some(nest) = nests.next() {
+        if nests.next().is_none() {
+            return Some((nested_model(model,nest,"Profile result"),input));
+        }
+        return None;
+    }
+    // Final geometry is a result witness only when the input is captured and all
+    // remaining active features are known not to change geometry.
+    if input.is_some() && states.final_unchanged {
+        return Some((from_geometry(document.get("geometry")?.clone())?,input));
+    }
+    None
+}
+
+/// Diagnostic replay of this candidate's sweep/boolean on its evaluated input, not
+/// on a guessed reconstruction of the prefix. Never remove an explicit body scope.
+pub(crate) fn profile_input(prefix: &History, input: &Model) -> Option<History> {
+    let candidate = prefix.features.last()?.clone();
+    if !matches!(candidate.get("type").and_then(Value::as_str),Some("extrude" | "revolve")) { return None; }
+    // Cardinality alone cannot bind a remembered target name to a body: that
+    // body may have disappeared from the evaluated input. Preserve the refusal.
+    if candidate.get("targets").is_some() { return None; }
+    let mut replay = prefix.clone();
+    replay.features.retain(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"));
+    if !input.ir.geometry.bodies.is_empty() {
+        let text = step::restate(input,&mut Report::default()).ok()?;
+        let id = replay.next_id;
+        replay.next_id = id.checked_add(1)?;
+        replay.features.insert(0,json!({"id":id,"type":"import","name":"Profile input",
+            "suppressed":false,"file":"profile-input.step","step":"",STEP:text}));
+    }
+    replay.features.push(candidate);
+    Some(replay)
+}
+
+#[cfg(test)]
+mod profile_state_tests {
+    use super::*;
+
+    fn input() -> Model {
+        Model {
+            ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+            fidelity: None, name: "Input".to_owned(), source_file: None,
+            source_step: None, assembly: None, configuration_geometry: Default::default(),
+            merge_bodies: false, openscad: None,
+        }
+    }
+
+    #[test]
+    fn profile_replay_imports_input_and_applies_only_the_candidate_sweep() {
+        let prefix = History {
+            features: vec![json!({"id":1,"type":"extrude"}),json!({"id":2,"type":"sketch"}),
+                json!({"id":3,"type":"extrude","operation":"cut","sketch":2})],
+            next_id: 4,
+            ..History::default()
+        };
+        let replay = profile_input(&prefix,&input()).unwrap();
+        assert_eq!(replay.features.iter().map(|row|row["type"].as_str().unwrap()).collect::<Vec<_>>(),
+            vec!["import","sketch","extrude"]);
+        assert_eq!(replay.features[0]["id"],4);
+        assert!(replay.features[0][STEP].as_str().unwrap().contains("ISO-10303-21"));
+        assert_eq!(replay.features[2],prefix.features[2]);
+        assert_eq!(replay.next_id,5);
+        let mut scoped = prefix;
+        scoped.features[2]["targets"] = json!(["target"]);
+        assert!(profile_input(&scoped,&input()).is_none());
+    }
+}
