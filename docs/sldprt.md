@@ -44,6 +44,12 @@ Sketches placed on those datums can use the same frame when they have no stored
 transform. Stored resolved frames take precedence; unstated placements still stop
 editable history with a named reason.
 
+Quantity parameters whose source declares no unit use their canonical cached
+values: lengths in millimeters, angles in radians, and real numbers without a
+unit. These parameters remain readable in editable history. Declared units keep
+the existing display behavior, and composite or unsupported quantities still
+fall back with a named reason.
+
 ## Parts (`.sldprt`)
 
 A solid region with closed internal voids goes through the STEP fallback as one solid with
