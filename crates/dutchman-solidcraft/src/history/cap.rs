@@ -43,15 +43,82 @@ pub(super) fn check_coincident(
     end: &End,
 ) -> Result<bool, String> {
     let Some(swept) = super::profile::coincident_area(profile, ctx) else {
+        if std::env::var_os("DUTCHMAN_REGION_CARRIERS").is_some() {
+            eprintln!("COINCIDENT_CAP result=profile_area_unavailable");
+        }
         return Ok(false);
     };
-    check_area(swept, ctx, end)
+    if std::env::var_os("DUTCHMAN_REGION_CARRIERS").is_some() {
+        coincident_face_counts(ctx, end);
+    }
+    let Some(cap) = cap_area(ctx, end) else {
+        if std::env::var_os("DUTCHMAN_REGION_CARRIERS").is_some() {
+            eprintln!("COINCIDENT_CAP result=no_measurable_end_faces swept={swept}");
+        }
+        return Ok(false);
+    };
+    if std::env::var_os("DUTCHMAN_REGION_CARRIERS").is_some() {
+        eprintln!("COINCIDENT_CAP swept={swept} cap={cap} tolerance={}",
+            crate::tolerances::CAP_AREA.0.max(crate::tolerances::CAP_AREA.1 * cap));
+    }
+    compare_area(swept, cap)
+}
+
+// Categorical measurements supplement the carrier log; do not infer missing
+// faces from a generic refusal or silently widen the existing plane tolerance.
+fn coincident_face_counts(ctx: &Context, end: &End) {
+    let outward = end.normal.map(|c| c * end.travel);
+    let (mut planar, mut facing, mut on_end, mut measurable) = (0, 0, 0, 0);
+    let mut closest = f64::INFINITY;
+    for face in ctx.arena("faces") {
+        let Some(geometry) = face
+            .get("surface")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.row("surfaces", id))
+            .and_then(|surface| surface.pointer("/geometry/value"))
+        else {
+            continue;
+        };
+        if geometry.get("kind").and_then(Value::as_str) != Some("plane") {
+            continue;
+        }
+        planar += 1;
+        let (Some(normal), Some(origin)) = (
+            v3(geometry.get("normal")).and_then(unit),
+            v3(geometry.get("origin")),
+        ) else {
+            continue;
+        };
+        let sign = if face.get("sense").and_then(Value::as_str) == Some("reversed") {
+            -1.0
+        } else {
+            1.0
+        };
+        if dot(normal, outward) * sign < 1.0 - 1e-6 {
+            continue;
+        }
+        facing += 1;
+        let gap = (dot(sub(origin, end.origin), end.normal) - end.height).abs();
+        closest = closest.min(gap);
+        if gap > PLANE {
+            continue;
+        }
+        on_end += 1;
+        if face_area(ctx, face, end).is_some() {
+            measurable += 1;
+        }
+    }
+    eprintln!("COINCIDENT_CAP planar={planar} facing={facing} on_end={on_end} measurable={measurable} closest_plane_gap={closest} plane_tolerance={PLANE}");
 }
 
 fn check_area(swept: f64, ctx: &Context, end: &End) -> Result<bool, String> {
     let Some(cap) = cap_area(ctx, end) else {
         return Ok(false);
     };
+    compare_area(swept, cap)
+}
+
+fn compare_area(swept: f64, cap: f64) -> Result<bool, String> {
     if (swept - cap).abs()
         > crate::tolerances::CAP_AREA
             .0

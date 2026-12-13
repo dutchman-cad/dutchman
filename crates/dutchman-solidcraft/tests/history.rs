@@ -29460,7 +29460,7 @@ fn collinear_fragment_design(spans: &[(f64, f64)], count: u64, length: f64) -> M
 }
 
 #[test]
-fn collinear_fragment_shapes_require_matching_source_faces() {
+fn collinear_fragment_shapes_use_faces_or_the_proven_source_region() {
     let cases: &[(&str, &[(f64, f64)], u64)] = &[
         ("disjoint", &[(12., 14.)], 1),
         ("touching", &[(10., 14.)], 1),
@@ -29469,7 +29469,7 @@ fn collinear_fragment_shapes_require_matching_source_faces() {
         ("three carriers", &[(5., 14.), (2., 8.)], 4),
     ];
     for &(shape, spans, count) in cases {
-        for (length, maps) in [(10., true), (5., false)] {
+        for (length, end_faces) in [(10., true), (5., false)] {
             let model = collinear_fragment_design(spans, count, length);
             let (_, report) = projected(model);
             let outcome = report
@@ -29480,23 +29480,12 @@ fn collinear_fragment_shapes_require_matching_source_faces() {
                 .find(|row| row.kind == "extrude")
                 .unwrap();
             assert_eq!(
-                outcome.status == dutchman_core::FeatureStatus::Mapped,
-                maps,
+                outcome.status,
+                dutchman_core::FeatureStatus::Mapped,
                 "{shape}: {}",
                 history_line(&report)
             );
-            if maps {
-                assert!(!outcome.profile_unverified, "{shape}");
-            } else {
-                assert!(
-                    outcome
-                        .reason
-                        .as_deref()
-                        .unwrap()
-                        .contains("coincident fragment carriers"),
-                    "{shape}"
-                );
-            }
+            assert_eq!(outcome.profile_unverified, !end_faces, "{shape}");
         }
     }
 }
@@ -29543,7 +29532,7 @@ fn collinear_fragment_source_face_mismatch_is_refused() {
 
 #[test]
 fn collinear_fragments_use_only_their_own_stored_state_faces() {
-    for (state_feature, copies, maps) in [(1, 1, true), (2, 1, false), (1, 2, false)] {
+    for (state_feature, copies, maps) in [(1, 1, true), (2, 1, true), (1, 2, false)] {
         let model = collinear_fragment_design(&[(5., 14.)], 2, 10.);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         let mut later = wire["design"]["features"][0].clone();
@@ -29594,7 +29583,7 @@ fn collinear_fragments_use_only_their_own_stored_state_faces() {
             history_line(&report)
         );
         if maps {
-            assert!(!first.profile_unverified);
+            assert_eq!(first.profile_unverified, state_feature != 1);
         } else {
             assert!(first
                 .reason
@@ -29602,5 +29591,59 @@ fn collinear_fragments_use_only_their_own_stored_state_faces() {
                 .unwrap()
                 .contains("coincident fragment carriers"));
         }
+    }
+}
+
+
+#[test]
+fn collinear_fragment_region_with_a_hole_does_not_require_separate_end_faces() {
+    let model = collinear_fragment_design(&[(5., 14.)], 2, 5.);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["design"]["sketch_entities"].as_array_mut().unwrap().push(json!({
+        "id":"se:design:sketch-entity#hole", "sketch":"se:design:sketch#1",
+        "definition":{"kind":"free","value":{"kind":"circle","value":{
+            "center":{"u":5.,"v":5.},"radius":2.}}},
+        "roles":[],"native_options":{},"source_settings":{}}));
+    wire["design"]["features"][0]["definition"]["operation"]["value"]
+        ["profile"]["picks"]["value"][0]["target"]["value"]["region"]["holes"] =
+        json!([[{"entity":"se:design:sketch-entity#hole"}]]);
+    let (_, report) = projected(Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..model
+    });
+    let outcome = report.outcome().unwrap().features.iter()
+        .find(|row| row.kind == "extrude").unwrap();
+    assert_eq!(outcome.status, dutchman_core::FeatureStatus::Mapped,
+        "{}", history_line(&report));
+    assert!(outcome.profile_unverified);
+}
+
+
+#[test]
+fn collinear_fragment_source_regions_also_prove_join_and_cut_profiles() {
+    for boolean in ["join", "cut"] {
+        let source = collinear_fragment_design(&[(5., 14.)], 2, 5.);
+        let source_wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let mut operation = source_wire["design"]["features"][0]["definition"]["operation"].clone();
+        operation["value"]["output"]["boolean"] =
+            json!({"kind":"apply","op":{"kind":boolean}});
+        let model = design_cube(vec![
+            design_feature(1, "Base", design_extrude(2,
+                design_span(json!({"kind":"at_origin"}), design_amount(10.)),
+                json!({"kind":"new_body"}))),
+            design_feature(2, "Selected region", operation),
+        ], &[(2, 1), (1, 2)], None);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let extra = source_wire["design"]["sketch_entities"].as_array().unwrap().iter()
+            .find(|entity| entity["id"] == "se:design:sketch-entity#extra0").unwrap().clone();
+        wire["design"]["sketch_entities"].as_array_mut().unwrap().push(extra);
+        let (_, report) = projected(Model {
+            ir: common::legacy::from_str(&wire.to_string()).unwrap(), ..model
+        });
+        let outcome = report.outcome().unwrap().features.iter()
+            .filter(|row| row.kind == "extrude").nth(1).unwrap();
+        assert_eq!(outcome.status, dutchman_core::FeatureStatus::Mapped,
+            "{boolean}: {}", history_line(&report));
+        assert!(outcome.profile_unverified);
     }
 }

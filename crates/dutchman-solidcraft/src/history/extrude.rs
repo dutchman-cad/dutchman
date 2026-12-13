@@ -457,39 +457,80 @@ pub(crate) fn map(
         ctx.profile_unverified = !proven;
     }
 
-    if super::requires_coincident_face_proof(feature) {
-        let refusal =
-            "coincident fragment carriers are not supported yet without matching source end faces";
-        if surface || face_profile || thin.is_some() || operation != "new_body" {
-            return Err(refusal.into());
-        }
-        let end = end.as_ref().ok_or(refusal)?;
-        // A feature-local state is authoritative even when a later operation
-        // changes the body's final faces. Never substitute a different state.
-        let stored = if let (Some(states), Some(id)) =
-            (ctx.states(), feature.get("id").and_then(Value::as_str))
-        {
-            states
-                .output_topology(id)
-                .map_err(|reason| format!("{refusal}: {reason}"))?
-                .map(|records| serde_json::to_value(records.as_ref()))
-                .transpose()
-                .map_err(|_| format!("{refusal}: its stored output faces cannot be represented"))?
-        } else {
-            None
-        };
-        let proven = if let Some(geometry) = stored.as_ref() {
-            let proof = super::Context::new(ctx.model).with_geometry(geometry);
-            super::cap::check_coincident(reference, &proof, end)
-        } else if ctx.sole_builder {
-            super::cap::check_coincident(reference, ctx, end)
+    if super::requires_coincident_proof(feature) {
+        let refusal = "coincident fragment carriers are not supported yet without a proven source region or matching source end faces";
+        // The design projector proved each fragment's cut count and a unique
+        // endpoint chain. `profile` above additionally checked the selected
+        // boundaries and found an interior point clear of holes and other curves.
+        // This proves the stated source region even without a separate end cap.
+        let region_proven = feature
+            .pointer("/source_properties/projected_from")
+            .and_then(Value::as_str)
+            == Some("design")
+            && reference.and_then(|r| r.get("kind")).and_then(Value::as_str)
+                == Some("sketch_regions")
+            && profiles.get("type").and_then(Value::as_str) == Some("points")
+            && !surface
+            && !face_profile
+            && thin.is_none();
+        let mut evidence = "end_not_comparable";
+        let proven = if operation == "new_body" && !surface && !face_profile && thin.is_none() {
+            if let Some(end) = end.as_ref() {
+                // Never replace ambiguous or unreadable feature-local evidence
+                // with another state, or bypass a measured area disagreement.
+                let stored = if let (Some(states), Some(id)) =
+                    (ctx.states(), feature.get("id").and_then(Value::as_str))
+                {
+                    states
+                        .output_topology(id)
+                        .map_err(|reason| format!("{refusal}: {reason}"))?
+                        .map(|records| serde_json::to_value(records.as_ref()))
+                        .transpose()
+                        .map_err(|_| format!("{refusal}: its stored output faces cannot be represented"))?
+                } else {
+                    None
+                };
+                if let Some(geometry) = stored.as_ref() {
+                    evidence = "stored_output_faces";
+                    let proof = super::Context::new(ctx.model).with_geometry(geometry);
+                    super::cap::check_coincident(reference, &proof, end)
+                } else if ctx.sole_builder {
+                    evidence = "final_source_faces";
+                    super::cap::check_coincident(reference, ctx, end)
+                } else {
+                    evidence = "no_feature_output_state";
+                    Ok(false)
+                }
+            } else {
+                Ok(false)
+            }
         } else {
             Ok(false)
         };
+        let diagnostic = |result: &str| {
+            if std::env::var_os("DUTCHMAN_REGION_CARRIERS").is_some() {
+                eprintln!(
+                    "COINCIDENT_PROOF feature={} evidence={evidence} result={result}",
+                    name(feature).unwrap_or("unnamed")
+                );
+            }
+        };
         match proven {
-            Ok(true) => ctx.profile_unverified = false,
-            Ok(false) => return Err(refusal.into()),
+            Ok(true) => {
+                diagnostic("end_faces");
+                ctx.profile_unverified = false;
+            }
+            Ok(false) if region_proven => {
+                diagnostic("source_region");
+                // The region is proven, but no end-face comparison succeeded.
+                ctx.profile_unverified = true;
+            }
+            Ok(false) => {
+                diagnostic("unproven");
+                return Err(refusal.into());
+            }
             Err(reason) => {
+                diagnostic("area_mismatch");
                 ctx.profile_mismatch = true;
                 return Err(format!(
                     "coincident fragment carriers are not supported yet: {reason}"

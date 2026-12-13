@@ -2592,6 +2592,8 @@ against the feature's input geometry.
 
 
 Collinear sketch-fragment carriers with unequal extents keep the existing history status
-and reason fields. Their extrudes map only after a matching source end-face area proof;
-otherwise the reason names `coincident fragment carriers` and the missing or disagreeing
-evidence. A proved case has `profile_unverified: false`. This adds no report fields.
+and reason fields. Their extrudes can map from a source-region proof (stated fragment
+counts, boundary closure, and a unique interior point), even without separate end faces.
+`profile_unverified` remains true unless an end-face area comparison succeeded. Measured
+area disagreements, ambiguous output states, and regions that cannot be proven keep a
+reason naming `coincident fragment carriers`. This adds no report fields.
