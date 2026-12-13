@@ -1190,6 +1190,20 @@ fn local_components_in_document(
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
     source_occurrence_order(&mut document);
     let displayed = poses::select(model, &mut document, positions, report)?;
+    // Keep the identities of bodies covered by explicit placement refusals.
+    // The final body audit must not report those same omissions a second time.
+    let before_refusal: Vec<(String, String)> = document
+        .pointer("/model/occurrences")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                row.get("id")?.as_str()?.to_owned(),
+                row.pointer("/prototype/definition")?.as_str()?.to_owned(),
+            ))
+        })
+        .collect();
     let keep_empty_links = model.ir.geometry.bodies.is_empty();
     let unstated = refuse_unstated_placements(
         &mut document,
@@ -1198,6 +1212,32 @@ fn local_components_in_document(
         keep_empty_links,
         report,
     );
+    let remaining: BTreeSet<&str> = document
+        .pointer("/model/occurrences")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| row.get("id").and_then(Value::as_str))
+        .collect();
+    let refused_definitions: BTreeSet<&str> = before_refusal
+        .iter()
+        .filter(|(id, _)| !remaining.contains(id.as_str()))
+        .map(|(_, definition)| definition.as_str())
+        .collect();
+    let refused_bodies: BTreeSet<&str> = document
+        .pointer("/model/product_definitions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| refused_definitions.contains(id))
+        })
+        .filter_map(|row| row.get("bodies").and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     let unproven = poses::unproven(&document, report);
     let wire = document.get("model").unwrap_or(&Value::Null);
     let arena = |name: &str| {
@@ -1534,7 +1574,9 @@ fn local_components_in_document(
         .geometry
         .bodies
         .iter()
-        .filter(|body| !kept_bodies.contains(body.id.as_str()))
+        .filter(|body| {
+            !kept_bodies.contains(body.id.as_str()) && !refused_bodies.contains(body.id.as_str())
+        })
         .count();
     if missing != 0 {
         let reason = "A decoded body belongs to a component with no written occurrence";
@@ -10485,6 +10527,47 @@ mod tests {
         assert_eq!(x, [100.0]);
         assert_eq!(left_out.len(), 1);
         assert!(left_out[0].contains("states no placement"));
+    }
+
+    #[test]
+    fn a_refused_placement_does_not_hide_an_independent_unplaced_body() {
+        let model = block_without_transform();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let mut orphan = wire["geometry"]["bodies"][0].clone();
+        orphan["id"] = json!("synthetic:test:body#orphan");
+        wire["geometry"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(orphan);
+        wire["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"synthetic:test:component#orphan","kind":"part",
+                "bodies":["synthetic:test:body#orphan"],"bom_properties":{},
+                "storage":{"kind":"embedded"},"occurrences":[],"instance_bodies":[]
+            }));
+        let model = Model {
+            ir: crate::test_products::read(&wire),
+            ..model
+        };
+        let (x, left_out) = placed_x(&model);
+        assert_eq!(x, [100.0]);
+        assert_eq!(left_out.len(), 2);
+        assert_eq!(
+            left_out
+                .iter()
+                .filter(|reason| reason.contains("states no placement"))
+                .count(),
+            1
+        );
+        assert_eq!(
+            left_out
+                .iter()
+                .filter(|reason| reason.contains("no written occurrence"))
+                .count(),
+            1
+        );
     }
 
     #[test]

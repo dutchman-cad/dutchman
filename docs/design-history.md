@@ -153,3 +153,7 @@ so adjacent regions can traverse a shared edge in opposite directions. A whole
 circle or ellipse used as a hole runs opposite to its outer-boundary direction.
 These remain whole sketch loops; recovering direction does not trim their curves
 or include unselected sketch geometry.
+
+Assembly completeness counts a component refused for missing placement once.
+Bodies covered by that refusal do not add duplicate missing-occurrence entries;
+independent decoded bodies with no written occurrence still count as omissions.
