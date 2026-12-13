@@ -12,6 +12,48 @@ mod loci;
 
 use super::json::{kind, payload, rows, text, vector, xyz};
 
+/// Decode one percent-encoding layer. Do not strip occurrence paths or native suffixes:
+/// those distinguish geometry that must never be joined merely by its display name.
+pub(super) fn normalized(id: &str) -> String {
+    let mut bytes = id.bytes();
+    let mut out = Vec::with_capacity(id.len());
+    while let Some(byte) = bytes.next() {
+        if byte == b'%' {
+            let a = bytes.next();
+            let b = bytes.next();
+            let hex = |v: u8| (v as char).to_digit(16).and_then(|n| u8::try_from(n).ok());
+            if let (Some(hi), Some(lo)) = (a.and_then(hex), b.and_then(hex)) {
+                out.push(hi * 16 + lo);
+            } else {
+                out.push(byte);
+                out.extend(a);
+                out.extend(b);
+            }
+        } else {
+            out.push(byte);
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| id.to_owned())
+}
+
+fn identity<'a>(ids: impl Iterator<Item = &'a str> + Clone, id: &str) -> Option<&'a str> {
+    if let Some(exact) = ids.clone().find(|candidate| *candidate == id) {
+        return Some(exact);
+    }
+    let wanted = normalized(id);
+    let mut same = ids
+        .clone()
+        .filter(|candidate| normalized(candidate) == wanted);
+    if let Some(found) = same.next() {
+        return same.next().is_none().then_some(found);
+    }
+    let wanted = super::parameters::unqualified(&wanted);
+    let mut same =
+        ids.filter(|candidate| super::parameters::unqualified(&normalized(candidate)) == wanted);
+    let found = same.next()?;
+    same.next().is_none().then_some(found)
+}
+
 /// The planar sketches of a design, projected on demand.
 pub(super) struct Sketches<'a> {
     planes: BTreeMap<&'a str, Value>,
@@ -27,7 +69,7 @@ type Built = (Value, Vec<Value>, bool);
 
 impl<'a> Sketches<'a> {
     pub(super) fn new(design: &'a Value) -> Self {
-        let sketches = rows(design, "sketches")
+        let sketches: BTreeMap<&str, &Value> = rows(design, "sketches")
             .filter_map(|sketch| Some((text(sketch, "id")?, sketch)))
             .collect();
         let mut entities: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
@@ -37,7 +79,8 @@ impl<'a> Sketches<'a> {
                 entity_by_id.insert(id, entity);
             }
             if let Some(sketch) = text(entity, "sketch") {
-                entities.entry(sketch).or_default().push(entity);
+                let canonical = identity(sketches.keys().copied(), sketch).unwrap_or(sketch);
+                entities.entry(canonical).or_default().push(entity);
             }
         }
         let mut regions: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
@@ -57,7 +100,9 @@ impl<'a> Sketches<'a> {
                             text(payload(target), "sketch"),
                             payload(target).get("region"),
                         ) {
-                            let list = regions.entry(sketch).or_default();
+                            let canonical =
+                                identity(sketches.keys().copied(), sketch).unwrap_or(sketch);
+                            let list = regions.entry(canonical).or_default();
                             if !list.contains(&region) {
                                 list.push(region);
                             }
@@ -119,39 +164,19 @@ impl<'a> Sketches<'a> {
 
     /// Resolve a member-qualified sketch only when its local identity is unique.
     pub(super) fn resolve(&self, id: &str) -> Option<&'a str> {
-        if let Some((key, _)) = self.sketches.get_key_value(id) {
-            return Some(*key);
-        }
-        let wanted = super::parameters::unqualified(id);
-        let mut matches = self
-            .sketches
-            .keys()
-            .copied()
-            .filter(|candidate| super::parameters::unqualified(candidate) == wanted);
-        let found = matches.next()?;
-        matches.next().is_none().then_some(found)
+        identity(self.sketches.keys().copied(), id)
     }
 
     /// The sketch a sketch entity belongs to.
     pub(super) fn sketch_of(&self, entity: &str) -> Option<&'a str> {
         let row = self.entity(entity)?;
-        text(row, "sketch")
+        self.resolve(text(row, "sketch")?)
     }
 
     /// Exact identities win; a member qualifier may be omitted only for a unique match.
     fn entity(&self, id: &str) -> Option<&'a Value> {
-        let all = || self.entities.values().flatten().copied();
-        let mut exact = all().filter(|row| text(row, "id") == Some(id));
-        if let Some(row) = exact.next() {
-            return exact.next().is_none().then_some(row);
-        }
-        let wanted = super::parameters::unqualified(id);
-        let mut near = all().filter(|row| {
-            text(row, "id")
-                .is_some_and(|candidate| super::parameters::unqualified(candidate) == wanted)
-        });
-        let row = near.next()?;
-        near.next().is_none().then_some(row)
+        let key = identity(self.entity_by_id.keys().copied(), id)?;
+        self.entity_by_id.get(key).copied()
     }
 
     /// The name the design gives a sketch.
@@ -161,10 +186,13 @@ impl<'a> Sketches<'a> {
 
     /// The `model.sketches` row and `model.sketch_entities` rows of a sketch.
     pub(super) fn build(&self, sketch: &str) -> Result<Built, String> {
+        let sketch = self
+            .resolve(sketch)
+            .ok_or("reading this sketch reference is not supported yet")?;
         let record = self
             .sketches
             .get(sketch)
-            .ok_or_else(|| format!("the sketch {sketch} is not stated"))?;
+            .ok_or_else(|| "reading an unstated sketch is not supported yet".to_owned())?;
         let mut rows = Vec::new();
         let mut unstated = false;
         for entity in self.entities.get(sketch).into_iter().flatten() {
@@ -261,7 +289,7 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
             // Text and block instances put more than a curve on the sketch.
             if matches!(kind(form), Some("text" | "block_instance")) {
                 return Err(format!(
-                    "the entity {id} is defined by a {}, which is not projected yet",
+                    "a sketch entity is defined by a {}, which is not supported yet",
                     kind(form).unwrap_or("form")
                 ));
             }
@@ -272,13 +300,15 @@ fn entity_row(entity: &Value, sketch: &str) -> Result<Option<Value>, String> {
             // The solved curve is already in the sketch's coordinates.
             curve(body.get("solved").unwrap_or(&Value::Null))
         }
-        _ => return Err(format!("the entity {id} has no definition")),
+        _ => {
+            return Err("reading a sketch entity without a definition is not supported yet".into())
+        }
     };
     let mut row = json!({
         "id": id,
         "sketch": sketch,
         "endpoint_refs": [],
-        "geometry": geometry.map_err(|reason| format!("the entity {id}: {reason}"))?,
+        "geometry": geometry.map_err(|reason| format!("reading a sketch entity is not supported yet: {reason}"))?,
     });
     // The model row cannot leave construction unstated; a design that does not state it
     // states an ordinary entity.
@@ -897,6 +927,35 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
 
 #[cfg(test)]
 mod curve_tests {
+    #[test]
+    fn encoded_sketch_and_entity_references_keep_native_suffix_identity() {
+        let design = json!({"sketches":[{"id":"f3d:model:sketch#f3d%3ASynthetic/path@7"}],
+            "sketch_entities":[{"id":"f3d:model:sketch-entity#f3d%3ASynthetic/path@8",
+                "sketch":"f3d:model:sketch#f3d:Synthetic/path@7"}]});
+        let sketches = Sketches::new(&design);
+        assert_eq!(
+            sketches.resolve("f3d:model:sketch#f3d:Synthetic/path@7"),
+            Some("f3d:model:sketch#f3d%3ASynthetic/path@7")
+        );
+        assert_eq!(
+            sketches.sketch_of("f3d:model:sketch-entity#f3d:Synthetic/path@8"),
+            Some("f3d:model:sketch#f3d%3ASynthetic/path@7")
+        );
+        assert!(sketches
+            .resolve("f3d:model:sketch#f3d:Synthetic/path@9")
+            .is_none());
+        assert_eq!(normalized("x%253Ay"), "x%3Ay");
+        assert_eq!(normalized("x%Q0%"), "x%Q0%");
+    }
+
+    #[test]
+    fn normalized_collisions_are_ambiguous_but_exact_ids_win() {
+        let design = json!({"sketches":[{"id":"x:sketch#A%3aB"}, {"id":"x:sketch#A:B"}]});
+        let sketches = Sketches::new(&design);
+        assert!(sketches.resolve("x:sketch#A%3AB").is_none());
+        assert_eq!(sketches.resolve("x:sketch#A:B"), Some("x:sketch#A:B"));
+    }
+
     #[test]
     fn sketch_lookup_requires_a_unique_member_identity() {
         let mut design = json!({"sketches":[{"id":"f3d:model:sketch#1"}]});

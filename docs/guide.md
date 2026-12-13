@@ -122,6 +122,10 @@ Planar up-to-face ends with circular or mixed line/arc boundaries need SolidCraf
 analytic curved ends at that version. A recovered Fusion circular start reports
 `history/extent-face-inferred`; review that inferred face in SolidCraft.
 Fusion designs saved without design history keep their imported bodies and planar sketches, without inventing a feature timeline.
+Equivalent percent-encoded profile identities resolve to the same sketch when the match
+is unique. Complete reference sketches outside the timeline are placed before their
+first consumer; unresolved references keep the final geometry. See
+[profile sketch diagnostics](profile-sketch-diagnostics.md) for investigation tools.
 
 Fusion body-state changes without a resolved timeline position stop history with a
 named reason. They retain the imported final shape until cadmpeg associates those
