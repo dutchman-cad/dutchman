@@ -323,12 +323,16 @@ chain direction. Their radius positions need a binding to an ordered, directed i
 carrier sample order alone does not establish that binding. A two-offset (asymmetric) fillet, with its
 own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
 two-distance fillet (`type: two_distance`, SolidCraft 0.58 or newer), which has the same elliptical
-cross-section where the faces are square. Which face takes which offset is settled as for an
-unequal chamfer: the order that puts each offset's line on a planar face of the source's final
-body, then SolidCraft's own cut, flipped when needed. A curved input edge is accepted only where it
-runs on tangentially from a straight input edge (a full circle is proven from the final body's
-circles). Other tangency weights, faces that are not square, and offsets the final body does not
-show one way round stop the history, saying which. A fillet with several radius
+cross-section where the faces are square. CADIR's side convention decides the order:
+for an edge set, `offsets.first` lies on the adjacent face whose loop traverses the seed
+in the edge's own direction; for a face set it lies on the first face set. Seeds must
+resolve in the feature's input evaluation. A bare or unresolved seed stops with a
+message naming cadmpeg#3624. SolidCraft's own cut is checked and flipped when needed.
+The fillet's stored result (or final faces when no stored result exists) is only a
+cross-check: opposite-only evidence refuses the convention, while missing evidence
+no longer stops the fillet. Straight seeds and their tangential open continuations
+are supported; curved seed-side binding is not supported yet. Other tangency weights
+and faces that are not square still stop the history. A fillet with several radius
 groups becomes one SolidCraft blend per group,
 in the source's order; a later group's straight edge may be shorter than the source edge where
 an earlier group rounded its end. Final-body edge selections never stand in for input geometry. A fillet whose decoder
@@ -845,9 +849,3 @@ rebuild features whose kernel results changed once on first open in 0.62.
 SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
 format 23, keeps the default target at 0.52, and preserves all existing writer
 settings and version gates.
-
-Two-offset fillet face order uses the topology stored immediately after that fillet,
-when available, so later cuts or blends cannot erase the proof. Without a stored
-result it uses final faces. If neither side order is proven it stops; the schema's
-`offset_one` and `offset_two` names do not bind distances to support-face picks,
-and no operand-order or flip-based proof is inferred from those names.

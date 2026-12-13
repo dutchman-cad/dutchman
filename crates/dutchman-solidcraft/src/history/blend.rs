@@ -47,9 +47,12 @@
 //! ([`cut_as`]).
 //!
 //! A two-offset fillet (tangency weight 1) is SolidCraft's `two_distance` fillet, whose section
-//! is the same tangent conic between square faces. Its face order is settled the same way, from
-//! each offset's line on the fillet's stored result support faces (or final faces when absent); an open curved edge is accepted only
+//! is the same tangent conic between square faces. CADIR binds its first offset to the forward coedge face, or the first face set.
+//! Stored-result faces (or final faces when absent) only cross-check this order.
+//! An open curved edge is accepted only
 //! where it runs on tangentially to a straight one, which settles the order for it.
+
+mod order;
 
 use std::collections::BTreeSet;
 
@@ -173,6 +176,8 @@ impl Pending {
     }
 }
 
+type OffsetSides = Vec<(V3, V3)>;
+
 /// A chamfer's setbacks when they differ, or a two-offset fillet's: `distance` along the face it
 /// is measured on, and the other face's own distance or the angle from the first face.
 #[derive(Clone, Debug)]
@@ -186,6 +191,7 @@ pub(crate) struct Unequal {
     /// A two-offset fillet: each offset ends on its own support face, not on one blend face.
     pub(super) fillet: bool,
     pub(super) evidence: &'static str,
+    binding: Option<Result<OffsetSides, String>>,
 }
 
 /// Circle geometry used to locate an unequal chamfer's resulting edges.
@@ -327,10 +333,12 @@ pub(super) fn map(
         .iter()
         .zip(source_chains(feature, kind, groups.len())?)
         .zip(curvatures)
-        .map(|((group, chain), curvature)| {
+        .enumerate()
+        .map(|(index, ((group, chain), curvature))| {
             let mut group = group.clone();
             if let Some(fields) = group.as_object_mut() {
                 fields.insert("dutchman_curvature".to_owned(), json!(curvature));
+                fields.insert("dutchman_set_index".to_owned(), json!(index));
             }
             if let (Some(false), Some(fields)) = (chain, group.as_object_mut()) {
                 fields.insert(LISTED.to_owned(), json!(true));
@@ -568,6 +576,10 @@ fn source_chains(feature: &Value, kind: &str, groups: usize) -> Result<Vec<Optio
 fn folded(feature: &Value, groups: &[Value], ctx: &Context) -> Vec<Value> {
     let mut out: Vec<Value> = Vec::new();
     for group in groups {
+        if group.pointer("/radius/kind").and_then(Value::as_str) == Some("asymmetric") {
+            out.push(group.clone());
+            continue;
+        }
         if let Some(last) = out.last_mut() {
             if let Some(ids) = smooth_continuation(feature, last, group, ctx) {
                 if let Some(list) = last
@@ -899,8 +911,9 @@ fn group(
     let angle_chamfer = setbacks.is_none()
         && group.pointer("/spec/kind").and_then(Value::as_str) == Some("distance_angle");
     let (inputs, points) = match selection.get("kind").and_then(Value::as_str) {
-        Some("historical") => historical(feature, selection, ctx)?,
+        Some("historical") => historical(feature, selection, ctx).map_err(|why| if two_offsets { format!("{}: {why}", order::UNRESOLVED) } else { why })?,
         Some("generated") => generated(selection, ctx)?,
+        _ if two_offsets => return Err(order::UNRESOLVED.to_owned()),
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("edge", found))
         }
@@ -951,7 +964,8 @@ fn group(
                     Vec::new()
                 },
                 fillet: two_offsets,
-                evidence,
+                evidence: if two_offsets { "schema convention" } else { evidence },
+                binding: two_offsets.then(|| order::binding(feature, group, ctx, &inputs)),
             })
         }
         None => None,
@@ -1345,6 +1359,9 @@ pub(crate) fn prove(
     bodies: &ReplayedBodies,
     faces: &[Vec<ReplayedFace>],
 ) -> Result<Vec<Selection>, String> {
+    if let Some(Err(why)) = pending.unequal.as_ref().and_then(|u| u.binding.as_ref()) {
+        return Err(why.clone());
+    }
     let mut chosen: Vec<(usize, usize)> = Vec::new();
     let mut picks = Vec::new();
     // The faces a 45-degree chamfer's edges may be proven square from.
@@ -1684,6 +1701,24 @@ pub(crate) fn cuts(
             };
             if unequal.fillet && dot(a, b).abs() > ANGLE {
                 return Err(TWO_OFFSET_SQUARE.to_owned());
+            }
+            if let Some(binding) = &unequal.binding {
+                let binding = binding.as_ref().map_err(Clone::clone)?;
+                let mut directions = binding.iter().filter(|(point, _)| near(*point, input.point));
+                let (_, first) = directions.next().ok_or(order::UNRESOLVED)?;
+                if directions.next().is_some() { return Err(order::UNRESOLVED.to_owned()); }
+                let agrees = |side| dot(*first, side) >= 1.0 - ANGLE;
+                let (first, second) = match (agrees(a), agrees(b)) {
+                    (true, false) => (a, b),
+                    (false, true) => (b, a),
+                    _ => return Err("the source offset sides do not match SolidCraft's input faces".to_owned()),
+                };
+                let cut = unequal.cut(input, body, first, second).ok_or(order::UNRESOLVED)?;
+                let opposite = unequal.cut(input, body, second, first).ok_or(order::UNRESOLVED)?;
+                if !cut.shown(unequal) && opposite.shown(unequal) {
+                    return Err("the fillet's stored-result or final-face evidence contradicts the schema offset side convention".to_owned());
+                }
+                return Ok(cut);
             }
             let mut orders: Vec<Cut> = [(a, b), (b, a)]
                 .into_iter()
@@ -4641,6 +4676,7 @@ mod tests {
             circles: Vec::new(),
             fillet: false,
             evidence: "final faces",
+            binding: None,
         }
     }
 
@@ -4704,6 +4740,32 @@ mod tests {
         let mut unequal = unequal(super::Second::Distance(second), faces);
         unequal.fillet = true;
         super::cuts(&unequal, inputs, &vec![cube("A", 0.0)], &[])
+    }
+
+    #[test]
+    fn schema_order_needs_no_final_faces_but_refuses_a_contradiction() {
+        let input = top_front(0.0);
+        let mut unequal = unequal(super::Second::Distance(3.0), vec![]);
+        unequal.fillet = true;
+        unequal.binding = Some(Ok(vec![(input.point, [0.0, 1.0, 0.0])]));
+        let bodies = vec![cube("A", 0.0)];
+        let cuts = super::cuts(&unequal, std::slice::from_ref(&input), &bodies, &[]).unwrap();
+        assert!(cuts[0]
+            .points
+            .iter()
+            .any(|&p| super::near(p, [5.0, 1.0, 10.0])));
+        unequal.faces = supports(1.0, 3.0).to_vec();
+        assert!(super::cuts(&unequal, std::slice::from_ref(&input), &bodies, &[]).is_ok());
+        unequal.faces = supports(3.0, 1.0).to_vec();
+        assert!(
+            super::cuts(&unequal, std::slice::from_ref(&input), &bodies, &[])
+                .unwrap_err()
+                .contains("contradicts")
+        );
+        unequal.binding = Some(Err(super::order::UNRESOLVED.to_owned()));
+        assert!(super::cuts(&unequal, &[input], &bodies, &[])
+            .unwrap_err()
+            .contains("cadmpeg#3624"));
     }
 
     #[test]
@@ -5176,6 +5238,7 @@ mod tests {
             circles,
             fillet: false,
             evidence: "final faces",
+            binding: None,
         };
         let cuts = |unequal: &super::Unequal, faces: &[Vec<crate::verify::ReplayedFace>]| {
             super::cuts(
@@ -5252,6 +5315,7 @@ mod tests {
             circles: vec![circle(10.0, 3.5), circle(8.0, 2.5)],
             fillet: false,
             evidence: "final faces",
+            binding: None,
         };
         pending.unequal = Some(unequal.clone());
         let before = vec![
@@ -5560,4 +5624,8 @@ mod tests {
         let from_carrier = super::edge_circle(&measured).unwrap();
         assert_eq!(from_carrier, carrier);
     }
+}
+
+pub(super) fn diagnostics(feature: &Value, ctx: &Context) -> Vec<[String; 4]> {
+    order::diagnostics(feature, ctx)
 }

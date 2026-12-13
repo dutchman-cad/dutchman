@@ -1667,10 +1667,12 @@ fn map_into(
         if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
             return Err("planning time budget reached".to_owned());
         }
+        let blend_diagnostics = blend::diagnostics(feature, &ctx);
         let outcome = |status, reason: Option<String>| FeatureOutcome {
             source_id: feature.get("id").and_then(Value::as_str).map(str::to_owned),
             selected_face_ids: Vec::new(),
             fillet_order_evidence: None,
+            blend_diagnostics: blend_diagnostics.clone(),
             output: Default::default(),
             name: name(feature).map(str::to_owned),
             kind: kind(feature),
@@ -3481,6 +3483,7 @@ mod tests {
                 source_id: None,
                 selected_face_ids: Vec::new(),
                 fillet_order_evidence: None,
+                blend_diagnostics: Vec::new(),
                 output: Default::default(),
                 name: None,
                 kind: "fillet".to_owned(),
@@ -4633,6 +4636,7 @@ mod tests {
             source_id: None,
             selected_face_ids: Vec::new(),
             fillet_order_evidence: None,
+            blend_diagnostics: Vec::new(),
             output: Default::default(),
             name: Some("Base Feature 1".to_owned()),
             kind: "base_feature".to_owned(),
