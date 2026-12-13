@@ -83,8 +83,7 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                         .flatten()
                         .filter(|s| s["kind"] != "point"),
                 ) {
-                    let profile = if original.get("kind").and_then(Value::as_str)
-                        == Some("profile")
+                    let profile = if original.get("kind").and_then(Value::as_str) == Some("profile")
                     {
                         original.get("value").unwrap_or(original)
                     } else {
