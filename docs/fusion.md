@@ -1203,3 +1203,8 @@ the feature in the design's global timeline order, including evaluations stored
 in another stream or scope. An unevaluated intervening feature does not hide that
 state. A pinned `at` anchor uses exactly its stated position; it does not fall back
 to a nearby evaluation. Missing input geometry remains a refusal.
+
+Whole selected design-layer profile boundaries read only their named carriers.
+An unrelated curve does not block that boundary's projection. Fragment selections
+still require the sketch's complete nonconstruction arrangement to prove their
+cut counts; unsupported intersections and ambiguous chains remain unsupported.

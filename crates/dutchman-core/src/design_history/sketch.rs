@@ -398,8 +398,20 @@ impl Sketches<'_> {
             .entities
             .get(sketch)
             .ok_or("the region sketch has no curves")?;
+        // Whole boundaries carry their complete operands. Only fragment numbering
+        // depends on intersections with the rest of the sketch arrangement.
+        let selected: std::collections::BTreeSet<&str> = region
+            .get("outer")
+            .into_iter()
+            .chain(rows(region, "holes"))
+            .flat_map(|ring| ring.as_array().into_iter().flatten())
+            .filter_map(|edge| text(edge, "entity"))
+            .collect();
         let mut curves = BTreeMap::new();
         for entity in entities {
+            if !fragmented && !text(entity, "id").is_some_and(|id| selected.contains(id)) {
+                continue;
+            }
             // Construction geometry does not partition a sketch's profile arrangement.
             if entity.get("construction").and_then(Value::as_bool) == Some(true) {
                 continue;
@@ -1024,6 +1036,32 @@ mod selection_tests {
     }
 
     use super::*;
+
+    #[test]
+    fn whole_regions_do_not_read_unselected_unsupported_curves() {
+        let mut design = json!({"sketch_entities":[
+            {"id":"round","sketch":"s","construction":false,
+             "definition":{"kind":"free","value":{"kind":"circle","value":{
+                 "center":{"u":0.,"v":0.},"radius":2.}}}}
+        ]});
+        let region = json!({"outer":[{"entity":"round"}],"holes":[]});
+        let expected = Sketches::new(&design).resolve_region("s", &region).unwrap();
+        design["sketch_entities"].as_array_mut().unwrap().push(json!({
+            "id":"other","sketch":"s","construction":false,
+            "definition":{"kind":"free","value":{"kind":"unsupported_test_curve","value":{}}}
+        }));
+        let sketches = Sketches::new(&design);
+        assert_eq!(sketches.resolve_region("s", &region).unwrap(), expected);
+        // A named unsupported operand must still decline.
+        assert!(sketches.resolve_region("s",
+            &json!({"outer":[{"entity":"other"}],"holes":[]})).is_err());
+        // Fragments still need the entire arrangement to prove their cut count.
+        assert!(sketches.resolve_region("s", &json!({"outer":[{
+            "entity":"round","fragment":{"index":0,"count":1}
+        }],"holes":[]})).is_err());
+        assert!(sketches.resolve_region("s",
+            &json!({"outer":[{"entity":"missing"}],"holes":[]})).is_err());
+    }
 
     #[test]
     fn construction_curves_do_not_split_profile_fragments() {
