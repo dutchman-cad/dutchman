@@ -561,3 +561,9 @@ constraint in code. Source quantity admission checks the unresolved latest bindi
 projection checks that the refused dimension has no fabricated parameter, while
 an inactive depth leaves a through-all extrusion unchanged. Source codec variable
 resolution is separate from these core admission and projection checks.
+
+The next-face coverage regression projects a synthetic typed rectangular sketch
+before calling the retained complete-profile admission checker. Its target planes
+retain the original missing-boundary-evidence cases; a closed profile and supported
+ADD operation are checked first so refusal exercises target coverage. A typed
+native operation separately verifies fallback and neutral validity.

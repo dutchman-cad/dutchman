@@ -795,27 +795,66 @@ fn caller_context_bounds_json_and_history_before_step() {
 
 #[test]
 fn next_face_extents_refuse_recesses_and_uncovered_interiors() {
+    use crate::design_history::tests::{design_only, feature, native, sketch_id, square_sketch};
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Profile",
+            json!({"kind":"sketch","value":sketch_id(1)}),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let projected = crate::ir_wire::to_value(&ir).unwrap();
+    let model = super::History {
+        sketches: projected["model"]["sketches"].as_array().unwrap().clone(),
+        sketch_entities: projected["model"]["sketch_entities"]
+            .as_array()
+            .unwrap()
+            .clone(),
+        ..Default::default()
+    };
+    let profile = json!({"kind":"sketch","value":sketch_id(1)});
+    // Prove the test reaches target-face coverage, rather than failing on an
+    // absent source sketch or an unsupported Boolean operation.
+    super::regions::ClosedProfile::read(&profile, &model).unwrap();
+    let source = json!({"parameters":[{"parameterId":"operationType","value":"ADD"}]});
     for obstruction in ["recess", "interior-gap", "none"] {
-        let bytes = edit(&fixture("plate-fillet"), |path, response| {
-            if path.ends_with("features.json") {
-                response["features"][2] = response["features"][1].clone();
-                response["features"][2]["featureId"] = json!("next");
-                parameter(&mut response["features"][2], "endBound")["value"] = json!("UP_TO_NEXT");
-            }
-            if path.ends_with("bodydetails/2.json") {
-                response["bodies"][0]["faces"].as_array_mut().unwrap().push(json!({
-                    "id":obstruction,"surface":{"type":"PLANE","origin":{"x":0.01,"y":0.005,"z":0.001},"normal":{"z":1.0}},
-                    "loops":[{"coedges":[]}]}));
-            }
-        });
-        let result = decode(&bytes);
-        assert_eq!(kind(&wire(&result), 2), "native");
-        assert!(result
-            .report()
+        let mut state = super::topology::State::testing(vec![]);
+        state.row = json!({"id":"test:design:state#input","bodies":["test:geometry:body#1"]});
+        // Preserve the original missing-loop-evidence cases: a plane alone
+        // cannot prove complete coverage, regardless of its nominal role.
+        state.faces.insert(obstruction.to_owned(),json!({
+            "id":obstruction,"surface":{"type":"PLANE","origin":{"x":0.01,"y":0.005,"z":0.001},"normal":{"z":1.0}},
+            "loops":[{"isOuter":true,"coedges":[]}]}));
+        let reason = super::extent::next(&state, &source, &profile, &model).unwrap_err();
+        assert!(
+            reason.contains("complete profile"),
+            "{obstruction}: {reason}"
+        );
+        let ir = design_only(
+            vec![
+                feature(1, "Profile", json!({"kind":"sketch","value":sketch_id(1)})),
+                feature(2, "Body", native("test:tree_node")),
+                feature(3, "Next", native("onshape:Extrude")),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let mut report = crate::Report::default();
+        crate::design_history::project(&ir, &mut report).unwrap();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|f| f["ordinal"].as_u64());
+        assert_eq!(kind(&wire, 2), "native");
+        assert!(report
             .losses()
             .iter()
-            .any(|l| l.detail.contains("complete profile")));
-        validate(result);
+            .any(|l| l.code.as_deref() == Some(crate::design_history::CODE_FEATURE)));
+        let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
+        assert!(validation.is_ok(), "{validation:#?}");
     }
 }
 
