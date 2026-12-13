@@ -53,3 +53,9 @@ A negative revolution angle keeps its signed parameter value and an explicit
 negative-angle refusal. A refused consumer does not acquire bound-parameter
 metadata. An earlier refused assignment does not prevent an independently
 resolved typed parameter from driving a later consumer.
+
+Fragment reconstruction supports ellipse intersections with straight sketch lines
+by transforming the line into the ellipse's unit-circle coordinates. It retains
+rotated axes, bounded-arc intervals and intervals crossing the ellipse seam.
+Disjoint concentric nested ellipses and circles do not add cuts; other ellipse
+and conic pairs remain unsupported until their intersections can be proved.

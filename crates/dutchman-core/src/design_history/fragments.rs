@@ -21,9 +21,35 @@ fn point(v: &Value) -> Result<P, String> {
     Ok((scalar(v, "u")?, scalar(v, "v")?))
 }
 #[derive(Clone, Copy)]
+struct Ellipse {
+    center: P,
+    axis: P,
+    radii: P,
+    start: f64,
+    end: f64,
+    closed: bool,
+}
+impl Ellipse {
+    fn local(self, p: P) -> P {
+        let d = sub(p, self.center);
+        (
+            dot(d, self.axis) / self.radii.0,
+            cross(self.axis, d) / self.radii.1,
+        )
+    }
+    fn world(self, p: P) -> P {
+        let (x, y) = (p.0 * self.radii.0, p.1 * self.radii.1);
+        (
+            self.center.0 + self.axis.0 * x - self.axis.1 * y,
+            self.center.1 + self.axis.1 * x + self.axis.0 * y,
+        )
+    }
+}
+#[derive(Clone, Copy)]
 enum Curve {
     Line(P, P),
     Round(P, f64, f64, f64, bool),
+    Oval(Ellipse),
 }
 impl Curve {
     fn read(v: &Value) -> Result<Self, String> {
@@ -48,6 +74,39 @@ impl Curve {
                 }
                 Ok(Self::Round(p("center")?, r, a, b, closed))
             }
+            Some("ellipse") => {
+                let angle = scalar(v, "major_angle")?;
+                let radii = (scalar(v, "major_radius")?, scalar(v, "minor_radius")?);
+                if radii.0 <= EPS || radii.1 <= EPS || radii.1 > radii.0 {
+                    return Err("fragment ellipse radii are not supported yet".into());
+                }
+                let (start, end, closed) = match v.get("bounds") {
+                    None => (0., TAU, true),
+                    Some(bounds) => {
+                        let [start, end] = bounds
+                            .as_array()
+                            .map(Vec::as_slice)
+                            .ok_or("fragment ellipse bounds are missing")?
+                        else {
+                            return Err("fragment ellipse bounds are missing".into());
+                        };
+                        let start = start.as_f64().ok_or("fragment ellipse start is missing")?;
+                        let end = end.as_f64().ok_or("fragment ellipse end is missing")?;
+                        if end <= start || end - start > TAU {
+                            return Err("fragment ellipse interval is not supported yet".into());
+                        }
+                        (start, end, false)
+                    }
+                };
+                Ok(Self::Oval(Ellipse {
+                    center: p("center")?,
+                    axis: (angle.cos(), angle.sin()),
+                    radii,
+                    start,
+                    end,
+                    closed,
+                }))
+            }
             other => Err(format!(
                 "fragment intersections with {} are not supported yet",
                 other.unwrap_or("unstated curves")
@@ -58,15 +117,20 @@ impl Curve {
         match self {
             Self::Line(..) => (0., 1.),
             Self::Round(_, _, a, b, _) => (a, b),
+            Self::Oval(e) => (e.start, e.end),
         }
     }
     fn closed(self) -> bool {
-        matches!(self, Self::Round(_, _, _, _, true))
+        matches!(
+            self,
+            Self::Round(_, _, _, _, true) | Self::Oval(Ellipse { closed: true, .. })
+        )
     }
     fn at(self, t: f64) -> P {
         match self {
             Self::Line(a, b) => (a.0 + t * (b.0 - a.0), a.1 + t * (b.1 - a.1)),
             Self::Round(c, r, ..) => (c.0 + r * t.cos(), c.1 + r * t.sin()),
+            Self::Oval(e) => e.world((t.cos(), t.sin())),
         }
     }
     fn parameter(self, p: P) -> Option<f64> {
@@ -80,6 +144,10 @@ impl Curve {
                 dot(sub(p, x), d) / dot(d, d)
             }
             Self::Round(c, _, start, ..) => start + (p.1 - c.1).atan2(p.0 - c.0).sub_angle(start),
+            Self::Oval(e) => {
+                let p = e.local(p);
+                e.start + p.1.atan2(p.0).sub_angle(e.start)
+            }
         };
         (t >= a - EPS && t <= b + EPS).then_some(t.clamp(a, b))
     }
@@ -94,6 +162,40 @@ impl Angle for f64 {
 }
 fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
     match (a, b) {
+        (Curve::Line(p, q), Curve::Oval(e)) => {
+            let p = e.local(p);
+            let q = e.local(q);
+            if ![p.0, p.1, q.0, q.1]
+                .iter()
+                .all(|n| n.is_finite() && n.abs() <= 1e50)
+            {
+                return Err("fragment ellipse intersection exceeds the supported size".into());
+            }
+            let points =
+                intersections(Curve::Line(p, q), Curve::Round((0., 0.), 1., 0., TAU, true))?;
+            let points: Vec<_> = points.into_iter().map(|p| e.world(p)).collect();
+            if points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+                return Err("fragment ellipse intersection exceeds the supported size".into());
+            }
+            Ok(points)
+        }
+        (Curve::Oval(_), Curve::Line(..)) => intersections(b, a),
+        (Curve::Oval(e), Curve::Oval(f))
+            if e.center == f.center
+                && e.axis == f.axis
+                && ((e.radii.0 < f.radii.0 - EPS && e.radii.1 < f.radii.1 - EPS)
+                    || (f.radii.0 < e.radii.0 - EPS && f.radii.1 < e.radii.1 - EPS)) =>
+        {
+            Ok(vec![])
+        }
+        (Curve::Oval(e), Curve::Round(c, r, ..)) | (Curve::Round(c, r, ..), Curve::Oval(e))
+            if e.center == c && (r < e.radii.1 - EPS || r > e.radii.0 + EPS) =>
+        {
+            Ok(vec![])
+        }
+        (Curve::Oval(_), _) | (_, Curve::Oval(_)) => {
+            Err("intersections between these ellipse curves are not supported yet".into())
+        }
         (Curve::Line(p, q), Curve::Line(r, s)) => {
             let d = sub(q, p);
             let e = sub(s, r);
@@ -306,5 +408,88 @@ mod tests {
         assert!(ring(&json!([edge("right", 1, 3), edge("c", 1, 2)]), &curves).is_ok());
         let err = ring(&json!([edge("right", 0, 2)]), &curves).unwrap_err();
         assert!(err.contains("cut count mismatch"));
+    }
+}
+
+#[cfg(test)]
+mod ellipse_tests {
+    use super::*;
+    fn ellipse(angle: f64, bounds: Option<[f64; 2]>) -> Value {
+        let mut v = json!({"kind":"ellipse","center":{"u":17.,"v":-9.},
+            "major_angle":angle,"major_radius":10.,"minor_radius":5.});
+        if let Some(bounds) = bounds {
+            v["bounds"] = json!(bounds);
+        }
+        v
+    }
+    fn line(a: P, b: P) -> Value {
+        json!({"kind":"line","start":{"u":a.0,"v":a.1},"end":{"u":b.0,"v":b.1}})
+    }
+    #[test]
+    fn rotated_ellipse_and_two_chords_preserve_both_seam_intervals() {
+        let oval = ellipse(0.7, None);
+        let Curve::Oval(e) = Curve::read(&oval).unwrap() else {
+            panic!("ellipse")
+        };
+        let curves = BTreeMap::from([
+            ("oval".into(), oval),
+            (
+                "upper".into(),
+                line(e.world((-0.8, 0.6)), e.world((0.8, 0.6))),
+            ),
+            (
+                "lower".into(),
+                line(e.world((-0.8, -0.6)), e.world((0.8, -0.6))),
+            ),
+        ]);
+        let boundary = json!([
+            {"entity":"oval","fragment":{"index":3,"count":4}},
+            {"entity":"upper"},
+            {"entity":"oval","fragment":{"index":1,"count":4}},
+            {"entity":"lower"}]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        let edges = resolved.as_array().unwrap();
+        assert_eq!(edges.len(), 4);
+        let ranges: Vec<_> = edges
+            .iter()
+            .filter(|edge| edge["entity"] == "oval")
+            .map(|edge| {
+                (
+                    edge["interval"][0].as_f64().unwrap(),
+                    edge["interval"][1].as_f64().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(ranges.len(), 2);
+        let sweep: f64 = ranges.iter().map(|(a, b)| b - a).sum();
+        assert!((sweep - 4. * 0.6_f64.asin()).abs() < 1e-12);
+        assert!(ranges.iter().any(|(_, b)| *b > TAU));
+        let mut missing = boundary.clone();
+        missing[0]["fragment"]["count"] = json!(3);
+        assert!(ring(&missing, &curves).is_err());
+    }
+    #[test]
+    fn elliptical_arc_keeps_its_interval_and_closing_chord() {
+        let oval = ellipse(0.3, Some([0., 4.]));
+        let c = Curve::read(&oval).unwrap();
+        let curves = BTreeMap::from([
+            ("arc".into(), oval),
+            ("chord".into(), line(c.at(4.), c.at(0.))),
+        ]);
+        let resolved = ring(&json!([{"entity":"arc"},{"entity":"chord"}]), &curves).unwrap();
+        assert_eq!(resolved[0]["interval"], json!([0., 4.]));
+        assert_eq!(resolved.as_array().unwrap().len(), 2);
+    }
+    #[test]
+    fn unproved_ellipse_intersections_are_refused() {
+        let a = Curve::read(&ellipse(0., None)).unwrap();
+        let b = Curve::read(&ellipse(0.5, None)).unwrap();
+        assert!(intersections(a, b)
+            .unwrap_err()
+            .contains("not supported yet"));
+        let mut malformed = ellipse(0., Some([4., 0.]));
+        assert!(Curve::read(&malformed).is_err());
+        malformed["bounds"] = json!([0., TAU + 1.]);
+        assert!(Curve::read(&malformed).is_err());
     }
 }
