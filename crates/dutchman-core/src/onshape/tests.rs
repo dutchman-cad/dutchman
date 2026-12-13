@@ -742,7 +742,7 @@ fn origin_coincidence_and_midpoint_keep_explicit_point_relations() {
 }
 
 // The codec resolves source expressions; core projects their typed caches and bindings.
-fn design_parameter(n: u32, name: &str, value: f64, angle: bool) -> Value {
+pub(super) fn design_parameter(n: u32, name: &str, value: f64, angle: bool) -> Value {
     json!({"id":format!("test:design:parameter#{n}"),
         "scope":"test:design:product-definition#1", "name":name,
         "kind":{"kind":"quantity","value":{"length":if angle {0} else {1},"mass":0,

@@ -423,6 +423,8 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
     let angle = |amount: f64| -> Result<Value, String> {
         if amount > 0.0 {
             Ok(json!({"kind": "angle", "angle": amount}))
+        } else if amount < 0.0 {
+            Err("a negative revolve angle is not supported yet; kept the final geometry".to_owned())
         } else {
             Err("an angle that is not positive is not projected".to_owned())
         }

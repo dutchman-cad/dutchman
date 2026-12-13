@@ -455,35 +455,48 @@ fn blind_holes_require_drill_point_and_depth_reference_and_read_thread_facts() {
     }
 }
 
+// Parameter regressions begin at the typed design boundary. The source evaluator
+// belongs to cadmpeg; a refused source assignment is retained as a native operation.
+fn projected_parameter_design(
+    features: Vec<Value>,
+    parameters: Vec<Value>,
+) -> (Value, crate::Report) {
+    let ir = crate::design_history::tests::design_with_parameters(
+        features,
+        vec![crate::design_history::tests::square_sketch(1, 1)],
+        None,
+        parameters,
+    );
+    let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
+    assert!(validation.is_ok(), "{validation:#?}");
+    let mut report = crate::Report::default();
+    crate::design_history::project(&ir, &mut report).unwrap();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|f| f["ordinal"].as_u64());
+    (wire, report)
+}
+
 #[test]
 fn negative_variable_angles_keep_their_signed_parameter_value() {
-    let bytes = edit(&fixture("revolve"), |path, response| {
-        if !path.ends_with("features.json") {
-            return;
-        }
-        let features = response["features"].as_array_mut().unwrap();
-        parameter(&mut features[1], "revolveType")["value"] = json!("ONE_DIRECTION");
-        features[1]["parameters"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"parameterId":"angle","expression":"#sweep"}));
-        features.insert(1, variable("sweep", "sweep-var", "ANGLE", "-90 deg"));
-    });
-    let bytes = members(&bytes, |members| {
-        let state = members
-            .remove("partstudios/studio/bodydetails/1.json")
-            .unwrap();
-        members.insert("partstudios/studio/bodydetails/2.json".into(), state);
-        members.insert(
-            "partstudios/studio/bodydetails/index.json".into(),
-            b"[2]".to_vec(),
-        );
-    });
-    let result = decode(&bytes);
-    let wire = wire(&result);
+    use crate::design_history::tests::{feature, feature_id, native, revolve, sketch_id};
+    let variable = super::tests::design_parameter(1, "sweep", -std::f64::consts::FRAC_PI_2, true);
+    let span = json!({"kind":"between","start":{"kind":"at_origin"},
+        "end":{"kind":"amount","value":{"kind":"parameter","value":"test:design:parameter#1"}}});
+    let (wire, report) = projected_parameter_design(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Variable", native("test:tree_node")),
+            feature(3, "Ring", revolve(1, span)),
+        ],
+        vec![variable],
+    );
     assert_eq!(kind(&wire, 2), "native");
-    assert!(result.report().losses().iter().any(|l| l.code.as_deref()
-        == Some("onshape/history.not-supported")
+    assert!(report.losses().iter().any(|l| l.code.as_deref()
+        == Some(crate::design_history::CODE_FEATURE)
+        && l.subject == "Ring"
         && l.detail.contains("negative revolve angle")));
     let parameters = wire["model"]["parameters"].as_array().unwrap();
     let variable = parameters
@@ -496,26 +509,36 @@ fn negative_variable_angles_keep_their_signed_parameter_value() {
     );
     assert!(parameters
         .iter()
-        .all(|p| p["owner"].as_str() != Some(super::id("feature", "Ring").as_str())));
-    validate(result);
+        .all(|p| p["owner"].as_str() != Some(feature_id(3).as_str())));
+    assert!(wire["model"]["features"][2]["source_properties"]
+        .get("bound_parameter")
+        .is_none());
+    // Typed serialization must retain the signed cache as well as its projected value.
+    assert_eq!(
+        wire["design"]["parameters"][0]["value"]["value"],
+        -std::f64::consts::FRAC_PI_2
+    );
 }
 
 #[test]
 fn a_resolved_binding_after_a_refused_initial_assignment_can_drive_a_consumer() {
-    let bytes = edit(&fixture("plate-fillet"), |path, response| {
-        if !path.ends_with("features.json") {
-            return;
-        }
-        let features = response["features"].as_array_mut().unwrap();
-        parameter(&mut features[1], "depth")["expression"] = json!("#span");
-        features.insert(1, variable("span", "resolved-binding", "LENGTH", "2 mm"));
-        features.insert(
-            1,
-            variable("span", "refused-binding", "LENGTH", "unsupported(1 mm)"),
-        );
-    });
-    let result = decode(&bytes);
-    let wire = wire(&result);
+    use crate::design_history::tests::{extrude, feature, native, new_body, sketch_id};
+    let parameter = super::tests::design_parameter(1, "span", 2.0, false);
+    let span = json!({"kind":"between","start":{"kind":"at_origin"},
+        "end":{"kind":"amount","value":{"kind":"parameter","value":"test:design:parameter#1"}}});
+    let (wire, report) = projected_parameter_design(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(
+                2,
+                "Refused assignment",
+                native("test:unresolved_assignment"),
+            ),
+            feature(3, "Resolved binding", native("test:tree_node")),
+            feature(4, "Extrude", extrude(1, Some(span), new_body())),
+        ],
+        vec![parameter],
+    );
     assert_eq!(kind(&wire, 1), "native");
     assert_eq!(kind(&wire, 2), "tree_node");
     assert_eq!(kind(&wire, 3), "extrude");
@@ -524,7 +547,17 @@ fn a_resolved_binding_after_a_refused_initial_assignment_can_drive_a_consumer() 
             ["termination"]["length"],
         2.0
     );
-    validate(result);
+    assert_eq!(
+        wire["model"]["features"][3]["source_properties"]["bound_parameter"],
+        "span"
+    );
+    let refusals: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|l| l.code.as_deref() == Some(crate::design_history::CODE_FEATURE))
+        .collect();
+    assert_eq!(refusals.len(), 1);
+    assert_eq!(refusals[0].subject, "Refused assignment");
 }
 
 #[test]

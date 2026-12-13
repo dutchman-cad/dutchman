@@ -48,3 +48,8 @@ Onshape regression bundles distinguish final geometry exports from historical
 body-detail snapshots. A snapshot used as a feature-input witness does not replace
 the bundle's final STEP export. Typed historical edge picks use qualified geometry
 identities in both the selection and the input-state membership list.
+
+A negative revolution angle keeps its signed parameter value and an explicit
+negative-angle refusal. A refused consumer does not acquire bound-parameter
+metadata. An earlier refused assignment does not prevent an independently
+resolved typed parameter from driving a later consumer.
