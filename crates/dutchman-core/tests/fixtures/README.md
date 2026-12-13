@@ -512,3 +512,9 @@ workspace pin: a 10 mm square pad and an independent resolved frame. The FreeCAD
 prefix regressions in `dutchman-freecad/src/tests.rs` give copied reference sketches
 their own design identities, owners and entities; their topology is the same generated
 example cube. These inputs contain no third-party design data.
+
+The point-to-coordinate-frame helper regression also uses the in-code 10 mm pad
+above. Its resolved frame explicitly picks the synthetic datum point through a
+design-layer datum reference; it does not depend on a legacy FreeCAD reader's
+object links. The long-note CLI regression supplies a typed synthetic `Report`
+to the public note renderer; no CAD diagnostic fixture is needed for that check.

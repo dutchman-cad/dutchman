@@ -1082,24 +1082,33 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
     assert!(!stderr.contains("step/native."), "{stderr}");
     assert!(!stderr.contains("export/native."), "{stderr}");
     assert!(!stderr.contains("source-native record(s)"), "{stderr}");
+    // The summary reader that produced this diagnostic no longer participates
+    // in conversion. Exercise the public note renderer with explicit report
+    // data so truncation and verbose coverage do not depend on that path.
+    let mut notes = dutchman_core::Report::default();
+    notes.push(
+        dutchman_core::Severity::Info,
+        "sldprt/history.summary-ignored",
+        concat!(
+            "This source carries no declaration, so no declared identity was verified. ",
+            "Agreement is consistency, not a declaration. ",
+            "cadmpeg wrote that member, and no SolidWorks part holds it"
+        ),
+    );
+    let losses = dutchman::json::losses(&notes);
+    let note = &losses[0];
+    let (plain, cut) = dutchman::json::loss_line(note, false);
+    assert!(cut);
+    let stderr = format!("{plain}\n");
     assert!(
         stderr.contains("so no declared identity was verified. …\n"),
         "{stderr}"
     );
     assert!(!stderr.contains("Agreement is consistency"), "{stderr}");
-    assert!(
-        stderr.ends_with("--verbose prints every note in full)\n"),
-        "{stderr}"
-    );
-
-    let out = dutchman(&[
-        "convert",
-        "--no-verify",
-        "--verbose",
-        &cube,
-        output.to_str().unwrap(),
-    ]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(dutchman::json::CUT_NOTE.ends_with("--verbose prints every note in full"));
+    let (verbose, cut) = dutchman::json::loss_line(note, true);
+    assert!(!cut);
+    let stderr = format!("{verbose}\n");
     assert!(
         stderr.contains("Agreement is consistency, not a declaration."),
         "{stderr}"
@@ -1113,6 +1122,17 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
         "{stderr}"
     );
     assert!(!stderr.contains("--verbose prints"), "{stderr}");
+    // Keep the end-to-end verbose invocation as well: it must not suggest the
+    // very option that was already passed.
+    let out = dutchman(&[
+        "convert",
+        "--no-verify",
+        "--verbose",
+        &cube,
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!String::from_utf8_lossy(&out.stderr).contains("--verbose prints"));
 }
 
 #[test]
