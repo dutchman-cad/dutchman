@@ -1,6 +1,9 @@
-//! CC0 recipe regressions for construction helpers.
+//! Construction helper regressions: synthetic design records and CC0 recipes.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+mod common;
+
+use serde_json::json;
 use std::io::{Cursor, Read, Write};
 use std::path::Path;
 
@@ -25,11 +28,50 @@ fn convert(path: &Path) -> Report {
 
 #[test]
 fn unused_coordinate_system_does_not_flatten_a_pad() {
-    if !Format::FreeCadDocument.can_convert() {
-        eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
-        return;
-    }
-    let report = convert(&fixture("freecad_0_21_2_F18b.FCStd"));
+    let source = dutchman_core::Model {
+        ir: cadmpeg_ir::examples::unit_cube().unwrap(),
+        fidelity: None,
+        name: "Helper and pad".into(),
+        source_file: None,
+        assembly: None,
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+    };
+    // A frame is a placement helper in typed design history. Its presence must
+    // not flatten a pad, regardless of any former reader's object naming.
+    let frame = common::feature(
+        1,
+        "Coordinate system",
+        json!({"kind":"datum","value":{
+        "element":{"kind":"frame","value":{"inputs":[],"after":[],"resolved_in":{},
+            "resolved":{"origin":common::xyz([0.0;3]),"x_axis":common::xyz([1.0,0.0,0.0]),
+                "y_axis":common::xyz([0.0,1.0,0.0]),"z_axis":common::xyz([0.0,0.0,1.0])}}},
+        "native_options":{},"source_settings":{}}}),
+    );
+    let model = common::with_design(
+        source,
+        vec![
+            frame,
+            common::feature(
+                2,
+                "Sketch",
+                json!({"kind":"sketch","value":common::sketch_id(1)}),
+            ),
+            common::feature(
+                3,
+                "Pad",
+                common::extrude(1, Some(common::blind(10.0)), common::new_body()),
+            ),
+        ],
+        vec![common::square_sketch(1, 2, 10.0)],
+        vec![],
+    );
+    let mut report = Report::default();
+    SolidCraftWriter::default()
+        .write(&model, &mut Vec::new(), &mut report)
+        .unwrap();
     let outcome = report.outcome().unwrap();
     let helper = outcome
         .features
@@ -38,6 +80,15 @@ fn unused_coordinate_system_does_not_flatten_a_pad() {
         .unwrap();
     // The design layer states a coordinate system as a frame, which builds no geometry.
     assert_eq!(helper.status, FeatureStatus::NotNeeded);
+    assert_eq!(
+        outcome
+            .features
+            .iter()
+            .find(|feature| feature.name.as_deref() == Some("Pad"))
+            .unwrap()
+            .status,
+        FeatureStatus::Mapped
+    );
     assert!(!matches!(outcome.check, Check::Flattened(_)));
     if std::env::var_os(CLI_ENV).is_some() {
         assert_eq!(outcome.check, Check::Verified);

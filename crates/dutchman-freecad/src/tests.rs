@@ -221,6 +221,56 @@ fn freecad_refusals_stop_the_prefix_and_keep_later_sketches() {
         .unwrap()
         .extend([tapered, sketch]);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut design = serde_json::to_value(&model.ir).unwrap();
+    // The reference sketch owns its own design record; it is not another
+    // carrier for the profile the first pad already consumed.
+    let original = design["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "synthetic:test:feature#1")
+        .unwrap()["definition"]["operation"]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let later = "synthetic:test:sketch#later";
+    let mut sketch = design["design"]["sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == original)
+        .unwrap()
+        .clone();
+    sketch["id"] = json!(later);
+    sketch["owner"] = json!("synthetic:test:feature#4");
+    sketch["name"] = json!("Later sketch");
+    let entities: Vec<_> = design["design"]["sketch_entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["sketch"] == original)
+        .map(|row| {
+            let mut entity = row.clone();
+            entity["id"] = json!(format!("{}/later", row["id"].as_str().unwrap()));
+            entity["sketch"] = json!(later);
+            entity
+        })
+        .collect();
+    design["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "synthetic:test:feature#4")
+        .unwrap()["definition"]["operation"]["value"] = json!(later);
+    design["design"]["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .push(sketch);
+    design["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .extend(entities);
+    model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
     let (script, report) = written(&model, FreeCadWriter::new());
     let features = &report.outcome().unwrap().features;
     assert_eq!(features[1].status, FeatureStatus::Mapped);
