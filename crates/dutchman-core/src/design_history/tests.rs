@@ -1040,6 +1040,10 @@ fn unordered_snapshots_keep_sketches_without_inventing_a_timeline() {
     let mut report = Report::default();
     let written = project(&mut ir, &mut report).unwrap();
     assert_eq!(written.sketches, 6);
+    assert!(report.losses().iter().any(|loss| {
+        loss.detail
+            .contains("this file stores parts only, no timeline")
+    }));
     assert!(ir.model.features.is_empty());
     assert_eq!(ir.model.sketch_entities.len(), 24);
     assert_eq!(

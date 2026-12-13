@@ -291,6 +291,10 @@ completed documents with an unknown total. A heartbeat says the worker is runnin
 claiming that the decoder completed more work. Final report schemas remain unchanged.
 MCP and the web app return their final reports without a progress stream.
 
+An explicitly unordered group containing only stored-body and sketch snapshots is reported
+as “this file stores parts only, no timeline”; bodies and supported planar sketches are
+retained. This wording does not apply merely because a timeline could not be read.
+
 A CADIR v11 history stated only in the design layer is projected into model history
 before the history is written: sketches and extrudes and revolves of whole sketches
 become history features, each marked with the source property `projected_from=design`.

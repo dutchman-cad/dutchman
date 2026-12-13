@@ -154,7 +154,7 @@ fn project_without_history(
     report.push(
         Severity::Info,
         SUBJECT,
-        "this design was saved without design history; its bodies and sketches are carried across",
+        "this file stores parts only, no timeline; its bodies and sketches are carried across",
     );
     Some(Projected {
         features: 0,

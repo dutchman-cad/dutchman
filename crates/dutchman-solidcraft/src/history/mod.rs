@@ -2163,7 +2163,7 @@ fn map_into(
         return Err(blocked.unwrap_or_else(|| {
             if no_timeline {
                 if dutchman_core::design_history::without_design_history(&model.ir) {
-                    return "this design was saved without design history; its bodies and sketches came across".to_owned();
+                    return "this file stores parts only, no timeline; its bodies and sketches came across".to_owned();
                 }
                 undecoded_history(source_losses)
                     .unwrap_or_else(|| "the design carries no feature history".to_owned())
