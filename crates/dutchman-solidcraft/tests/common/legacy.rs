@@ -1158,21 +1158,13 @@ fn swept_profile(value: &Value) -> Option<Value> {
     }
     if value["kind"] == "sketch_selection" {
         let sketch = value["value"]["sketch"].as_str()?;
-        let mut picks = Vec::new();
+        // Candidate curve identities recovered from a native pick are hints, not
+        // an exact neutral entity selection. The mapper must still prove the
+        // candidate region against the stored body before keeping it.
+        let mut picks = vec![json!({"target":{"kind":"sketch","value":sketch}})];
         for id in value["value"]["selections"].as_array()? {
-            let target = if id.as_str().is_some_and(|id| id.contains(":sketch-entity#")) {
-                json!({"kind":"sketch_entity","value":id})
-            } else {
-                json!({"kind":"native","value":{}})
-            };
-            if target["kind"] == "native" {
-                picks.push(json!({"target":target,"native":{"codec":"test","value":{"kind":"text","value":id}}}));
-            } else {
-                picks.push(json!({"target":target}));
-            }
-        }
-        if picks.iter().any(|p| p["target"]["kind"] == "native") {
-            picks.insert(0, json!({"target":{"kind":"sketch","value":sketch}}));
+            picks.push(json!({"target":{"kind":"native","value":{}},
+                "native":{"codec":"test","value":{"kind":"text","value":id}}}));
         }
         return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
     }
@@ -2173,8 +2165,54 @@ mod native_selection_tests {
             serde_json::from_value(selection.clone()).unwrap();
         let picks = selection["picks"]["value"].as_array().unwrap();
         assert_eq!(picks[0]["target"]["kind"], "sketch");
-        assert_eq!(picks[1]["target"]["kind"], "sketch_entity");
+        assert_eq!(picks[1]["target"]["kind"], "native");
+        assert_eq!(
+            picks[1]["native"]["value"]["value"],
+            "test:model:sketch-entity#1"
+        );
         assert_eq!(picks[2]["target"]["kind"], "native");
+        assert_eq!(
+            picks[2]["native"]["value"]["value"],
+            "test:native:selection#1"
+        );
+    }
+    #[test]
+    fn native_curve_candidates_remain_distinct_from_exact_entity_picks() {
+        let ids = json!(["test:model:sketch-entity#1", "test:model:sketch-entity#2"]);
+        let candidate = swept_profile(&json!({"kind":"sketch_selection","value":{
+            "sketch":"test:model:sketch#1","selections":ids
+        }}))
+        .unwrap();
+        let exact = swept_profile(&json!({"kind":"sketch_entities","value":{
+            "sketch":"test:model:sketch#1","entities":ids
+        }}))
+        .unwrap();
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(candidate.clone()).unwrap();
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(exact.clone()).unwrap();
+        let hints: Vec<_> = candidate["picks"]["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .skip(1)
+            .map(|pick| {
+                assert_eq!(pick["target"]["kind"], "native");
+                pick["native"]["value"]["value"].clone()
+            })
+            .collect();
+        assert_eq!(json!(hints), ids);
+        let selected: Vec<_> = exact["picks"]["value"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|pick| {
+                assert_eq!(pick["target"]["kind"], "sketch_entity");
+                assert!(pick.get("native").is_none());
+                pick["target"]["value"].clone()
+            })
+            .collect();
+        assert_eq!(json!(selected), ids);
     }
 }
 

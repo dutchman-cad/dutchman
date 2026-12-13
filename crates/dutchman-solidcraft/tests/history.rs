@@ -21942,11 +21942,10 @@ fn unresolved_square_selection(selected: &[u32]) -> Model {
         .collect();
     let profile = json!({"kind": "sketch_selection", "value": {"sketch": SKETCH,
         "selections": if ids.is_empty() {vec!["synthetic:native:selection#one".to_owned()]} else {ids}}});
-    let mut model = cube_with_history(10.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["sketches"][0]["profiles"] = json!([]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    // The native design selection has no resolved region. Reading the projected
+    // view back through the fixture adapter would reconstruct a loop arena and
+    // replace that absence with evidence the source never supplied.
+    cube_with_history(10.0, profile, None)
 }
 
 #[test]

@@ -1772,3 +1772,6 @@ stops at that curve. An explicitly empty base feature does not change earlier bo
 Selected sketch boundaries keep their winding and hole selections. Curves belonging only
 to unused loops remain construction geometry. A loft section that takes several separate
 loops is refused rather than choosing one of them.
+
+Curve identities recovered as candidates for an unresolved native profile still require
+confirmation against the stored body; they do not by themselves prove an exact selection.
