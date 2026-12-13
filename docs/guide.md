@@ -366,6 +366,15 @@ that copies its input or selects a different body also leaves the base unchanged
 Unknown operations and unresolved selections still stop history with the later
 feature's name; face ownership alone does not prove a modifying operation safe.
 
+A decoded body attributed to the base feature is used even without an evaluation at
+its ordinal. A uniquely decoded input body retained for its first later writer can
+also supply that earlier shape, provided no intervening operation could have changed
+it. An opaque native payload reference does not supply replay geometry. If cadmpeg
+exposes only the final body and a later feature changes it, conversion still refuses
+with that feature's name; cadmpeg must expose the embedded body as decoded B-rep.
+The developer runner `lanejob/probe.sh` reports anonymous decoded evidence counts;
+its example explains the distinction between body summaries and B-rep records.
+
 Face extrusions on imported bases require a matching final source result after the
 input face is proved. An intermediate result, an unavailable check, or a measured
 mismatch keeps the final imported shape and reports

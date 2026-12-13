@@ -337,16 +337,66 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
 /// The body a base feature of one body made, as it stood when the base feature ended: the
 /// history body the source keeps for it, nested with its own topology. cadmpeg keeps one
 /// only when a later feature changes the body. None for a base feature of several bodies,
-/// or when the source keeps none or more than one.
+/// or when the source keeps none or more than one. A unique decoded input of the
+/// first later writer is equivalent when only explicit readers intervene.
 fn history_body<'a>(
     feature: &Value,
     ids: &[&str],
     ctx: &Context<'a>,
 ) -> Option<&'a cadmpeg_ir::history_body::HistoryBody> {
-    let [_] = ids else {
+    let [body] = ids else {
         return None;
     };
-    produced(feature, ctx)
+    let model = ctx.source?;
+    let id = feature.get("id").and_then(Value::as_str)?;
+    // An ambiguous producer attribution must never fall through to another guess.
+    if model.ir.model.history_bodies.iter().any(|nest| {
+        nest.produced_by
+            .as_ref()
+            .is_some_and(|by| by.as_str() == id)
+    }) {
+        return produced(feature, ctx);
+    }
+    let base_at = feature.get("ordinal").and_then(Value::as_u64)?;
+    // A decoded body captured as the input of the first later writer is also the
+    // base's body: nothing has changed it in between. This needs no evaluation at
+    // the base ordinal and never substitutes the final model for a missing payload.
+    let changes = later_changes(feature, ids, ctx);
+    let first = changes.first()?;
+    let consumer = first.get("id")?.as_str()?;
+    let consumer_at = first.get("ordinal")?.as_u64()?;
+    // Missing output identities are not evidence that intervening geometry did
+    // nothing. Only explicit readers and construction helpers may intervene.
+    if ctx.arena("features").iter().any(|row| {
+        row.get("suppressed").and_then(Value::as_bool) != Some(true)
+            && row.get("id").and_then(Value::as_str) != Some(id)
+            && row
+                .get("ordinal")
+                .and_then(Value::as_u64)
+                .is_none_or(|at| at > base_at && at < consumer_at)
+            && !reads_only(row, ids)
+            && !matches!(
+                super::operation_kind(row),
+                Some("sketch" | "datum_plane" | "datum_axis" | "datum_point")
+            )
+    }) {
+        return None;
+    }
+    let mut candidates = model.ir.model.history_bodies.iter().filter(|nest| {
+        nest.produced_by.is_none()
+            && nest
+                .state_of
+                .as_ref()
+                .is_some_and(|of| of.as_str() == *body)
+            && nest
+                .consumed_by
+                .as_ref()
+                .is_some_and(|by| by.as_str() == consumer)
+    });
+    match (candidates.next(), candidates.next()) {
+        (Some(nest), None) => Some(nest),
+        _ => None,
+    }
 }
 
 fn produced<'a>(

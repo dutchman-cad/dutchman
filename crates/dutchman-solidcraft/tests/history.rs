@@ -9612,6 +9612,82 @@ fn a_base_feature_keeps_its_position_before_a_read_only_consumer() {
     assert!(!base.final_body && !base.reapplied);
 }
 
+/// A decoded embedded body may be attributed to its consumer rather than its
+/// producer. The first writer's input is the unchanged base body, with no need
+/// for an evaluation at the base ordinal.
+#[test]
+fn a_base_imports_a_decoded_body_before_its_first_writer_without_an_evaluation() {
+    let mut model = based_cube_changed_later(true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|feature| {
+            matches!(
+                feature["id"].as_str(),
+                Some("f3d:model:feature#1" | "f3d:model:feature#9")
+            )
+        });
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    let nest = &mut wire["model"]["history_bodies"][0];
+    nest.as_object_mut().unwrap().remove("produced_by");
+    nest["state_of"] = body;
+    nest["consumed_by"] = json!("f3d:model:feature#9");
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (_, report) = convert(&model, &writer);
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(base.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(!base.final_body && !base.reapplied);
+
+    // Output omission on an intervening writer cannot prove an unchanged body.
+    let mut intervening = wire.clone();
+    intervening["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+            "id": "synthetic:intervening", "ordinal": 2, "name": "Earlier move",
+            "suppressed": false, "definition": {"kind": "operation", "value": {
+                "kind": "move_body", "value": {"bodies": cube_body(),
+                    "translation": {"x": 1.0, "y": 0.0, "z": 0.0}}}},
+            "outputs": [], "dependencies": [], "source_properties": {}, "source_content": []
+        }));
+    model.ir = dutchman_core::ir_wire::from_str(&intervening.to_string()).unwrap();
+    let (_, report) = convert(&model, &writer);
+    assert!(report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap()
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.contains("stored only as the design ends")));
+
+    // A different consumer does not establish the state at this base position.
+    wire["model"]["history_bodies"][0]["consumed_by"] = json!("synthetic:other-consumer");
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (_, report) = convert(&model, &writer);
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|f| f.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert!(base
+        .reason
+        .as_deref()
+        .is_some_and(|r| r.contains("stored only as the design ends")));
+}
+
 /// Changing the final cube's location must not change the imported historical cube.
 #[test]
 fn a_base_feature_import_uses_stored_topology_instead_of_final_topology() {
