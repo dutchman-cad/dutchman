@@ -595,6 +595,22 @@ pub(super) fn swept_profile(
     }
     let (sketch, carrier) = profile(selection, feature, plan, sketches)?;
     let mut selected = sketches.selected(selection.unwrap_or(&Value::Null), sketch);
+    // A failed boundary proof is not an editable sweep operand. Retain its
+    // specific refusal instead of counting the feature as successfully projected.
+    if let Some(region) = selected
+        .pointer("/value/regions")
+        .and_then(Value::as_array)
+        .and_then(|regions| {
+            regions.iter().find(|region| kind(region) == Some("unresolved"))
+        })
+    {
+        return Err(region
+            .get("reason")
+            .and_then(Value::as_str)
+            .unwrap_or("its selected region boundary is not resolved")
+            .to_owned());
+    }
+
     // Several complete circular boundaries denote a listed set of loops; let the
     // existing mapper prove their even-odd nesting. Keep general region picks as
     // regions, including empty, crossed, and partial boundaries.

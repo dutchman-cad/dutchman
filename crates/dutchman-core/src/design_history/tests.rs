@@ -2000,8 +2000,8 @@ fn explicit_point_coincidence_keeps_both_design_operands() {
     assert_eq!(
         constraints[0]["definition"],
         json!({"kind":"coincident_loci",
-        "first":{"kind":"entity","value":point_id(1)},
-        "second":{"kind":"entity","value":point_id(2)}})
+        "loci":[{"kind":"entity","value":point_id(1)},
+            {"kind":"entity","value":point_id(2)}]})
     );
 }
 

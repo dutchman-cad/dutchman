@@ -268,3 +268,16 @@ loops follow the outer loop is refused by name.
 ## Bodies named without geometry
 
 A feature result can name a body without its shape. Later features can still target that body.
+
+Source STEP pcurve warnings remain visible when a finite endpoint/locus witness
+cannot establish global model-space curve equivalence and direction. Core maps
+cadmpeg warnings to Degraded; it does not upgrade such a witness to a global proof
+or silently discard the warning when STEP geometry accompanies native history.
+
+Flange selection first checks whether every selected edge belongs to the historical
+input body, then checks whether that input carries edge geometry. A foreign edge
+therefore keeps its specific refusal even when the input geometry is incomplete.
+
+A sweep whose selected region fails boundary reconstruction remains unprojected
+with that boundary's specific refusal reason. Recording an unresolved region does
+not establish a successfully projected editable sweep.

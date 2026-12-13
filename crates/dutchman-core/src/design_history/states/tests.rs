@@ -344,7 +344,7 @@ fn cross_stream_blend() -> Value {
                 "Fillet",
                 json!({"kind":"fillet","value":{
                 "sets":[{"kind":"edges","edges":{"at":{"kind":"input"},
-                    "picks":{"kind":"named","value":[{"target":{"kind":"native"},
+                    "picks":{"kind":"named","value":[{"target":{"kind":"native","value":{"codec":"synthetic","value":{"kind":"text","value":"synthetic edge"}}},
                         "resolved":[{"kind":"edge","value":"synthetic:earlier:edge#0"}]}]}},
                     "section":{"size":{"kind":"radius","value":{"kind":"literal","value":1.0}}},
                     "hold":[null,null]}],
