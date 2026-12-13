@@ -507,11 +507,25 @@ fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
             .filter_map(|loss| loss["reason"].as_str())
             .collect();
         for loss in read.losses() {
+            // The host report carries every reader loss through its public
+            // plain-language rendering, including removal of archive paths.
+            let expected = crate::notice::plain(&loss.detail);
+            assert!(!expected.is_empty(), "{name}: empty reader loss");
             assert!(
-                reasons.iter().any(|reason| reason.contains(&loss.detail)),
-                "{name}: {} missing from {report:#}",
-                loss.detail
+                reasons.iter().any(|reason| reason.contains(&expected)),
+                "{name}: {expected} missing from {report:#}"
             );
+        }
+        if name == "plate.onshape-bundle" {
+            assert!(
+                reasons.iter().any(|reason| reason.contains(
+                    "rollbackIndex is absent; stated the rollback bar after the last feature"
+                )),
+                "{report:#}"
+            );
+            assert!(reasons
+                .iter()
+                .all(|reason| !reason.contains("partstudios/")));
         }
     }
     let (_, report) = convert_bundle("custom.onshape-bundle", CUSTOM);
