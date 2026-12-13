@@ -170,6 +170,8 @@ jobs:
           path: |
             plugin-out/dutchman-plugin-${{ needs.find.outputs.version }}.zip
             plugin-out/dutchman-plugin-${{ needs.find.outputs.version }}.zip.sha256
+            plugin-out/dutchman-${{ needs.find.outputs.version }}.zip
+            plugin-out/dutchman-${{ needs.find.outputs.version }}.zip.sha256
           if-no-files-found: error
 
   draft-release:
@@ -246,6 +248,7 @@ jobs:
             "dutchman-$VERSION-macos-universal.tar.gz"
             "dutchman-$VERSION-macos-universal.dmg"
             "dutchman-plugin-$VERSION.zip"
+            "dutchman-$VERSION.zip"
           )
           for file in "${expected[@]}"; do
             [[ -f "$file" ]] || { echo "Missing release file for $VERSION: $file" >&2; exit 1; }
@@ -283,9 +286,9 @@ jobs:
           sha256sum dutchman-plugin.zip > dutchman-plugin.zip.sha256
           # SolidCraft installs a ZIP with plugin.json at its root. The plugin ZIPs must have it, and
           # no app ZIP may, so neither can be mistaken for the other.
-          for file in dutchman-plugin.zip "dutchman-plugin-$VERSION.zip"; do
-            unzip -p "$file" plugin.json | python3 -c 'import json,sys; m=json.load(sys.stdin); assert m["id"] == "dutchman", m.get("id")' \
-              || { echo "$file has no Dutchman plugin.json at its root." >&2; exit 1; }
+          for file in dutchman-plugin.zip "dutchman-plugin-$VERSION.zip" "dutchman-$VERSION.zip"; do
+            unzip -p "$file" plugin.json | python3 -c 'import json,sys; m=json.load(sys.stdin); assert m["id"] == "dutchman", m.get("id"); assert m.get("updates", {}).get("github") == "dutchman-cad/dutchman", "Missing updates.github"' \
+              || { echo "$file needs a root plugin.json with id dutchman and updates.github dutchman-cad/dutchman." >&2; exit 1; }
           done
           for file in dutchman-*windows-msvc.zip; do
             if unzip -l "$file" plugin.json >/dev/null 2>&1; then

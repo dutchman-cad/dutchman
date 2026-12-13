@@ -96,15 +96,28 @@ fn seeds(
                 return Ok((json!([{"kind":"bodies","value":value}]), dependencies));
             }
             let bodies = super::body::selection(Some(selection))?;
-            let historical = plan.input_topologies.iter().find(|state| {
-                state.get("input_of").and_then(Value::as_str) == Some(feature)
-                    && bodies.iter().all(|id| {
-                        state
-                            .get("bodies")
-                            .and_then(Value::as_array)
-                            .is_some_and(|held| held.iter().any(|v| v.as_str() == Some(id)))
+            let input_pick = selection
+                .pointer("/picks/value")
+                .and_then(Value::as_array)
+                .is_some_and(|picks| {
+                    picks.iter().all(|pick| {
+                        pick.pointer("/target/kind").and_then(Value::as_str)
+                            == Some("feature_result")
                     })
-            });
+                });
+            let historical = plan
+                .input_topologies
+                .iter()
+                .filter(|_| input_pick)
+                .find(|state| {
+                    state.get("input_of").and_then(Value::as_str) == Some(feature)
+                        && bodies.iter().all(|id| {
+                            state
+                                .get("bodies")
+                                .and_then(Value::as_array)
+                                .is_some_and(|held| held.iter().any(|v| v.as_str() == Some(id)))
+                        })
+                });
             let value = if let Some(state) = historical {
                 json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}})
             } else {
@@ -117,7 +130,7 @@ fn seeds(
 }
 
 /// A producer's body identities belong to the state immediately after that producer.
-fn generated_seeds(
+pub(super) fn generated_seeds(
     selection: &Value,
     feature: &str,
     plan: &Plan,
@@ -163,8 +176,12 @@ fn generated_seeds(
     let mut seen = std::collections::BTreeSet::new();
     for pick in picks {
         super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
-        if pick.pointer("/target/kind").and_then(Value::as_str) != Some("feature_result")
-            || pick.pointer("/target/value").and_then(Value::as_str) != Some(producer)
+        if !super::body::topology_target(pick.get("target").unwrap_or(&Value::Null), "body")
+            || (pick.pointer("/target/value").and_then(Value::as_str) != Some(producer)
+                && pick
+                    .pointer("/target/value/value/feature")
+                    .and_then(Value::as_str)
+                    != Some(producer))
         {
             return Err("its generated body does not name its anchored producer".into());
         }
@@ -301,7 +318,7 @@ fn layout(
                     Some("scale") => json!({"kind": "scale"}),
                     _ => json!({"kind": "native"}),
                 };
-                rows.push(json!({"pattern": pattern}));
+                rows.push(json!({"pattern": pattern, "layout_kind": kind(stage)}));
             }
             Ok(json!({"kind": "composite", "stages": rows}))
         }
@@ -651,6 +668,12 @@ fn path(
     }
     let (sketch, _) = profile(layout.get("path"), feature, plan, sketches)
         .map_err(|reason| reason.replace("profile", "path"))?;
+    let selected = sketches.selected(layout.get("path").unwrap_or(&Value::Null), sketch);
+    let selected = if kind(&selected) == Some("sketch_entities") {
+        json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":selected.pointer("/value/entities")}})
+    } else {
+        selected
+    };
     let placed = run(layout.get("run").ok_or("it states no run")?, binder, "path")?;
     let (count, spacing) = match placed {
         Placed::Regular {
@@ -668,10 +691,8 @@ fn path(
             return Err("a path run of listed spacings is not projected yet".to_owned())
         }
     };
-    Ok(
-        json!({"kind": "curve_driven", "path": {"kind": "sketch", "value": sketch},
-        "spacing": spacing, "count": count}),
-    )
+    Ok(json!({"kind": "curve_driven", "path": selected,
+        "spacing": spacing, "count": count}))
 }
 
 fn mirror(layout: &Value) -> Result<Value, String> {
@@ -1024,6 +1045,15 @@ mod generated_seed_tests {
             "bodies":[{"feature":"test:design:feature#maker","local_id":"test:geometry:body#cube"}]}}}])
         );
         assert_eq!(dependencies, vec!["test:design:feature#maker"]);
+        selection["picks"]["value"][0]["target"] = json!({"kind":"entity","value":{
+            "kind":"generated","value":{"kind":"body","feature":"test:design:feature#maker","index":0}
+        }});
+        assert_eq!(
+            generated_seeds(&selection, "pattern", &plan).unwrap().0,
+            rows[0]["value"]
+        );
+        selection["picks"]["value"][0]["target"] =
+            json!({"kind":"feature_result","value":"test:design:feature#maker"});
         plan.positions.insert("test:design:feature#maker".into(), 2);
         assert_eq!(
             generated_seeds(&selection, "pattern", &plan).unwrap_err(),

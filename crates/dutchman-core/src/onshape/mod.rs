@@ -611,6 +611,11 @@ fn read_studio(
                         None
                     }
                 };
+                // STEP supplies the final geometry, not the Part Studio timeline.
+                // Its snapshot design also names product definitions and bodies;
+                // retaining it prevents the single-studio product proof below and
+                // can hide the REST history in the document's projected view.
+                model.ir.design = cadmpeg_ir::CadIr::empty().design;
                 part_studio_bodies(&mut model);
                 model
             }
