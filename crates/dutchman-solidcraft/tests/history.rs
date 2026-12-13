@@ -9438,18 +9438,24 @@ fn based_cube() -> Model {
 
 /// Synthetic stored geometry uses the same cube body as the base-feature tests.
 fn stored_cube(with_hole: bool) -> Model {
-    let mut model = based_cube();
+    let mut model = holed_cube(4.0, |_| {});
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let body = wire["geometry"]["bodies"][0]["id"].clone();
+    let sketches = wire["model"]["sketches"].as_array().unwrap().clone();
     let features = wire["model"]["features"].as_array_mut().unwrap();
-    if !with_hole {
-        features.retain(|feature| feature["ordinal"] == 0);
+    features.retain(|feature| with_hole && feature["ordinal"].as_u64() >= Some(2));
+    features.push(json!({"id": "f3d:model:feature#1", "ordinal": 0, "name": "Stored solid", "suppressed": false, "definition": {"kind": "operation", "value": {"kind": "stored_geometry", "value": {}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": [body]}));
+    // A sketch whose feature is not on the timeline stays as a reference sketch.
+    for (index, sketch) in sketches.iter().enumerate() {
+        let id = &sketch["id"];
+        if features
+            .iter()
+            .any(|f| f.pointer("/definition/value/value/sketch/sketch") == Some(id))
+        {
+            continue;
+        }
+        features.push(json!({"id": format!("synthetic:reference:feature#stored{index}"), "ordinal": 10 + index, "name": sketch["name"], "suppressed": false, "reference_only": true, "definition": {"kind": "operation", "value": {"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": id}}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
     }
-    let base = features.iter_mut().find(|f| f["ordinal"] == 0).unwrap();
-    base["definition"] =
-        json!({"kind":"operation", "value": {"kind": "stored_geometry", "value": {}}});
-    base["outputs"] = json!([body]);
-    base["name"] = json!("Stored solid");
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
@@ -9526,9 +9532,15 @@ fn stored_geometry_alone_becomes_an_import_without_lost_history() {
 #[test]
 fn stored_geometry_without_bodies_is_refused_specifically() {
     let mut model = stored_cube(false);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["features"][0]["outputs"] = json!([]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let stored = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["id"] == "f3d:model:feature#1")
+        .unwrap();
+    stored["definition"]["operation"]["value"]["bodies"] = json!([]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -10938,6 +10950,16 @@ fn edge_flanges_refuse_unproven_picks_and_unexpressible_options() {
         let mut model = input_edge_flange(false, "outside", std::f64::consts::FRAC_PI_2, 2.0);
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         *wire.pointer_mut(path).unwrap() = value;
+        if path.contains("/edge_geometry/0/") {
+            // The stored state keeps a curve and two vertices. State the inconsistent
+            // sample as a curve through the sampled midpoint, along the sampled tangent.
+            let sample = &mut wire["model"]["feature_input_topologies"][0]["edge_geometry"][0];
+            sample["carrier"] = json!({
+                "curve": {"kind": "line", "origin": sample["interior"].clone(),
+                    "direction": sample["tangent"].clone()},
+                "range": [-5.0, 5.0],
+            });
+        }
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(
             &model,
@@ -12923,8 +12945,9 @@ fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
                     // than duplicate snapshots of the same consumer.
                     extra_features.push(json!({"id":consumer,"ordinal":3+i,
                         "name":"Extra state position","outputs":[],
-                        "definition":{"kind":"operation","value":{"kind":"native",
-                            "value":{"kind":"tree_node","parameters":{}}}}}));
+                        // Only a feature that can pick from its input gets a state.
+                        "definition":{"kind":"operation","value":{"kind":"datum_principal_plane",
+                            "value":{"plane":"top"}}}}));
                     states.push(other);
                 }
                 "exceeds the face resolution limit"
@@ -21826,7 +21849,8 @@ fn shells_require_their_own_historical_input_faces() {
             history_line(&report).contains(if missing_geometry {
                 "no edge geometry"
             } else {
-                "does not uniquely belong"
+                // A state stored for another feature holds none of the picked faces.
+                "not unique members of its input topology"
             }),
             "{}",
             history_line(&report)
@@ -27534,11 +27558,15 @@ fn drafts_that_are_not_mapped_yet_are_refused_by_name() {
             &cube_draft(change, false),
             &SolidCraftWriter::new().verification(Verification::Off),
         );
-        assert!(!document["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["type"] == "draft"));
+        assert!(
+            !document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "draft"),
+            "{reason}: {}",
+            history_line(&report)
+        );
         assert!(
             history_line(&report).contains(reason),
             "{reason}: {}",
@@ -27593,6 +27621,14 @@ fn drafts_below_the_release_window_keep_the_original_geometry_with_a_named_reaso
 }
 
 /// Generic synthetic boxes exercise first-face selection without native file bytes.
+/// The same design with no stored state, so no feature has a stated input.
+fn without_stored_states(mut model: Model) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["design"]["evaluations"] = json!([]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
 fn next_ended_extrude(stepped: bool) -> Model {
     let mut model = body_ended_extrude(stepped);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -27614,7 +27650,7 @@ fn through_next_extrudes_require_input_geometry_and_result_replay() {
     wire["model"]["feature_input_topologies"] = json!([]);
     let mut missing = model;
     missing.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    let (_, report) = convert(&missing, &writer);
+    let (_, report) = convert(&without_stored_states(missing), &writer);
     assert!(
         history_line(&report).contains("without stored input face geometry"),
         "{}",
@@ -27773,6 +27809,7 @@ fn through_next_extrudes_keep_fixture_geometry_without_input_faces() {
     wire["model"] = dutchman_core::ir_wire::to_value(&history.ir).unwrap()["model"].clone();
     wire["model"]["feature_input_topologies"] = json!([]);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let model = without_stored_states(model);
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new()

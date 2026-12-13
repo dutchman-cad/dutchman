@@ -306,6 +306,34 @@ impl<'a> StateIndex<'a> {
     }
 
     /// Bodies made by a feature, using the shared state resolutions.
+    /// The bodies a feature's tool result names without stating any geometry for them. They
+    /// prove which body the feature made, and nothing about its shape.
+    pub(super) fn identity_results(&self, feature: &str) -> Vec<String> {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return Vec::new();
+        };
+        let mut found = BTreeSet::new();
+        for evaluation in self.evaluations.tools.get(feature).into_iter().flatten() {
+            if evaluation.scope != place.scope.definition
+                || evaluation.configuration != place.scope.active_configuration
+            {
+                continue;
+            }
+            let Some(state) = self.resolve(evaluation) else {
+                continue;
+            };
+            for body in &state.records.bodies {
+                let id = body.id.as_str();
+                if faces(&state.records, id).is_empty()
+                    && !self.ir.geometry.bodies.iter().any(|b| b.id.as_str() == id)
+                {
+                    found.insert(id.to_owned());
+                }
+            }
+        }
+        found.into_iter().collect()
+    }
+
     pub fn made_by(&self, feature: &str) -> Vec<StateBody> {
         let mut found = made_by_in(self, feature);
         // A producer may have both a state-transition output and a separately

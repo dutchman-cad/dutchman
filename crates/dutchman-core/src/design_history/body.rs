@@ -26,8 +26,11 @@ pub(super) fn project(
                     fields.insert("operands".into(), json!({"target":target,"tools":tools}));
                 }
             } else {
+                // Splitting input faces only partitions them, so a selection the mapper
+                // cannot use is handed on: the mapper leaves the step out with its reason.
                 let targets = if label == "split_face" {
-                    historical(row.get("targets"), feature, plan)?
+                    historical(row.get("targets"), feature, plan)
+                        .unwrap_or_else(|_| json!({"kind":"unresolved"}))
                 } else {
                     let bodies = selection(row.get("targets"))?;
                     if let Some(state) = plan.input_topologies.iter().find(|state| {
@@ -69,6 +72,17 @@ pub(super) fn project(
                     Some("body") => {
                         json!({"kind":"body","value":{"kind":"bodies","value":selection(Some(payload(tool)))?}})
                     }
+                    Some("faces") if label == "split_face" => {
+                        match historical(Some(payload(tool)), feature, plan) {
+                            Ok(faces) => json!({"kind":"faces","value":faces}),
+                            Err(reason) if reason == "its input topology is missing" => {
+                                json!({"kind":"faces","value":{"kind":"unresolved"}})
+                            }
+                            Err(_) => {
+                                json!({"kind":"faces","value":{"kind":"historical_partial"}})
+                            }
+                        }
+                    }
                     Some("faces") => {
                         json!({"kind":"faces","value":historical(Some(payload(tool)), feature, plan).map_err(|reason| {
                             if reason == "its input topology is missing" {
@@ -86,6 +100,7 @@ pub(super) fn project(
                             vec![carrier.to_owned()],
                         ));
                     }
+                    _ if label == "split_face" => json!({"kind":"unresolved"}),
                     _ => return Err("its splitting tool is not resolved".into()),
                 };
                 if let Some(fields) = row.as_object_mut() {
@@ -463,6 +478,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             }
             json!({"kind":"sketch","value":sketches.first()})
         }
+        _ if label == "split_face" => json!({"kind":"unsupported"}),
         _ => return Err("its splitting tool is not supported yet".into()),
     };
     let extend = match tools.get("extend") {

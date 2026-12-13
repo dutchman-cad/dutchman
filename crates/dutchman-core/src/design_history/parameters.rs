@@ -266,19 +266,18 @@ fn amount(row: &Value) -> Result<(Option<ParameterAmount>, Option<&'static str>)
         .map_err(|e| e.to_string())?;
     let display = match declared {
         ValueKind::Quantity(quantity) => {
-            let unit = unit.ok_or("a quantity parameter has no unit")?;
-            if unit.0.len() > 16 {
-                return Err("a parameter unit has too many factors".into());
-            }
             // Admit the simple dimensions legacy readers represent; composite units fall back.
-            let matches = if quantity == Quantity::REAL {
-                unit.0.is_empty()
-            } else {
-                unit.0.len() == 1
-                    && unit.0.first().is_some_and(|factor| {
-                        factor.power.get() == 1 && factor.symbol.canonical().1 == quantity
-                    })
-            };
+            // A source that declares no unit still states the value in canonical units.
+            let matches = unit.is_none_or(|unit| {
+                if quantity == Quantity::REAL {
+                    unit.0.is_empty()
+                } else {
+                    unit.0.len() == 1
+                        && unit.0.first().is_some_and(|factor| {
+                            factor.power.get() == 1 && factor.symbol.canonical().1 == quantity
+                        })
+                }
+            });
             if !matches {
                 return Err("a parameter unit does not match its quantity".into());
             }

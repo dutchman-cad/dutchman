@@ -964,7 +964,10 @@ fn operation(op: &Value) -> Value {
         "extrude" => extrude(value),
         "revolve" => revolve(value),
         "sphere" | "torus" | "block" | "primitive" => primitives::operation(kind, value),
-        "stored_geometry" | "insert_bodies" => Some(json!({"kind":"stored","value":{"bodies":[],"tessellations":[],"origin":{"kind":"base"},"native_options":{},"source_settings":{}}})),
+        "stored_geometry" | "insert_bodies" => {
+            let origin = if kind == "stored_geometry" { "imported" } else { "base" };
+            Some(json!({"kind":"stored","value":{"bodies":[],"tessellations":[],"origin":{"kind":origin},"native_options":{},"source_settings":{}}}))
+        }
         "unresolved" if matches!(value["family"].as_str(), Some("thread" | "detailed_thread")) => Some(json!({"kind":"unresolved","value":{"family":"thread","native_options":{},"source_settings":{}}})),
         "sheet_metal_hem" => {
             let form = &value["form"];

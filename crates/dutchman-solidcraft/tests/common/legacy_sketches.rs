@@ -238,18 +238,29 @@ impl<'a> From<&'a Boundary> for cadmpeg_ir::design::regions::TrimmedUse<'a> {
         }
     }
 }
-fn retain_intervals(ring: &mut Value, source: &[Boundary]) {
+fn retain_intervals(
+    ring: &mut Value,
+    source: &[Boundary],
+    arrangement: &cadmpeg_ir::design::regions::Arrangement,
+) {
     for edge in ring.as_array_mut().into_iter().flatten() {
         if edge.get("interval").is_some() || edge.get("fragment").is_some() {
             continue;
         }
-        let Some(_boundary) = source.iter().find(|boundary| {
+        let Some(boundary) = source.iter().find(|boundary| {
             edge.get("entity").and_then(Value::as_str) == Some(boundary.entity.as_str())
         }) else {
             continue;
         };
         // The pinned boundary schema names fragments, never numeric intervals.
-        // Arrangement returned a whole carrier, so its only fragment is explicit.
+        // A whole carrier that nothing cuts has one fragment, so state it. A cut
+        // carrier used whole stays unqualified.
+        if !arrangement
+            .borders(&boundary.entity)
+            .is_ok_and(|pieces| pieces.len() == 1)
+        {
+            continue;
+        }
         edge["fragment"] = json!({"index":0,"count":1});
     }
 }
@@ -285,10 +296,10 @@ fn region_picks(
             // A full-range trimmed use remains a trimmed operand. The arrangement
             // canonicalizes it to a whole carrier, but the writer must retain
             // the source's explicit region selection and interior-point path.
-            retain_intervals(region.get_mut("outer")?, &outer);
+            retain_intervals(region.get_mut("outer")?, &outer, &arrangement);
             if let Some(rings) = region.get_mut("holes").and_then(Value::as_array_mut) {
                 for (ring, source) in rings.iter_mut().zip(&holes) {
-                    retain_intervals(ring, source);
+                    retain_intervals(ring, source, &arrangement);
                 }
             }
             region
@@ -805,14 +816,26 @@ mod explicit_trim_regressions {
 
     #[test]
     fn full_range_trims_remain_explicit_and_existing_fragments_are_untouched() {
-        let id = "test:design:sketch-entity#1";
+        let id = "synthetic:design:sketch-entity#1.1";
         let boundary = Boundary {
             entity: serde_json::from_value(json!(id)).unwrap(),
             interval: [0.0, 1.0],
             reversed: false,
         };
+        let entities: Vec<
+            cadmpeg_ir::design::ops::sketch::SketchEntity<cadmpeg_ir::design::ops::sketch::Planar>,
+        > = serde_json::from_value(json!([super::super::super::line(
+            1,
+            1,
+            [0.0, 0.0],
+            [1.0, 0.0]
+        )]))
+        .unwrap();
+        let sketch = serde_json::from_value(json!(super::super::super::sketch_id(1))).unwrap();
+        let arrangement =
+            cadmpeg_ir::design::regions::Arrangement::new(&entities, &sketch).unwrap();
         let mut ring = json!([{"entity":id}]);
-        retain_intervals(&mut ring, std::slice::from_ref(&boundary));
+        retain_intervals(&mut ring, std::slice::from_ref(&boundary), &arrangement);
         assert_eq!(
             ring,
             json!([{"entity":id,"fragment":{"index":0,"count":1}}])
@@ -824,11 +847,11 @@ mod explicit_trim_regressions {
             serde_json::from_value(selection).unwrap();
         let mut partial = json!([{"entity":id,"interval":[0.2,0.7]}]);
         let original = partial.clone();
-        retain_intervals(&mut partial, std::slice::from_ref(&boundary));
+        retain_intervals(&mut partial, std::slice::from_ref(&boundary), &arrangement);
         assert_eq!(partial, original);
         let mut fragment = json!([{"entity":id,"fragment":"existing"}]);
         let original = fragment.clone();
-        retain_intervals(&mut fragment, &[boundary]);
+        retain_intervals(&mut fragment, &[boundary], &arrangement);
         assert_eq!(fragment, original);
     }
 }

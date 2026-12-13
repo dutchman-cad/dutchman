@@ -2695,14 +2695,6 @@ fn origin_neutral_tapers_keep_each_side_and_signed_angle() {
             );
             let rows = rows(&ir);
             let pad = rows.iter().find(|row| row["id"] == feature_id(2)).unwrap();
-            if extent_kind != "one_sided" {
-                assert_eq!(operation(pad)["kind"], "native");
-                assert!(operation(pad)["value"]["projection_reason"]
-                    .as_str()
-                    .unwrap()
-                    .contains("span is not supported yet"));
-                continue;
-            }
             assert_eq!(operation(pad)["kind"], "extrude");
             let extent = &operation(pad)["value"]["extent"];
             assert_eq!(extent["kind"], extent_kind);

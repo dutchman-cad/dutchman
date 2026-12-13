@@ -12,6 +12,14 @@ type Projection = Result<(Value, Vec<String>), String>;
 /// The model-history operation of a design operation, with the ids of the feature rows it
 /// reads. An operation outside the projected kinds, or one stating an operand not projected
 /// yet, is an `Err` naming what stops it.
+/// Whether a `stored` operation holds geometry from outside the recorded history.
+pub(super) fn is_imported_solid(stored: &Value) -> bool {
+    matches!(
+        stored.get("origin").and_then(kind),
+        Some("imported" | "snapshot")
+    )
+}
+
 pub(super) fn project(
     operation: &Value,
     feature: &str,
@@ -84,6 +92,11 @@ pub(super) fn project(
                 .is_none_or(|v| !v.is_empty())
             {
                 return Err("stored tessellations are not supported yet".into());
+            }
+            // An imported or copied solid has no construction step to bring over; a base
+            // feature is the source's own step and keeps its body selection.
+            if is_imported_solid(value) {
+                return Ok((json!({"kind":"stored_geometry","value":{}}), Vec::new()));
             }
             let bodies = match value.get("bodies") {
                 Some(bodies) => {
@@ -597,6 +610,90 @@ pub(super) fn swept_profile(
     Ok((selected, vec![carrier.to_owned()]))
 }
 
+/// Restates an extrude's taper on the sides of its projected extent.
+fn extrude_draft(
+    draft: &Value,
+    span: Option<&Value>,
+    row: &mut Map<String, Value>,
+    binder: &Binder<'_>,
+) -> Result<(), String> {
+    const UNSUPPORTED: &str =
+        "this taper's neutral plane, inner loops, or span is not supported yet";
+    let _: cadmpeg_ir::design::ops::swept::ExtrudeDraft = serde_json::from_value(draft.clone())
+        .map_err(|error| format!("its taper is not completely readable: {error}"))?;
+    if draft.get("neutral").and_then(Value::as_str) != Some("origin") {
+        return Err(UNSUPPORTED.into());
+    }
+    match draft.pointer("/holes/kind").and_then(Value::as_str) {
+        Some("with_region") => {}
+        Some("with_outer") => {
+            row.insert("inner_wire_taper".into(), json!("same_as_outer"));
+        }
+        _ => return Err(UNSUPPORTED.into()),
+    }
+    // CADIR's positive draft narrows material; the writer's positive taper grows it
+    // outward. Convert the convention once for each travel side.
+    let angle = |key: &str| {
+        draft
+            .get(key)
+            .map(|value| binder.number(value).map(|angle| 0.0 - angle))
+            .transpose()
+    };
+    let (to_end, to_start) = (angle("end")?, angle("start")?);
+    let span = span.ok_or(UNSUPPORTED)?;
+    let from_start = span.pointer("/end/kind").and_then(Value::as_str) == Some("at_origin");
+    let extent = row
+        .get_mut("extent")
+        .and_then(Value::as_object_mut)
+        .ok_or(UNSUPPORTED)?;
+    let drafted = |side: Option<Value>, angle: f64| -> Result<Value, String> {
+        let mut side = side.ok_or(UNSUPPORTED)?;
+        side.as_object_mut()
+            .ok_or(UNSUPPORTED)?
+            .insert("draft".into(), json!(angle));
+        Ok(side)
+    };
+    match extent.get("kind").and_then(Value::as_str) {
+        Some("one_sided") => {
+            if !from_start
+                && span.pointer("/end/kind").and_then(Value::as_str) == Some("amount")
+                && binder.number(span.pointer("/end/value").ok_or(UNSUPPORTED)?)? <= 0.0
+            {
+                return Err("a taper against the profile normal is not supported yet".into());
+            }
+            let angle = if from_start { to_start } else { to_end };
+            let side = drafted(
+                extent.remove("side"),
+                angle.ok_or("its taper angle is not resolved")?,
+            )?;
+            extent.insert("side".into(), side);
+        }
+        Some("symmetric") => {
+            let angle = to_end.ok_or("its taper angle is not resolved")?;
+            let side = extent.remove("side");
+            // Two unbounded ends that each state a taper stay independent sides.
+            match to_start {
+                Some(other) if span.get("kind").and_then(Value::as_str) == Some("between") => {
+                    extent.insert("kind".into(), json!("two_sided"));
+                    extent.insert("first".into(), drafted(side.clone(), angle)?);
+                    extent.insert("second".into(), drafted(side, other)?);
+                }
+                _ => {
+                    extent.insert("side".into(), drafted(side, angle)?);
+                }
+            }
+        }
+        Some("two_sided") => {
+            let first = drafted(extent.remove("first"), to_end.unwrap_or(0.0))?;
+            let second = drafted(extent.remove("second"), to_start.unwrap_or(0.0))?;
+            extent.insert("first".into(), first);
+            extent.insert("second".into(), second);
+        }
+        _ => return Err(UNSUPPORTED.into()),
+    }
+    Ok(())
+}
+
 fn extrude(
     operation: &Value,
     feature: &str,
@@ -708,42 +805,7 @@ fn extrude(
         }
     }
     if let Some(draft) = operation.get("draft") {
-        let _: cadmpeg_ir::design::ops::swept::ExtrudeDraft = serde_json::from_value(draft.clone())
-            .map_err(|error| format!("its taper is not completely readable: {error}"))?;
-        if draft.get("neutral").and_then(Value::as_str) != Some("origin")
-            || draft.pointer("/holes/kind").and_then(Value::as_str) != Some("with_region")
-            || draft.get("start").is_some()
-            || row
-                .get("extent")
-                .and_then(|extent| extent.get("kind"))
-                .and_then(Value::as_str)
-                != Some("one_sided")
-            || operation
-                .pointer("/span/start/kind")
-                .and_then(Value::as_str)
-                != Some("at_origin")
-            || operation.pointer("/span/end/kind").and_then(Value::as_str) != Some("amount")
-        {
-            return Err(
-                "this taper's neutral plane, inner loops, or span is not supported yet".into(),
-            );
-        }
-        let end = operation
-            .pointer("/span/end/value")
-            .ok_or("its tapered span is not resolved")?;
-        if binder.number(end)? <= 0.0 {
-            return Err("a taper against the profile normal is not supported yet".into());
-        }
-        // CADIR's positive draft narrows material; the writer's positive taper
-        // grows it outward. Convert the convention once for the travel side.
-        let angle = -binder.number(draft.get("end").ok_or("its taper angle is not resolved")?)?;
-        if let Some(side) = row
-            .get_mut("extent")
-            .and_then(|extent| extent.get_mut("side"))
-            .and_then(Value::as_object_mut)
-        {
-            side.insert("draft".into(), json!(angle));
-        }
+        extrude_draft(draft, operation.get("span"), &mut row, binder)?;
     }
     match reversed {
         Some(true) => {

@@ -212,10 +212,13 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         {
             return Err("loft point configurations are not supported yet".into());
         }
-        let v = p
-            .get("resolved")
-            .and_then(super::json::vector)
-            .ok_or("a loft point section has no resolved position")?;
+        // A point the source names without a position is refused by the writer by name.
+        let Some(position) = p.get("resolved") else {
+            return Ok(json!({"kind":"point","value":{"kind":"native_point",
+                "value":"unresolved design point"}}));
+        };
+        let v =
+            super::json::vector(position).ok_or("a loft point section has no resolved position")?;
         Ok(json!({"kind":"point","value":{"kind":"point","value":super::json::xyz(v)}}))
     };
     if let Some(start) = value.get("start") {
