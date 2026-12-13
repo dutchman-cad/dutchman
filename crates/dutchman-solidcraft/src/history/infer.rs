@@ -495,10 +495,15 @@ pub(crate) fn probe(model: &dutchman_core::Model, check: &mut Check<'_>) -> Valu
                 row
             })
             .collect();
-        let evaluation_read = dutchman_core::evaluation_states::around_in(ctx.design,ctx.model,feature);
-        let lookup = evaluation_read.as_ref().map(|_| "available").unwrap_or_else(|reason| reason.as_str());
+        let evaluation_read =
+            dutchman_core::evaluation_states::around_in(ctx.design, ctx.model, feature);
+        let lookup = evaluation_read
+            .as_ref()
+            .map(|_| "available")
+            .unwrap_or_else(|reason| reason.as_str());
         let evaluations = evaluation_read.as_ref().ok();
-        let scope_diagnostics = dutchman_core::evaluation_states::scope_diagnostics(ctx.design,ctx.model,feature);
+        let scope_diagnostics =
+            dutchman_core::evaluation_states::scope_diagnostics(ctx.design, ctx.model, feature);
         let states = super::profile_evidence::states(feature, &ctx);
         rows.push(json!({"kind":kind,"candidate_regions":candidates.len(),"candidates":evidence,
             "evaluations":evaluations,"evaluation_lookup":lookup,"scope_diagnostics":scope_diagnostics,"input_state":states.input.is_some(),
