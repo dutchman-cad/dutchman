@@ -23,3 +23,7 @@ need resolution into ordered boundaries with parameter ranges and traversal
 directions. The current projection does not resolve those references; affected
 history may stop at a crossed-profile refusal. Whole-carrier loops cannot safely
 substitute for trimmed region boundaries.
+
+Parameter ordinals in the model-history JSON view restart for each owner.
+Two sketches can each own a dimension at ordinal zero; dimensions of the same
+owner retain their relative order.

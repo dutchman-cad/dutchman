@@ -1139,7 +1139,8 @@ mod solid_edge_admission {
             tests::extrude(1, Some(tests::blind(10.0)), tests::new_body()),
             tests::revolve(
                 1,
-                json!({"kind":"amount","value":{"kind":"literal","value":std::f64::consts::TAU}}),
+                json!({"kind":"between","start":{"kind":"at_origin"},
+                    "end":{"kind":"amount","value":{"kind":"literal","value":std::f64::consts::TAU}}}),
             ),
         ] {
             let ir = tests::design_only(
@@ -1164,7 +1165,11 @@ mod solid_edge_admission {
     #[test]
     fn parts_use_shared_projection_and_assemblies_are_refused_without_mutation() {
         let ir = tests::design_only(
-            vec![tests::feature(1, "Unsupported hem", tests::native("hem"))],
+            vec![tests::feature(
+                1,
+                "Unsupported hem",
+                tests::native("solid_edge:hem"),
+            )],
             vec![],
             None,
         );

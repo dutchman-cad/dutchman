@@ -1892,3 +1892,33 @@ fn native_attached_plates_name_the_missing_design_data() {
         assert_eq!(operation(&rows(&ir)[0])["kind"], "native");
     }
 }
+
+#[test]
+fn document_parameter_ordinals_restart_for_each_owner() {
+    let mut parameters = Vec::new();
+    for (id, owner, position) in [(1, 1, 0), (2, 2, 0), (3, 1, 1)] {
+        let mut parameter = length_parameter(id, &format!("Length {id}"), Some(10.0));
+        parameter["owner"] = json!({"kind":"feature", "value":feature_id(owner)});
+        parameter["position"] = json!(position);
+        parameters.push(parameter);
+    }
+    let ir = design_with_parameters(
+        vec![
+            feature(1, "First", native("test:base")),
+            feature(2, "Second", native("test:base")),
+        ],
+        Vec::new(),
+        None,
+        parameters,
+    );
+    let document = crate::ir_wire::to_value(&ir).unwrap();
+    let rows = document["model"]["parameters"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (id, ordinal) in [(1, 0), (2, 0), (3, 1)] {
+        let parameter = rows
+            .iter()
+            .find(|row| row["id"] == format!("test:design:parameter#{id}"))
+            .unwrap();
+        assert_eq!(parameter["ordinal"], ordinal);
+    }
+}

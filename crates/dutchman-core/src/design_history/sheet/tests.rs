@@ -292,7 +292,9 @@ fn attached_plate_keeps_profile_side_and_sketch_dependency() {
         json!({
         "profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
         "thickness":{"kind":"literal","value":1.0}, "side":"along",
-        "attachment":selection(json!({"kind":"edge","value":"edge"}))}),
+        "attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":feature_id(1)},
+            "resolved":[{"kind":"edge","value":"edge"}]}]}}}),
     );
     let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
         serde_json::from_value(value.clone()).unwrap();
