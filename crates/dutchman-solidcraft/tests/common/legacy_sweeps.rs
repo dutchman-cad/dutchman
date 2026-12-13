@@ -567,8 +567,18 @@ mod tests {
         let selected = pick(&json!({"kind":"historical_edges","value":{"edges":[
             "synthetic:geometry:edge#1","synthetic:geometry:edge#2"]}}))
         .unwrap();
-        let _: cadmpeg_ir::design::selection::SetSelection =
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
             serde_json::from_value(selected.clone()).unwrap();
+        // A sweep path is ordered. Also read the complete public operation so
+        // this fixture cannot pass against an unrelated selection schema.
+        let sweep = operation("sweep", &json!({"shape":{"kind":"solid","op":"new_body",
+            "section":{"kind":"profile","value":{"kind":"sketch","value":"test:design:sketch#section"}}},
+            "path":{"kind":"historical_edges","value":{"edges":[
+                "synthetic:geometry:edge#1","synthetic:geometry:edge#2"]}}})).unwrap();
+        let typed: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(sweep.clone()).unwrap();
+        let restored = serde_json::to_value(typed).unwrap();
+        assert_eq!(restored["value"]["path"], selected);
         assert_ne!(
             selected["picks"]["value"][0]["native"],
             selected["picks"]["value"][1]["native"]

@@ -225,3 +225,7 @@ record does not supply a producer for a tool evaluation. Do not substitute final
 Attached-bend reproductions must state their required relief data and use the design
 schema fields `transition_form` and `transition_radius`. The writer retains the same
 transition behavior; tests should keep their geometry and refusal assertions.
+
+Synthetic sweep rails use the ordered selection schema, preserving the source edge order.
+Validate the complete typed sweep operation as well as its rail; an unordered set is a
+different operand and may reject repeated native targets that an ordered path can retain.
