@@ -384,7 +384,7 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
 #[test]
 fn export_step_is_the_reference_and_body_mismatches_preserve_it() {
     for mismatch in ["", "position", "box", "volume"] {
-        let (model, mut report) = model("plate-fillet");
+        let (model, mut report) = typed_plate(|_| {});
         let host = Arc::new(Measurements {
             step: model.source_step.clone().unwrap(),
             calls: Mutex::default(),
@@ -582,6 +582,11 @@ fn typed_plate(edit: impl FnOnce(&mut Vec<Value>)) -> (Model, Report) {
         &mut report,
     )
     .unwrap();
+    assert_eq!(
+        base.source_step.as_deref(),
+        Some(std::str::from_utf8(&step).unwrap()),
+        "the verifier must receive the original synthetic export bytes"
+    );
     let sketch = common::sketch_on(
         1,
         1,

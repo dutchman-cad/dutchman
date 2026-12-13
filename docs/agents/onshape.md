@@ -72,3 +72,7 @@ Inch writer fixtures retain millimetre cached lengths while their display units
 are inches, and symmetric spans state whether the amount is total. An explicitly
 unread input-edge selection keeps its blend kind and dimensions for a named writer
 refusal; native provenance and final-state selections still need their own proof.
+
+Source-STEP verification tests assert that the synthetic plate’s original export
+bytes reach `Model::source_step` unchanged before running the writer’s mismatch
+cases. These writer fixtures do not replace bundle-decoder integration coverage.
