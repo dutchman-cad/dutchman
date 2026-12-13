@@ -258,6 +258,19 @@ fn constraint(row: &Value) -> Value {
             "length",
             json!({"of": d["entities"], "value": {"kind": "parameter", "value": d["parameter"]}}),
         ),
+        "distance_loci" | "horizontal_distance" | "vertical_distance" => {
+            let along = match kind {
+                "horizontal_distance" => "horizontal",
+                "vertical_distance" => "vertical",
+                _ => "aligned",
+            };
+            (
+                "distance",
+                json!({"a": d["first"], "b": d["second"],
+                "along": {"kind": along},
+                "value": {"kind": "parameter", "value": d["parameter"]}}),
+            )
+        }
         "angle" => (
             kind,
             json!({"between": {"kind": "between", "value": [operand(&d["first"]), operand(&d["second"])]},
@@ -484,5 +497,34 @@ mod feature_profile_regressions {
             op["value"]["profile"]["picks"]["value"][0]["target"],
             json!({"kind":"sketch","value":"test:design:sketch#1"})
         );
+    }
+}
+
+#[cfg(test)]
+mod distance_tests {
+    use super::*;
+
+    #[test]
+    fn projected_point_distances_keep_their_typed_operands() {
+        for (kind, axis) in [
+            ("distance_loci", "aligned"),
+            ("horizontal_distance", "horizontal"),
+            ("vertical_distance", "vertical"),
+        ] {
+            let a = json!({"kind":"entity","value":"test:design:sketch-entity#1"});
+            let b = json!({"kind":"entity","value":"test:design:sketch-entity#2"});
+            let result = constraint(&json!({
+                "id":"test:design:sketch-constraint#1", "sketch":"test:design:sketch#1",
+                "definition":{"kind":kind,"first":a,"second":b,
+                    "parameter":"test:design:parameter#1"}
+            }));
+            assert_eq!(result["relation"]["kind"], "distance");
+            assert_eq!(result["relation"]["value"]["a"], a);
+            assert_eq!(result["relation"]["value"]["b"], b);
+            assert_eq!(result["relation"]["value"]["along"]["kind"], axis);
+            let _: cadmpeg_ir::design::ops::sketch::SketchConstraint<
+                cadmpeg_ir::design::ops::sketch::Planar,
+            > = serde_json::from_value(result).unwrap();
+        }
     }
 }
