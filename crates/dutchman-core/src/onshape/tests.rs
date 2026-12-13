@@ -851,24 +851,45 @@ fn variable_arithmetic_refuses_forward_references_wrong_units_and_excessive_nest
 
 #[test]
 fn compressed_hole_locations_keep_only_the_selected_sketch_point() {
-    let bytes = changed(|response| {
-        let sketch = response["features"][0]["featureId"]
-            .as_str()
-            .unwrap()
-            .to_owned();
-        response["features"][0]["entities"].as_array_mut().unwrap().extend([
-            json!({"btType":"BTMSketchPoint-158","entityId":"chosen-point","x":0.002,"y":0.003}),
-            json!({"btType":"BTMSketchPoint-158","entityId":"other-point","x":0.004,"y":0.003})]);
-        let mut query = json!({});
-        replace_query(
-            &mut query,
-            &json!({"entityType":"VERTEX","historyType":"CREATION","queryType":"SKETCH_ENTITY", "operationId":[format!("{sketch}.wireOp")],"sketchEntityId":"chosen-point"}),
-        );
-        response["features"].as_array_mut().unwrap().push(json!({"featureId":"hole","featureType":"hole","parameters":[
-            {"parameterId":"locations","queries":[query]}, {"parameterId":"style","value":"SIMPLE"},
-            {"parameterId":"endStyle","value":"THROUGH"},{"parameterId":"holeDiameter","expression":"1 mm"}]}));
-    });
-    let (wire, report) = read(&bytes);
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, feature_id, new_body, sketch_id, square_sketch,
+    };
+    let source = json!({"entityType":"VERTEX","historyType":"CREATION","queryType":"SKETCH_ENTITY",
+        "operationId":["profile.wireOp"],"sketchEntityId":"chosen-point"});
+    let mut query = json!({});
+    replace_query(&mut query, &source);
+    let decoded = query::resolved(&query).unwrap();
+    assert_eq!(decoded, source);
+    let selected = decoded["sketchEntityId"].as_str().unwrap();
+    let (sketch, mut entities) = square_sketch(1, 1);
+    for (name, u) in [("chosen-point", 2.0), ("other-point", 4.0)] {
+        entities.push(design_curve(name, "point", json!({"u":u,"v":3.0})));
+    }
+    let selected_id = format!("test:design:sketch-entity#{selected}");
+    let operation = json!({"kind":"hole","value":{
+        "positions":{"kind":"points","value":{"points":{"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":selected_id}}]}}}},
+        "direction":{"inputs":[],"after":[],"resolved_in":{},"resolved":{"x":0.0,"y":0.0,"z":1.0}},
+        "shape":{"kind":"bore","diameter":{"kind":"literal","value":1.0}},
+        "extent":{"kind":"through_all"},"series":[],"native_options":{},"source_settings":{}}});
+    let ir = design_only(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Plate", extrude(1, Some(blind(5.0)), new_body())),
+            feature(3, "Hole", operation),
+        ],
+        vec![(sketch, entities)],
+        None,
+    );
+    let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
+    assert!(validation.is_ok(), "{validation:#?}");
+    let mut report = Report::default();
+    crate::design_history::project(&ir, &mut report).unwrap();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
+    wire["features"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["ordinal"].as_u64());
     assert_eq!(
         kinds(&wire),
         ["sketch", "extrude", "hole"],
@@ -882,6 +903,20 @@ fn compressed_hole_locations_keep_only_the_selected_sketch_point() {
         .as_str()
         .unwrap()
         .ends_with("chosen-point"));
+    assert_eq!(wire["features"][2]["dependencies"], json!([feature_id(1)]));
+    let entities = wire["sketch_entities"].as_array().unwrap();
+    assert_eq!(entities.len(), 6);
+    assert!(entities
+        .iter()
+        .any(|entity| entity["id"].as_str().unwrap().ends_with("other-point")));
+    assert_eq!(
+        wire["features"][2]["definition"]["value"]["value"]["shape"]["diameter"],
+        1.0
+    );
+    assert!(!report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(crate::design_history::CODE_FEATURE)));
 }
 
 #[test]

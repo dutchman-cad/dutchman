@@ -101,3 +101,8 @@ repeated controls, then check typed direction and symmetry projection. Unread
 controls retain a native feature with a named refusal; unread suppression does
 not invent a suppression state. Source draft and second-side admission remain
 the codec's responsibility.
+
+Hole-location regression coverage decodes a compressed sketch-entity query and
+uses that decoded identity as an explicit typed point selection. It checks that
+only the chosen point enters the hole profile while the unused point remains
+in the sketch, together with the sketch dependency and bore diameter.
