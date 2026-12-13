@@ -855,7 +855,10 @@ evaluations; late results keep the refusal.
 Fillets with an explicit rolling-ball corner style map like fillets with no corner style,
 for both legacy blend groups and typed blend sets, including corner styles stated
 on blend controls, individual sets, or fillet sections.
-Setback and native corner styles remain refused with a named reason.
+Explicit `chamfer` corner styles likewise map to ordinary chamfers, for typed sets
+and legacy groups. Miter, blend, setback, and native corner treatments remain refused
+with the style named in the reason; the writer has no matching corner option.
+These defaults require no additional SolidCraft version gate.
 
 Closed circular input edges can become editable fillets and equal-setback chamfers when
 targeting SolidCraft 0.44.1 or newer. Their source edge must reference an exact

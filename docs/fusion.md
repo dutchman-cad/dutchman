@@ -1210,3 +1210,9 @@ refused native pick can additionally resolve through its explicit neutral body
 identity when exactly one earlier stored feature result holds that identity.
 Missing, ambiguous, and forward identities remain refused; native expressions
 are not interpreted. This fallback preserves join, cut, intersection, and tool retention.
+
+Design-layer blend `corner_style.kind` accepts `rolling_ball` for fillets and
+`chamfer` for chamfers, including individual sets and legacy groups (and fillet
+controls and sections). These select the ordinary SolidCraft blend, as the legacy
+Fusion `rolling_ball_corner: true` and `corner_type: "chamfer"` settings did.
+Other corner treatments retain a refusal naming the style.

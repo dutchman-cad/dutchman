@@ -2541,7 +2541,7 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
         ),
         (
             Some(json!({"kind":"native","value":"synthetic"})),
-            "its corner style is not supported yet",
+            "native fillet corners are not supported yet",
         ),
     ] {
         let mut operands = json!({
@@ -2683,11 +2683,19 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
                     "its resolved historical input topology is missing",
                 ),
                 (
+                    json!({"kind":"chamfer"}),
+                    if family == "chamfer" {
+                        "its resolved historical input topology is missing"
+                    } else {
+                        "chamfer fillet corners are not supported yet"
+                    },
+                ),
+                (
                     json!({"kind":"rolling_ball"}),
                     if family == "fillet" {
                         "its resolved historical input topology is missing"
                     } else {
-                        "its corner style is not supported yet"
+                        "rolling_ball chamfer corners are not supported yet"
                     },
                 ),
                 (
@@ -2695,12 +2703,16 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
                     if family == "fillet" {
                         "setback fillet corners are not supported yet"
                     } else {
-                        "its corner style is not supported yet"
+                        "setback chamfer corners are not supported yet"
                     },
                 ),
                 (
                     json!({"kind":"native","value":"synthetic"}),
-                    "its corner style is not supported yet",
+                    if family == "fillet" {
+                        "native fillet corners are not supported yet"
+                    } else {
+                        "native chamfer corners are not supported yet"
+                    },
                 ),
             ] {
                 let mut operands = operands.clone();

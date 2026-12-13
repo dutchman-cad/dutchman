@@ -1016,11 +1016,14 @@ fn refuse_blend_stated(
         // SolidCraft's ordinary fillet already uses rolling-ball corners.
         // Keep other corner treatments explicit rather than silently dropping them.
         match (kind, super::json::kind(style)) {
-            ("fillet", Some("rolling_ball")) => {}
+            ("fillet", Some("rolling_ball")) | ("chamfer", Some("chamfer")) => {}
             ("fillet", Some("setback")) => {
                 return Err("setback fillet corners are not supported yet".into());
             }
-            _ => return Err("its corner style is not supported yet".into()),
+            _ => {
+                let name = super::json::kind(style).unwrap_or("unspecified");
+                return Err(format!("{name} {kind} corners are not supported yet"));
+            }
         }
     }
     let mut known = known.to_vec();
@@ -1188,7 +1191,7 @@ fn blend(
             .as_object()
             .ok_or("its edge group is malformed")?
             .clone();
-        // The accepted corner default is already represented by SolidCraft's fillet.
+        // Accepted corner defaults are represented by SolidCraft's ordinary blends.
         row.remove("corner_style");
         let carried = unevaluated
             .then(|| carrier_edges(edges))
@@ -1764,6 +1767,47 @@ mod blend_tests {
     }
 
     #[test]
+    fn chamfer_corner_styles_preserve_default_groups_and_sets() {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":"edge"}}]}});
+        let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
+        for mut operation in [
+            json!({"sets":[{"edges":selection,"size":{"kind":"distance","value":{"kind":"literal","value":2.0}}}]}),
+            json!({"groups":[{"edges":selection,"spec":{"kind":"distance","distance":{"kind":"literal","value":2.0}}}]}),
+        ] {
+            let project = |op: &Value| {
+                blend(
+                    "chamfer",
+                    op,
+                    "blend",
+                    std::slice::from_ref(&state),
+                    false,
+                    &Binder::new(&Value::Null),
+                )
+            };
+            let baseline = project(&operation).unwrap().0;
+            let group_path = if operation.get("sets").is_some() {
+                "/sets/0"
+            } else {
+                "/groups/0"
+            };
+            for location in ["", group_path] {
+                for style in [Value::Null, json!({"kind":"chamfer"})] {
+                    let mut candidate = operation.clone();
+                    candidate.pointer_mut(location).unwrap()["corner_style"] = style;
+                    assert_eq!(project(&candidate).unwrap().0, baseline);
+                }
+            }
+            for style in ["miter", "blend", "setback", "native"] {
+                operation["corner_style"] = json!({"kind":style});
+                assert_eq!(
+                    project(&operation).unwrap_err(),
+                    format!("{style} chamfer corners are not supported yet")
+                );
+            }
+        }
+    }
+
+    #[test]
     fn typed_fillet_sets_keep_their_input_edges_and_radius() {
         let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":"edge"}}]}});
         let mut operation = json!({"sets":[{"kind":"edges","edges":selection,"section":{"size":{"kind":"radius","value":{"kind":"literal","value":2.0}}},"hold":[null,null]}],"controls":{"corners":[],"limits":[],"transitions":[]},"native_options":{},"source_settings":{}});
@@ -1841,7 +1885,7 @@ mod blend_tests {
             ),
             (
                 json!({"kind":"native","value":"synthetic"}),
-                "its corner style is not supported yet",
+                "native fillet corners are not supported yet",
             ),
         ] {
             operation["corner_style"] = style;
