@@ -29046,8 +29046,7 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
 #[test]
 fn loft_sections_from_sketch_features_keep_the_version_gate() {
     let model = loft_history(6.0, |definition| {
-        definition["sections"][1] =
-            json!({"kind": "feature", "value": "f3d:model:feature#3"});
+        definition["sections"][1] = json!({"kind": "feature", "value": "f3d:model:feature#3"});
     });
     for (target, maps) in [("0.18.2", false), ("0.45.0", false), ("0.52.0", true)] {
         let (document, report) = convert(

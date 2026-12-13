@@ -72,16 +72,20 @@ pub(super) fn resolve_sketch_features(model: &mut Value, target: crate::SolidCra
             {
                 vec!["/definition/value/value/construction/value/profile".to_owned()]
             }
-            Some("loft") if target >= crate::SolidCraftVersion::V0_52_0 => super::operation(feature)
-                .get("sections")
-                .and_then(Value::as_array)
-                .filter(|sections| sections.len() <= 50)
-                .into_iter()
-                .flatten()
-                .enumerate()
-                .filter(|(_, section)| section.get("kind").and_then(Value::as_str) == Some("profile"))
-                .map(|(index, _)| format!("/definition/value/value/sections/{index}/value"))
-                .collect(),
+            Some("loft") if target >= crate::SolidCraftVersion::V0_52_0 => {
+                super::operation(feature)
+                    .get("sections")
+                    .and_then(Value::as_array)
+                    .filter(|sections| sections.len() <= 50)
+                    .into_iter()
+                    .flatten()
+                    .enumerate()
+                    .filter(|(_, section)| {
+                        section.get("kind").and_then(Value::as_str) == Some("profile")
+                    })
+                    .map(|(index, _)| format!("/definition/value/value/sections/{index}/value"))
+                    .collect()
+            }
             _ => continue,
         };
         for path in paths {
