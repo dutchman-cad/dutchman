@@ -112,3 +112,8 @@ Booleans. A target list can be omitted from the projected row only when it names
 exactly every body in a unique input state for that feature. Subsets, repeated
 identities and missing, ambiguous or unrelated input states remain refused.
 Empty/default hole target operands retain their previous behavior.
+
+Variable-warning regressions use typed parameters and literal fillet dimensions
+with an evaluated input state. They retain source suppression-adapter checks and
+exercise the active-consumer warning adapter directly, requiring one named loss
+for an unbound variable use and no such loss for a suppressed consumer.

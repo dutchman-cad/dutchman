@@ -1724,26 +1724,91 @@ fn a_variable_revolve_angle_becomes_a_parameter_the_revolve_owns() {
     );
 }
 
+// A resolved literal fillet and its evaluated input state, independent of source
+// variable assignment records. Source warning admission is checked separately.
+fn variable_fillet_design(suppress_variable: bool, suppress_fillet: bool) -> (Value, Report) {
+    use crate::design_history::tests::{
+        blind, design_with_parameters, extrude, feature, feature_id, native, new_body, sketch_id,
+        square_sketch,
+    };
+    let mut variable = feature(1, "Variable", native("test:tree_node"));
+    variable["suppressed"] = json!({"kind":"literal","value":suppress_variable});
+    let parameters = if suppress_variable {
+        Vec::new()
+    } else {
+        vec![design_parameter(1, "round", 1.0, false)]
+    };
+    let ir = design_with_parameters(
+        vec![
+            variable,
+            feature(2, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(3, "Plate", extrude(1, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 2)],
+        None,
+        parameters,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    let edge = wire["geometry"]["edges"][0]["id"].clone();
+    let edges = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"feature_result","value":feature_id(3)},
+        "resolved":[{"kind":"edge","value":edge}]}]}});
+    let mut fillet = feature(
+        4,
+        "Rounding",
+        json!({"kind":"fillet","value":{
+        "sets":[{"kind":"edges","edges":edges,"section":{"size":{"kind":"radius","value":{"kind":"literal","value":1.0}}},"hold":[null,null]}],
+        "controls":{"corners":[],"limits":[],"transitions":[]},"native_options":{},"source_settings":{}}}),
+    );
+    fillet["suppressed"] = json!({"kind":"literal","value":suppress_fillet});
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(fillet);
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"kind":"feature","value":feature_id(4)}));
+    wire["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#fillet-input","scope":"test:design:product-definition#1","status":"current",
+        "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":feature_id(3)}}},
+        "content":{"base":{"kind":"empty"},"delta":{"records":wire["geometry"].clone(),
+            "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
+    }]);
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
+    assert!(validation.is_ok(), "{validation:#?}");
+    let mut report = Report::default();
+    let (_, projection) = crate::design_history::project(&ir, &mut report).unwrap();
+    assert_eq!(projection.unprojected, 0, "{:?}", report.losses());
+    let mut model = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
+    model["features"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["ordinal"].as_u64());
+    (model, report)
+}
+
+fn variable_radius_source() -> Value {
+    json!({"featureId":"rounding","featureType":"fillet","name":"Rounding",
+        "parameters":[{"parameterId":"radius","expression":"#round"}]})
+}
+
 #[test]
 fn suppressed_features_and_variables_do_not_report_variable_loss() {
     for suppression in ["suppressed", "parentSuppressed"] {
         for suppress_variable in [false, true] {
-            let mut round = variable("round-variable", "round", "LENGTH", "lengthValue", "1 mm");
-            round[suppression] = json!(suppress_variable);
-            let bytes = with_variables(
-                include_bytes!("../../tests/fixtures/onshape-plate-fillet.onshape-bundle"),
-                vec![round],
-                |response| {
-                    let fillet = &mut response["features"][2];
-                    fillet[suppression] = json!(true);
-                    for p in fillet["parameters"].as_array_mut().unwrap() {
-                        if p["parameterId"] == "radius" {
-                            p["expression"] = json!("#round");
-                        }
-                    }
-                },
-            );
-            let (wire, report) = read(&bytes);
+            let mut source_variable = json!({});
+            source_variable[suppression] = json!(suppress_variable);
+            let variable_state = super::suppression(&source_variable).unwrap();
+            assert_eq!(variable_state, suppress_variable);
+            let mut source_fillet = variable_radius_source();
+            source_fillet[suppression] = json!(true);
+            let fillet_state = super::suppression(&source_fillet).unwrap();
+            assert!(fillet_state);
+            // A suppressed source consumer never enters variable-expression warning
+            // admission. The companion active-consumer test exercises that adapter.
+            let (wire, report) = variable_fillet_design(variable_state, fillet_state);
             assert_eq!(wire["features"][0]["suppressed"], suppress_variable);
             assert_eq!(wire["features"][3]["suppressed"], true);
             assert_eq!(
@@ -1751,7 +1816,7 @@ fn suppressed_features_and_variables_do_not_report_variable_loss() {
                     .as_array()
                     .unwrap()
                     .iter()
-                    .any(|p| { p["id"] == id("parameter", "round-variable") }),
+                    .any(|p| p["id"] == "test:design:parameter#1"),
                 !suppress_variable
             );
             assert!(
@@ -1768,27 +1833,13 @@ fn suppressed_features_and_variables_do_not_report_variable_loss() {
 
 #[test]
 fn a_variable_value_no_parameter_drives_is_a_named_loss() {
-    let bytes = with_variables(
-        include_bytes!("../../tests/fixtures/onshape-plate-fillet.onshape-bundle"),
-        vec![variable(
-            "round-variable",
-            "round",
-            "LENGTH",
-            "lengthValue",
-            "1 mm",
-        )],
-        |response| {
-            for p in response["features"][2]["parameters"]
-                .as_array_mut()
-                .unwrap()
-            {
-                if p["parameterId"] == "radius" {
-                    p["expression"] = json!("#round");
-                }
-            }
-        },
-    );
-    let (wire, report) = read(&bytes);
+    let (wire, mut report) = variable_fillet_design(false, false);
+    super::features::report_evaluated_variables(
+        &variable_radius_source(),
+        &History::default(),
+        &mut report,
+    )
+    .unwrap();
     assert_eq!(
         kinds(&wire),
         ["tree_node", "sketch", "extrude", "fillet"],
@@ -1798,12 +1849,20 @@ fn a_variable_value_no_parameter_drives_is_a_named_loss() {
     let losses: Vec<_> = report
         .losses()
         .iter()
-        .filter(|l| l.code.as_deref() == Some("onshape/history.variable-evaluated"))
+        .filter(|loss| loss.code.as_deref() == Some("onshape/history.variable-evaluated"))
         .collect();
     assert_eq!(losses.len(), 1, "{:?}", report.losses());
+    assert_eq!(losses[0].subject, "Rounding");
     assert!(losses[0]
         .detail
         .starts_with("radius uses Part Studio variables"));
+    assert!(wire["features"][3]["source_properties"]
+        .get("bound_parameter")
+        .is_none());
+    assert_eq!(
+        wire["features"][3]["definition"]["value"]["value"]["groups"][0]["radius"]["radius"],
+        1.0
+    );
 }
 
 #[test]
