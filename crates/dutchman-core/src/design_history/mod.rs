@@ -46,6 +46,7 @@ mod ops;
 mod parameters;
 mod pattern;
 mod primitive;
+mod profile_reference;
 pub mod retention;
 mod sheet;
 mod sketch;

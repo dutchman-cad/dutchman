@@ -93,24 +93,39 @@ impl<'a> Sketches<'a> {
                 .into_iter()
                 .chain(rows(operation, "sections").filter_map(|section| section.get("form")));
             for selection in selections {
+                let neutral = matches!(
+                    super::profile_reference::resolve(selection),
+                    Ok(Some(super::profile_reference::Resolved::Sketch(_)))
+                );
                 for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
                     let target = pick.get("target").unwrap_or(&Value::Null);
-                    if kind(target) == Some("sketch_region") {
-                        if let (Some(sketch), Some(region)) = (
-                            text(payload(target), "sketch"),
-                            payload(target).get("region"),
-                        ) {
-                            let canonical =
-                                identity(sketches.keys().copied(), sketch).unwrap_or(sketch);
-                            let list = regions.entry(canonical).or_default();
-                            if !list.contains(&region) {
-                                list.push(region);
+                    let targets = std::iter::once(target)
+                        .filter(|target| kind(target) != Some("native"))
+                        .chain(
+                            rows(pick, "resolved")
+                                .filter(|_| neutral && kind(target) == Some("native")),
+                        );
+                    // Borrow the original design records, not the temporary normalized
+                    // selection: the catalogue lives for the lifetime of the design.
+                    for target in targets {
+                        if kind(target) == Some("sketch_region") {
+                            if let (Some(sketch), Some(region)) = (
+                                text(payload(target), "sketch"),
+                                payload(target).get("region"),
+                            ) {
+                                let canonical =
+                                    identity(sketches.keys().copied(), sketch).unwrap_or(sketch);
+                                let list = regions.entry(canonical).or_default();
+                                if !list.contains(&region) {
+                                    list.push(region);
+                                }
                             }
                         }
                     }
                 }
             }
         }
+
         let planes = rows(design, "features")
             .filter_map(|feature| {
                 let construction = feature.pointer("/definition/operation/value/element")?;

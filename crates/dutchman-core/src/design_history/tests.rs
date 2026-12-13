@@ -3027,3 +3027,109 @@ fn encoded_cross_component_profiles_order_the_builder_before_the_consumer() {
     assert_eq!(owner(&projected["features"][0]), Some(OTHER_SCOPE));
     assert_eq!(owner(&projected["features"][2]), Some(SCOPE));
 }
+
+fn native_region_selection(sketch: u32) -> Value {
+    let outer: Vec<Value> = (0..4)
+        .map(|k| {
+            json!({
+                "entity":format!("test:design:sketch-entity#{sketch}{k}"),"reversed":false
+            })
+        })
+        .collect();
+    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{"codec":"synthetic","value":{"kind":"bytes","value":[0,1]}}},
+        "resolved":[{"kind":"sketch_region","value":{"sketch":sketch_id(sketch),
+            "region":{"outer":outer,"holes":[]}}}]}]}})
+}
+
+#[test]
+fn a_native_region_profile_uses_its_explicit_earlier_sketch_boundary() {
+    let ir = design_only(
+        vec![
+            feature(1, "Layout", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Sweep", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    design["features"][1]["definition"]["operation"]["value"]["profile"] =
+        native_region_selection(1);
+    let (projected, written) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+    assert_eq!(written.unprojected, 0);
+    let profile = &operation(&projected["features"][1])["value"]["profile"]["value"];
+    assert_eq!(profile["kind"], "sketch_regions");
+    assert_eq!(profile["value"]["sketch"], sketch_id(1));
+    assert_eq!(profile["value"]["regions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        projected["features"][1]["dependencies"],
+        json!([feature_id(1)])
+    );
+}
+
+#[test]
+fn ambiguous_native_regions_are_refused_without_a_whole_sketch_fallback() {
+    let ir = design_only(
+        vec![
+            feature(1, "Layout", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(
+                2,
+                "Other layout",
+                json!({"kind":"sketch","value":sketch_id(2)}),
+            ),
+            feature(3, "Sweep", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 2)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    let mut selection = native_region_selection(1);
+    let another = native_region_selection(2)["picks"]["value"][0]["resolved"][0].clone();
+    selection["picks"]["value"][0]["resolved"]
+        .as_array_mut()
+        .unwrap()
+        .push(another);
+    design["features"][2]["definition"]["operation"]["value"]["profile"] = selection;
+    let mut report = Report::default();
+    let (projected, _) = super::project_design(&ir, &design, &mut report).unwrap();
+    assert_eq!(operation(&projected["features"][2])["kind"], "native");
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("ambiguous")));
+    assert!(report
+        .losses()
+        .iter()
+        .all(|loss| !loss.detail.contains(&sketch_id(1))));
+}
+
+#[test]
+fn a_native_region_cannot_borrow_a_later_sketch_or_an_unresolved_name() {
+    let ir = design_only(
+        vec![
+            feature(1, "Sweep", extrude(2, Some(blind(2.0)), new_body())),
+            feature(2, "Layout", json!({"kind":"sketch","value":sketch_id(2)})),
+        ],
+        vec![square_sketch(2, 2)],
+        None,
+    );
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    design["features"][0]["definition"]["operation"]["value"]["profile"] =
+        native_region_selection(2);
+    let mut report = Report::default();
+    super::project_design(&ir, &design, &mut report).unwrap();
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("not available before")));
+    design["features"][0]["definition"]["operation"]["value"]["profile"]["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("resolved");
+    let mut report = Report::default();
+    super::project_design(&ir, &design, &mut report).unwrap();
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("no resolved sketch region")));
+}

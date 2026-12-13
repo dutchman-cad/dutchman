@@ -373,15 +373,15 @@ pub(super) fn ring(
         .map(|(id, g)| {
             Curve::read(g)
                 .map(|c| (id.clone(), c))
-                .map_err(|e| format!("entity {id}: {e}"))
+                .map_err(|e| format!("reading a region curve is not supported yet: {e}"))
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
     let mut uses = Vec::new();
     for edge in edges {
         let id = text(edge, "entity").ok_or("a fragment has no carrier")?;
-        let c = *curves
-            .get(id)
-            .ok_or_else(|| format!("fragment carrier {id} is not stated"))?;
+        let c = *curves.get(id).ok_or_else(|| {
+            "a region fragment carrier is not stated; this is not supported yet".to_owned()
+        })?;
         let (mut a, mut b) = c.bounds();
         if let Some(f) = edge.get("fragment") {
             let k = f
@@ -393,7 +393,7 @@ pub(super) fn ring(
                 .and_then(Value::as_u64)
                 .ok_or("a fragment count is not stated")?;
             if n == 0 || n > 4096 || k >= n {
-                return Err(format!("fragment {id} has an unsupported index or count"));
+                return Err("a region fragment index or count is not supported yet".to_owned());
             }
             let mut cuts = Vec::new();
             for (other, d) in &curves {

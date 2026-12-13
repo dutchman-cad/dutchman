@@ -616,9 +616,36 @@ pub(super) fn swept_profile(
             vec![producer.to_owned()],
         ));
     }
-    if let Some(native) = selection.and_then(native_profile) {
+    // Preserve the explicit historical operand used by older readers. Otherwise
+    // native payloads are opaque: only neutral resolved entities or face witnesses
+    // can bind the pick to the consumer's earlier input.
+    if let Some(native) = selection
+        .and_then(native_profile)
+        .filter(|value| kind(value) == Some("historical_faces"))
+    {
         return Ok((native, Vec::new()));
     }
+    let resolved = selection
+        .map(super::profile_reference::resolve)
+        .transpose()?
+        .flatten();
+    if matches!(resolved, Some(super::profile_reference::Resolved::Faces)) {
+        let faces = extent::input_faces(selection.ok_or("its profile is missing")?, feature,
+            &plan.input_topologies).map_err(|reason| format!(
+                "a native profile resolves to an input face, but reading that face is not supported yet: {reason}"))?;
+        let mut value = payload(&faces).clone();
+        if let Some(fields) = value.as_object_mut() {
+            // Historical face profiles use a list of fallback names. The neutral
+            // input proof needs none; retain the native provenance in the design.
+            fields.insert("native".into(), json!([]));
+        }
+        return Ok((json!({"kind":"historical_faces","value":value}), Vec::new()));
+    }
+    let neutral = match &resolved {
+        Some(super::profile_reference::Resolved::Sketch(value)) => Some(value),
+        _ => None,
+    };
+    let selection = neutral.or(selection);
     if selection
         .and_then(|v| v.pointer("/picks/value"))
         .and_then(Value::as_array)
@@ -2176,6 +2203,35 @@ mod face_extent_tests {
 #[cfg(test)]
 mod native_profile_tests {
     use super::*;
+    #[test]
+    fn a_native_face_profile_keeps_the_unique_consumer_input_for_replay() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
+        plan.input_topologies = vec![json!({"id":"input","input_of":"consumer", "faces":["face"]})];
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native"},"resolved":[{"kind":"face","value":"face"}]}]}});
+        let sketches = Sketches::new(&design);
+        let (profile, dependencies) =
+            swept_profile(Some(&selection), "consumer", &plan, &sketches).unwrap();
+        assert_eq!(profile["kind"], "historical_faces");
+        assert_eq!(profile["value"]["state"], "input");
+        assert_eq!(profile["value"]["faces"], json!(["face"]));
+        assert!(dependencies.is_empty());
+        plan.input_topologies.push(plan.input_topologies[0].clone());
+        assert!(
+            swept_profile(Some(&selection), "consumer", &plan, &sketches)
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        plan.input_topologies.clear();
+        assert!(
+            swept_profile(Some(&selection), "consumer", &plan, &sketches)
+                .unwrap_err()
+                .contains("input face")
+        );
+    }
+
     #[test]
     fn historical_profile_native_record_keeps_the_complete_operand() {
         let original = json!({"kind":"historical_faces","value":{

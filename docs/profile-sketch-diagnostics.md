@@ -30,9 +30,9 @@ establish input-state availability.
 
 Construction curves, points, and solved defined geometry already have projection
 paths. A later edit, a component transform, or an unresolved linked curve needs explicit
-design state/placement evidence before relaxing the corresponding guard. This lane
-has not measured the public-file cohort; run the probes with CI-built binaries or on
-a build host to determine which remaining references need reader support.
+design state/placement evidence before relaxing the corresponding guard. Run the
+probes with CI-built binaries or on a build host to identify the evidence retained
+for each native profile pick.
 
 The probe reports target kind separately from missing geometry: an unsupported
 pick kind must not be interpreted as proof that the referenced sketch is absent.
@@ -57,7 +57,55 @@ and entity count without exposing identities. Without a snapshot, it explicitly
 reports `legacy_available: false`; it does not infer main's result. This comparison
 needs a main build and cannot be performed by the design-only binary alone.
 
-Synthetic checks: `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s lanejob
--p 'test_profile_probe.py' -v`. Rust regressions cover encoded entity and sketch
+Synthetic checks:
+
+```sh
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s lanejob -p 'test_profile_probe.py' -v
+```
+
+Rust regressions cover encoded entity and sketch
 identities, collisions, preserved native suffixes, a complete sketch outside history,
 cross-component ordering, and refusal of an unresolved outside-history sketch.
+
+## Native profile picks
+
+A native target is not a missing sketch ID. The probe now reports every native pick's
+native-value kind, container type and size, resolved identity kinds and count, witness
+fields and tagged kinds, candidate sketch count, and how many candidates precede the
+consumer. It also counts resolved faces in the consumer's stored input state. Native
+payloads are inspected only as already decoded JSON structures: no bytes or opaque
+strings are decoded by the probe, and no identifiers, native values or coordinates
+are printed.
+
+A native pick with an explicit resolved `sketch_region`, `sketch_entity`, or whole
+`sketch` identity uses the same carrier and input-ordering checks as a named pick.
+A region retains its stated outer boundary, holes, trims and directions. Several
+resolved boundary curves must belong to one earlier sketch. More than one region
+identity for a single native pick is ambiguous and stays refused. Native picks with
+no such neutral evidence no longer fall through to a misleading missing-sketch
+message; they explain that a resolved region, boundary identity or input face is
+not supported yet. Names and native payload strings never establish a match.
+
+For resolved faces, the input-face resolver from the native-body binding work
+checks the consumer's unique stored evaluation (or a unique surface witness there).
+The resulting `historical_faces` operand uses main's existing face-profile path:
+`history/extrude.rs` and `history/revolve.rs` call `face_profile::map`, which rebuilds
+closed planar boundaries from input edge geometry and requires the existing replay
+proof. A model edge, body or vertex gets a refusal naming that resolved kind. A
+face without usable input geometry or a unique replay match remains refused by
+that same path; a face is never substituted with an unrelated sketch.
+
+Main's legacy sketch profile path already had a sketch ID in the decoded model
+operand (`sketch_selection` carries that sketch and native sub-picks). Its native
+region handling in `history/profile.rs` can use that known carrier and existing
+bounded replay/region proof; it does not turn an arbitrary native target into a
+design sketch ID. The design-only path therefore needs neutral resolution from the
+reader rather than the earlier ID-normalization fallback. Legacy snapshots now
+also report the actual legacy profile kind and native-subpick count when the
+feature matches by explicit identity. No match or absent snapshot is reported
+explicitly, without matching feature names or assuming equal arena order.
+
+The raw example output contains decoded design and topology records and is intended
+only for the pipe into the counting probe. Save raw comparison snapshots only under
+`.lane/`. Public-file improvement still needs a build-host rerun; absent resolved
+identities or witnesses require reader support rather than profile guessing.

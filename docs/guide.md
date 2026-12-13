@@ -125,7 +125,10 @@ Fusion designs saved without design history keep their imported bodies and plana
 Equivalent percent-encoded profile identities resolve to the same sketch when the match
 is unique. Complete reference sketches outside the timeline are placed before their
 first consumer; unresolved references keep the final geometry. See
-[profile sketch diagnostics](profile-sketch-diagnostics.md) for investigation tools.
+[profile sketch diagnostics](profile-sketch-diagnostics.md) for investigation tools. Native profile picks
+can also use explicit resolved sketch regions or boundary curves in one earlier
+sketch. Resolved input faces use the existing planar-boundary and replay checks;
+opaque picks without neutral geometry keep the final geometry with an explanation.
 
 Fusion body-state changes without a resolved timeline position stop history with a
 named reason. They retain the imported final shape until cadmpeg associates those

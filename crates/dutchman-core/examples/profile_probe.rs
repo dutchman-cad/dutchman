@@ -10,6 +10,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Format::FusionArchive
     };
     let model = read(format, Path::new(&input), &mut Report::default())?;
+    let index = design_history::states::StateIndex::new(&model.ir);
+    let states: Vec<_> = model
+        .ir
+        .design
+        .features
+        .iter()
+        .filter_map(|feature| index.input_topology(feature.id.as_str()))
+        .collect();
     let projected = design_history::project(&model.ir, &mut Report::default());
     let summary = projected.as_ref().map(|(_, p)| {
         json!({
@@ -20,7 +28,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     serde_json::to_writer(
         std::io::stdout(),
         &json!({
-            "design":model.ir.design, "summary":summary,
+            "design":model.ir.design, "summary":summary, "states":states,
             "projection":projected.map(|(value, _)| value)
         }),
     )?;
