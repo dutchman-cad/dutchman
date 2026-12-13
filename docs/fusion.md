@@ -342,6 +342,13 @@ review that inferred face in SolidCraft. Replay still compares the result with t
 source checkpoint. Older targets preserve the original geometry with a named
 version reason.
 
+An opaque native sketch-profile pick does not establish which region was selected.
+A profile-plane start with a blind distance is distinct from From Object: cylinder-start
+support cannot recover its missing profile boundary. Inferred regions still need to pass
+source checkpoint verification; a retained-body mismatch keeps the feature blocked.
+Likewise, a cylindrical terminal face parallel to the sweep axis supplies no unique end.
+That case retains `history/terminal-cylinder-axis` rather than guessing a cap or distance.
+
 Through-all holes omit the drill-point angle because no bottom forms, for every entry form and
 every target down to SolidCraft 0.18.2. This preserves the geometry without a loss note. Blind
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft
