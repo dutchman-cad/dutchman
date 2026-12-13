@@ -33,7 +33,8 @@ shape, so the features after it keep their editable history on the unpartitioned
 Linked components whose designs are absent from the file are left out and reported,
 including unresolved placeholders in definition-owned product structure. Export the
 assembly as `.f3z`, or put the linked designs' `.f3d` files beside it. Breaking a link
-before export stores the component locally and does not report it as missing.
+before export stores the component locally and does not report it as missing. Each missing
+occurrence is counted as left out for this reason, whether or not the design states where it sits.
 
 Revolve profiles and axes now follow their stored curve and region selections, including
 resolved unions of subdivided regions. Unresolved stored selections remain native and

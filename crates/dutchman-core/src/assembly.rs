@@ -1034,10 +1034,13 @@ fn local_components_with_threads(
 }
 
 /// Takes out each Fusion occurrence that states no placement: no transform of its own and no
-/// displayed pose that moved it off the stand-in identity. What it holds goes with it.
+/// displayed pose that moved it off the stand-in identity. What it holds goes with it. A linked
+/// design that isn't in the file is left out for that reason instead, whatever its placement.
 fn refuse_unstated_placements(
     document: &mut Value,
     displayed: &BTreeSet<String>,
+    external: &ExternalParts,
+    keep_empty_links: bool,
     report: &mut Report,
 ) -> Vec<LeftOut> {
     let mut left_out = Vec::new();
@@ -1048,6 +1051,11 @@ fn refuse_unstated_placements(
         return left_out;
     };
     let mut refused = BTreeSet::<String>::new();
+    let holders: BTreeSet<String> = rows
+        .iter()
+        .filter_map(|row| row.pointer("/parent/occurrence").and_then(Value::as_str))
+        .map(str::to_owned)
+        .collect();
     for row in rows.iter() {
         let Some(id) = row.get("id").and_then(Value::as_str) else {
             continue;
@@ -1062,6 +1070,18 @@ fn refuse_unstated_placements(
             && !displayed.contains(id)
             && transform(row).is_ok_and(|placed| placed == IDENTITY)
         {
+            if matches!(scope(row), Some("external" | "unresolved"))
+                && !external.contains_key(id)
+                && !holders.contains(id)
+            {
+                // The missing-link record counts it. It is left in place to be reported
+                // with the other linked designs, unless empty links are kept: it must
+                // not be kept at the origin.
+                if keep_empty_links {
+                    refused.insert(id.to_owned());
+                }
+                continue;
+            }
             refused.insert(id.to_owned());
             let name = row.get("name").and_then(Value::as_str).map(str::to_owned);
             leave_out(
@@ -1170,7 +1190,14 @@ fn local_components_in_document(
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
     source_occurrence_order(&mut document);
     let displayed = poses::select(model, &mut document, positions, report)?;
-    let unstated = refuse_unstated_placements(&mut document, &displayed, report);
+    let keep_empty_links = model.ir.geometry.bodies.is_empty();
+    let unstated = refuse_unstated_placements(
+        &mut document,
+        &displayed,
+        external,
+        keep_empty_links,
+        report,
+    );
     let unproven = poses::unproven(&document, report);
     let wire = document.get("model").unwrap_or(&Value::Null);
     let arena = |name: &str| {
@@ -1185,7 +1212,6 @@ fn local_components_in_document(
     if all.len() > MAX_PLACEMENTS {
         return Err(format!("it places over {MAX_PLACEMENTS} components"));
     }
-    let keep_empty_links = model.ir.geometry.bodies.is_empty();
     for row in all.iter().filter(|row| {
         matches!(scope(row), Some("external" | "unresolved"))
             && row.get("id").and_then(Value::as_str).is_some_and(|id| {

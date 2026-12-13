@@ -672,7 +672,8 @@ fn local_components_with(
 }
 
 /// Occurrences whose design is a linked document the file doesn't contain: the reader states
-/// their prototype as unresolved or refers to an empty unresolved definition.
+/// their prototype as unresolved, or refers to an empty definition that is unresolved or, in a
+/// Fusion design, stored in a document that was not read. Their placement plays no part.
 fn missing_linked_components(model: &Model, inserted: &assembly::ExternalParts) -> Vec<String> {
     let (Ok(definitions), Ok(occurrences)) = (
         serde_json::to_value(&model.ir.model.product_definitions),
@@ -690,18 +691,27 @@ fn missing_linked_component_names(
 ) -> Vec<String> {
     // The placeholder is either a definition with no bodies and no children, or no definition
     // at all (readers that name the unresolved prototype without stating it).
+    let definitions: std::collections::HashMap<&str, &serde_json::Value> = definitions
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|row| Some((row.get("id")?.as_str()?, row)))
+        .collect();
     let empty = |id: &str| {
-        definitions
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|row| row.get("id").and_then(serde_json::Value::as_str) == Some(id))
-            .is_none_or(|row| {
-                ["bodies", "occurrences"].iter().all(|key| {
-                    row.get(*key)
-                        .and_then(serde_json::Value::as_array)
-                        .is_none_or(Vec::is_empty)
-                })
+        definitions.get(id).is_none_or(|row| {
+            ["bodies", "occurrences"].iter().all(|key| {
+                row.get(*key)
+                    .and_then(serde_json::Value::as_array)
+                    .is_none_or(Vec::is_empty)
+            })
+        })
+    };
+    let unread = |id: &str| {
+        id.starts_with("f3d:")
+            && definitions.get(id).is_some_and(|row| {
+                row.pointer("/storage/kind")
+                    .and_then(serde_json::Value::as_str)
+                    == Some("external")
             })
     };
     occurrences
@@ -729,7 +739,8 @@ fn missing_linked_component_names(
                             .and_then(serde_json::Value::as_str)
                     })
                     .is_some_and(|definition| {
-                        definition.ends_with("/unresolved") && empty(definition)
+                        (definition.ends_with("/unresolved") || unread(definition))
+                            && empty(definition)
                     });
             unresolved.then(|| {
                 row.get("name")
@@ -1354,6 +1365,73 @@ mod tests {
                 assert_eq!(report.outcome().unwrap().check, Check::Verified);
                 assert!(report.completeness().unwrap().left_out.is_empty());
             }
+        }
+    }
+
+    #[test]
+    fn linked_designs_not_in_the_file_are_left_out_with_or_without_a_pose() {
+        let cube = read(
+            Format::FusionArchive,
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/generated_unit_cube.f3d"),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let body = cube.ir.geometry.bodies[0].id.clone();
+        let at = |x: f64| json!([[1, 0, 0, x], [0, 1, 0, 0], [0, 0, 1, 0]]);
+        // All identities and product structure are synthetic. The second linked design has
+        // only its own transform in one run and no placement at all in the other.
+        for stated in [true, false] {
+            let mut model = cube.clone();
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+            let linked = |key: &str| {
+                json!({"id": format!("f3d:synthetic:definition#{key}"),
+                    "storage": {"kind": "external", "path": format!("{key}.f3d")},
+                    "bom_properties": {}, "bodies": [], "occurrences": [], "instance_bodies": []})
+            };
+            wire["model"]["product_definitions"] = json!([
+                {"id": "synthetic:definition#file", "storage": {"kind": "file", "document": {}},
+                    "bom_properties": {}, "bodies": [], "instance_bodies": [],
+                    "occurrences": ["f3d:synthetic:occurrence#local",
+                        "f3d:synthetic:occurrence#posed", "f3d:synthetic:occurrence#moved"]},
+                {"id": "synthetic:definition#local", "storage": {"kind": "embedded"},
+                    "bom_properties": {}, "bodies": [body], "occurrences": [],
+                    "instance_bodies": []},
+                linked("posed"),
+                linked("moved")
+            ]);
+            let placed = |key: &str, definition: &str, name: &str, x: f64| {
+                json!({"id": format!("f3d:synthetic:occurrence#{key}"), "name": name,
+                    "prototype": definition, "transform": at(x), "overrides": []})
+            };
+            let mut moved = placed("moved", "f3d:synthetic:definition#moved", "Moved", 20.0);
+            if !stated {
+                moved.as_object_mut().unwrap().remove("transform");
+            }
+            wire["model"]["occurrences"] = json!([
+                placed("local", "synthetic:definition#local", "Local", 0.0),
+                placed("posed", "f3d:synthetic:definition#posed", "Posed", 10.0),
+                moved
+            ]);
+            wire["native"]["f3d"]["display_poses"] = json!([{
+                "id": "f3d:synthetic:display-pose#posed", "stream": "world", "byte_offset": 0,
+                "path": [1, 2],
+                "binding": {"state": "bound", "occurrence": "f3d:synthetic:occurrence#posed"},
+                "transform": [[1, 0, 0, 30], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]
+            }]);
+            model.ir = crate::test_products::read(&wire);
+            let mut report = Report::default();
+            local_components(&mut model, 1, PartPositions::LastShown, &mut report);
+            let completeness = report.completeness().unwrap();
+            assert_eq!(completeness.placed, 1, "{completeness:?}");
+            assert_eq!(completeness.left_out.len(), 1, "{completeness:?}");
+            assert_eq!(completeness.left_out_count(), 2);
+            assert_eq!(
+                Some(completeness.left_out[0].reason.as_str()),
+                report.missing_links_message()
+            );
+            let mut names = report.missing_link_names().to_vec();
+            names.sort();
+            assert_eq!(names, ["Moved", "Posed"]);
         }
     }
 
