@@ -642,23 +642,25 @@ impl Plan {
             out.sketch_feature(header, built, report);
             return;
         }
+        // Keep construction dependencies even when a datum cannot be projected:
+        // a refused consumer must not make its picked helpers look unused.
+        let datum_dependencies: Vec<String> = if kind(operation) == Some("datum") {
+            let mut references = Vec::new();
+            crate::assembly::strings(operation, &mut references);
+            references
+                .into_iter()
+                .filter(|reference| *reference != id && self.features.contains_key(*reference))
+                .map(str::to_owned)
+                .collect::<BTreeSet<_>>()
+                .into_iter()
+                .collect()
+        } else {
+            Vec::new()
+        };
         let built = match refusal {
             Some(reason) => Err(reason),
             None if kind(operation) == Some("datum") => {
-                datum::project(feature).map(|projected| {
-                    // Resolved constructions still depend on their picked helpers. Keep
-                    // those uses so an unresolved consumer cannot silently discard them.
-                    let mut references = Vec::new();
-                    crate::assembly::strings(operation, &mut references);
-                    let dependencies: BTreeSet<String> = references
-                        .into_iter()
-                        .filter(|reference| {
-                            *reference != id && self.features.contains_key(*reference)
-                        })
-                        .map(str::to_owned)
-                        .collect();
-                    (projected, dependencies.into_iter().collect())
-                })
+                datum::project(feature).map(|projected| (projected, datum_dependencies.clone()))
             }
             None => ops::project(operation, id, self, sketches, binder),
         };
@@ -669,6 +671,11 @@ impl Plan {
             header.bound = bound;
         }
         out.operation_feature(header, operation, built, report);
+        if kind(operation) == Some("datum") {
+            if let Some(row) = out.features.last_mut() {
+                set_dependencies(row, &datum_dependencies);
+            }
+        }
         if let Some(properties) = out
             .features
             .last_mut()

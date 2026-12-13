@@ -43,3 +43,7 @@ Parameter-binding regressions build typed design parameters with resolved quanti
 caches and explicit expression-reference tokens. They check the consumer's projected
 extent, parameter ownership, retained expression and dependency identities, and
 `bound_parameter` source property. Source expression evaluation belongs to cadmpeg.
+
+A datum that cannot be projected still retains its references to other feature
+records. Its picked helpers remain dependencies of the refused feature; they
+must not be reported as unused merely because its placement is unresolved.

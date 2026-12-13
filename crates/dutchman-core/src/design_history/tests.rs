@@ -1956,3 +1956,44 @@ fn native_assembly_helpers_keep_source_identity_after_projection() {
     let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
     assert!(rows["features"][0].get("source_tag").is_none());
 }
+
+#[test]
+fn a_refused_datum_keeps_its_helper_dependencies() {
+    let ir = block(Some(blind(3.0)));
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    let point = datum(1, "Point", "point", construction(xyz([0.0; 3])));
+    // The frame is deliberately unresolved. Its explicit prerequisite still
+    // matters to helper classification even though no frame can be emitted.
+    let frame = datum(
+        2,
+        "Unresolved frame",
+        "frame",
+        json!({
+            "inputs": [], "after": [feature_id(1)], "resolved_in": {}
+        }),
+    );
+    design["features"] = json!([point, frame]);
+    design["containers"][0]["value"]["members"] = json!([
+        {"kind":"feature","value":feature_id(1)},
+        {"kind":"feature","value":feature_id(2)}
+    ]);
+    let plan = super::Plan::new(&design).unwrap();
+    let sketches = super::sketch::Sketches::new(&design);
+    let binder = super::parameters::Binder::new(&design);
+    let mut rows = super::Rows::default();
+    let mut report = Report::default();
+    for id in &plan.order.members {
+        plan.feature(id, &sketches, &binder, &mut rows, &mut report);
+    }
+    let consumer = rows
+        .features
+        .iter()
+        .find(|row| row["id"] == feature_id(2))
+        .unwrap();
+    assert_eq!(consumer["dependencies"], json!([feature_id(1)]));
+    assert_eq!(
+        consumer.pointer("/definition/value/kind"),
+        Some(&json!("native"))
+    );
+    assert_eq!(rows.unprojected, 1);
+}
