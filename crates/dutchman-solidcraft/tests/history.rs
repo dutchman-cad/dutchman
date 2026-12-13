@@ -18395,18 +18395,6 @@ fn naming_writer(name: Option<&'static str>) -> SolidCraftWriter {
     SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamingEvaluator { name }))
 }
 
-/// The name of the first source feature the report says is not converted.
-fn first_blocked(report: &Report) -> String {
-    report
-        .outcome()
-        .unwrap()
-        .features
-        .iter()
-        .find(|f| f.status == dutchman_core::FeatureStatus::Blocked)
-        .and_then(|f| f.name.clone())
-        .unwrap()
-}
-
 #[test]
 fn a_partial_part_keeps_its_features_then_removes_their_bodies_and_imports_the_rest() {
     let model = partial_history_model();
@@ -18418,7 +18406,7 @@ fn a_partial_part_keeps_its_features_then_removes_their_bodies_and_imports_the_r
     assert_eq!(remove["bodies"], json!(["Body1"]));
     assert_eq!(
         features.last().unwrap()["name"],
-        format!("Rest of the design (from {})", first_blocked(&report))
+        "Rest of the design"
     );
     // Nothing is hidden or stood in for the history anywhere.
     assert!(!document.to_string().contains("Editable history"));
@@ -18463,10 +18451,7 @@ fn a_partial_assembly_part_keeps_its_features_then_removes_their_bodies_and_impo
     assert!(own[..remove].iter().any(|f| f["type"] == "extrude"));
     assert_eq!(remove + 2, own.len());
     assert_eq!(own[remove + 1]["type"], "import");
-    assert!(own[remove + 1]["name"]
-        .as_str()
-        .unwrap()
-        .starts_with("Rest of the design (from "));
+    assert_eq!(own[remove + 1]["name"], "Rest of the design");
     assert!(document["visibility"]["hidden_occurrences"].is_null());
 }
 
