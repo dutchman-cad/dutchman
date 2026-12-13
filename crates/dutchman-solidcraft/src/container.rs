@@ -124,7 +124,8 @@ fn neutral_product_ids(step: &[u8]) -> Vec<u8> {
         let Some(id) = step_token(step, &mut probe) else {
             continue;
         };
-        if !id.starts_with(b"'") || !id.ends_with(b"'")
+        if !id.starts_with(b"'")
+            || !id.ends_with(b"'")
             || step_token(step, &mut probe) != Some(b",")
         {
             continue;
@@ -138,7 +139,10 @@ fn neutral_product_ids(step: &[u8]) -> Vec<u8> {
         ));
         cursor = probe;
     }
-    let root = ids.iter().position(|(_, _, root)| *root).unwrap_or_default();
+    let root = ids
+        .iter()
+        .position(|(_, _, root)| *root)
+        .unwrap_or_default();
     let mut output = Vec::with_capacity(step.len());
     let mut copied = 0;
     for (index, (start, end, _)) in ids.into_iter().enumerate() {

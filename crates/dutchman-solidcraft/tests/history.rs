@@ -18404,10 +18404,7 @@ fn a_partial_part_keeps_its_features_then_removes_their_bodies_and_imports_the_r
     let features = document["features"].as_array().unwrap();
     let remove = &features[features.len() - 2];
     assert_eq!(remove["bodies"], json!(["Body1"]));
-    assert_eq!(
-        features.last().unwrap()["name"],
-        "Rest of the design"
-    );
+    assert_eq!(features.last().unwrap()["name"], "Rest of the design");
     // Nothing is hidden or stood in for the history anywhere.
     assert!(!document.to_string().contains("Editable history"));
 }
