@@ -288,26 +288,36 @@ pub(super) fn map(
             Some(Err(why)) => Some(why),
             None => None,
         }
-    } else { None };
+    } else {
+        None
+    };
     if !spatial {
-        if let Some(candidate) = super::profile_evidence::declared(feature,ctx) {
-            if let Some(trial) = Trial::map(&candidate,None,ctx,history,params,&mut None) {
+        if let Some(candidate) = super::profile_evidence::declared(feature, ctx) {
+            if let Some(trial) = Trial::map(&candidate, None, ctx, history, params, &mut None) {
                 *ctx = trial.ctx;
                 history.features = trial.preceding;
                 report.append(trial.notes);
-                report.push_coded(Severity::Degraded,describe(feature),"history/profile-selection-confirmed",
-                    "The design explicitly states this profile's sketch or bounding curves");
+                report.push_coded(
+                    Severity::Degraded,
+                    describe(feature),
+                    "history/profile-selection-confirmed",
+                    "The design explicitly states this profile's sketch or bounding curves",
+                );
                 return Some(Ok(Mapped::Feature(trial.mapped)));
             }
         }
-        if let Some(found) = source_confirmed(feature,ctx,report,history,params,check) {
+        if let Some(found) = source_confirmed(feature, ctx, report, history, params, check) {
             return Some(found);
         }
-        if super::profile_evidence::no_intermediate_shapes(feature,ctx) {
-            return Some(Err(super::profile_evidence::NO_INTERMEDIATE_SHAPES.to_owned()));
+        if super::profile_evidence::no_intermediate_shapes(feature, ctx) {
+            return Some(Err(
+                super::profile_evidence::NO_INTERMEDIATE_SHAPES.to_owned()
+            ));
         }
     }
-    if let Some(why) = measured_failure { return Some(Err(why)); }
+    if let Some(why) = measured_failure {
+        return Some(Err(why));
+    }
     if let Some(why) = difference.filter(|why| {
         inferred_profile && !final_state && (why.contains("volume") || why.contains("face count"))
     }) {
@@ -369,16 +379,23 @@ fn source_confirmed(
 ) -> Option<Result<Mapped, String>> {
     let states = super::profile_evidence::states(feature, ctx);
     let no_result = super::profile_evidence::result(feature, ctx).is_none();
-    let using_final = no_result || super::profile_evidence::result_basis(feature,ctx)==Some("unchanged final bodies");
+    let using_final = no_result
+        || super::profile_evidence::result_basis(feature, ctx) == Some("unchanged final bodies");
     if no_result && !(states.input.is_some() && states.final_unchanged) {
         return None;
     }
     let started = Instant::now();
     // Multiple stored contours need a complete candidate universe. A carrier
     // boundary alone cannot disambiguate duplicate or unsupported loop regions.
-    if unresolved(feature,ctx)?.iter().any(|(_,selection)| selection.pointer("/value/sketch")
-        .and_then(Value::as_str).is_some_and(|sketch|profile::profile_count(ctx,sketch)>1))
-        && !matches!(regions(feature,ctx,history,params,&mut Unmeasured,started),Some(Ok(_))) {
+    if unresolved(feature, ctx)?.iter().any(|(_, selection)| {
+        selection
+            .pointer("/value/sketch")
+            .and_then(Value::as_str)
+            .is_some_and(|sketch| profile::profile_count(ctx, sketch) > 1)
+    }) && !matches!(
+        regions(feature, ctx, history, params, &mut Unmeasured, started),
+        Some(Ok(_))
+    ) {
         return None;
     }
     let candidates = source_candidates(feature, ctx, history, params);
