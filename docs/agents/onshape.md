@@ -81,3 +81,8 @@ Unsupported-operation bundle tests inspect decoded design history and the writer
 refusal rather than expecting an empty design arena. Retain the source diagnostic,
 all option combinations, absence of the unsupported editable feature, and the
 imported final geometry checks.
+
+Retained source-STEP tests use typed model assets to check the decoder/writer
+boundary: preserve root-export bytes exactly, ignore referenced exports, and
+refuse to choose between multiple root exports. These checks do not establish
+that a sketch attachment was decoded or projected correctly.

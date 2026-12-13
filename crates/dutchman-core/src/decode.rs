@@ -2156,6 +2156,50 @@ pub(crate) fn preflight_codec(prefix: &[u8]) -> Option<&'static str> {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    #[cfg(feature = "onshape")]
+    fn source_asset(name: &str, bytes: &[u8]) -> serde_json::Value {
+        use base64::Engine;
+        serde_json::json!({
+            "id":format!("onshape:document:asset#{name}"),
+            "name":name,"media_type":"application/step",
+            "content":{"kind":"embedded","data":
+                base64::engine::general_purpose::STANDARD.encode(bytes)}
+        })
+    }
+
+    #[cfg(feature = "onshape")]
+    #[test]
+    fn onshape_source_step_keeps_exact_root_bytes_and_ignores_references() {
+        let step = b"ISO-10303-21;\r\n/* synthetic source */\r\nEND-ISO-10303-21;\r\n";
+        let mut ir = cadmpeg_ir::CadIr::empty();
+        ir.model.assets = serde_json::from_value(serde_json::json!([
+            source_asset("references/tool/partstudios/tool/export.step", b"referenced export"),
+            source_asset("partstudios/studio/export.step", step)
+        ]))
+        .unwrap();
+        assert_eq!(
+            super::retained_onshape_step(&ir).as_deref(),
+            Some(std::str::from_utf8(step).unwrap())
+        );
+    }
+
+    #[cfg(feature = "onshape")]
+    #[test]
+    fn onshape_source_step_does_not_guess_a_root_export() {
+        for assets in [
+            serde_json::json!([source_asset(
+                "references/tool/partstudios/tool/export.step", b"referenced export")]),
+            serde_json::json!([
+                source_asset("partstudios/a/export.step", b"first export"),
+                source_asset("partstudios/b/export.step", b"second export")
+            ]),
+        ] {
+            let mut ir = cadmpeg_ir::CadIr::empty();
+            ir.model.assets = serde_json::from_value(assets).unwrap();
+            assert!(super::retained_onshape_step(&ir).is_none());
+        }
+    }
+
     #[test]
     fn alibre_geometry_names_history_loss() {
         let ir = cadmpeg_ir::CadIr::empty();
