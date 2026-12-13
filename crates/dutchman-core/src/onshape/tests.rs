@@ -1509,29 +1509,63 @@ fn a_part_binds_to_the_feature_that_made_it_by_its_unique_name() {
 
 #[test]
 fn a_spline_segment_maps_only_over_its_whole_knot_domain() {
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, native, new_body, sketch_id, square_sketch,
+    };
     for (end, whole) in [(2.0, true), (1.5, false)] {
-        let bytes = changed(|response| {
-            response["features"][0]["entities"].as_array_mut().unwrap().push(json!({
-                "btType":"BTMSketchCurveSegment-155","entityId":"wave","startPointId":"wave.start","endPointId":"wave.end",
-                "startParam":0.0,"endParam":end,
-                "geometry":{"btType":"BTCurveGeometrySpline-118","isPeriodic":false,"isRational":false,"dimension":2,"degree":3,
-                    "controlPointCount":4,"controlPoints":[0.0,0.03,0.005,0.035,0.01,0.03,0.015,0.035],
-                    "knots":[0.0,0.0,0.0,0.0,2.0,2.0,2.0,2.0]}}));
-        });
-        let (wire, report) = read(&bytes);
+        let source = json!({
+            "btType":"BTMSketchCurveSegment-155","entityId":"wave","startPointId":"wave.start","endPointId":"wave.end",
+            "startParam":0.0,"endParam":end,
+            "geometry":{"btType":"BTCurveGeometrySpline-118","isPeriodic":false,"isRational":false,"dimension":2,"degree":3,
+                "controlPointCount":4,"controlPoints":[0.0,0.03,0.005,0.035,0.01,0.03,0.015,0.035],
+                "knots":[0.0,0.0,0.0,0.0,2.0,2.0,2.0,2.0]}});
+        // Retain source-domain admission coverage on the existing adapter; the
+        // reader's old REST-history path is no longer core's projection input.
+        let geometry = super::sketch::geometry(&source);
+        let (features, sketches) = if whole {
+            let geometry = geometry.unwrap();
+            let (sketch, mut entities) = square_sketch(1, 1);
+            entities.push(design_curve("wave", "nurbs", geometry["curve"].clone()));
+            (
+                vec![
+                    feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                    feature(2, "Extrude", extrude(1, Some(blind(5.0)), new_body())),
+                ],
+                vec![(sketch, entities)],
+            )
+        } else {
+            assert!(geometry
+                .unwrap_err()
+                .contains("trimmed sketch splines are not supported yet"));
+            // Rejected source geometry is carried as an opaque design operation,
+            // never misrepresented as an untrimmed editable spline.
+            (vec![feature(1, "Sketch", native("onshape:Sketch"))], vec![])
+        };
+        let ir = design_only(features, sketches, None);
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
+        wire["features"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|f| f["ordinal"].as_u64());
         if whole {
-            assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
-            assert!(wire["sketch_entities"]
+            assert_eq!(kinds(&wire), ["sketch", "extrude"]);
+            let curve = wire["sketch_entities"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|e| e["geometry"]["kind"] == "nurbs"));
+                .find(|e| e["geometry"]["kind"] == "nurbs")
+                .unwrap();
+            assert_eq!(
+                curve["geometry"]["curve"]["knots"],
+                source["geometry"]["knots"]
+            );
+            assert_eq!(
+                curve["geometry"]["curve"]["poles"]["points"][3],
+                json!({"u":15.0,"v":35.0})
+            );
         } else {
             assert_eq!(kinds(&wire)[0], "native");
-            assert!(report.losses().iter().any(|l| {
-                l.detail
-                    .contains("trimmed sketch splines are not supported yet")
-            }));
+            assert!(wire["sketch_entities"].as_array().is_none_or(Vec::is_empty));
         }
     }
 }
