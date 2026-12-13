@@ -9585,6 +9585,55 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
         .is_some_and(|reason| reason.contains("stored only as the design ends")));
 }
 
+/// Changing the final cube's location must not change the imported historical cube.
+#[test]
+fn a_base_feature_import_uses_stored_topology_instead_of_final_topology() {
+    fn translate_origins(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                for (key, child) in fields {
+                    if key == "origin" || key == "position" {
+                        if let Some(x) = child.get_mut("x") {
+                            *x = json!(x.as_f64().unwrap() + 100.0);
+                        }
+                    } else {
+                        translate_origins(child);
+                    }
+                }
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(translate_origins),
+            _ => {}
+        }
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let model = based_cube_changed_later(true);
+    let coordinates = |model: &Model| {
+        let (document, _) = convert(model, &writer);
+        assert_eq!(document["features"][0]["type"], "import");
+        let (bytes, _) = written_with(model, &writer);
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut step = String::new();
+        archive
+            .by_name(document["features"][0]["step_blob"].as_str().unwrap())
+            .unwrap()
+            .read_to_string(&mut step)
+            .unwrap();
+        step.lines()
+            .filter(|line| line.contains("CARTESIAN_POINT"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let original = coordinates(&model);
+    assert!(!original.is_empty());
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    translate_origins(&mut wire["geometry"]);
+    let moved = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    assert_eq!(coordinates(&moved), original);
+}
+
 /// A missing recipe with only synthetic cube topology, optionally retained at its producer.
 fn fallback_cube(stored: bool, later: bool, op: &str) -> Model {
     let mut model = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
@@ -23087,6 +23136,7 @@ struct MeasuringEvaluator {
     missing_measurement: Option<(&'static str, &'static str)>,
     missing_only_second: bool,
     concentric: bool,
+    wrong_measurement: Option<(&'static str, f64)>,
 }
 
 impl MeasuringEvaluator {
@@ -23133,6 +23183,13 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
             Some(None) => vec![Self::body(0.0), Self::body(20.0)],
         };
         let mut result = json!({"bodies": bodies, "timeline": [], "total": {"faces": 6}});
+        if label == "history" {
+            if let Some((field, value)) = self.wrong_measurement {
+                for body in result["bodies"].as_array_mut().unwrap() {
+                    body[field] = json!(value);
+                }
+            }
+        }
         if let Some((_, field)) = self.missing_measurement.filter(|(side, _)| {
             *side == label
                 && (!self.missing_only_second || Self::swept(design) == Some(Some(false)))
@@ -23194,6 +23251,36 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
                 })
             })
             .collect()
+    }
+}
+
+// The second square is measured last and sits elsewhere; the reason must still name the
+// failure of the first, whose position matches. A synthetic evaluator isolates reporting from kernel replay. These are deliberately
+// wrong regions: richer diagnostics must never admit them.
+#[test]
+fn refused_profile_regions_report_the_failed_measurement() {
+    for (field, value, word) in [
+        ("volume_mm3", 2000.0, "volume"),
+        ("area_mm2", 1200.0, "area"),
+    ] {
+        let host = std::sync::Arc::new(MeasuringEvaluator {
+            wrong_measurement: Some((field, value)),
+            ..MeasuringEvaluator::default()
+        });
+        let (_, report) = convert(
+            &two_square_selection(),
+            &SolidCraftWriter::new().evaluator(host),
+        );
+        let extrude = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            extrude.status,
+            dutchman_core::FeatureStatus::Blocked,
+            "{report:?}"
+        );
+        assert!(extrude.inferred.is_none());
+        let reason = extrude.reason.as_deref().unwrap();
+        assert!(reason.contains(word), "{reason}");
+        assert!(reason.contains("closest candidate"), "{reason}");
     }
 }
 

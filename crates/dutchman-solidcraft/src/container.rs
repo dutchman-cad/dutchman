@@ -117,8 +117,13 @@ impl Container {
         let mut document = document.clone();
         self.expand_imports(&mut document)?;
         validate_numbers(&document, "document", "")?;
-        let document = serde_json::to_vec(&document).map_err(encode)?;
-        self.part("document.json", &document, CompressionMethod::Deflated)?;
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(1));
+        self.zip
+            .start_file("document.json", options)
+            .map_err(encode)?;
+        serde_json::to_writer(&mut self.zip, &document).map_err(encode)?;
         let stamp =
             serde_json::to_vec(&serde_json::json!({ "format": VERSION })).map_err(encode)?;
         self.part("container.json", &stamp, CompressionMethod::Stored)?;

@@ -1,5 +1,8 @@
 # Getting started
 
+Large-design conversion avoids temporary copies of STEP text and streams container
+JSON while writing. Decoder memory limits still apply; output is unchanged.
+
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
 
 Component catalogs follow assembly nesting, including repeated insertions.
@@ -256,7 +259,7 @@ If one part alone is too large, simplify it in the source application and conver
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.62 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.63 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
@@ -349,6 +352,12 @@ end face survives in the stored model, the area of the region the extrude sweeps
 that face's area (within 1 mm² or 3%, which absorbs arcs measured as fine polygons); a mismatch blocks the extrude, and the history stops
 there. An extrude whose region cannot be checked this way stays kept and is marked
 `profile_unverified` in the JSON report (see [json.md](json.md)).
+
+When an inferred sketch region fails the source body comparison, the refusal includes
+its measured difference (such as area, volume, or face count) when available. If no
+candidate matches, the report gives the closest candidate's failure: the one that passed
+the most checks (body count, position, box, volume, area, then surface). This is
+diagnostic evidence, not proof that the other candidates failed the same check.
 
 Face extrusions on imported bases require a matching final source result after the
 input face is proved. An intermediate result, an unavailable check, or a measured
@@ -479,6 +488,22 @@ default material: the decoded model does not establish that no source appearance
 Appearance or attribute bindings for one placed instance or an evaluation state are
 left out with a specific loss: Dutchman has no per-occurrence override for them.
 Definition-level appearance bindings still color every placement of that definition.
+
+We retain resolved body and face base colors, alpha opacity, and appearance names as
+copied look labels. We carry an opaque PBR response only when the decoded appearance
+states all three neutral properties: `metallic` (0–1), `roughness` (0.045–1), and
+`dielectric_ior` (1–3). We do not invent missing values or clamp native source values. Parts-package parts
+and overlays keep their format defaults: IOR 1.5 and a minimum roughness of 0.045.
+Native shader properties, textures, library identities, and physical material tokens
+have no exact mapping yet; the appearance loss names the omitted fields. A library
+name is a label, not a request to substitute a similarly named SolidCraft recipe.
+We cannot create a physical material from an appearance without a stated density.
+The STEP loss describes the embedded geometry payload; resolved looks stored beside
+that payload can preserve more than STEP's base color.
+
+We retry unresolved face appearance points with a finer bounded surface-parameter grid,
+including thin rims around holes. We keep points on the exact surface and check them
+against the trim loops and boundary clearance; unresolved faces still report a loss.
 
 A Dropped definition-level appearance binding names its body or face target.
 “Its target is absent from the decoded model” means no decoded geometry can receive it; “its target exists in the decoded
@@ -1638,3 +1663,26 @@ what the design writer supports. Check the source dimensions and placement, then
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes whose origin is outside the length range (including negative and non-finite
 coordinates) are omitted with a history loss reason.
+
+### Review a completed batch
+
+The app groups completed results so you can review both successes and problems:
+
+- **Converted perfectly** means the full feature history rebuilt and shape verification
+  passed. Features reapplied to a rebuilt body count as retained history. Info notes do
+  not disqualify a file. Use **Open** beside a file to open its output
+  in SolidCraft.
+- **Real problems** include shape differences, missing geometry, missing placements, and history
+  that stopped or flattened. The summary lists the affected original files.
+- **Notes only** stays collapsed. These notes do not change the shape.
+
+**Send these N files privately** opens one review listing only the problem files,
+with each report summary and its original source attachment (the original
+`.onshape-bundle` for Onshape). Nothing is uploaded until you click **Send**.
+Send uploads each through the private cloud report inbox and shows per-file progress
+and results: sent, too large, or failed with a reason. The same 25 MiB request limit
+and reserved metadata overhead apply as in the single-file review. Files that cannot
+fit must use their original source with the private-send card's DM/upload-link route;
+the review identifies those files rather than silently sending only their summaries.
+Logs stay on this computer, and the files are never used as public tests. Files without verification or
+rebuilt history are not labeled perfect; their detailed result cards remain available.

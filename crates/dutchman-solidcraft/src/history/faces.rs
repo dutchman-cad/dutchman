@@ -493,25 +493,105 @@ fn scoped_appearance_reason(binding: &Value) -> Option<&'static str> {
     }
 }
 
-/// The `pbr` of a look from an appearance's `metallic` and `roughness` properties, in the form
-/// SolidCraft's `appearance.assign` takes: all three numbers, roughness at least 0.045. Neither
-/// property is no `pbr`.
+/// Preserve only a complete, representable opaque PBR response. Source shader
+/// property names other than these neutral names have no established equivalence.
 fn pbr(properties: Option<&Value>) -> Option<Value> {
-    let get = |key: &str| {
+    let get = |key: &str, min: f64, max: f64| {
         properties?
-            .get(key)
-            .and_then(Value::as_f64)
-            .filter(|v| v.is_finite())
+            .get(key)?
+            .as_f64()
+            .filter(|v| v.is_finite() && (min..=max).contains(v))
     };
-    let (metallic, roughness) = (get("metallic"), get("roughness"));
-    if metallic.is_none() && roughness.is_none() {
-        return None;
-    }
     Some(json!({
-        "metallic": metallic.unwrap_or(0.0).clamp(0.0, 1.0),
-        "roughness": roughness.unwrap_or(0.5).clamp(0.045, 1.0),
-        "dielectric_ior": 1.5,
+        "metallic": get("metallic", 0.0, 1.0)?,
+        "roughness": get("roughness", 0.045, 1.0)?,
+        "dielectric_ior": get("dielectric_ior", 1.0, 3.0)?,
     }))
+}
+
+fn asset_look(appearance: &Value) -> Option<Value> {
+    let mut look = super::extrude::look(appearance.get("base_color")?)?;
+    let name = appearance
+        .get("name")
+        .and_then(Value::as_str)
+        .filter(|name| {
+            !name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control)
+        });
+    if let (Some(name), Some(fields)) = (name, look.as_object_mut()) {
+        fields.insert("name".to_owned(), json!(name));
+    }
+    // Parts-package properties are a Dutchman-defined pair, not native shader values.
+    // Keep that format's existing IOR and SolidCraft roughness floor, then use the
+    // same response mapping as decoded appearances. The package reader supplies
+    // defaults for an omitted member of the pair; an unpainted surface has no pair.
+    let package_properties = appearance
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| id.starts_with("dutchman:parts:appearance#"))
+        .and_then(|_| {
+            let properties = appearance.get("properties")?;
+            let metallic = properties.get("metallic")?.as_f64()?;
+            let roughness = properties.get("roughness")?.as_f64()?;
+            if !(0.0..=1.0).contains(&metallic) || !(0.0..=1.0).contains(&roughness) {
+                return None;
+            }
+            Some(json!({
+                "metallic": metallic,
+                "roughness": roughness.max(0.045),
+                "dielectric_ior": 1.5,
+            }))
+        });
+    let properties = package_properties
+        .as_ref()
+        .or_else(|| appearance.get("properties"));
+    let response = (look.get("opacity").and_then(Value::as_f64) == Some(1.0))
+        .then(|| pbr(properties))
+        .flatten();
+    if let (Some(response), Some(fields)) = (response, look.as_object_mut()) {
+        fields.insert("pbr".to_owned(), response);
+    }
+    Some(look)
+}
+
+/// Describe each source field we cannot carry, even when its base colour survives.
+fn dropped_fields(appearance: &Value, look: &Value) -> Vec<String> {
+    let mut fields = Vec::new();
+    if let Some(properties) = appearance.get("properties").and_then(Value::as_object) {
+        for key in properties.keys() {
+            if !(look.get("pbr").is_some()
+                && matches!(key.as_str(), "metallic" | "roughness" | "dielectric_ior"))
+            {
+                fields.push(format!("property {key}"));
+            }
+        }
+    }
+    for key in [
+        "asset_guid",
+        "library_id",
+        "visual_guid",
+        "physical_token",
+        "schema",
+        "category",
+        "native_ref",
+    ] {
+        if appearance.get(key).is_some_and(|v| !v.is_null()) {
+            fields.push(key.to_owned());
+        }
+    }
+    if appearance
+        .get("textures")
+        .and_then(Value::as_array)
+        .is_some_and(|v| !v.is_empty())
+    {
+        fields.push("textures".to_owned());
+    }
+    if appearance
+        .get("name")
+        .is_some_and(|name| name != &Value::Null && Some(name) != look.get("name"))
+    {
+        fields.push("name".to_owned());
+    }
+    fields
 }
 
 /// Body and face bindings override inline colours. Uniform, fully painted bodies need only
@@ -562,16 +642,7 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
                 return None;
             }
             let appearance = ctx.row("appearances", first)?;
-            let mut look = super::extrude::look(appearance.get("base_color")?)?;
-            if let (Some(name), Some(fields)) = (appearance.get("name"), look.as_object_mut()) {
-                fields.insert("name".to_owned(), name.clone());
-            }
-            if let (Some(pbr), Some(fields)) =
-                (pbr(appearance.get("properties")), look.as_object_mut())
-            {
-                fields.insert("pbr".to_owned(), pbr);
-            }
-            Some(look)
+            asset_look(appearance)
         } else {
             row.get("color").and_then(super::extrude::look)
         }
@@ -733,6 +804,36 @@ pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Ve
                     target.unwrap_or("unnamed")
                 ),
             );
+        }
+    }
+    let mut reported = BTreeSet::new();
+    for binding in ctx.arena("appearance_bindings") {
+        let target = binding
+            .pointer("/target/entity/value")
+            .and_then(Value::as_str);
+        if !target.is_some_and(|id| applied.contains(id))
+            || scoped_appearance_reason(binding).is_some()
+        {
+            continue;
+        }
+        let Some(id) = binding.get("appearance").and_then(Value::as_str) else {
+            continue;
+        };
+        if !reported.insert(id) {
+            continue;
+        }
+        let Some(appearance) = ctx.row("appearances", id) else {
+            continue;
+        };
+        let Some(look) = asset_look(appearance) else {
+            continue;
+        };
+        let fields = dropped_fields(appearance, &look);
+        if !fields.is_empty() {
+            report.push_appearance(AppearanceLoss::Other, format!(
+                "Appearance {id} keeps its resolved look; these source fields are not supported yet: {}",
+                fields.join(", ")
+            ));
         }
     }
     ctx.looks.extend(body_looks);
@@ -1159,6 +1260,71 @@ mod tests {
         assert_eq!(
             historical_surface(&Context::testing(&model), &feature, Some(&selection)),
             None
+        );
+    }
+
+    #[test]
+    fn appearance_response_is_exact_and_opaque() {
+        let mut asset = json!({
+            "name": "Source finish",
+            "base_color": {"r": 0.2, "g": 0.4, "b": 0.6, "a": 1.0},
+            "properties": {"metallic": 0.7, "roughness": 0.25, "dielectric_ior": 1.7}
+        });
+        let look = asset_look(&asset).unwrap();
+        assert_eq!(look["name"], "Source finish");
+        assert_eq!(look["pbr"], asset["properties"]);
+        assert!(dropped_fields(&asset, &look).is_empty());
+        asset["base_color"]["a"] = json!(0.4);
+        let look = asset_look(&asset).unwrap();
+        assert_eq!(look["opacity"], 0.4);
+        assert!(look.get("pbr").is_none());
+        assert_eq!(dropped_fields(&asset, &look).len(), 3);
+    }
+
+    #[test]
+    fn package_response_keeps_its_defaults_without_defaulting_native_appearances() {
+        let mut asset = json!({
+            "id": "dutchman:parts:appearance#synthetic",
+            "base_color": {"r": 0.2, "g": 0.4, "b": 0.6, "a": 1.0},
+            "properties": {"metallic": 0.7, "roughness": 0.0}
+        });
+        let look = asset_look(&asset).unwrap();
+        assert_eq!(
+            look["pbr"],
+            json!({
+                "metallic": 0.7, "roughness": 0.045, "dielectric_ior": 1.5
+            })
+        );
+        assert!(dropped_fields(&asset, &look).is_empty());
+        asset["id"] = json!("native:appearance#synthetic");
+        assert!(asset_look(&asset).unwrap().get("pbr").is_none());
+        asset["id"] = json!("dutchman:parts:appearance#plain");
+        asset["properties"] = json!({});
+        assert!(asset_look(&asset).unwrap().get("pbr").is_none());
+    }
+
+    #[test]
+    fn appearance_response_never_invents_or_clamps_properties() {
+        assert!(pbr(Some(&json!({"metallic": 0.5, "roughness": 0.2}))).is_none());
+        for response in [
+            json!({"metallic": 0.5, "roughness": 0.0, "dielectric_ior": 1.5}),
+            json!({"metallic": 2.0, "roughness": 0.5, "dielectric_ior": 1.5}),
+            json!({"metallic": 0.5, "roughness": 0.5, "dielectric_ior": 3.1}),
+        ] {
+            assert!(pbr(Some(&response)).is_none());
+        }
+        let asset = json!({
+            "base_color": {"r": 1, "g": 0, "b": 0, "a": 1},
+            "library_id": "source-library", "physical_token": "source-material",
+            "properties": {"generic_glossiness": 0.7}
+        });
+        assert_eq!(
+            dropped_fields(&asset, &asset_look(&asset).unwrap()),
+            vec![
+                "property generic_glossiness",
+                "library_id",
+                "physical_token"
+            ]
         );
     }
 

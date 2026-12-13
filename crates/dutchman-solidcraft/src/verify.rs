@@ -552,7 +552,7 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 62];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 63];
 
 /// The minor targeted when no CLI or explicit target says otherwise. It trails the newest
 /// minor while that release's evaluation is too slow for routine verification.
@@ -2416,6 +2416,24 @@ fn match_complete_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcom
     }
     match_bodies(replayed, expected)
 }
+
+/// How far a comparison got before it refused with `why`: the later the check that failed,
+/// the more of the candidate's measurements matched. Keep in step with [`match_bodies`].
+pub(crate) fn mismatch_stage(why: &str) -> u8 {
+    [
+        "from the original's position",
+        "box differs from the original's",
+        "a body's volume is",
+        "a body's area is",
+    ]
+    .iter()
+    .zip(1..)
+    .find_map(|(text, stage)| why.contains(text).then_some(stage))
+    .unwrap_or(0)
+}
+
+/// The stage of a candidate whose body measures all match but whose surface does not.
+pub(crate) const SURFACE_STAGE: u8 = 5;
 
 /// Whether two sets of bodies match, regardless of body order: in position and box,
 /// volume, and area, within what SolidCraft's measuring meshes can miss.
@@ -5900,6 +5918,32 @@ mod version_tests {
     }
 
     #[test]
+    fn target_063_keeps_062_writer_capabilities() {
+        // SolidCraft 0.63 lists no design-format change; writer gates stay unchanged.
+        let target: SolidCraftVersion = "0.63.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.62.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         for (found, status) in [
             ("0.27.0", "current"),
@@ -5956,7 +6000,10 @@ mod version_tests {
             ("0.62.0", "current"),
             ("0.62.1", "current"),
             ("0.62.9", "current"),
-            ("0.63.0", "newer"),
+            ("0.63.0", "current"),
+            ("0.63.1", "current"),
+            ("0.63.9", "current"),
+            ("0.64.0", "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(

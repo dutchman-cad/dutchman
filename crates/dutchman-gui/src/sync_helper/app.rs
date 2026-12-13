@@ -68,7 +68,8 @@ impl Shell for TrayShell {
             }
         }
         // visible: Open the app, file, folder or installer requested by the user.
-        let mut command = dutchman_launcher::visible_command(&self.exe);
+        let mut command =
+            dutchman_launcher::visible_command(crate::sync_entry::reexec_program(&self.exe));
         command.arg(WINDOW_ARG);
         self.window = dutchman_core::activity::spawn(&mut command, "open the Sync window")
             .map_err(|e| eprintln!("dutchman-sync: cannot open the window: {e}"))
