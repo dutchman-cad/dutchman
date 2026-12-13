@@ -741,25 +741,60 @@ fn origin_coincidence_and_midpoint_keep_explicit_point_relations() {
     );
 }
 
+// The codec resolves source expressions; core projects their typed caches and bindings.
+fn design_parameter(n: u32, name: &str, value: f64, angle: bool) -> Value {
+    json!({"id":format!("test:design:parameter#{n}"),
+        "scope":"test:design:product-definition#1", "name":name,
+        "kind":{"kind":"quantity","value":{"length":if angle {0} else {1},"mass":0,
+            "angle":if angle {1} else {0},"time":0}},
+        "unit":[{"symbol":if angle {"rad"} else {"mm"},"power":1}],
+        "definition":{"kind":"driven"},"value":{"kind":"number","value":value},
+        "native_options":{},"source_settings":{}})
+}
+
+fn design_expression(parameter: &mut Value, before: &str, after: &str) {
+    parameter["definition"] = json!({"kind":"expression","value":{"kind":"source","value":{
+        "dialect":{"kind":"fusion"},"tokens":[
+            {"kind":"text","value":before},
+            {"kind":"reference","value":{"target":{"kind":"parameter","value":"test:design:parameter#1"}}},
+            {"kind":"text","value":after}],"unplaced":[]}}});
+}
+
+fn parameter_design(operation: Value, parameters: Vec<Value>) -> (Value, Report) {
+    use crate::design_history::tests::{
+        design_with_parameters, feature, native, sketch_id, square_sketch,
+    };
+    let ir = design_with_parameters(
+        vec![
+            feature(1, "Variable", native("test:tree_node")),
+            feature(2, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(3, "Consumer", operation),
+        ],
+        vec![square_sketch(1, 2)],
+        None,
+        parameters,
+    );
+    let mut report = Report::default();
+    let (_, projected) = crate::design_history::project(&ir, &mut report).unwrap();
+    assert_eq!(projected.unprojected, 0, "{:?}", report.losses());
+    let mut model = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
+    model["features"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["ordinal"].as_u64());
+    (model, report)
+}
+
 #[test]
 fn variables_keep_dependencies_and_drive_a_symmetric_extrusion() {
-    let bytes = changed(|response| {
-        let rows = response["features"].as_array_mut().unwrap();
-        rows[1]["parameters"]
-            .as_array_mut()
-            .unwrap()
-            .iter_mut()
-            .find(|p| p["parameterId"] == "depth")
-            .unwrap()["expression"] = json!("2 * (#span + 1 mm)");
-        rows[1]["parameters"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({"parameterId":"symmetric","value":true}));
-        rows.insert(0,json!({"featureId":"spacing-variable","featureType":"assignVariable","parameters":[
-            {"parameterId":"mode","value":"ASSIGNED"},{"parameterId":"variableType","value":"LENGTH"},
-            {"parameterId":"name","value":"span"},{"parameterId":"lengthValue","expression":"3 mm"}]}));
-    });
-    let (wire, report) = read(&bytes);
+    use crate::design_history::tests::{extrude, feature_id, new_body};
+    let variable = design_parameter(1, "span", 3.0, false);
+    let mut distance = design_parameter(2, "TotalDistance", 8.0, false);
+    distance["owner"] = json!({"kind":"feature","value":feature_id(3)});
+    design_expression(&mut distance, "2 * (", " + 1 mm)");
+    let span = json!({"kind":"symmetric","amount":{"kind":"parameter","value":"test:design:parameter#2"},"measure":"total"});
+    let (wire, report) =
+        parameter_design(extrude(1, Some(span), new_body()), vec![variable, distance]);
     assert_eq!(
         kinds(&wire),
         ["tree_node", "sketch", "extrude"],
@@ -773,20 +808,20 @@ fn variables_keep_dependencies_and_drive_a_symmetric_extrusion() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|p| {
-            p.pointer("/properties/source_kind").and_then(Value::as_str) == Some("TotalDistance")
-        })
+        .find(|p| p["owner"] == feature_id(3))
         .unwrap();
+    assert_eq!(owned["name"], "TotalDistance");
     assert_eq!(owned["value"]["value"], 8.0);
     assert!(!report
         .losses()
         .iter()
         .any(|l| l.code.as_deref() == Some("onshape/history.variable-evaluated")));
+    assert_eq!(owned["dependencies"], json!(["test:design:parameter#1"]));
+    assert_eq!(owned["expression"], "2 * (span + 1 mm)");
     assert_eq!(
-        owned["dependencies"],
-        json!([id("parameter", "spacing-variable")])
+        wire["features"][2]["source_properties"]["bound_parameter"],
+        "TotalDistance"
     );
-    assert!(owned["expression"].as_str().unwrap().contains("span"));
 }
 
 #[test]
@@ -1581,41 +1616,14 @@ fn variable(feature: &str, name: &str, kind: &str, key: &str, expression: &str) 
 
 #[test]
 fn a_variable_revolve_angle_becomes_a_parameter_the_revolve_owns() {
-    let bytes = with_variables(
-        include_bytes!("../../tests/fixtures/onshape-revolve.onshape-bundle"),
-        vec![variable(
-            "turn-variable",
-            "turn",
-            "ANGLE",
-            "angleValue",
-            "180 deg",
-        )],
-        |response| {
-            let native = response["features"][0]["featureId"]
-                .as_str()
-                .unwrap()
-                .to_owned();
-            response["features"][0]["entities"].as_array_mut().unwrap().push(json!({"btType":"BTMSketchCurveSegment-155","entityId":"angle-axis","isConstruction":true,"geometry":{"btType":"BTCurveGeometryLine-117","dirY":1.0},"startParam":0.0,"endParam":0.015}));
-            let query = json!({"entityType":"EDGE","historyType":"CREATION","queryType":"SKETCH_ENTITY","operationId":[format!("{native}.wireOp")],"sketchEntityId":"angle-axis"});
-            let axis = response["features"][1]["parameters"]
-                .as_array_mut()
-                .unwrap()
-                .iter_mut()
-                .find(|p| p["parameterId"] == "axis")
-                .unwrap();
-            replace_query(&mut axis["queries"][0], &query);
-            let parameters = response["features"][1]["parameters"]
-                .as_array_mut()
-                .unwrap();
-            for p in parameters.iter_mut() {
-                if p["parameterId"] == "revolveType" {
-                    p["value"] = json!("ONE_DIRECTION");
-                }
-            }
-            parameters.push(json!({"parameterId":"angle","expression":"#turn / 2"}));
-        },
-    );
-    let (wire, report) = read(&bytes);
+    use crate::design_history::tests::{feature_id, revolve};
+    let variable = design_parameter(1, "turn", std::f64::consts::PI, true);
+    let mut angle = design_parameter(2, "AlongAngle", std::f64::consts::FRAC_PI_2, true);
+    angle["owner"] = json!({"kind":"feature","value":feature_id(3)});
+    design_expression(&mut angle, "(", " / 2)");
+    let span = json!({"kind":"between","start":{"kind":"at_origin"},
+        "end":{"kind":"amount","value":{"kind":"parameter","value":"test:design:parameter#2"}}});
+    let (wire, report) = parameter_design(revolve(1, span), vec![variable, angle]);
     assert_eq!(
         kinds(&wire),
         ["tree_node", "sketch", "revolve"],
@@ -1626,17 +1634,22 @@ fn a_variable_revolve_angle_becomes_a_parameter_the_revolve_owns() {
         .as_array()
         .unwrap()
         .iter()
-        .find(|p| {
-            p.pointer("/properties/source_kind").and_then(Value::as_str) == Some("AlongAngle")
-        })
+        .find(|p| p["owner"] == feature_id(3))
         .unwrap();
+    assert_eq!(owned["name"], "AlongAngle");
     assert!(
         (owned["value"]["value"].as_f64().unwrap() - std::f64::consts::FRAC_PI_2).abs() < 1e-12
     );
     assert_eq!(owned["expression"], "(turn / 2)");
+    assert_eq!(owned["dependencies"], json!(["test:design:parameter#1"]));
+    let projected = &wire["features"][2]["definition"]["value"]["value"]["construction"]["value"];
     assert_eq!(
-        owned["dependencies"],
-        json!([id("parameter", "turn-variable")])
+        projected["extent"]["termination"]["angle"],
+        std::f64::consts::FRAC_PI_2
+    );
+    assert_eq!(
+        wire["features"][2]["source_properties"]["bound_parameter"],
+        "AlongAngle"
     );
 }
 

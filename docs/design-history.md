@@ -38,3 +38,8 @@ and history can therefore have different retained source bytes, for example when
 a bundle uses another accepted schema spelling or adds optional sketch information.
 Regression comparisons verify those expected source differences explicitly and
 require all remaining document fields to agree.
+
+Parameter-binding regressions build typed design parameters with resolved quantity
+caches and explicit expression-reference tokens. They check the consumer's projected
+extent, parameter ownership, retained expression and dependency identities, and
+`bound_parameter` source property. Source expression evaluation belongs to cadmpeg.
