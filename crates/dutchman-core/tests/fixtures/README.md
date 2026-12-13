@@ -525,3 +525,8 @@ They preserve the sketch/extrude records and exact STEP reference; the low-memor
 variant removes only the unsupported suffix from the synthetic feature response.
 The tests assert that cadmpeg supplies typed sketch/extrude design records before
 checking advice or retained-history visibility. No private geometry is used.
+
+The missing-source subshape-binder regression in `dutchman-solidcraft/tests/helpers.rs`
+uses the same synthetic typed pad, with a source-native binder record and an explicit
+sketch-plane datum pick. It supplies no resolved binder source geometry, so the
+original helper refusal is checked independently of FreeCAD object decoding.

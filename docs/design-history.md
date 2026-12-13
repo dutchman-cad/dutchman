@@ -47,3 +47,7 @@ extent, parameter ownership, retained expression and dependency identities, and
 A datum that cannot be projected still retains its references to other feature
 records. Its picked helpers remain dependencies of the refused feature; they
 must not be reported as unused merely because its placement is unresolved.
+
+Resolved planar sketches retain their source-plane construction references as
+helper dependencies. A solved frame alone does not imply that a binder is unused;
+its source geometry must still satisfy the writer's existing helper checks.

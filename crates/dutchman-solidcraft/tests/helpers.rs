@@ -160,11 +160,48 @@ fn used_point_reports_the_missing_dependent_placement() {
 
 #[test]
 fn used_subshape_binder_reports_missing_source_geometry() {
-    if !Format::FreeCadDocument.can_convert() {
-        eprintln!("enable dutchman-core/freecad to run the CC0 helper regression");
-        return;
-    }
-    let report = convert(&fixture("freecad_0_21_2_F16b.FCStd"));
+    let mut model = helper_pad(false);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(common::native(
+            0,
+            "DatumReference",
+            "PartDesign::SubShapeBinder",
+        ));
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .insert(0, json!({"kind":"feature","value":common::feature_id(0)}));
+    wire["design"]["sketches"][0]["plane"]["inputs"] = json!([{
+        "role":{"subject":"whole","relation":{"kind":"coincident"}},
+        "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"datum",
+                "value":{"feature":common::feature_id(0)}}}]}}}
+    }]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let projected = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let sketch = projected["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == common::feature_id(2))
+        .unwrap();
+    assert!(sketch["dependencies"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(common::feature_id(0))));
+    let mut report = Report::default();
+    SolidCraftWriter::default()
+        .write(&model, &mut Vec::new(), &mut report)
+        .unwrap();
     let helper = report
         .outcome()
         .unwrap()

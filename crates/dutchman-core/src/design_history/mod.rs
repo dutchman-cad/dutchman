@@ -640,6 +640,25 @@ impl Plan {
                 }
             };
             out.sketch_feature(header, built, report);
+            // The solved frame does not replace its construction provenance:
+            // binders picked by the sketch are still used helpers.
+            if let Some(plane) = json::rows(&self.design, "sketches")
+                .find(|row| text(row, "id") == Some(sketch))
+                .and_then(|row| row.get("plane"))
+            {
+                let mut references = Vec::new();
+                crate::assembly::strings(plane, &mut references);
+                let dependencies: Vec<String> = references
+                    .into_iter()
+                    .filter(|reference| *reference != id && self.features.contains_key(*reference))
+                    .map(str::to_owned)
+                    .collect::<BTreeSet<_>>()
+                    .into_iter()
+                    .collect();
+                if let Some(row) = out.features.last_mut() {
+                    set_dependencies(row, &dependencies);
+                }
+            }
             return;
         }
         // Keep construction dependencies even when a datum cannot be projected:

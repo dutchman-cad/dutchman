@@ -1997,3 +1997,46 @@ fn a_refused_datum_keeps_its_helper_dependencies() {
     );
     assert_eq!(rows.unprojected, 1);
 }
+
+#[test]
+fn a_resolved_sketch_keeps_its_plane_helper_dependency() {
+    let plane = datum(
+        1,
+        "Source plane",
+        "plane",
+        construction(json!({
+            "origin":xyz([0.0;3]), "normal":xyz([0.0,0.0,1.0]), "x_axis":xyz([1.0,0.0,0.0])
+        })),
+    );
+    let (mut sketch, entities) = square_sketch(1, 2);
+    sketch["plane"]["inputs"] = json!([{
+        "role":{"subject":"whole","relation":{"kind":"coincident"}},
+        "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"datum",
+                "value":{"feature":feature_id(1)}}}]}}}
+    }]);
+    let ir = design_only(
+        vec![
+            plane,
+            feature(
+                2,
+                "Attached sketch",
+                json!({"kind":"sketch","value":sketch_id(1)}),
+            ),
+        ],
+        vec![(sketch, entities)],
+        None,
+    );
+    let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+    let attached = rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == feature_id(2))
+        .unwrap();
+    assert_eq!(attached["dependencies"], json!([feature_id(1)]));
+    assert_eq!(
+        attached.pointer("/definition/value/kind"),
+        Some(&json!("sketch"))
+    );
+}
