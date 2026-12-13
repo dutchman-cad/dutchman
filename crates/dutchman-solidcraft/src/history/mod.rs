@@ -547,13 +547,7 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
 /// Pair measures only with the stored B-rep at this feature, never final geometry.
 fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verify::StoredBody]) {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
-    let (Some(source), Some(id), Some(entries)) = (
-        ctx.source,
-        feature.get("id").and_then(Value::as_str),
-        feature
-            .pointer("/source_properties/body_centers")
-            .and_then(Value::as_str),
-    ) else {
+    let (Some(source), Some(id)) = (ctx.source, feature.get("id").and_then(Value::as_str)) else {
         return;
     };
     let limits = cadmpeg_core::decode::ResourceLimits::default();
@@ -588,6 +582,19 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
     {
         return;
     }
+    // A complete captured single-body checkpoint has no legacy centre string.
+    // Its one body supplies the identity corresponding to the one proven centre.
+    let captured_entry = match (records.bodies.as_slice(), centers.len()) {
+        ([body], 1) => Some(format!("{}:", body.id.as_str())),
+        _ => None,
+    };
+    let Some(entries) = feature
+        .pointer("/source_properties/body_centers")
+        .and_then(Value::as_str)
+        .or(captured_entry.as_deref())
+    else {
+        return;
+    };
     for (entry, center) in entries
         .split(';')
         .filter(|entry| !entry.is_empty())

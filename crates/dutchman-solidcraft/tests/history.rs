@@ -22028,6 +22028,125 @@ fn an_open_selected_curve_candidate_can_fall_back_to_a_confirmed_carrier() {
     );
 }
 
+// Split a saved cube face into two coplanar triangles: a genuine seven-face
+// checkpoint, with closed loops and reciprocal uses of the added diagonal.
+fn split_checkpoint_face(records: &mut cadmpeg_ir::document::Topology) {
+    let mut wire = serde_json::to_value(&*records).unwrap();
+    let face = wire["faces"][0].clone();
+    let outer = if face["loops"]["kind"] == "classified" {
+        face["loops"]["outer"].clone()
+    } else {
+        let loops = face["loops"]["loops"].as_array().unwrap();
+        assert_eq!(loops.len(), 1);
+        loops[0].clone()
+    };
+    let ring = wire["loops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|ring| ring["id"] == outer)
+        .unwrap()
+        .clone();
+    let boundary = ring["boundary"]["coedges"].as_array().unwrap().clone();
+    assert_eq!(boundary.len(), 4);
+    let oriented = |id: &Value| {
+        let co = wire["coedges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|co| co["id"] == *id)
+            .unwrap();
+        let edge = wire["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|edge| edge["id"] == co["edge"])
+            .unwrap();
+        if co["sense"] == "reversed" {
+            (edge["ends"]["end"].clone(), edge["ends"]["start"].clone())
+        } else {
+            (edge["ends"]["start"].clone(), edge["ends"]["end"].clone())
+        }
+    };
+    let a = oriented(&boundary[0]).0;
+    let c = oriented(&boundary[1]).1;
+    let position = |id: &Value| {
+        let vertex = wire["vertices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|v| v["id"] == *id)
+            .unwrap();
+        wire["points"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| p["id"] == vertex["point"])
+            .unwrap()["position"]
+            .clone()
+    };
+    let start = position(&a);
+    let end = position(&c);
+    let delta: [f64; 3] =
+        ["x", "y", "z"].map(|key| end[key].as_f64().unwrap() - start[key].as_f64().unwrap());
+    let length = delta[0].hypot(delta[1]).hypot(delta[2]);
+    assert!(length > 0.0);
+    let curve = "synthetic:checkpoint:curve#diagonal";
+    let edge = "synthetic:checkpoint:edge#diagonal";
+    let first = "synthetic:checkpoint:coedge#first";
+    let second = "synthetic:checkpoint:coedge#second";
+    let new_loop = "synthetic:checkpoint:loop#triangle";
+    let new_face = "synthetic:checkpoint:face#triangle";
+    wire["curves"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":curve,
+        "geometry":{"kind":"solved","value":{"kind":"line","origin":start,
+            "direction":xyz(delta.map(|v| v/length))}}}));
+    wire["edges"].as_array_mut().unwrap().push(json!({"id":edge,
+        "carrier":{"curve":curve,"param_range":[0.0,length]},"ends":{"start":a,"end":c}}));
+    for (id, owner, sense, radial) in [
+        (first, outer.as_str().unwrap(), "reversed", second),
+        (second, new_loop, "forward", first),
+    ] {
+        wire["coedges"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":id,"owner_loop":owner,
+            "edge":edge,"sense":sense,"radial_next":radial,"pcurves":[]}));
+    }
+    for co in wire["coedges"].as_array_mut().unwrap() {
+        if co["id"] == boundary[2] || co["id"] == boundary[3] {
+            co["owner_loop"] = json!(new_loop);
+        }
+    }
+    let original = wire["loops"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|r| r["id"] == outer)
+        .unwrap();
+    original["boundary"]["coedges"] = json!([boundary[0], boundary[1], first]);
+    let mut triangle = ring;
+    triangle["id"] = json!(new_loop);
+    triangle["face"] = json!(new_face);
+    triangle["boundary"]["coedges"] = json!([boundary[2], boundary[3], second]);
+    wire["loops"].as_array_mut().unwrap().push(triangle);
+    let mut triangle = face;
+    triangle["id"] = json!(new_face);
+    triangle["loops"] = json!({"kind":"classified","outer":new_loop,"inner":[]});
+    wire["faces"].as_array_mut().unwrap().push(triangle);
+    for rows in wire
+        .as_object_mut()
+        .unwrap()
+        .values_mut()
+        .filter_map(Value::as_array_mut)
+    {
+        rows.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+    }
+    *records = serde_json::from_value(wire).unwrap();
+}
+
 #[test]
 fn an_inferred_partial_profile_checks_stored_shape_measures() {
     for (faces, different, mapped, reason) in [
@@ -22045,9 +22164,7 @@ fn an_inferred_partial_profile_checks_stored_shape_measures() {
             let mut records = cadmpeg_ir::examples::unit_cube().unwrap().geometry;
             let body = records.bodies[0].id.as_str().to_owned();
             if faces == 7 {
-                let mut extra = records.faces[0].clone();
-                extra.id = cadmpeg_ir::ids::FaceId::mint("synthetic:nest:face#extra").unwrap();
-                records.faces.push(extra);
+                split_checkpoint_face(&mut records);
             }
             let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["features"][1]["source_properties"] = json!({

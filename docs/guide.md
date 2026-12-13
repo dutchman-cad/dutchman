@@ -1800,3 +1800,7 @@ refused; a candidate is kept only after the existing shape and uniqueness checks
 A profile selected from a feature result retains its producer identity. Editable history
 requires that producer to be an earlier, active, resolved planar sketch; missing,
 suppressed, later, self-referencing, and non-sketch producers retain named refusals.
+
+An inferred profile earlier in the timeline can be checked against a complete, current
+body snapshot stored immediately after that feature. A cache that only aliases the final
+geometry is insufficient. Saved face counts remain part of the checkpoint comparison.

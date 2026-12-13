@@ -164,7 +164,10 @@ pub(super) fn map(
     } else {
         first
     };
-    let mut stored = stored_body_centers(feature);
+    // Design history stores checkpoint topology, not the legacy body's centre
+    // strings. Use the same complete, current, local-state proof used when
+    // retaining a checkpoint; do not infer from final-geometry alias caches.
+    let mut stored = super::captured_centers(feature, ctx).or_else(|| stored_body_centers(feature));
     if inferred_profile && !final_state {
         if let Some(centers) = stored.as_mut() {
             // Candidate admission precedes checkpoint insertion: load the stored
