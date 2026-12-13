@@ -2535,20 +2535,41 @@ pub(crate) fn prove_blends(
         }
     }
     prove_blend_inputs(mapping, &mut replay, measure, result);
-    let Ok(history) = &mapping.result else { return; };
-    checks.retain(|(id, _)| history.features.iter().any(|f| f.get("id").and_then(Value::as_u64) == Some(*id)));
+    let Ok(history) = &mapping.result else {
+        return;
+    };
+    checks.retain(|(id, _)| {
+        history
+            .features
+            .iter()
+            .any(|f| f.get("id").and_then(Value::as_u64) == Some(*id))
+    });
     let ids: Vec<u64> = checks.iter().map(|(id, _)| *id).collect();
-    if ids.is_empty() { return; }
+    if ids.is_empty() {
+        return;
+    }
     let rebuilt = replay(history, &ids, false);
     let failed = checks.iter().enumerate().find_map(|(at, (id, samples))| {
-        let matches = rebuilt.as_ref().ok().and_then(|steps| steps.get(at))
-            .and_then(|step| step.as_ref().ok()).is_some_and(|step| {
-                samples.as_array().filter(|rows| !rows.is_empty()).is_some_and(|rows| {
-                    rows.iter().all(|sample| sketch::v3(Some(sample))
-                        .is_some_and(|point| blend::result_sample_matches(point, &step.bodies)))
-                })
+        let matches = rebuilt
+            .as_ref()
+            .ok()
+            .and_then(|steps| steps.get(at))
+            .and_then(|step| step.as_ref().ok())
+            .is_some_and(|step| {
+                samples
+                    .as_array()
+                    .filter(|rows| !rows.is_empty())
+                    .is_some_and(|rows| {
+                        rows.iter().all(|sample| {
+                            sketch::v3(Some(sample)).is_some_and(|point| {
+                                blend::result_sample_matches(point, &step.bodies)
+                            })
+                        })
+                    })
             });
-        (!matches).then(|| history.sources.get(id).copied()).flatten()
+        (!matches)
+            .then(|| history.sources.get(id).copied())
+            .flatten()
     });
     if let Some(source) = failed {
         shorten(mapping, source, format!("source feature {}: the prescribed extrusion start and direction cannot be proven against its stored result edge samples; no alternative draft reference or sign was tried; keep the original geometry", source.saturating_add(1)));

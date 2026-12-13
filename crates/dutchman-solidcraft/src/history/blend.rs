@@ -1555,7 +1555,9 @@ pub(super) fn result_sample_matches(point: V3, bodies: &ReplayedBodies) -> bool 
         if straight(edge) {
             on_segment_tolerant(point, (edge.start, edge.end))
         } else {
-            near(point, edge.start) || near(point, edge.mid) || near(point, edge.end)
+            near(point, edge.start)
+                || near(point, edge.mid)
+                || near(point, edge.end)
                 || measured_open_arc_point(point, edge)
         }
     })

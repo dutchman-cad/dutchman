@@ -783,10 +783,12 @@ impl SolidCraftWriter {
         history::prove_blends(
             mapping,
             |history, after, faces| {
-                circles |= after.iter().any(|id| history.features.iter().any(|feature| {
-                    feature.get("id").and_then(Value::as_u64) == Some(*id)
-                        && feature.get("type").and_then(Value::as_str) == Some("extrude")
-                }));
+                circles |= after.iter().any(|id| {
+                    history.features.iter().any(|feature| {
+                        feature.get("id").and_then(Value::as_u64) == Some(*id)
+                            && feature.get("type").and_then(Value::as_str) == Some("extrude")
+                    })
+                });
                 circles |= history
                     .blends
                     .iter()
