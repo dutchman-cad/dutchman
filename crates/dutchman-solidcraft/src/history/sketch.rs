@@ -981,13 +981,8 @@ impl Builder {
                 );
             }
             "reference_line" => {
-                if !construction {
-                    report.push(
-                        Severity::Degraded,
-                        format!("sketch entity \"{}\"", source.unwrap_or("unnamed")),
-                        "an infinite reference line is written as construction; check the sketch's profile boundaries",
-                    );
-                }
+                // Infinite reference geometry is retained as a construction carrier,
+                // including for driven dimensions. It was never profile geometry.
                 let origin = p2(geometry.get("origin")).ok_or_else(bad)?;
                 let direction = p2(geometry.get("direction")).ok_or_else(bad)?;
                 let length = direction[0].hypot(direction[1]);
@@ -2571,6 +2566,54 @@ mod tests {
         assert_eq!(curve["r"], 2.0);
         let m = builder.positions[usize::try_from(curve["m"].as_u64().unwrap()).unwrap()];
         assert!(distance(m, [5.0, 9.0]) < 1e-9, "{m:?}");
+    }
+
+    #[test]
+    fn retained_construction_and_reference_curves_are_not_losses() {
+        for construction in [false, true] {
+            let mut builder = Builder::default();
+            let mut report = Report::default();
+            let reference = json!({"id": "axis", "construction": construction,
+                "geometry": {"kind": "reference_line", "origin": {"u": 0.0, "v": 5.0},
+                    "direction": {"u": 1.0, "v": 0.0}}});
+            builder.entity(&reference, &mut report).unwrap();
+            let Shape::Curve(curve) = builder.shapes.get("axis").unwrap() else {
+                panic!("reference line must retain a curve carrier");
+            };
+            assert_eq!(builder.curves[curve.index]["construction"], true);
+            assert_eq!(builder.curves[curve.index]["infinite"], true);
+            assert!(report.losses().is_empty());
+        }
+        let mut builder = Builder::default();
+        let mut report = Report::default();
+        let mut retained = line([0.0, 0.0], [4.0, 0.0]);
+        retained["id"] = json!("construction-edge");
+        retained["construction"] = json!(true);
+        builder.entity(&retained, &mut report).unwrap();
+        let Shape::Curve(curve) = builder.shapes.get("construction-edge").unwrap() else {
+            panic!("construction line must retain a curve carrier");
+        };
+        assert_eq!(builder.curves[curve.index]["construction"], true);
+        assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn unresolved_curves_still_refuse_profiles_and_report_dropped_construction() {
+        for kind in ["external_reference", "native"] {
+            let mut builder = Builder::default();
+            let mut report = Report::default();
+            let mut unresolved = json!({"id": "missing-edge", "construction": false,
+                "geometry": {"kind": kind}});
+            assert!(builder.entity(&unresolved, &mut report).is_err());
+            assert!(builder.curves.is_empty());
+            assert!(!builder.shapes.contains_key("missing-edge"));
+            unresolved["construction"] = json!(true);
+            builder.entity(&unresolved, &mut report).unwrap();
+            assert!(builder.curves.is_empty());
+            assert!(!builder.shapes.contains_key("missing-edge"));
+            assert_eq!(report.losses().len(), 1);
+            assert!(report.losses()[0].detail.contains("not carried"));
+        }
     }
 
     #[test]

@@ -1144,8 +1144,12 @@ frame or establish that every offset reported in issue #924 is resolved.
 Sketch mapping now refuses duplicate resolved entity identities and arcs with zero or
 multiple-turn sweeps (including full turns that need a circle). Nonpositive circle and
 arc radii are refused too. Reports name endpoint sharing that moves defining points,
-infinite lines changed to construction, and datum-anchor placement corrections; check
+and datum-anchor placement corrections; check
 those sketches' closed regions and placement before editing. Resolved projected, included,
 intersected, linked, and offset curves use their solved neutral sketch-space geometry;
 unsupported references remain reported. Closed-region count and area equivalence is not
 yet independently verified for every sketch.
+
+Infinite reference lines and retained construction curves remain available as dimension
+anchors and do not count as lost profile curves. Unresolved curves that are actually
+left out still report a loss, or stop profile mapping.
