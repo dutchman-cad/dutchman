@@ -203,3 +203,7 @@ unresolved attachment as a separate planar design record owned by the source fea
 Retain solved planar/spatial records for consumers; an unused spatial reference also needs
 explicit ownership and bounded geometry. Do not erase a solved frame just to mark the
 feature attachment unresolved.
+
+Reference curves beside an unresolved nonplanar attachment should be separate owned
+spatial design records. Keep their exact bounded geometry and source owner; an ownerless
+model-view row or matching native-reference text does not establish that design relationship.

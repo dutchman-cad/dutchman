@@ -10195,24 +10195,45 @@ fn before_0_44_a_sweep_along_an_unresolved_sketch_keeps_the_original_geometry() 
     assert!(block.reason.is_some(), "{block:?}");
 }
 
-#[test]
-fn an_unresolved_sketch_keeps_an_unused_3d_sketch_as_reference_geometry() {
-    let mut model = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
+// Reference curves belong to the same source feature as the attachment, but
+// have solved geometry independent of that attachment's unresolved plane.
+fn with_reference_spatial_line(model: &Model, name: &str, start: [f64; 3], end: [f64; 3]) -> Model {
     let mut wire = serde_json::to_value(&model.ir).unwrap();
-    let mut guide = wire["design"]["spatial_sketches"][0].clone();
-    guide["id"] = json!("f3d:model:spatial-sketch#2");
-    guide["name"] = json!("Guide");
+    let mut reference = wire["design"]["spatial_sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|sketch| sketch["id"] == SPATIAL)
+        .unwrap()
+        .clone();
+    let sketch = "f3d:model:spatial-sketch#99";
+    reference["id"] = json!(sketch);
+    reference["name"] = json!(name);
     wire["design"]["spatial_sketches"]
         .as_array_mut()
         .unwrap()
-        .push(guide);
-    let direction = 1.0 / 3.0_f64.sqrt();
-    wire["design"]["spatial_sketch_entities"].as_array_mut().unwrap().push(json!({
-        "id":"f3d:model:spatial-sketch-entity#9", "sketch":"f3d:model:spatial-sketch#2", "construction":false,
+        .push(reference);
+    let delta = [end[0] - start[0], end[1] - start[1], end[2] - start[2]];
+    let length = delta[0].hypot(delta[1]).hypot(delta[2]);
+    assert!(length.is_finite() && length > 0.0);
+    wire["design"]["spatial_sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+        "id":"f3d:model:spatial-sketch-entity#99", "sketch":sketch, "construction":false,
         "definition":{"kind":"free","value":{"kind":"bounded","value":{
-            "carrier":{"kind":"line","origin":xyz([0.0,0.0,0.0]),"direction":xyz([direction;3])},
-            "range":[0.0,5.0*3.0_f64.sqrt()]}}}, "roles":[],"native_options":{},"source_settings":{}}));
-    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+            "carrier":{"kind":"line","origin":xyz(start),"direction":xyz(delta.map(|n| n/length))},
+            "range":[0.0,length]}}}, "roles":[],"native_options":{},"source_settings":{}}));
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model.clone()
+    }
+}
+
+#[test]
+fn an_unresolved_sketch_keeps_an_unused_3d_sketch_as_reference_geometry() {
+    let unresolved = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
+    let model = with_reference_spatial_line(&unresolved, "Guide", [0.0; 3], [5.0; 3]);
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new()
@@ -10229,46 +10250,17 @@ fn an_unresolved_sketch_keeps_an_unused_3d_sketch_as_reference_geometry() {
     assert_eq!(guide["sketch"]["wires"].as_array().unwrap().len(), 1);
 }
 
-/// Synthetic CADIR attachment: a planar record with no solved plane and spatial
-/// curves retained under the same native reference. No native file is read here.
+/// An unresolved design attachment and solved spatial curves owned by the same
+/// feature. No native file is read here.
 #[test]
 fn a_nonplanar_attachment_keeps_reference_curves_and_independent_features() {
-    let mut model = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let mut attachment = wire["model"]["sketches"][0].clone();
-    let attachment_id = "f3d:model:sketch#99";
-    attachment["id"] = json!(attachment_id);
-    attachment["name"] = json!("Nonplanar attachment");
-    attachment["native_ref"] = json!("f3d:sketch#99");
-    attachment["placement"] = json!({"kind": "unresolved"});
-    wire["model"]["sketches"]
-        .as_array_mut()
-        .unwrap()
-        .push(attachment);
-    let rail = wire["model"]["features"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|feature| feature["name"] == "Rail sketch")
-        .unwrap();
-    rail["definition"]["value"]["value"]["sketch"] =
-        json!({"kind": "planar", "sketch": attachment_id});
-    // An unused spatial twin must survive even though a planar row exists.
-    wire["model"]["spatial_sketches"]
-        .as_array_mut()
-        .unwrap()
-        .push(
-            json!({"id": "f3d:model:spatial-sketch#99", "name": "Reference curves",
-            "native_ref": "f3d:sketch#99", "profiles": []}),
-        );
-    wire["model"]["spatial_sketch_entities"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": "f3d:model:spatial-sketch-entity#99",
-            "sketch": "f3d:model:spatial-sketch#99", "construction": false, "endpoint_refs": [],
-            "geometry": {"kind": "line", "start": xyz([1.0, 2.0, 3.0]),
-                "end": xyz([4.0, 6.0, 8.0])}}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let unresolved = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
+    let model = with_reference_spatial_line(
+        &unresolved,
+        "Reference curves",
+        [1.0, 2.0, 3.0],
+        [4.0, 6.0, 8.0],
+    );
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new()
