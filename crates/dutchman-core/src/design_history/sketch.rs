@@ -407,6 +407,15 @@ impl Sketches<'_> {
             .flatten()
             .filter_map(|pick| pick.pointer("/target/value/region"))
             .map(|region| {
+                if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
+                    let edges: Vec<_> = region.get("outer").into_iter().chain(
+                        region.get("holes").and_then(Value::as_array).into_iter().flatten())
+                        .filter_map(Value::as_array).flatten().collect();
+                    eprintln!("REGION_COUNTS design_edges={} fragments={} intervals={} directions={}",
+                        edges.len(), edges.iter().filter(|e| e.get("fragment").is_some()).count(),
+                        edges.iter().filter(|e| e.get("interval").is_some()).count(),
+                        edges.iter().filter(|e| e.get("reversed").is_some()).count());
+                }
                 // Keep each consumer's boundaries local to its selection. A different
                 // consumer may select a trimmed portion of the same sketch.
                 let ring = |boundary: &Value| {

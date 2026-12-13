@@ -866,6 +866,12 @@ fn split_loop(
 
 /// Why a crossed profile is refused: its own loop crosses itself, or other curves cross it.
 fn crossed_message(members: &[Value], entities: &[&Value]) -> String {
+    if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
+        eprintln!(
+            "REGION_COUNTS refused=split_loop merged={}",
+            super::crossing::merged_regions(members, entities)
+        );
+    }
     if super::crossing::merged_regions(members, entities) {
         "its profile is several selected regions merged into one self-crossing loop; this is not mapped yet"
     } else {
@@ -940,8 +946,98 @@ fn curve_ids(
         .ok_or_else(|| "its profile uses a curve the sketch does not carry".to_owned())
 }
 
-/// Profile regions. Whole source loops become exact whole boundaries (outer and holes).
-/// Trimmed boundaries name interior points: several regions can share the same carrier ids.
+/// Opt-in categorical diagnostics; never emit source identifiers or coordinates.
+fn region_counts(regions: &[Value], ctx: &Context, sketch: &str) {
+    if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_none() {
+        return;
+    }
+    if std::env::var("DUTCHMAN_REGION_COUNTS")
+        .ok()
+        .and_then(|v| v.parse::<usize>().ok())
+        .is_some_and(|count| count != regions.len())
+    {
+        return;
+    }
+    let entities = sketch_entities(ctx, sketch);
+    eprintln!("REGION_COUNTS selected={}", regions.len());
+    let mut seen = std::collections::BTreeSet::new();
+    let mut vertices: Vec<Value> = Vec::new();
+    for region in regions {
+        let whole = region.get("kind").and_then(Value::as_str) == Some("loops");
+        let rings: Vec<&[Value]> = if whole {
+            region
+                .get("outer")
+                .into_iter()
+                .chain(
+                    region
+                        .get("holes")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
+                .filter_map(|index| source_members(ctx, sketch, index).ok())
+                .collect()
+        } else {
+            region
+                .get("outer_boundary")
+                .into_iter()
+                .chain(
+                    region
+                        .get("hole_boundaries")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
+                .filter_map(Value::as_array)
+                .map(Vec::as_slice)
+                .collect()
+        };
+        eprintln!("REGION_COUNTS whole={} rings={}", whole, rings.len());
+        for ring in rings {
+            let mut kinds = std::collections::BTreeMap::<&str, usize>::new();
+            let mut shared = false;
+            let mut shared_vertex = false;
+            let mut ring_vertices: Vec<Value> = Vec::new();
+            for edge in ring {
+                if let Some(id) = edge.get("entity").and_then(Value::as_str) {
+                    shared |= !seen.insert(id.to_owned());
+                    if let Some(geometry) = entities
+                        .iter()
+                        .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
+                        .and_then(|e| e.get("geometry"))
+                    {
+                        for point in [geometry.get("start"), geometry.get("end")]
+                            .into_iter()
+                            .flatten()
+                        {
+                            shared_vertex |= vertices.contains(point);
+                            if !ring_vertices.contains(point) {
+                                ring_vertices.push(point.clone());
+                            }
+                        }
+                    }
+                    let kind = entities
+                        .iter()
+                        .find(|e| e.get("id").and_then(Value::as_str) == Some(id))
+                        .and_then(|e| e.pointer("/geometry/kind"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("unstated");
+                    *kinds.entry(kind).or_default() += 1;
+                }
+            }
+            vertices.extend(ring_vertices);
+            eprintln!(
+                "REGION_COUNTS carriers={:?} shared_carrier={} shared_stated_vertex={} reversed={}",
+                kinds,
+                shared,
+                shared_vertex,
+                ring.iter()
+                    .any(|e| e.get("reversed").and_then(Value::as_bool) == Some(true))
+            );
+        }
+    }
+}
+
 fn regions(
     regions: Option<&Value>,
     ctx: &Context,
@@ -952,6 +1048,7 @@ fn regions(
         .and_then(Value::as_array)
         .filter(|regions| !regions.is_empty())
         .ok_or("its profile regions are malformed")?;
+    region_counts(regions, ctx, sketch);
     // The one loop of a one-loop sketch, whole: every profile, which needs no boundary order.
     if let [region] = regions.as_slice() {
         let holes = region

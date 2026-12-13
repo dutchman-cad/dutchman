@@ -17,3 +17,9 @@ Visibility declines configured scopes and native FreeCAD container visibility.
 Retention declines configured scopes, missing roots or seeds, ambiguous identities
 and over-budget dependencies. Both retain the bounds and refusal checks from the
 original design-reader adapters.
+
+Design sketch selections that identify carrier fragments by index and count still
+need resolution into ordered boundaries with parameter ranges and traversal
+directions. The current projection does not resolve those references; affected
+history may stop at a crossed-profile refusal. Whole-carrier loops cannot safely
+substitute for trimmed region boundaries.
