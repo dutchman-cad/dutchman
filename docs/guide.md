@@ -359,6 +359,13 @@ candidate matches, the report gives the closest candidate's failure: the one tha
 the most checks (body count, position, box, volume, area, then surface). This is
 diagnostic evidence, not proof that the other candidates failed the same check.
 
+A base body stored only at the end of a Fusion design can still be imported at its
+original timeline position when later features only read it. New-body extrudes,
+revolves, sweeps and lofts do not change their input bodies. A resolved body move
+that copies its input or selects a different body also leaves the base unchanged.
+Unknown operations and unresolved selections still stop history with the later
+feature's name; face ownership alone does not prove a modifying operation safe.
+
 Face extrusions on imported bases require a matching final source result after the
 input face is proved. An intermediate result, an unavailable check, or a measured
 mismatch keeps the final imported shape and reports

@@ -9585,6 +9585,33 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
         .is_some_and(|reason| reason.contains("stored only as the design ends")));
 }
 
+/// The synthetic cube is unchanged by a consumer making a separate body, even if
+/// the timeline output list also retains the input body. No private geometry is used.
+#[test]
+fn a_base_feature_keeps_its_position_before_a_read_only_consumer() {
+    let mut model = based_cube_changed_later(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let consumer = wire["model"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap();
+    consumer["definition"] = json!({"kind": "operation", "value": {
+        "kind": "extrude", "value": {"op": "new_body", "profile": cube_faces(&["top"])}}});
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (_, report) = convert(&model, &writer);
+    let base = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Base Feature 1"))
+        .unwrap();
+    assert_eq!(base.status, dutchman_core::FeatureStatus::Mapped);
+    assert!(!base.final_body && !base.reapplied);
+}
+
 /// Changing the final cube's location must not change the imported historical cube.
 #[test]
 fn a_base_feature_import_uses_stored_topology_instead_of_final_topology() {
