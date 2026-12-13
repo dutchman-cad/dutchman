@@ -954,12 +954,10 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     if !matches!(
         selection.pointer("/at/kind").and_then(Value::as_str),
         Some("input" | "pinned")
-    )
-        || !matches!(
-            selection.pointer("/picks/kind").and_then(Value::as_str),
-            Some("named" | "rule")
-        )
-    {
+    ) || !matches!(
+        selection.pointer("/picks/kind").and_then(Value::as_str),
+        Some("named" | "rule")
+    ) {
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
     let picks = selection
@@ -983,9 +981,7 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     };
     // Keep the source topology proof when available. Otherwise preserve bounded
     // face identities for proof against the writer's replayed input body.
-    if !topologies
-        .iter()
-        .any(|state| matches_input(&state))
+    if !topologies.iter().any(|state| matches_input(&state))
         && selection.pointer("/at/kind").and_then(Value::as_str) == Some("input")
     {
         let bounded: Option<Vec<&Value>> = picks
@@ -1006,9 +1002,7 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     if topologies.len() > 10_000 {
         return Err("its input topology exceeds the blend resolution limit".to_owned());
     }
-    let mut states = topologies
-        .iter()
-        .filter(matches_input);
+    let mut states = topologies.iter().filter(matches_input);
     let state = states
         .next()
         .ok_or("its resolved historical input topology is missing")?;

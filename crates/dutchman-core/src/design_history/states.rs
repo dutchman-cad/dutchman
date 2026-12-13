@@ -130,7 +130,11 @@ impl<'a> OutputIndex<'a> {
                     .push(body.as_str().to_owned());
             }
         }
-        Self { places, named, positions }
+        Self {
+            places,
+            named,
+            positions,
+        }
     }
 
     #[cfg(test)]
@@ -164,14 +168,24 @@ impl<'a> StateIndex<'a> {
         let outputs = OutputIndex::new(ir);
         let mut input_evaluations = BTreeMap::new();
         for evaluation in &ir.design.evaluations {
-            let Evaluated::State(position) = &evaluation.of else { continue; };
-            if evaluation.content.is_none() || !ir.design.scopes.iter().any(|scope| {
-                scope.definition == evaluation.scope
-                    && scope.active_configuration == evaluation.configuration
-            }) { continue; }
-            let Some(rank) = outputs.positions.get(position) else { continue; };
+            let Evaluated::State(position) = &evaluation.of else {
+                continue;
+            };
+            if evaluation.content.is_none()
+                || !ir.design.scopes.iter().any(|scope| {
+                    scope.definition == evaluation.scope
+                        && scope.active_configuration == evaluation.configuration
+                })
+            {
+                continue;
+            }
+            let Some(rank) = outputs.positions.get(position) else {
+                continue;
+            };
             // Two evaluations at the same global boundary do not establish a unique input.
-            input_evaluations.entry(*rank).and_modify(|entry| *entry = None)
+            input_evaluations
+                .entry(*rank)
+                .and_modify(|entry| *entry = None)
                 .or_insert(Some(evaluation));
         }
         Self {
@@ -346,10 +360,11 @@ impl<'a> StateIndex<'a> {
     pub(super) fn pinned_input_topology(&self, feature: &str, at: &Value) -> Option<Value> {
         let position: Position = serde_json::from_value(at.get("value")?.clone()).ok()?;
         let mut topology = input_topology_in(self, feature, Some(&position))?;
-        topology.as_object_mut()?.insert("selection_at".into(), at.clone());
+        topology
+            .as_object_mut()?
+            .insert("selection_at".into(), at.clone());
         Some(topology)
     }
-
 }
 
 /// The evaluation of the state of `scope` at `position`, when the design layer stores one.
@@ -552,11 +567,17 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
     StateIndex::new(ir).input_topology(feature)
 }
 
-fn input_topology_in(index: &StateIndex<'_>, feature: &str, pinned: Option<&Position>) -> Option<Value> {
+fn input_topology_in(
+    index: &StateIndex<'_>,
+    feature: &str,
+    pinned: Option<&Position>,
+) -> Option<Value> {
     let place = index.outputs.places.get(feature)?;
     let rank = index.outputs.positions.get(&place.before)?;
     let evaluation = if let Some(position) = pinned {
-        if index.outputs.positions.get(position)? > rank { return None; }
+        if index.outputs.positions.get(position)? > rank {
+            return None;
+        }
         let mut matches = index.ir.design.evaluations.iter().filter(|evaluation| {
             evaluation.of == Evaluated::State(position.clone())
                 && evaluation.content.is_some()
@@ -566,7 +587,9 @@ fn input_topology_in(index: &StateIndex<'_>, feature: &str, pinned: Option<&Posi
                 })
         });
         let evaluation = matches.next()?;
-        if matches.next().is_some() { return None; }
+        if matches.next().is_some() {
+            return None;
+        }
         evaluation
     } else {
         let (_, evaluation) = index.input_evaluations.range(..=*rank).next_back()?;
