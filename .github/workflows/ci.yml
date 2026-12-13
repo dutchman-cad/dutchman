@@ -870,7 +870,9 @@ jobs:
 
   # macOS runs for Rust changes in the merge queue and on main, and for pull requests that touch
   # macOS-specific code or packaging. GitHub's hosted macOS capacity is small, so ordinary pull
-  # requests don't wait for it; our Mac runner takes the job whenever it is idle.
+  # requests don't wait for it. Always hosted: the workspace debug test build needs more disk than
+  # our Mac runner has free, and failed there twice with "No space left on device"
+  # (2026-12-13); it can come back as an extra once that runner has room.
   test-macos:
     name: test (macos-latest)
     needs: changes
@@ -878,7 +880,7 @@ jobs:
     # wait for one. It runs on every push to main (a red run updates the main CI issue), nightly,
     # and on pull requests that touch macOS paths.
     if: (needs.changes.outputs.full == 'true' && needs.changes.outputs.rust == 'true') || (github.event_name == 'pull_request' && needs.changes.outputs.macos == 'true')
-    runs-on: ${{ ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) || needs.changes.outputs.mac != 'true') && 'macos-latest' || fromJSON('["self-hosted","macOS","ARM64","mini256"]') }}
+    runs-on: macos-latest
     timeout-minutes: 95
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
