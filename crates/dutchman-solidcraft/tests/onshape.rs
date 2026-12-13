@@ -562,6 +562,67 @@ fn synthetic_bundle_named(name: &str, mut edit: impl FnMut(&mut Value)) -> (Mode
     (model, report)
 }
 
+/// Shared-writer input: the public synthetic plate STEP with typed sketch operands.
+/// Reader behavior stays covered by the bundle conversion tests.
+fn typed_plate(edit: impl FnOnce(&mut Vec<Value>)) -> (Model, Report) {
+    let source =
+        include_bytes!("../../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
+    let mut archive = zip::ZipArchive::new(Cursor::new(source)).unwrap();
+    let mut step = Vec::new();
+    archive
+        .by_name("partstudios/studio/export.step")
+        .unwrap()
+        .read_to_end(&mut step)
+        .unwrap();
+    let mut report = Report::default();
+    let base = dutchman_core::read_bytes(
+        Format::Step,
+        Path::new("synthetic.step"),
+        &step,
+        &mut report,
+    )
+    .unwrap();
+    let sketch = common::sketch_on(
+        1,
+        1,
+        "Base",
+        [0.0; 3],
+        [0.0, 0.0, 1.0],
+        [1.0, 0.0, 0.0],
+    );
+    let mut entities = vec![
+        common::line(1, 1, [0.0, 0.0], [20.0, 0.0]),
+        common::line(1, 2, [20.0, 0.0], [20.0, 10.0]),
+        common::line(1, 3, [20.0, 10.0], [0.0, 10.0]),
+        common::line(1, 4, [0.0, 10.0], [0.0, 0.0]),
+    ];
+    edit(&mut entities);
+    let boundary: Vec<Value> = (1..=4)
+        .map(|key| {
+            json!({"entity":format!("synthetic:design:sketch-entity#1.{key}")})
+        })
+        .collect();
+    let mut extrude = common::extrude(1, Some(common::blind(2.0)), common::new_body());
+    extrude["value"]["profile"] = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"sketch_region","value":{"sketch":common::sketch_id(1),
+            "region":{"outer":boundary,"holes":[]}}}
+    }]}});
+    let model = common::with_design(
+        base,
+        vec![
+            common::feature(
+                1,
+                "Base sketch",
+                json!({"kind":"sketch","value":common::sketch_id(1)}),
+            ),
+            common::feature(2, "Plate", extrude),
+        ],
+        vec![(sketch, entities)],
+        vec![],
+    );
+    (model, report)
+}
+
 fn write_synthetic(model: &Model, report: &mut Report) -> Value {
     write_synthetic_target(model, report, SolidCraftVersion::default())
 }
@@ -588,19 +649,17 @@ fn write_synthetic_target(model: &Model, report: &mut Report, target: SolidCraft
 #[test]
 fn onshape_ellipses_and_arcs_reach_the_shared_sketch_writer() {
     for span in [1.0, 4.0] {
-        let (model, mut report) = synthetic_bundle(|value| {
-            value["features"].as_array_mut().unwrap().truncate(2);
-            let curves = value["features"][0]["entities"].as_array_mut().unwrap();
-            let ellipse = json!({"btType":"BTMSketchCurve-4","entityId":"oval","isConstruction":true,
-                "geometry":{"btType":"BTCurveGeometryEllipse-1189","xCenter":0.03,"yCenter":0.04,
-                    "xDir":0.0,"yDir":1.0,"radius":0.006,"minorRadius":0.002}});
-            curves.push(ellipse.clone());
-            let mut arc = ellipse;
-            arc["entityId"] = json!("oval-arc");
-            arc["btType"] = json!("BTMSketchCurveSegment-155");
-            arc["startParam"] = json!(0.0);
-            arc["endParam"] = json!(span);
-            curves.push(arc);
+        let (model, mut report) = typed_plate(|entities| {
+            for (key, range) in [(5, None), (6, Some(span))] {
+                let mut curve = json!({"center":{"u":30.0,"v":40.0},
+                    "major":[0.0,1.0],"radii":[6.0,2.0]});
+                if let Some(end) = range {
+                    curve["range"] = json!([0.0, end]);
+                }
+                let mut entity = common::entity(1, key, json!({"kind":"ellipse","value":curve}));
+                entity["construction"] = json!(true);
+                entities.push(entity);
+            }
         });
         let doc = write_synthetic(&model, &mut report);
         let sketch = doc["features"]
@@ -745,14 +804,10 @@ fn unequal_chamfers_keep_a_named_loss_when_the_shared_writer_cannot_prove_them()
 
 #[test]
 fn selected_line_regions_keep_their_extrude_beside_an_unused_ellipse() {
-    let (model, mut report) = synthetic_bundle_named("default-plane-regions", |value| {
-        value["features"][0]["entities"]
-            .as_array_mut()
-            .unwrap()
-            .push(json!({
-            "btType":"BTMSketchCurve-4","entityId":"separate-oval","isConstruction":false,
-            "geometry":{"btType":"BTCurveGeometryEllipse-1189","xCenter":0.04,"yCenter":0.04,
-                "xDir":1.0,"yDir":0.0,"radius":0.003,"minorRadius":0.001}}));
+    let (model, mut report) = typed_plate(|entities| {
+        entities.push(common::entity(1, 5, json!({"kind":"ellipse","value":{
+            "center":{"u":40.0,"v":40.0},"major":[1.0,0.0],"radii":[3.0,1.0]
+        }})));
     });
     let doc = write_synthetic(&model, &mut report);
     let sketch = doc["features"]

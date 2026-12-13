@@ -57,3 +57,8 @@ and replay checks in the shared writer tests when porting their inputs.
 Feature-list mocks for loss-free fetch/read tests must state `rollbackIndex`
 explicitly. A single active sketch has its rollback bar after entry 1; an omitted
 position tests the decoder’s missing-position report instead.
+
+Shared writer tests for conic rendering and selected sketch regions use typed
+design entities and boundary picks over the public synthetic plate STEP. Keep
+the original STEP and evaluator checks; the bundle conversion tests retain the
+Onshape reader coverage.
