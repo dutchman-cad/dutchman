@@ -17,6 +17,8 @@ pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 
 /// A work plane or point end after earlier geometry, until the start height turns it into a
 /// blind distance. Never written.
+pub(super) const AXIAL_FACE_RESULT: &str = "_axial_face_result";
+
 const PLANE_END: &str = "_plane_end";
 
 /// Maps an extrude feature whose operation is `definition`.
@@ -503,6 +505,11 @@ pub(crate) fn map(
         if let Some(fields) = out.as_object_mut() {
             fields.remove("profiles");
             fields.insert("curves".to_owned(), json!(curves));
+        }
+    }
+    if ctx.axial_face_end {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert(AXIAL_FACE_RESULT.to_owned(), Value::Bool(true));
         }
     }
     if reduced {

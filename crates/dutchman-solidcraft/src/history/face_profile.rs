@@ -1304,15 +1304,47 @@ pub(super) fn cylinder_end(
     let radial = unit(sub(
         direction,
         scale(cylinder.axis, dot(direction, cylinder.axis)),
-    ))
-    .ok_or("an extrude along its terminal cylinder axis is not supported yet")?;
-    let point = add(
+    ));
+    let point = if let Some(radial) = radial {
         add(
-            cylinder.origin,
-            scale(cylinder.axis, (cylinder.low + cylinder.high) / 2.0),
-        ),
-        scale(radial, cylinder.radius),
-    );
+            add(
+                cylinder.origin,
+                scale(cylinder.axis, (cylinder.low + cylinder.high) / 2.0),
+            ),
+            scale(radial, cylinder.radius),
+        )
+    } else {
+        // Only a resolved input face carries the finite axial trim. A surface
+        // witness alone still cannot determine an end along its own axis.
+        if ctx.source.is_none()
+            || feature
+                .pointer("/source_properties/projected_from")
+                .and_then(Value::as_str)
+                != Some("design")
+        {
+            return Err(
+                "an extrude along its terminal cylinder axis is not supported yet".to_owned(),
+            );
+        }
+        if !crate::VersionGate::CurvedTerminalFace.supported(ctx.target_version) {
+            return Err("a trimmed axial cylinder face end needs SolidCraft 0.52 or newer; not supported yet on this target".to_owned());
+        }
+        use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+        let source = ctx.source.ok_or("its design source is missing")?;
+        let id = feature.get("id").and_then(Value::as_str);
+        let mut checkpoints = source.ir.design.evaluations.iter().filter(|evaluation| {
+            evaluation.content.is_some() && evaluation.native_ref.is_none()
+                && matches!(evaluation.status, cadmpeg_ir::design::evaluation::EvaluationStatus::Current)
+                && matches!(&evaluation.of, Evaluated::State(Position::After(Member::Feature(feature)))
+                    if Some(feature.as_str()) == id)
+        });
+        if checkpoints.next().is_none() || checkpoints.next().is_some() {
+            return Err("its trimmed axial face end needs one after-feature design evaluation; not supported yet without that checkpoint".to_owned());
+        }
+        let point = cylinder_point(face)?;
+        ctx.axial_face_end = true;
+        point
+    };
     face.area = 2.0 * std::f64::consts::PI * cylinder.radius * (cylinder.high - cylinder.low);
     ctx.terminal_faces.push(Proof {
         sketch: 0,
@@ -2664,6 +2696,11 @@ mod tests {
         ctx.target_version = "0.51.2".parse().unwrap();
         assert!(cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0]).is_ok());
         assert_eq!(ctx.terminal_faces.len(), 1);
+        let bounded = boundaries(&feature, &value, &ctx).unwrap();
+        let interior = cylinder_point(&bounded[0]).unwrap();
+        assert!((interior[2] - 4.0).abs() < 1e-9);
+        assert!((interior[0].hypot(interior[1]) - 5.0).abs() < 1e-9);
+
         // Mapping a terminal must not create a blend with placeholder bookkeeping.
         assert!(ctx.blends.is_empty());
         let positive = cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0]).unwrap();

@@ -1207,6 +1207,7 @@ struct Context<'a> {
     /// Set by the feature being mapped: its to-face or to-shape end was refused on one curved
     /// face, so its stored result may stand in for it.
     curved_end: bool,
+    axial_face_end: bool,
     /// Source ids of later features that re-apply to a base body already holding their result.
     reapplied: BTreeSet<String>,
     /// Set by a base feature being mapped with its body as the design ends.
@@ -1286,6 +1287,7 @@ impl<'a> Context<'a> {
             profile_unverified: false,
             profile_mismatch: false,
             curved_end: false,
+            axial_face_end: false,
             reapplied: BTreeSet::new(),
             final_body: false,
             inferred: None,
@@ -2230,6 +2232,7 @@ fn map_into(
         let blends = ctx.blends.len();
         let terminal_faces = ctx.terminal_faces.len();
         ctx.curved_end = false;
+        ctx.axial_face_end = false;
         let mapped = if let Some(reason) = base::undecoded_wall(feature, source_losses)
             .or_else(|| base::ambiguous_fillet_edge(feature, source_losses))
         {
@@ -3254,6 +3257,29 @@ pub(crate) fn prove_blends(
         if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
             fields.remove(revolve::FACE_SIDE);
         }
+        let axial = history
+            .features
+            .get_mut(at)
+            .and_then(Value::as_object_mut)
+            .and_then(|fields| fields.remove(extrude::AXIAL_FACE_RESULT))
+            .is_some();
+        if admitted && axial {
+            let fit = history
+                .features
+                .get(at)
+                .and_then(|feature| feature.get("id"))
+                .and_then(Value::as_u64)
+                .map(|id| result(history, id, false))
+                .unwrap_or(infer::Fit::Unknown);
+            let reason = axial_checkpoint_reason(fit);
+            if let Some(reason) = reason {
+                if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
+                    outcome.status = FeatureStatus::Blocked;
+                    outcome.reason = Some(reason.clone());
+                }
+                first.get_or_insert((pending.outcome, reason));
+            }
+        }
         let shape_result = history
             .features
             .get_mut(at)
@@ -3329,6 +3355,14 @@ pub(crate) fn prove_blends(
     }
     if let Some((source, reason)) = first {
         shorten(mapping, source, reason);
+    }
+}
+
+fn axial_checkpoint_reason(fit: infer::Fit) -> Option<String> {
+    match fit {
+                infer::Fit::Matches(measure) if measure.against == dutchman_core::InferredAgainst::StoredBodies => None,
+                infer::Fit::Differs(why) => Some(format!("its trimmed axial face end differs from the source checkpoint: {why}")),
+                infer::Fit::Unknown | infer::Fit::Matches(_) => Some("its trimmed axial face end needs a matching after-feature design evaluation; not supported yet without that checkpoint".to_owned()),
     }
 }
 
@@ -4712,6 +4746,29 @@ fn describe(feature: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn axial_face_end_requires_a_matching_checkpoint_and_reports_the_difference() {
+        let fit = super::infer::Fit::Matches(super::infer::Measure {
+            against: dutchman_core::InferredAgainst::StoredBodies,
+            deviation: None,
+        });
+        assert!(super::axial_checkpoint_reason(fit).is_none());
+        let reason = super::axial_checkpoint_reason(super::infer::Fit::Differs(
+            "volume differs by 2 mm³".to_owned(),
+        ))
+        .unwrap();
+        assert!(reason.contains("volume differs by 2 mm³"));
+        assert!(super::axial_checkpoint_reason(super::infer::Fit::Unknown)
+            .unwrap()
+            .contains("after-feature design evaluation"));
+        assert!(super::axial_checkpoint_reason(super::infer::Fit::Matches(
+            super::infer::Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: None,
+            }
+        ))
+        .is_some());
+    }
     use serde_json::json;
 
     use super::*;

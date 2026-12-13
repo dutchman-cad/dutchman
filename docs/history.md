@@ -856,3 +856,9 @@ When projecting design history, trimmed selected region boundaries retain their 
 parameter ranges on each consuming feature. They are not treated as loops of whole
 sketch curves: several regions may share those curves without making a self-crossing
 whole profile.
+
+Design-layer axial cylindrical end selections require one resolved historical face
+with a complete finite boundary and SolidCraft 0.52 or newer. The face is proved
+against the preceding replay and the resulting extrusion requires a matching
+source checkpoint. An unbounded surface witness alone still leaves the axial
+end ambiguous and is refused.
