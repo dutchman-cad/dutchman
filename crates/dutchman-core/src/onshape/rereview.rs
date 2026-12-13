@@ -266,13 +266,36 @@ fn three_midpoints_charge_complete_output_before_projection_and_keep_resource_op
     assert!(model.features.is_empty() && model.sketch_entities.is_empty());
     let result = decode(&bundle(vec![feature], &[]));
     assert_eq!(kind(&wire(&result), 0), "sketch");
-    assert_eq!(
-        wire(&result)["model"]["sketch_entities"]
-            .as_array()
-            .unwrap()
-            .len(),
-        5
-    );
+    // The design reader retains two explicit endpoint points for each line.
+    // Keep the original four lines and midpoint, and account for all eight
+    // endpoint records rather than comparing the legacy five-row wire layout.
+    let typed = crate::ir_wire::from_value(serde_json::to_value(result.ir()).unwrap()).unwrap();
+    assert_eq!(typed.design, result.ir().design);
+    let (projected, _) =
+        crate::design_history::project(&typed, &mut crate::Report::default()).unwrap();
+    let entities = projected["sketch_entities"].as_array().unwrap();
+    let lines: Vec<_> = entities
+        .iter()
+        .filter(|entity| entity["geometry"]["kind"] == "line")
+        .collect();
+    let points: Vec<_> = entities
+        .iter()
+        .filter(|entity| entity["geometry"]["kind"] == "point")
+        .collect();
+    assert_eq!(entities.len(), 13);
+    assert_eq!(lines.len(), 4);
+    assert_eq!(points.len(), 9);
+    for line in &lines {
+        for end in ["start", "end"] {
+            assert!(
+                points
+                    .iter()
+                    .any(|point| point["geometry"]["position"] == line["geometry"][end]),
+                "line endpoint {end} is missing: {line}"
+            );
+        }
+    }
+    assert_eq!(projected["sketch_constraints"].as_array().unwrap().len(), 9);
     assert_eq!(
         wire(&result)["model"]["sketch_constraints"]
             .as_array()

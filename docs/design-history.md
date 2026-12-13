@@ -74,3 +74,9 @@ Malformed-feature isolation coverage starts with the codec's retained unsupporte
 operation at the typed design boundary and an explicit rollback state. It requires
 a single refusal naming that feature while independent sketch and extrusion
 history and final geometry remain available. Neutral validation is retained.
+
+Midpoint resource regressions distinguish logical curves from explicit design
+endpoint records. Three midpoint carriers plus the source line and midpoint
+project as four lines and nine points, including eight line endpoints. Coverage
+keeps the admission-limit matrix and nine constraints, and checks the endpoint
+geometry after a typed design round-trip.
