@@ -430,7 +430,9 @@ fn profile(
         )
     }) {
         let selected = super::sheet_boundary::prove(value, sketches)?;
-        let sketch = selected.pointer("/value/sketch").and_then(Value::as_str)
+        let sketch = selected
+            .pointer("/value/sketch")
+            .and_then(Value::as_str)
             .ok_or("its sheet boundary sketch is missing")?;
         super::ops::carrier(sketch, feature, plan, sketches)?;
         return Ok(selected);
