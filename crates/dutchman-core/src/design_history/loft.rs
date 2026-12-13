@@ -110,8 +110,7 @@ impl Selections<'_> {
             .ok_or("a loft selection is empty")?;
         if !path
             && picks.iter().any(|pick| {
-                pick.get("resolved").is_some()
-                    || pick.get("target").and_then(kind) == Some("face")
+                pick.get("resolved").is_some() || pick.get("target").and_then(kind) == Some("face")
             })
         {
             // A face section keeps its input membership proof; the replay proves the face.
