@@ -637,13 +637,26 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
         let relation = row.get("relation")?;
         let v = payload(relation);
         let entity = |key: &str| v.get(key).and_then(|o| payload(o).as_str());
-        let parameter = || v.pointer("/value/value").and_then(Value::as_str);
+        let parameter = || {
+            let quantity = v.get("value")?;
+            if kind(quantity) != Some("parameter") { return None; }
+            let id = payload(quantity).as_str()?;
+            let mut matches = rows(design, "parameters").filter(|p| text(p,"id") == Some(id));
+            let parameter = matches.next()?;
+            if matches.next().is_some() { return None; }
+            let value = parameter.get("value")?;
+            (kind(value) == Some("number") && payload(value).as_f64().is_some_and(f64::is_finite))
+                .then_some(id)
+        };
         let locus = |key: &str| {
             let operand = v.get(key)?;
             (kind(operand) == Some("entity") && payload(operand).is_string())
                 .then(|| json!({"kind":"entity", "value":payload(operand)}))
         };
         let definition = match kind(relation)? {
+            "length" | "distance" | "radial" | "angle" if parameter().is_none() =>
+                json!({"kind":"native", "native_kind":"dimension with unresolved parameter",
+                    "entities":[], "operands":[], "native_properties":{}}),
             "coincident" if locus("a").is_some() && locus("b").is_some()
                 && v.get("contact").is_none_or(Value::is_null) =>
                 json!({"kind":"coincident_loci", "first":locus("a")?, "second":locus("b")?}),
@@ -734,7 +747,8 @@ mod curve_tests {
             ("horizontal", "horizontal_distance"),
             ("vertical", "vertical_distance"),
         ] {
-            let design = json!({"sketch_constraints":[{"id":"c", "sketch":"s",
+            let design = json!({"parameters":[{"id":"d","value":{"kind":"number","value":1.0}}],
+                "sketch_constraints":[{"id":"c", "sketch":"s",
                 "relation":{"kind":"distance", "value":{
                     "a":{"kind":"entity","value":"p"},
                     "b":{"kind":"entity","value":"q"},

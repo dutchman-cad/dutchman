@@ -161,3 +161,7 @@ independent decoded bodies with no written occurrence still count as omissions.
 Tapped-hole history retains the named thread standard beside its designation.
 An explicitly stated thread standard takes precedence over the hole's standard;
 when the thread has none, both the name and size use the hole standard.
+
+Sketch dimensions become editable parameter references only when the design holds
+one matching parameter with a finite numeric value. A missing or unresolved value
+keeps the dimension as a native relation instead of inventing a usable dimension.
