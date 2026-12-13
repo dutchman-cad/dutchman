@@ -92,7 +92,8 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
     if let Some(twice) = later.iter().find(|row| !reapplies(row)) {
         return Err(format!(
             "its body is stored only as the design ends, and the later feature \"{}\" \
-             changes it",
+             changes it; we need a unique stored body from the end of this base feature \
+             to replay it, which is not supported yet for this file",
             name(twice).unwrap_or("?")
         ));
     }
@@ -315,8 +316,8 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
     }
     // Ambiguous history bodies cannot establish which result belongs here.
     if feature.get("id").and_then(Value::as_str).is_some_and(|id| {
-        ctx.source
-            .is_some_and(|model| !made_by(model, id).is_empty())
+        ctx.states()
+            .is_some_and(|states| !states.made_by(id).is_empty())
     }) || feature.get("ordinal").and_then(Value::as_u64).is_none()
     {
         return Err("its unchanged result body is not available".to_owned());
@@ -335,10 +336,6 @@ pub(super) fn fallback(feature: &Value, ctx: &mut Context) -> Result<Value, Stri
 
 /// The history bodies of the source that `feature` made, from the stored states of its design
 /// layer.
-fn made_by(model: &Model, feature: &str) -> Vec<StoredBody> {
-    dutchman_core::design_history::states::made_by(&model.ir, feature)
-}
-
 /// The body a base feature of one body made, as it stood when the base feature ended: the
 /// history body the source keeps for it, from the stored state after the feature. The design
 /// layer keeps one only when a later feature changes the body. None for a base feature of
@@ -352,7 +349,7 @@ fn history_body(feature: &Value, ids: &[&str], ctx: &Context) -> Option<StoredBo
 
 fn produced(feature: &Value, ctx: &Context) -> Option<StoredBody> {
     let id = feature.get("id").and_then(Value::as_str)?;
-    let mut nests = made_by(ctx.source?, id).into_iter();
+    let mut nests = ctx.states()?.made_by(id).into_iter();
     match (nests.next(), nests.next()) {
         (Some(nest), None) => Some(nest),
         _ => None,
@@ -375,7 +372,7 @@ fn import_history_body(
         .map(str::to_owned)
         .unwrap_or_else(|| format!("Base Feature{id}"));
     let model = ctx.source.ok_or("its source geometry is not available")?;
-    let part = nested_model(model, nest, &name)?;
+    let part = nested_model(model, nest, &name, ctx)?;
     let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.clone())
         .map_err(|why| format!("base feature \"{name}\": its own body {why}"))?;
     let text = step::restate(&part, &mut Report::default())
@@ -407,8 +404,15 @@ fn import_history_body(
 
 /// A model holding only the records of the stored state that holds `nest`, with `model`'s source
 /// and tolerances. The state's references resolve among its own records.
-fn nested_model(model: &Model, nest: &StoredBody, name: &str) -> Result<Model, String> {
-    let records = dutchman_core::design_history::states::topology(&model.ir, nest)
+fn nested_model(
+    model: &Model,
+    nest: &StoredBody,
+    name: &str,
+    ctx: &Context,
+) -> Result<Model, String> {
+    let records = ctx
+        .states()
+        .and_then(|states| states.topology(nest))
         .ok_or("its stored state does not resolve")?;
     let mut ir = cadmpeg_ir::CadIr::empty();
     ir.source.clone_from(&model.ir.source);
@@ -480,7 +484,7 @@ fn require_history_version(ctx: &Context) -> Result<(), String> {
 fn nest_step(label: &str, name: &str, nest: &StoredBody, ctx: &Context) -> Result<String, String> {
     require_history_version(ctx)?;
     let model = ctx.source.ok_or("its source geometry is not available")?;
-    let part = nested_model(model, nest, name)?;
+    let part = nested_model(model, nest, name, ctx)?;
     let part = dutchman_core::with_bodies(&part, &[nest.id.as_str()], name.to_owned())
         .map_err(|why| format!("{label} \"{name}\": {why}"))?;
     let text = step::restate(&part, &mut Report::default())
@@ -505,10 +509,7 @@ pub(super) fn import_consumed(
 ) -> Result<Option<String>, String> {
     let id = feature.get("id").and_then(Value::as_str);
     let mut nests = id
-        .and_then(|id| {
-            ctx.source
-                .map(|model| dutchman_core::design_history::states::consumed_by(&model.ir, id))
-        })
+        .and_then(|id| ctx.states().map(|states| states.consumed_by(id)))
         .unwrap_or_default()
         .into_iter();
     let nest = match (nests.next(), nests.next()) {
@@ -579,6 +580,11 @@ fn later_changes<'a>(feature: &Value, ids: &[&str], ctx: &Context<'a>) -> Vec<&'
         .arena("features")
         .iter()
         .filter(|row| row.get("suppressed").and_then(Value::as_bool) != Some(true))
+        // An explicitly empty base may share a retained state's body identities,
+        // but it cannot change any of those bodies.
+        .filter(|row| {
+            super::operation_kind(row) != Some("base_feature") || !holds_none(super::operation(row))
+        })
         .filter(|row| {
             row.get("ordinal")
                 .and_then(Value::as_u64)
@@ -977,9 +983,24 @@ mod tests {
         let err = map(&base(1), &definition, &mut ctx).unwrap_err();
         assert_eq!(
             err,
-            "its body is stored only as the design ends, and the later feature \"Move 1\" changes it"
+            "its body is stored only as the design ends, and the later feature \"Move 1\" changes it; we need a unique stored body from the end of this base feature to replay it, which is not supported yet for this file"
         );
         assert!(ctx.reapplied.is_empty());
+    }
+
+    #[test]
+    fn an_empty_base_does_not_change_bodies_retained_in_its_state() {
+        for empty in [true, false] {
+            let bodies = if empty { json!([]) } else { json!(["body#1"]) };
+            let model = json!({"features":[base(1),{
+                "id":"empty","name":"Base Feature 2","ordinal":2,
+                "definition":{"kind":"operation","value":{"kind":"base_feature",
+                    "value":{"bodies":{"kind":"resolved","value":{"bodies":bodies}}}}},
+                "outputs":["body#1"],"dependencies":[],"source_properties":{},"source_content":[]
+            }]});
+            let ctx = Context::testing(&model);
+            assert_eq!(later_changes(&base(1), &["body#1"], &ctx).is_empty(), empty);
+        }
     }
 
     #[test]

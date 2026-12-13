@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
+#[path = "fragments.rs"]
+mod fragments;
+
 use super::json::{kind, payload, rows, text, vector, xyz};
 
 /// The planar sketches of a design, projected on demand.
@@ -314,6 +317,45 @@ fn curve(curve: &Value) -> Result<Value, String> {
 }
 
 impl Sketches<'_> {
+    fn resolve_region(&self, sketch: &str, region: &Value) -> Result<Value, String> {
+        if !region
+            .get("outer")
+            .into_iter()
+            .chain(rows(region, "holes"))
+            .flat_map(|r| r.as_array().into_iter().flatten())
+            .any(|e| e.get("fragment").is_some())
+        {
+            return Ok(region.clone());
+        }
+        let entities = self
+            .entities
+            .get(sketch)
+            .ok_or("the region sketch has no curves")?;
+        let mut curves = BTreeMap::new();
+        for entity in entities {
+            // Construction geometry does not partition a sketch's profile arrangement.
+            if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
+            if let Some(row) = entity_row(entity, sketch)? {
+                if let (Some(id), Some(g)) = (text(entity, "id"), row.get("geometry")) {
+                    curves.insert(id.to_owned(), g.clone());
+                }
+            }
+        }
+        let mut result = region.clone();
+        let object = result.as_object_mut().ok_or("the region is not stated")?;
+        object.insert(
+            "outer".into(),
+            fragments::ring(region.get("outer").unwrap_or(&Value::Null), &curves)?,
+        );
+        let holes = rows(region, "holes")
+            .map(|r| fragments::ring(r, &curves))
+            .collect::<Result<Vec<_>, _>>()?;
+        object.insert("holes".into(), json!(holes));
+        Ok(result)
+    }
+
     fn boundaries(&self, sketch: &str) -> Vec<Value> {
         let mut boundaries = Vec::new();
         for region in self.regions.get(sketch).into_iter().flatten() {
@@ -324,6 +366,15 @@ impl Sketches<'_> {
                     .into_iter()
                     .flatten(),
             ) {
+                // A trimmed ring is a boundary of an arrangement region, not a
+                // loop of whole carrier curves. Keep it on the consumer only.
+                if ring.as_array().is_some_and(|edges| {
+                    edges.iter().any(|edge| {
+                        edge.get("interval").is_some() || edge.get("fragment").is_some()
+                    })
+                }) {
+                    continue;
+                }
                 let boundary = json!(ring
                     .as_array()
                     .into_iter()
@@ -332,6 +383,31 @@ impl Sketches<'_> {
                     .collect::<Vec<_>>());
                 if !boundaries.contains(&boundary) {
                     boundaries.push(boundary);
+                }
+            }
+        }
+        // A closed circle supplies its own whole boundary even when no consumer
+        // has a resolved region. The writer still proves nesting and uniqueness
+        // before interpreting a native selection as an even-odd region.
+        if boundaries.is_empty() {
+            let entities = self.entities.get(sketch).map_or(&[][..], Vec::as_slice);
+            if entities.len() > 2048 {
+                return boundaries;
+            }
+            for entity in entities {
+                if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                if entity_row(entity, sketch)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|row| {
+                        row.pointer("/geometry/kind").and_then(Value::as_str) == Some("circle")
+                    })
+                {
+                    boundaries.push(json!([{"entity":entity.get("id"),"reversed":false}]));
+                } else {
+                    return Vec::new();
                 }
             }
         }
@@ -347,11 +423,7 @@ impl Sketches<'_> {
             .filter_map(|p| {
                 let target = p.get("target")?;
                 (kind(target) == Some("native"))
-                    .then(|| {
-                        payload(target)
-                            .pointer("/value/value")
-                            .and_then(Value::as_str)
-                    })
+                    .then(|| p.pointer("/native/value/value").and_then(Value::as_str))
                     .flatten()
             })
             .collect();
@@ -377,7 +449,38 @@ impl Sketches<'_> {
             .into_iter()
             .flatten()
             .filter_map(|pick| pick.pointer("/target/value/region"))
-            .map(|region| {
+            .enumerate()
+            .map(|(region_index, region)| {
+                let resolved = match self.resolve_region(sketch, region) {
+                    Ok(region) => region,
+                    Err(reason) => {
+                        if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
+                            let curve_kind = ["point", "reference_line", "ellipse", "elliptical_arc", "nurbs"]
+                                .into_iter().find(|kind| reason.contains(&format!("intersections with {kind} "))).unwrap_or("other");
+                            let check = if reason.contains("cut count mismatch") { "cut_count" }
+                                else if reason.contains("close uniquely") { "ambiguous_chain" }
+                                else if reason.contains("does not close") { "open_chain" }
+                                else if reason.contains("intersections with") { "curve_kind" }
+                                else if reason.contains("coincident") { "coincident_carriers" }
+                                else { "missing_or_unsupported_data" };
+                            let edges: Vec<_> = region.get("outer").into_iter().chain(rows(region, "holes"))
+                                .flat_map(|r| r.as_array().into_iter().flatten()).collect();
+                            eprintln!("REGION_COUNTS region={} rejected={} curve_kind={} edges={} fragments={}", region_index, check, curve_kind, edges.len(),
+                                edges.iter().filter(|e| e.get("fragment").is_some()).count());
+                        }
+                        return json!({"kind":"unresolved", "reason":reason});
+                    },
+                };
+                let region = &resolved;
+                if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
+                    let edges: Vec<_> = region.get("outer").into_iter().chain(
+                        region.get("holes").and_then(Value::as_array).into_iter().flatten())
+                        .filter_map(Value::as_array).flatten().collect();
+                    eprintln!("REGION_COUNTS region={} design_edges={} fragments={} intervals={} directions={}",
+                        region_index, edges.len(), edges.iter().filter(|e| e.get("fragment").is_some()).count(),
+                        edges.iter().filter(|e| e.get("interval").is_some()).count(),
+                        edges.iter().filter(|e| e.get("reversed").is_some()).count());
+                }
                 // Keep each consumer's boundaries local to its selection. A different
                 // consumer may select a trimmed portion of the same sketch.
                 let ring = |boundary: &Value| {
@@ -400,7 +503,7 @@ impl Sketches<'_> {
                     let boundaries = self.boundaries(sketch);
                     let index = |ring: &Value| {
                         let value = json!(ring.as_array().into_iter().flatten().map(|edge|
-                            json!({"entity":edge.get("entity"),"reversed":false})).collect::<Vec<_>>());
+                            json!({"entity":edge.get("entity"),"reversed":edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)})).collect::<Vec<_>>());
                         boundaries.iter().position(|candidate| *candidate == value)
                     };
                     return json!({"kind":"loops", "outer":region.get("outer").and_then(index),
@@ -418,6 +521,40 @@ impl Sketches<'_> {
         } else {
             json!({"kind": "sketch_regions", "value": {"sketch": sketch, "regions": regions}})
         }
+    }
+}
+
+/// Profile consumers keep the mapper's profile indices for whole, hole-free loops.
+/// Shared selection projection retains regions, including holes and trimmed boundaries.
+pub(super) fn whole_loops_as_profiles(selected: Value) -> Value {
+    let Some(sketch) = selected.pointer("/value/sketch").cloned() else {
+        return selected;
+    };
+    let profiles = selected
+        .pointer("/value/regions")
+        .and_then(Value::as_array)
+        .filter(|regions| !regions.is_empty())
+        .and_then(|regions| {
+            regions
+                .iter()
+                .map(|region| {
+                    (kind(region) == Some("loops")
+                        && region
+                            .get("holes")
+                            .and_then(Value::as_array)
+                            .is_some_and(Vec::is_empty))
+                    .then(|| region.get("outer").and_then(Value::as_u64))
+                    .flatten()
+                })
+                .collect::<Option<Vec<_>>>()
+        });
+    match profiles {
+        Some(profiles)
+            if selected.get("kind").and_then(Value::as_str) == Some("sketch_regions") =>
+        {
+            json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": profiles}})
+        }
+        _ => selected,
     }
 }
 
@@ -440,6 +577,21 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 let [a, b] = members.as_slice() else { return None };
                 json!({"kind": "equal", "first": payload(a), "second": payload(b)})
             }
+            "distance" if v.get("doubled").and_then(Value::as_bool) != Some(true) => {
+                let axis = match v.get("along").and_then(kind) {
+                    None | Some("aligned") => "distance_loci",
+                    Some("horizontal") => "horizontal_distance",
+                    Some("vertical") => "vertical_distance",
+                    _ => return None,
+                };
+                let locus = |key: &str| {
+                    let operand = v.get(key)?;
+                    (kind(operand) == Some("entity"))
+                        .then(|| json!({"kind":"entity", "value":payload(operand)}))
+                };
+                json!({"kind":axis, "first":locus("a")?, "second":locus("b")?,
+                    "parameter":parameter()?})
+            }
             "length" => json!({"kind": "distance", "entities": v.get("of")?, "parameter": parameter()?}),
             "radial" => json!({"kind": text(v, "measure")?, "entity": v.get("of")?, "parameter": parameter()?}),
             "angle" => {
@@ -457,6 +609,28 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
 #[cfg(test)]
 mod curve_tests {
     use super::*;
+    #[test]
+    fn point_distances_keep_the_axis_and_parameter() {
+        for (axis, expected) in [
+            ("aligned", "distance_loci"),
+            ("horizontal", "horizontal_distance"),
+            ("vertical", "vertical_distance"),
+        ] {
+            let design = json!({"sketch_constraints":[{"id":"c", "sketch":"s",
+                "relation":{"kind":"distance", "value":{
+                    "a":{"kind":"entity","value":"p"},
+                    "b":{"kind":"entity","value":"q"},
+                    "along":{"kind":axis}, "value":{"kind":"parameter","value":"d"}}}}]});
+            let projected = constraints(&design, &[json!({"id":"s"})]);
+            assert_eq!(
+                projected,
+                vec![json!({"id":"c", "sketch":"s", "definition":{
+                "kind":expected, "first":{"kind":"entity","value":"p"},
+                "second":{"kind":"entity","value":"q"}, "parameter":"d"}})]
+            );
+        }
+    }
+
     #[test]
     fn spline_projection_validates_and_preserves_the_curve() {
         let value = json!({"degree":2,"knots":[0.,0.,0.,1.,1.,1.],"poles":{"kind":"polynomial","points":[{"u":0.,"v":0.},{"u":1.,"v":2.},{"u":2.,"v":0.}]},"periodic":false});
@@ -490,6 +664,31 @@ mod selection_tests {
     use super::*;
 
     #[test]
+    fn construction_curves_do_not_split_profile_fragments() {
+        let circle = |id: &str, x: f64, construction: bool| {
+            json!({
+            "id":id,"sketch":"s","construction":construction,
+            "definition":{"kind":"free","value":{"kind":"circle","value":{
+                "center":{"u":x,"v":0.},"radius":1.}}}})
+        };
+        let region = json!({"outer":[
+            {"entity":"a","fragment":{"index":1,"count":2}},
+            {"entity":"b","fragment":{"index":0,"count":2}}],"holes":[]});
+        let mut design = json!({"sketch_entities":[circle("a",0.,false),circle("b",1.,false)]});
+        let expected = Sketches::new(&design).resolve_region("s", &region).unwrap();
+        design["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(circle("guide", -1., true));
+        assert_eq!(
+            Sketches::new(&design).resolve_region("s", &region).unwrap(),
+            expected
+        );
+        design["sketch_entities"][2]["construction"] = json!(false);
+        assert!(Sketches::new(&design).resolve_region("s", &region).is_err());
+    }
+
+    #[test]
     fn selected_regions_keep_holes_and_consumer_identity() {
         let region = json!({"outer":[{"entity":"outer"}],"holes":[[{"entity":"inner"}]]});
         let other = json!({"outer":[{"entity":"other"}],"holes":[]});
@@ -519,6 +718,29 @@ mod selection_tests {
                 "s"
             ),
             json!({"kind":"sketch","value":"s"})
+        );
+    }
+}
+
+#[cfg(test)]
+mod trimmed_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn trimmed_region_carriers_are_not_whole_sketch_loops() {
+        let region = json!({"outer":[{"entity":"a","interval":[0.,0.5]},
+            {"entity":"b","interval":[0.5,1.]}],"holes":[]});
+        let selection = json!({"picks":{"kind":"named","value":[{"target":{
+            "kind":"sketch_region","value":{"sketch":"s","region":region}}}]}});
+        let design = json!({"features":[{"definition":{"operation":{"value":{
+            "profile":selection}}}}]});
+        let sketches = Sketches::new(&design);
+        assert!(sketches.boundaries("s").is_empty());
+        assert_eq!(
+            sketches
+                .selected(&selection, "s")
+                .pointer("/value/regions/0/kind"),
+            Some(&json!("trimmed"))
         );
     }
 }

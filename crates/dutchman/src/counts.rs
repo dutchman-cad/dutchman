@@ -29,6 +29,7 @@ words!(SourceFormat {
     NxPart => "nx_part",
     CreoView => "creo_view",
     AlibrePart => "alibre_part",
+    AlibreAssembly => "alibre_assembly",
     Rhino => "rhino",
     Acis => "acis",
     Step => "step",
@@ -357,6 +358,7 @@ pub fn report(input: &Value) -> Report {
                 SourceFormat::InventorAssembly
                     | SourceFormat::SolidworksAssembly
                     | SourceFormat::FusionMultiDocument
+                    | SourceFormat::AlibreAssembly
             ) {
             Document::Assembly
         } else if format == SourceFormat::Unknown {

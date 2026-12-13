@@ -5,9 +5,13 @@
 //! file and the decoder never sees the target; the [`Report`] carries everything that could
 //! not be carried across. See `docs/ARCHITECTURE.md`.
 
+#[cfg(test)]
+extern crate self as dutchman_core;
+
 pub use dutchman_launcher::{background_command, background_command_with_flags};
 
 pub mod activity;
+mod alibre_companions;
 mod assembly;
 /// The file name of a bulk export's manifest.
 pub const EXPORT_MANIFEST: &str = export_folder::MANIFEST;
@@ -17,6 +21,9 @@ mod companion;
 pub mod contents;
 mod decode;
 pub use decode::mesh_only_refusal;
+#[cfg(feature = "onshape")]
+#[doc(hidden)]
+pub use decode::read_onshape_in_tree;
 pub mod design_history;
 pub mod drawing;
 mod error;
@@ -316,6 +323,23 @@ pub fn assembly_references(
     let format = Format::from_path(input).ok_or_else(|| Error::UnknownFormat {
         path: input.to_path_buf(),
     })?;
+    // The codec reads an Alibre assembly's components itself; they are listed so a diagnostic
+    // bundle carries the files the conversion read.
+    if format == Format::AlibreAssembly && format.can_convert() {
+        let model = decode_file(
+            format,
+            input,
+            &mut Report::default(),
+            None,
+            search.copper,
+            search.board_bodies,
+            search.board_mask,
+            search.board_variant.as_deref(),
+            search.models_dir.as_deref(),
+            &search.layers,
+        )?;
+        return Ok(alibre_companions::component_files(input, &model));
+    }
     if !format.is_assembly() || !format.can_convert() {
         return Ok(Vec::new());
     }
@@ -1517,3 +1541,6 @@ mod missing_links_tests {
 }
 
 pub use progress::{AssemblyProgress, WorkProgress};
+
+mod english;
+pub use english::{join_list, Conjunction};

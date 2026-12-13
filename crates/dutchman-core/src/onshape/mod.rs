@@ -611,6 +611,11 @@ fn read_studio(
                         None
                     }
                 };
+                // STEP supplies the final geometry, not the Part Studio timeline.
+                // Its snapshot design also names product definitions and bodies;
+                // retaining it prevents the single-studio product proof below and
+                // can hide the REST history in the document's projected view.
+                model.ir.design = cadmpeg_ir::CadIr::empty().design;
                 part_studio_bodies(&mut model);
                 model
             }
@@ -1056,6 +1061,11 @@ fn read_studio(
                 "onshape/history.not-supported",
             );
         }
+    }
+    if model.ir.geometry.bodies.is_empty() && history.sketches.is_empty() {
+        return Err(Error::Decode(
+            "this Onshape bundle has no final geometry or sketches to convert; fetch it again with its Part Studio history or STEP export".into(),
+        ));
     }
     if let Err(reason) = history.install(&mut model.ir) {
         return Err(Error::Decode(format!(

@@ -9,6 +9,8 @@ repository.workspace = true
 publish = false
 
 [dependencies]
+# State-chain limits for reading stored design evaluations.
+cadmpeg-core.workspace = true
 cadmpeg-ir.workspace = true
 # The STEP writer an Import keeps its geometry in.
 cadmpeg-registry = { workspace = true, features = ["step"] }

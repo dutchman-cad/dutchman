@@ -782,7 +782,7 @@ fn parts_by_reason<'a>(parts: impl Iterator<Item = (&'a String, &'a String)>) ->
     }
     let more = |count: usize| {
         if count > LISTED {
-            format!(" and {} more", count - LISTED)
+            format!(", and {} more", count - LISTED)
         } else {
             String::new()
         }
@@ -1567,13 +1567,9 @@ impl Builder<'_> {
                     let mut looks =
                         history::imported_restated(part, &step, self.report, self.has_appearances)?;
                     looks.rename_bodies(&name, &mut self.bodies);
-                    if let (Some(names), Some(fields)) = (
-                        looks
-                            .features
-                            .first()
-                            .and_then(|feature| feature.get("body_names")),
-                        imported.as_object_mut(),
-                    ) {
+                    if let (Some(names), Some(fields)) =
+                        (looks.import_body_names(), imported.as_object_mut())
+                    {
                         fields.insert("body_names".to_owned(), names.clone());
                     }
                     self.looks.append(&mut looks.looks);
@@ -2600,7 +2596,7 @@ mod outcome_tests {
         let Check::Unverified(why) = outcome(&histories, Vec::new()).check else {
             panic!("not unverified")
         };
-        assert!(why.contains("P0, P1, P2 and 497 more: timed out"), "{why}");
+        assert!(why.contains("P0, P1, P2, and 497 more: timed out"), "{why}");
         assert!(why.contains("Q: no SolidCraft"), "{why}");
         assert!(why.len() < 200, "{why}");
     }

@@ -13,6 +13,7 @@ mod blocks;
 mod cap;
 mod chain;
 mod constraints;
+mod corner_join;
 mod crossing;
 mod datum;
 mod delete_face;
@@ -126,6 +127,11 @@ pub(crate) struct History {
     /// What each source row can do to the body's extent, by row, to tell whether the features
     /// after a stop can still make a retained prefix bigger ([`History::unreachable_prefix`]).
     pub(crate) growth: Vec<Growth>,
+    /// The source's rollback position: how many of `features` lie before the rollback bar.
+    /// The features after it are real history that stays unsuppressed and live, just past
+    /// the bar, so the document's timeline marker is written there and the body the source
+    /// stores is the body at the marker. `None` when the source rolls back nothing.
+    pub(crate) marker: Option<usize>,
 }
 
 /// What a source feature can do to the extent of the bodies before it.
@@ -214,6 +220,273 @@ fn compared_state(
     stored_body_centers(feature)
 }
 
+/// Measure a complete single polyhedral body from the captured output, rather
+/// than reading the final body's geometry or legacy checkpoint properties.
+fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify::StoredBody>> {
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let ir = &ctx.source?.ir;
+    let id = feature.get("id")?.as_str()?;
+    let limits = cadmpeg_core::decode::ResourceLimits::default();
+    if ir.design.evaluations.len() > 100_000 {
+        return None;
+    }
+    let mut candidates = ir.design.evaluations.iter().filter(|evaluation| {
+        evaluation.content.is_some()
+            && matches!(&evaluation.of,
+            Evaluated::State(Position::After(Member::Feature(feature))) if feature.as_str() == id)
+    });
+    let evaluation = candidates.next()?;
+    if candidates.next().is_some() {
+        return None;
+    }
+    // A source-reference-only cache may bind final geometry to an earlier body
+    // identity. It is useful for selection, but is not a neutral checkpoint proof.
+    if evaluation.native_ref.is_some() {
+        return None;
+    }
+    let content = evaluation.content.as_ref()?;
+    if !matches!(
+        &content.base,
+        cadmpeg_ir::design::evaluation::StateBase::Empty
+    ) || !content.delta.poses.is_empty()
+        || !content.delta.instance_bodies.is_empty()
+    {
+        return None;
+    }
+    if !matches!(
+        &evaluation.status,
+        cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+    ) {
+        return None;
+    }
+    let state = ir.resolved_evaluation_state(&evaluation.id, &limits).ok()?;
+    let topology = state.records();
+    if [
+        topology.points.len(),
+        topology.vertices.len(),
+        topology.edges.len(),
+        topology.coedges.len(),
+        topology.loops.len(),
+        topology.faces.len(),
+        topology.shells.len(),
+        topology.regions.len(),
+        topology.bodies.len(),
+        topology.curves.len(),
+        topology.surfaces.len(),
+    ]
+    .into_iter()
+    .any(|size| size > 4096)
+    {
+        return None;
+    }
+    let records = serde_json::to_value(state.records()).ok()?;
+    checkpoint_centers(&records)
+}
+
+fn checkpoint_centers(records: &Value) -> Option<Vec<crate::verify::StoredBody>> {
+    let rows = |arena: &str| records.get(arena)?.as_array();
+    if records
+        .as_object()?
+        .values()
+        .filter_map(Value::as_array)
+        .any(|rows| rows.len() > 4096)
+        || rows("bodies")?.len() != 1
+        || rows("bodies")?.first()?.get("kind")?.as_str()? != "solid"
+        || rows("shells")?.iter().any(|shell| {
+            shell
+                .get("members")
+                .and_then(Value::as_array)
+                .is_none_or(|members| !members.is_empty())
+        })
+        || rows("faces")?.is_empty()
+        || rows("edges")?.is_empty()
+        || rows("points")?.is_empty()
+        || rows("surfaces")?.iter().any(|surface| {
+            surface.pointer("/geometry/kind").and_then(Value::as_str) != Some("solved")
+                || surface
+                    .pointer("/geometry/value/kind")
+                    .and_then(Value::as_str)
+                    != Some("plane")
+        })
+        || rows("curves")?.iter().any(|curve| {
+            curve.pointer("/geometry/kind").and_then(Value::as_str) != Some("solved")
+                || curve
+                    .pointer("/geometry/value/kind")
+                    .and_then(Value::as_str)
+                    != Some("line")
+        })
+    {
+        return None;
+    }
+    // A partial/open cache is not a complete box. Require closed edge incidence
+    // and every positional record to be attached to this body's topology.
+    for (arena, path, target) in [
+        ("regions", "/body", "bodies"),
+        ("shells", "/region", "regions"),
+        ("faces", "/shell", "shells"),
+        ("loops", "/face", "faces"),
+        ("coedges", "/owner_loop", "loops"),
+        ("coedges", "/edge", "edges"),
+        ("edges", "/ends/start", "vertices"),
+        ("edges", "/ends/end", "vertices"),
+        ("vertices", "/point", "points"),
+        ("faces", "/surface", "surfaces"),
+        ("edges", "/carrier/curve", "curves"),
+    ] {
+        let known: BTreeSet<_> = rows(target)?
+            .iter()
+            .filter_map(|record| record.get("id").and_then(Value::as_str))
+            .collect();
+        for row in rows(arena)? {
+            if !known.contains(row.pointer(path)?.as_str()?) {
+                return None;
+            }
+        }
+    }
+    let mut incidence = BTreeMap::<&str, usize>::new();
+    for coedge in rows("coedges")? {
+        let count = incidence.entry(coedge.get("edge")?.as_str()?).or_default();
+        *count = count.checked_add(1)?;
+    }
+    for edge in rows("edges")? {
+        if incidence.get(edge.get("id")?.as_str()?).copied() != Some(2) {
+            return None;
+        }
+    }
+    let vertices: BTreeSet<_> = rows("edges")?
+        .iter()
+        .flat_map(|edge| {
+            [
+                edge.pointer("/ends/start").and_then(Value::as_str),
+                edge.pointer("/ends/end").and_then(Value::as_str),
+            ]
+        })
+        .flatten()
+        .collect();
+    let points: BTreeSet<_> = rows("vertices")?
+        .iter()
+        .filter(|vertex| {
+            vertex
+                .get("id")
+                .and_then(Value::as_str)
+                .is_some_and(|id| vertices.contains(id))
+        })
+        .filter_map(|vertex| vertex.get("point").and_then(Value::as_str))
+        .collect();
+    for point in rows("points")? {
+        if !points.contains(point.get("id")?.as_str()?) {
+            return None;
+        }
+    }
+    let edges: BTreeMap<_, _> = rows("edges")?
+        .iter()
+        .filter_map(|edge| Some((edge.get("id")?.as_str()?, edge)))
+        .collect();
+    let coedges: BTreeMap<_, _> = rows("coedges")?
+        .iter()
+        .filter_map(|coedge| Some((coedge.get("id")?.as_str()?, coedge)))
+        .collect();
+    for face in rows("faces")? {
+        let id = face.get("id")?.as_str()?;
+        let owned: BTreeSet<_> = rows("loops")?
+            .iter()
+            .filter(|ring| ring.get("face").and_then(Value::as_str) == Some(id))
+            .filter_map(|ring| ring.get("id").and_then(Value::as_str))
+            .collect();
+        let loops = face.get("loops")?;
+        let named: BTreeSet<_> = match loops.get("kind")?.as_str()? {
+            "unspecified" => loops
+                .get("loops")?
+                .as_array()?
+                .iter()
+                .map(Value::as_str)
+                .collect::<Option<_>>()?,
+            "classified" => std::iter::once(loops.get("outer")?)
+                .chain(loops.get("inner")?.as_array()?)
+                .map(Value::as_str)
+                .collect::<Option<_>>()?,
+            _ => return None,
+        };
+        if owned.is_empty() || owned != named {
+            return None;
+        }
+    }
+    for ring in rows("loops")? {
+        let id = ring.get("id")?.as_str()?;
+        if ring.pointer("/boundary/kind")?.as_str()? != "ring" {
+            return None;
+        }
+        let boundary = ring.pointer("/boundary/coedges")?.as_array()?;
+        if boundary.len() < 3
+            || rows("coedges")?
+                .iter()
+                .filter(|coedge| coedge.get("owner_loop").and_then(Value::as_str) == Some(id))
+                .count()
+                != boundary.len()
+        {
+            return None;
+        }
+        let mut ends = Vec::new();
+        let mut seen = BTreeSet::new();
+        for member in boundary {
+            let coedge = coedges.get(member.as_str()?)?;
+            if coedge.get("owner_loop")?.as_str()? != id {
+                return None;
+            }
+            let edge_id = coedge.get("edge")?.as_str()?;
+            if !seen.insert(edge_id) {
+                return None;
+            }
+            let edge = edges.get(edge_id)?;
+            ends.push((
+                edge.pointer("/ends/start")?.as_str()?,
+                edge.pointer("/ends/end")?.as_str()?,
+            ));
+        }
+        let (start, end) = ends.first().copied()?;
+        let closes = |start, mut at| {
+            for (a, b) in ends.iter().skip(1) {
+                if at == *a {
+                    at = *b;
+                } else if at == *b {
+                    at = *a;
+                } else {
+                    return false;
+                }
+            }
+            at == start
+        };
+        if !closes(start, end) && !closes(end, start) {
+            return None;
+        }
+    }
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for point in rows("points")? {
+        for (index, key) in ["x", "y", "z"].iter().enumerate() {
+            let value = point.get("position")?.get(key)?.as_f64()?;
+            if !value.is_finite() {
+                return None;
+            }
+            let lo = min.get_mut(index)?;
+            *lo = lo.min(value);
+            let hi = max.get_mut(index)?;
+            *hi = hi.max(value);
+        }
+    }
+    let center = [
+        min.first()? * 0.5 + max.first()? * 0.5,
+        min.get(1)? * 0.5 + max.get(1)? * 0.5,
+        min.get(2)? * 0.5 + max.get(2)? * 0.5,
+    ];
+    Some(vec![crate::verify::StoredBody {
+        center,
+        exact: true,
+        volume: None,
+        faces: None,
+    }])
+}
+
 /// Whether `feature`'s profile is a whole sketch that has more than one profile. cadmpeg
 /// doesn't say which of them such a reference takes: a cut that took them all can remove
 /// the body Fusion keeps.
@@ -272,19 +545,110 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
 }
 
 /// Pair measures only with the stored B-rep at this feature, never final geometry.
-fn stored_body_faces(_feature: &Value, _ctx: &Context, _centers: &mut [crate::verify::StoredBody]) {
-    // The stored-state face count comes from cadmpeg's design evaluations on this branch;
-    // until that is read, no face count is paired and the face-count refusal does not apply.
+fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verify::StoredBody]) {
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let (Some(source), Some(id), Some(entries)) = (
+        ctx.source,
+        feature.get("id").and_then(Value::as_str),
+        feature
+            .pointer("/source_properties/body_centers")
+            .and_then(Value::as_str),
+    ) else {
+        return;
+    };
+    let limits = cadmpeg_core::decode::ResourceLimits::default();
+    let ir = &source.ir;
+    if u64::try_from(ir.design.evaluations.len()).map_or(true, |n| n > limits.max_entities) {
+        return;
+    }
+    let mut matches = ir.design.evaluations.iter().filter(|evaluation| {
+        evaluation.content.is_some()
+            && matches!(&evaluation.of, Evaluated::State(Position::After(Member::Feature(feature))) if feature.as_str() == id)
+    });
+    let Some(evaluation) = matches.next() else {
+        return;
+    };
+    if matches.next().is_some() {
+        return;
+    }
+    let Some(records) = ctx
+        .states()
+        .and_then(|states| states.records(evaluation.id.as_str()))
+    else {
+        return;
+    };
+    if [
+        records.bodies.len(),
+        records.regions.len(),
+        records.shells.len(),
+        records.faces.len(),
+    ]
+    .into_iter()
+    .any(|n| u64::try_from(n).map_or(true, |n| n > limits.max_entities))
+    {
+        return;
+    }
+    for (entry, center) in entries
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .zip(centers)
+    {
+        let Some((body, _)) = entry.rsplit_once(':') else {
+            continue;
+        };
+        let body = body.trim();
+        if records
+            .bodies
+            .iter()
+            .filter(|row| row.id.as_str() == body)
+            .count()
+            != 1
+        {
+            continue;
+        }
+        let regions: std::collections::BTreeSet<_> = records
+            .regions
+            .iter()
+            .filter(|row| row.body.as_str() == body)
+            .map(|row| &row.id)
+            .collect();
+        let shells: std::collections::BTreeSet<_> = records
+            .shells
+            .iter()
+            .filter(|row| regions.contains(&row.region))
+            .map(|row| &row.id)
+            .collect();
+        center.faces = u64::try_from(
+            records
+                .faces
+                .iter()
+                .filter(|row| shells.contains(&row.shell))
+                .count(),
+        )
+        .ok();
+    }
 }
 
 impl History {
+    /// The timeline marker to write: the rollback position when features of the history lie
+    /// past it, `None` when the marker would sit at the end.
+    pub(crate) fn timeline_marker(&self) -> Option<usize> {
+        self.marker.filter(|marker| *marker < self.features.len())
+    }
+
+    /// The features the source's current body is built from: those before the rollback bar.
+    pub(crate) fn live_features(&self) -> &[Value] {
+        let end = self.timeline_marker().unwrap_or(self.features.len());
+        self.features.get(..end).unwrap_or(&self.features)
+    }
+
     /// What the source features after this history's last body-building feature can do to its
     /// extent, when none of them can build beyond it: `Some(true)` when they only remove
     /// material, `Some(false)` when some round edges. `None` when a later feature may build,
     /// when nothing builds a body in this history, or when no feature follows.
     pub(crate) fn unreachable_prefix(&self) -> Option<bool> {
         let last = self
-            .features
+            .live_features()
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
             .filter_map(|feature| self.sources.get(&feature.get("id")?.as_u64()?))
@@ -301,7 +665,7 @@ impl History {
     /// feature that isn't a sketch says. An earlier feature's count can't speak for a later one.
     pub(crate) fn stored_bodies_at_end(&self) -> Option<&[crate::verify::StoredBody]> {
         let last = self
-            .features
+            .live_features()
             .iter()
             .rev()
             .find(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))?;
@@ -376,7 +740,7 @@ pub(crate) fn imported_restated(
         .map_err(|err| dutchman_core::Error::Encode(format!("cannot map appearances: {err}")))?;
     let mut ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
-    ctx.source = Some(model);
+    ctx.set_source(model);
     let ids: Vec<_> = model
         .ir
         .geometry
@@ -765,6 +1129,8 @@ type ChildIndex<'a> = OnceCell<HashMap<&'a str, Vec<&'a Value>>>;
 struct Context<'a> {
     /// Source for guarded STEP restatement of stored feature bodies.
     source: Option<&'a Model>,
+    source_parameters: std::rc::Rc<OnceCell<Vec<crate::source_params::DesignParameter>>>,
+    states: Option<std::rc::Rc<dutchman_core::design_history::states::StateIndex<'a>>>,
     /// The CADIR `model` object.
     model: &'a Value,
     /// Current topology, separate from the model records on CADIR v11.
@@ -853,6 +1219,18 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
+    fn set_source(&mut self, source: &'a Model) {
+        self.source = Some(source);
+        self.source_parameters = Default::default();
+        self.states = Some(std::rc::Rc::new(
+            dutchman_core::design_history::states::StateIndex::new(&source.ir),
+        ));
+    }
+
+    fn states(&self) -> Option<&dutchman_core::design_history::states::StateIndex<'a>> {
+        self.states.as_deref()
+    }
+
     #[cfg(test)]
     fn testing(model: &'a Value) -> Self {
         Self::new(model).with_geometry(model)
@@ -861,6 +1239,8 @@ impl<'a> Context<'a> {
     fn new(model: &'a Value) -> Self {
         Context {
             source: None,
+            source_parameters: Default::default(),
+            states: None,
             model,
             geometry: &Value::Null,
             design: &Value::Null,
@@ -991,8 +1371,7 @@ impl<'a> Context<'a> {
             return None;
         }
         let producer = feature.get("id")?.as_str()?;
-        let source = self.source?;
-        let made = dutchman_core::design_history::states::made_by(&source.ir, producer);
+        let made = self.states()?.made_by(producer);
         let mut bodies = made
             .iter()
             .filter(|body| body.id == id || body.state_of.as_deref() == Some(id));
@@ -1000,7 +1379,7 @@ impl<'a> Context<'a> {
         if bodies.next().is_some() {
             return None;
         }
-        let records = dutchman_core::design_history::states::topology(&source.ir, nest)?;
+        let records = self.states()?.topology(nest)?;
         let body = records
             .bodies
             .iter()
@@ -1102,7 +1481,10 @@ impl<'a> Context<'a> {
     /// A source parameter of `name` as a length in mm, when the source gives it one.
     fn source_length(&self, name: &str) -> Option<f64> {
         let model = self.source?;
-        for parameter in &crate::source_params::of(model) {
+        for parameter in self
+            .source_parameters
+            .get_or_init(|| crate::source_params::of(model))
+        {
             if parameter.name == name {
                 return match parameter.value.as_ref() {
                     Some(crate::source_params::ParameterValue::Length(length)) => {
@@ -1554,6 +1936,49 @@ fn hidden_bodies(ctx: &Context) -> Vec<String> {
 /// Why a history held only in a CADIR v11 design layer is not rebuilt.
 pub(crate) const DESIGN_ONLY_UNMAPPED: &str = "CADIR v11 design-only history is not mapped: the design layer's history was not projected into model history (the design-history entries of the report say why)";
 
+/// The position, among `features` in timeline order, of the first feature the source's
+/// rollback bar leaves out, from the design's ordered timeline container. `None` when no
+/// timeline is rolled back, or the bar sits at the end or at a member that is no row of
+/// `features`.
+fn rollback_position(ctx: &Context, features: &[&Value]) -> Option<usize> {
+    let containers = ctx.design.get("containers")?.as_array()?;
+    let ordered = |container: &Value| -> Option<Value> {
+        (container.get("kind")?.as_str()? == "ordered").then(|| container.get("value").cloned())?
+    };
+    let ordered: Vec<Value> = containers.iter().filter_map(ordered).collect();
+    fn by_id<'a>(ordered: &'a [Value], id: &str) -> Option<&'a Value> {
+        ordered
+            .iter()
+            .find(|container| container.get("id").and_then(Value::as_str) == Some(id))
+    }
+    // The first feature a member stands for: itself, or the first one inside a container.
+    fn first_feature(member: &Value, ordered: &[Value], depth: u8) -> Option<String> {
+        let value = member.get("value")?.as_str()?;
+        match member.get("kind")?.as_str()? {
+            "feature" => Some(value.to_owned()),
+            "container" if depth < 16 => by_id(ordered, value)?
+                .get("members")?
+                .as_array()?
+                .iter()
+                .find_map(|member| first_feature(member, ordered, depth + 1)),
+            _ => None,
+        }
+    }
+    ordered
+        .iter()
+        .filter(|container| container.get("kind").and_then(Value::as_str) == Some("timeline"))
+        .find_map(|container| {
+            let rollback = container.get("rollback")?;
+            if rollback.get("kind")?.as_str()? != "before" {
+                return None;
+            }
+            let id = first_feature(rollback.get("value")?, &ordered, 0)?;
+            features
+                .iter()
+                .position(|feature| feature.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn map_into(
     model: &Model,
@@ -1577,16 +2002,23 @@ fn map_into(
     let mut document = dutchman_core::ir_wire::to_value(&model.ir)
         .map_err(|err| format!("cannot read the model: {err}"))?;
     check_version(&document)?;
+    restore_sketch_feature_profiles(&mut document, &model.ir);
+    let source_ir = &model.ir;
     if let Some(model) = document.get_mut("model") {
         blocks::expand(model);
+        bind_captured_face_outputs(model, source_ir);
+        prove_captured_transitions(model, source_ir);
         profile::resolve_sketch_features(model, target_version);
     }
     let wire = document.get("model").unwrap_or(&Value::Null);
+    let base_source = captured_base_source(model, wire);
     let (params, param_names) = params::map(model, report);
     references.params = params.clone();
     let mut ctx =
         Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
-    ctx.source = Some(model);
+    // Base imports use their explicit tool output; face-selection proofs continue
+    // to read the original sampled input rows in `wire`.
+    ctx.set_source(base_source.as_ref().unwrap_or(model));
     ctx.design = document.get("design").unwrap_or(&Value::Null);
     ctx.target_version = target_version;
     ctx.confirming_consumed_bodies = confirming_consumed_bodies;
@@ -1616,7 +2048,11 @@ fn map_into(
 
     let mut history = History::default();
     let mut blocked: Option<String> = None;
-    let last_builder = features.iter().rposition(|feature| {
+    let rollback = rollback_position(&ctx, &features);
+    // What the source's body holds is built by the features before the rollback bar; the ones
+    // after it are mapped as history but never count as the last builder.
+    let live = rollback.unwrap_or(features.len());
+    let last_builder = features.iter().take(live).rposition(|feature| {
         let kind = kind(feature);
         feature.get("suppressed").and_then(Value::as_bool) != Some(true)
             && !unchanged_geometry(feature)
@@ -1655,10 +2091,24 @@ fn map_into(
         .collect();
     let mut unresolved_sketches = false;
     let timeline = progress.map(|p| p.features(features.len() as u64));
-    let growth: Vec<Growth> = features.iter().map(|feature| growth_of(feature)).collect();
+    let growth: Vec<Growth> = features
+        .iter()
+        .enumerate()
+        .map(|(position, feature)| {
+            if position < live {
+                growth_of(feature)
+            } else {
+                // Past the bar: it builds nothing in the body the source stores.
+                Growth::Inert
+            }
+        })
+        .collect();
     for (position, feature) in features.into_iter().enumerate() {
         if let Some(timeline) = &timeline {
             timeline.at(position as u64 + 1, name(feature));
+        }
+        if rollback == Some(position) {
+            history.marker = Some(history.features.len());
         }
         if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
             return Err("planning time budget reached".to_owned());
@@ -2058,10 +2508,13 @@ fn map_into(
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if Some(id) == last_emitted {
-                    if let Some(mut centers) = out
-                        .last()
-                        .and_then(|outcome| compared_state(outcome, feature))
-                    {
+                    if let Some(mut centers) = out.last().and_then(|outcome| {
+                        compared_state(outcome, feature).or_else(|| {
+                            (!outcome.final_body)
+                                .then(|| captured_centers(feature, &ctx))
+                                .flatten()
+                        })
+                    }) {
                         stored_body_faces(feature, &ctx, &mut centers);
                         history.stored_bodies.insert(id, centers);
                     }
@@ -2218,14 +2671,14 @@ fn map_into(
 /// no feature history carries (an assembly's): every planar sketch that maps, with the
 /// parameters their dimensions use, and how many sketches did not map.
 pub(crate) fn sketches(model: &Model, report: &mut Report) -> (History, usize) {
-    sketches_where(model, &OnceCell::new(), report, &|_| true)
+    sketches_where(model, &SketchWire::new(), report, &|_| true)
 }
 
 /// [`sketches`] for the sketches whose ids `wanted` accepts; the count left out is of those.
-/// `wire` is shared between calls on the same model.
+/// `cache` is shared between calls on the same model.
 pub(crate) fn sketches_where(
     model: &Model,
-    wire: &SketchWire,
+    cache: &SketchWire,
     report: &mut Report,
     wanted: &dyn Fn(&str) -> bool,
 ) -> (History, usize) {
@@ -2245,17 +2698,22 @@ pub(crate) fn sketches_where(
     }
     // Reference sketches read only the neutral arenas in `wire::SKETCH_ARENAS`. Keep those
     // expanded once, without expanding native records or the rest of the model.
-    let Some(wire) = wire
+    let Some(wire) = cache
+        .wire
         .get_or_init(|| wire::only_arenas(&model.ir, wire::SKETCH_ARENAS).ok())
         .as_ref()
     else {
         return (kept, count);
     };
-    let mut param_notes = Report::default();
-    let (params, param_names) = params::map(model, &mut param_notes);
+    // The design's parameters do not depend on which sketches are wanted: map them once.
+    let (params, param_names, param_notes) = cache.params.get_or_init(|| {
+        let mut notes = Report::default();
+        let (params, names) = params::map(model, &mut notes);
+        (params, names, notes)
+    });
     let mut ctx = Context::new(wire);
     ctx.reading_only = Some(wire::SKETCH_ARENAS);
-    ctx.params = param_names;
+    ctx.params = param_names.clone();
     let mut left_out = 0;
     for sketch in ctx.arena("sketches") {
         if !sketch.get("id").and_then(Value::as_str).is_some_and(wanted) {
@@ -2279,7 +2737,7 @@ pub(crate) fn sketches_where(
             Err(_) => left_out += 1,
         }
     }
-    kept.params = params;
+    kept.params = params.clone();
     params::unsigned_dimensions(&mut kept, &ctx);
     let used = kept
         .features
@@ -2315,9 +2773,30 @@ pub(crate) fn sketches_where(
     (kept, left_out)
 }
 
-/// The arenas the reference sketches read, in the wire form of the model. Built the first
-/// time it is asked for, so a conversion that maps several groups of sketches builds it once.
-pub(crate) type SketchWire = OnceCell<Option<Value>>;
+/// The arenas the reference sketches read, in the wire form of the model, and the design's
+/// parameters as SolidCraft states them with their notes. Each is built the first time it is
+/// asked for, so a conversion that maps several groups of sketches builds them once.
+#[derive(Default)]
+pub(crate) struct SketchWire {
+    wire: OnceCell<Option<Value>>,
+    params: OnceCell<(Vec<Value>, BTreeMap<String, String>, Report)>,
+}
+
+impl SketchWire {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    #[cfg(test)]
+    fn set(&self, wire: Option<Value>) -> Result<(), Option<Value>> {
+        self.wire.set(wire)
+    }
+
+    #[cfg(test)]
+    fn get(&self) -> Option<&Option<Value>> {
+        self.wire.get()
+    }
+}
 
 /// What SolidCraft rebuilt before each blend, as [`crate::verify::replay_edges`] reports it.
 pub(crate) type Replayed = Result<Vec<Result<crate::verify::Replay, String>>, String>;
@@ -3009,6 +3488,794 @@ fn check_version(document: &Value) -> Result<(), String> {
     }
 }
 
+/// A whole planar sketch and its producing feature result are equivalent picks.
+/// Normalize that equivalence only for the core projection, then retain the
+/// feature reference for the existing version, activity, curve and cap proofs.
+fn restore_sketch_feature_profiles(document: &mut Value, ir: &cadmpeg_ir::CadIr) {
+    if ir.design.features.len() > 4096
+        || ir.design.sketch_entities.len() > 4096
+        || ir.design.evaluations.len() > 4096
+    {
+        return;
+    }
+    let Some(features) = document
+        .pointer("/design/features")
+        .and_then(Value::as_array)
+    else {
+        return;
+    };
+    let producers: BTreeMap<_, _> = features
+        .iter()
+        .filter(|feature| {
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                == Some("sketch")
+        })
+        .filter_map(|feature| {
+            Some((
+                feature.get("id")?.as_str()?,
+                feature.pointer("/definition/operation/value")?.as_str()?,
+            ))
+        })
+        .collect();
+    let mut references = Vec::new();
+    for feature in features {
+        let family = match feature
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+        {
+            Some("extrude") => "extrude",
+            Some("revolve") => "revolve",
+            _ => continue,
+        };
+        let Some(selection) = feature.pointer("/definition/operation/value/profile") else {
+            continue;
+        };
+        if selection.as_object().is_none_or(|fields| fields.len() != 2)
+            || selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+            || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+        {
+            continue;
+        }
+        let Some(picks) = selection.pointer("/picks/value").and_then(Value::as_array) else {
+            continue;
+        };
+        if picks.is_empty()
+            || picks.len() > 2
+            || picks
+                .iter()
+                .any(|pick| pick.as_object().is_none_or(|fields| fields.len() != 1))
+        {
+            continue;
+        }
+        let result: Vec<_> = picks
+            .iter()
+            .filter(|pick| {
+                pick.pointer("/target/kind").and_then(Value::as_str) == Some("feature_result")
+            })
+            .filter_map(|pick| pick.pointer("/target/value").and_then(Value::as_str))
+            .collect();
+        let [producer] = result.as_slice() else {
+            continue;
+        };
+        let Some(sketch) = producers.get(producer).copied() else {
+            continue;
+        };
+        if !picks.iter().all(
+            |pick| match pick.pointer("/target/kind").and_then(Value::as_str) {
+                Some("feature_result") => {
+                    pick.pointer("/target/value").and_then(Value::as_str) == Some(*producer)
+                }
+                Some("sketch") => {
+                    pick.pointer("/target/value").and_then(Value::as_str) == Some(sketch)
+                }
+                _ => false,
+            },
+        ) {
+            continue;
+        }
+        if let Some(id) = feature.get("id").and_then(Value::as_str) {
+            references.push((
+                id.to_owned(),
+                (*producer).to_owned(),
+                sketch.to_owned(),
+                family,
+            ));
+        }
+    }
+    if references.is_empty() {
+        return;
+    }
+    // Keep this compatibility proof bounded before cloning a decoded document.
+    if [
+        ir.geometry.points.len(),
+        ir.geometry.vertices.len(),
+        ir.geometry.edges.len(),
+        ir.geometry.coedges.len(),
+        ir.geometry.loops.len(),
+        ir.geometry.faces.len(),
+        ir.geometry.shells.len(),
+        ir.geometry.regions.len(),
+        ir.geometry.bodies.len(),
+        ir.geometry.curves.len(),
+        ir.geometry.surfaces.len(),
+    ]
+    .into_iter()
+    .any(|size| size > 4096)
+    {
+        return;
+    }
+    let mut normalized = ir.clone();
+    for feature in &mut normalized.design.features {
+        let Ok(mut value) = serde_json::to_value(&*feature) else {
+            return;
+        };
+        let Some(id) = value.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((_, _, sketch, _)) = references.iter().find(|reference| reference.0 == id) else {
+            continue;
+        };
+        let Some(selection) = value.pointer_mut("/definition/operation/value/profile") else {
+            continue;
+        };
+        if let Some(fields) = selection.as_object_mut() {
+            fields.insert(
+                "picks".to_owned(),
+                json!({"kind":"named","value":[{"target":{"kind":"sketch","value":sketch}}]}),
+            );
+        }
+        let Ok(replacement) = serde_json::from_value(value) else {
+            return;
+        };
+        *feature = replacement;
+    }
+    let Some((projection, _)) =
+        dutchman_core::design_history::project(&normalized, &mut Report::default())
+    else {
+        return;
+    };
+    let Some(projected) = projection.get("features").and_then(Value::as_array) else {
+        return;
+    };
+    let Some(rows) = document
+        .pointer_mut("/model/features")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for (id, producer, _, family) in references {
+        let Some(replacement) = projected.iter().find(|row| {
+            row.get("id").and_then(Value::as_str) == Some(id.as_str())
+                && operation_kind(row) == Some(family)
+        }) else {
+            continue;
+        };
+        let Some(row) = rows
+            .iter_mut()
+            .find(|row| row.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        else {
+            continue;
+        };
+        *row = replacement.clone();
+        let (path, reference) = if family == "extrude" {
+            (
+                "/definition/value/value/profile",
+                json!({"kind":"planar","value":{"kind":"feature","value":producer}}),
+            )
+        } else {
+            (
+                "/definition/value/value/construction/value/profile",
+                json!({"kind":"feature","value":producer}),
+            )
+        };
+        if let Some(profile) = row.pointer_mut(path) {
+            *profile = reference;
+        }
+        if let Some(properties) = row
+            .get_mut("source_properties")
+            .and_then(Value::as_object_mut)
+        {
+            properties.insert("profile_from_sketch_feature".to_owned(), json!(true));
+        }
+    }
+}
+
+/// Run the existing cap proof for a complete feature-bound line ring, without
+/// changing the sketch's loop table or its existing whole-sketch selector.
+fn feature_profile_cap(feature: &Value, ctx: &Context) -> Result<bool, String> {
+    if !ctx.sole_builder {
+        return Ok(false);
+    }
+    let definition = operation(feature);
+    if definition.get("solid").and_then(Value::as_bool) == Some(false)
+        || definition.as_object().is_none_or(|fields| {
+            fields.keys().any(|key| {
+                ![
+                    "profile",
+                    "direction",
+                    "start",
+                    "extent",
+                    "op",
+                    "solid",
+                    "feature_input",
+                ]
+                .contains(&key.as_str())
+            })
+        })
+    {
+        return Ok(false);
+    }
+    let operation = definition.get("op").and_then(Value::as_str);
+    if !(operation == Some("new_body") || operation == Some("join") && !ctx.builds) {
+        return Ok(false);
+    }
+    let Some(reference) = definition.get("profile").map(profile::planar) else {
+        return Ok(false);
+    };
+    let selected;
+    let reference = match reference.get("kind").and_then(Value::as_str) {
+        Some("sketch")
+            if feature
+                .pointer("/source_properties/profile_from_sketch_feature")
+                .and_then(Value::as_bool)
+                == Some(true) =>
+        {
+            reference
+        }
+        Some("sketch_regions") => {
+            let Some(regions) = reference
+                .pointer("/value/regions")
+                .and_then(Value::as_array)
+                .filter(|regions| !regions.is_empty() && regions.len() <= 4096)
+            else {
+                return Ok(false);
+            };
+            let indices: Option<Vec<_>> = regions
+                .iter()
+                .map(|region| {
+                    // Whole loop picks use the same nesting/area proof as selected profiles.
+                    // Trimmed boundaries and explicit hole arrangements need their own proof.
+                    if region.get("kind")?.as_str()? != "loops"
+                        || !region.get("holes")?.as_array()?.is_empty()
+                    {
+                        return None;
+                    }
+                    region.get("outer")?.as_u64()
+                })
+                .collect();
+            let Some(indices) = indices else {
+                return Ok(false);
+            };
+            selected = json!({"kind":"sketch_profiles","value":{
+                "sketch":reference.pointer("/value/sketch"),"profiles":indices}});
+            &selected
+        }
+        _ => return Ok(false),
+    };
+    let Some(id) = reference
+        .get("value")
+        .and_then(Value::as_str)
+        .or_else(|| reference.pointer("/value/sketch").and_then(Value::as_str))
+    else {
+        return Ok(false);
+    };
+    let Some(mut row) = ctx.row("sketches", id).cloned() else {
+        return Ok(false);
+    };
+    let profiles = if reference.get("kind").and_then(Value::as_str) == Some("sketch_profiles") {
+        let Some(profiles) = row
+            .get("profiles")
+            .and_then(Value::as_array)
+            .filter(|profiles| profiles.len() <= 4096)
+        else {
+            return Ok(false);
+        };
+        json!(profiles)
+    } else {
+        if !row
+            .get("profiles")
+            .and_then(Value::as_array)
+            .is_some_and(Vec::is_empty)
+        {
+            return Ok(false);
+        }
+        let Some(profiles) = whole_linear_profile(id, ctx.arena("sketch_entities")) else {
+            return Ok(false);
+        };
+        profiles
+    };
+    let Some(mapped) = ctx.sketches.get(id) else {
+        return Ok(false);
+    };
+    let end = (|| {
+        let side = definition.pointer("/extent/side")?;
+        if definition.pointer("/extent/kind")?.as_str()? != "one_sided"
+            || side.pointer("/termination/kind")?.as_str()? != "blind"
+            || side
+                .get("draft")
+                .is_some_and(|draft| sketch::number(Some(draft)) != Some(0.0))
+            || definition
+                .get("extent")?
+                .as_object()?
+                .keys()
+                .any(|key| !["kind", "side"].contains(&key.as_str()))
+        {
+            return None;
+        }
+        let length = sketch::number(side.pointer("/termination/length"))?;
+        if !length.is_finite() || length <= 0.0 {
+            return None;
+        }
+        let start = match definition.pointer("/start/kind")?.as_str()? {
+            "profile_plane" => 0.0,
+            "offset_profile_plane" => sketch::number(definition.pointer("/start/offset"))?,
+            _ => return None,
+        };
+        let travel = match definition.pointer("/direction/kind")?.as_str()? {
+            "profile_normal" => 1.0,
+            "reversed_profile_normal" => -1.0,
+            "explicit" => {
+                let vector = sketch::unit(sketch::v3(definition.pointer("/direction/vector"))?)?;
+                let cosine = sketch::dot(vector, mapped.normal);
+                if cosine >= 1.0 - 1e-9 {
+                    1.0
+                } else if cosine <= -1.0 + 1e-9 {
+                    -1.0
+                } else {
+                    return None;
+                }
+            }
+            _ => return None,
+        };
+        let height = start + travel * length;
+        if !height.is_finite() {
+            return None;
+        }
+        Some(cap::End {
+            origin: mapped.origin,
+            normal: mapped.normal,
+            x: mapped.x_dir,
+            y: mapped.y_dir,
+            height,
+            travel,
+        })
+    })();
+    let Some(end) = end else { return Ok(false) };
+    if let Some(fields) = row.as_object_mut() {
+        fields.insert("profiles".to_owned(), profiles);
+    }
+    let model = json!({"sketches":[row],"sketch_entities":ctx.arena("sketch_entities")});
+    let proof = Context::new(&model).with_geometry(ctx.geometry);
+    cap::check(Some(reference), &proof, &end)
+}
+
+fn whole_linear_profile(sketch: &str, entities: &[Value]) -> Option<Value> {
+    let mut edges = BTreeMap::new();
+    for entity in entities.iter().filter(|entity| {
+        entity.get("sketch").and_then(Value::as_str) == Some(sketch)
+            && entity.get("construction").and_then(Value::as_bool) != Some(true)
+    }) {
+        match entity.pointer("/geometry/kind")?.as_str()? {
+            "point" | "reference_line" => continue,
+            "line" => {}
+            _ => return None,
+        }
+        if entity.get("construction").and_then(Value::as_bool) != Some(false) {
+            return None;
+        }
+        let (start, end) = (
+            entity.pointer("/geometry/start")?,
+            entity.pointer("/geometry/end")?,
+        );
+        for point in [start, end] {
+            for key in ["u", "v"] {
+                if !point.get(key)?.as_f64()?.is_finite() {
+                    return None;
+                }
+            }
+        }
+        if start == end {
+            return None;
+        }
+        edges.insert(entity.get("id")?.as_str()?, (start, end));
+    }
+    if edges.len() < 3 || edges.len() > 4096 {
+        return None;
+    }
+    let (id, (start, mut at)) = edges.pop_first()?;
+    let mut ring = vec![json!({"entity":id,"reversed":false})];
+    while at != start {
+        let mut candidates = edges
+            .iter()
+            .filter(|(_, (a, b))| *a == at || *b == at)
+            .map(|(id, _)| *id);
+        let id = candidates.next()?;
+        if candidates.next().is_some() {
+            return None;
+        }
+        let (a, b) = edges.remove(id)?;
+        let reversed = b == at;
+        at = if reversed { a } else { b };
+        ring.push(json!({"entity":id,"reversed":reversed}));
+    }
+    edges.is_empty().then(|| json!([ring]))
+}
+
+/// Compare captured input and output topology before allowing the existing
+/// unchanged-transition omission. A missing, ambiguous, posed or inherited cache
+/// proves nothing; legacy properties are not used as evidence.
+fn prove_captured_transitions(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
+    use cadmpeg_ir::design::container::Container;
+    use cadmpeg_ir::design::evaluation::{EvaluationStatus, StateBase};
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    if ir.design.evaluations.len() > 4096 || ir.design.containers.len() > 4096 {
+        return;
+    }
+    let Some(features) = model.get_mut("features").and_then(Value::as_array_mut) else {
+        return;
+    };
+    if features.len() > 4096 {
+        return;
+    }
+    let limits = cadmpeg_core::decode::ResourceLimits::default();
+    for feature in features {
+        if operation_kind(feature) != Some("extrude")
+            || operation(feature).get("op").and_then(Value::as_str) != Some("cut")
+        {
+            continue;
+        }
+        let Some(id) = feature.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut tools = ir.design.evaluations.iter().filter(|evaluation| {
+            serde_json::to_value(&evaluation.of)
+                .is_ok_and(|of| of == json!({"kind":"tool","value":id}))
+        });
+        let Some(output) = tools.next() else { continue };
+        if tools.next().is_some() {
+            continue;
+        }
+        let mut scopes = ir
+            .design
+            .scopes
+            .iter()
+            .filter(|scope| scope.definition == output.scope);
+        let Some(scope) = scopes.next() else { continue };
+        if scopes.next().is_some() || scope.active_configuration != output.configuration {
+            continue;
+        }
+        let mut positions = Vec::new();
+        for container in &ir.design.containers {
+            let Container::Ordered { members, .. } = container else {
+                continue;
+            };
+            if members.len() > 4096 {
+                continue;
+            }
+            for (index, member) in members.iter().enumerate() {
+                if matches!(member, Member::Feature(feature) if feature.as_str() == id) {
+                    let position = index
+                        .checked_sub(1)
+                        .and_then(|at| members.get(at))
+                        .cloned()
+                        .map(Position::After)
+                        .unwrap_or_else(|| Position::Start(container.id().clone()));
+                    positions.push(position);
+                }
+            }
+        }
+        let [before] = positions.as_slice() else {
+            continue;
+        };
+        let mut inputs = ir.design.evaluations.iter().filter(|evaluation| {
+            evaluation.scope == output.scope
+                && evaluation.configuration == output.configuration
+                && evaluation.of == Evaluated::State(before.clone())
+        });
+        let Some(input) = inputs.next() else { continue };
+        if inputs.next().is_some() {
+            continue;
+        }
+        let complete = [input, output].into_iter().all(|evaluation| {
+            matches!(&evaluation.status, EvaluationStatus::Current)
+                && evaluation.content.as_ref().is_some_and(|content| {
+                    matches!(&content.base, StateBase::Empty)
+                        && content.delta.poses.is_empty()
+                        && content.delta.instance_bodies.is_empty()
+                        && content.delta.removed.is_empty()
+                        && bounded_checkpoint(&content.delta.records)
+                })
+        });
+        if !complete {
+            continue;
+        }
+        let (Ok(input), Ok(output)) = (
+            ir.resolved_evaluation_state(&input.id, &limits),
+            ir.resolved_evaluation_state(&output.id, &limits),
+        ) else {
+            continue;
+        };
+        let (Ok(input), Ok(output)) = (
+            serde_json::to_value(input.records()),
+            serde_json::to_value(output.records()),
+        ) else {
+            continue;
+        };
+        if input == output && checkpoint_centers(&input).is_some() {
+            if let Some(properties) = feature
+                .get_mut("source_properties")
+                .and_then(Value::as_object_mut)
+            {
+                properties.insert("transition_geometry".to_owned(), json!("unchanged"));
+            }
+        }
+    }
+}
+
+fn bounded_checkpoint(topology: &cadmpeg_ir::document::Topology) -> bool {
+    [
+        topology.points.len(),
+        topology.vertices.len(),
+        topology.edges.len(),
+        topology.coedges.len(),
+        topology.loops.len(),
+        topology.faces.len(),
+        topology.shells.len(),
+        topology.regions.len(),
+        topology.bodies.len(),
+        topology.curves.len(),
+        topology.surfaces.len(),
+    ]
+    .into_iter()
+    .all(|size| size <= 4096)
+}
+
+/// Keep a base's captured tool output distinct from a sampled input cache at
+/// the same position. Only exact final topology and a single output body prove
+/// that a later face sweep is being applied to a base already stored as it ends.
+fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    if source.assembly.is_some() {
+        return None;
+    }
+    let ir = &source.ir;
+    let mut out = BTreeMap::<String, cadmpeg_ir::design::evaluation::Evaluation>::new();
+    if ir.design.evaluations.len() > 4096 || ir.geometry.bodies.len() != 1 {
+        return None;
+    }
+    if [
+        ir.geometry.points.len(),
+        ir.geometry.vertices.len(),
+        ir.geometry.edges.len(),
+        ir.geometry.coedges.len(),
+        ir.geometry.loops.len(),
+        ir.geometry.faces.len(),
+        ir.geometry.shells.len(),
+        ir.geometry.regions.len(),
+        ir.geometry.curves.len(),
+        ir.geometry.surfaces.len(),
+    ]
+    .into_iter()
+    .any(|size| size > 4096)
+    {
+        return None;
+    }
+    let body = ir.geometry.bodies.first()?;
+    let Ok(final_geometry) = serde_json::to_value(&ir.geometry) else {
+        return None;
+    };
+    let features = model.get("features").and_then(Value::as_array)?;
+    if features.len() > 4096 {
+        return None;
+    }
+    let limits = cadmpeg_core::decode::ResourceLimits::default();
+    for base in features.iter().filter(|base| {
+        operation_kind(base) == Some("base_feature")
+            && base.get("suppressed").and_then(Value::as_bool) != Some(true)
+    }) {
+        let (Some(id), Some(ordinal)) = (
+            base.get("id").and_then(Value::as_str),
+            base.get("ordinal").and_then(Value::as_u64),
+        ) else {
+            continue;
+        };
+        if features.iter().any(|earlier| {
+            earlier
+                .get("ordinal")
+                .and_then(Value::as_u64)
+                .is_some_and(|at| at < ordinal)
+                && !matches!(growth_of(earlier), Growth::Inert)
+        }) {
+            continue;
+        }
+        let mut caches = ir.design.evaluations.iter().filter(|evaluation| {
+            serde_json::to_value(&evaluation.of)
+                .is_ok_and(|of| of == json!({"kind":"tool","value":id}))
+        });
+        let Some(cache) = caches.next() else { continue };
+        if caches.next().is_some()
+            || !matches!(
+                &cache.status,
+                cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+            )
+        {
+            continue;
+        }
+        let mut scopes = ir
+            .design
+            .scopes
+            .iter()
+            .filter(|scope| scope.definition == cache.scope);
+        let Some(scope) = scopes.next() else { continue };
+        if scopes.next().is_some() || scope.active_configuration != cache.configuration {
+            continue;
+        }
+        let Some(content) = cache.content.as_ref() else {
+            continue;
+        };
+        if !matches!(
+            &content.base,
+            cadmpeg_ir::design::evaluation::StateBase::Empty
+        ) || !content.delta.poses.is_empty()
+            || !content.delta.instance_bodies.is_empty()
+        {
+            continue;
+        }
+        let records = &content.delta.records;
+        if !content.delta.removed.is_empty()
+            || [
+                records.points.len(),
+                records.vertices.len(),
+                records.edges.len(),
+                records.coedges.len(),
+                records.loops.len(),
+                records.faces.len(),
+                records.shells.len(),
+                records.regions.len(),
+                records.bodies.len(),
+                records.curves.len(),
+                records.surfaces.len(),
+            ] != [
+                ir.geometry.points.len(),
+                ir.geometry.vertices.len(),
+                ir.geometry.edges.len(),
+                ir.geometry.coedges.len(),
+                ir.geometry.loops.len(),
+                ir.geometry.faces.len(),
+                ir.geometry.shells.len(),
+                ir.geometry.regions.len(),
+                ir.geometry.bodies.len(),
+                ir.geometry.curves.len(),
+                ir.geometry.surfaces.len(),
+            ]
+        {
+            continue;
+        }
+        let Ok(state) = ir.resolved_evaluation_state(&cache.id, &limits) else {
+            continue;
+        };
+        if !serde_json::to_value(state.records()).is_ok_and(|records| records == final_geometry) {
+            continue;
+        }
+        for feature in features.iter().filter(|feature| {
+            feature
+                .get("ordinal")
+                .and_then(Value::as_u64)
+                .is_some_and(|at| at > ordinal)
+        }) {
+            let definition = operation(feature);
+            let face = definition
+                .get("profile")
+                .map(profile::planar)
+                .and_then(|profile| profile.get("kind"))
+                .and_then(Value::as_str);
+            if !matches!(face, Some("historical" | "historical_faces"))
+                || !matches!(
+                    definition.get("op").and_then(Value::as_str),
+                    Some("join" | "cut" | "intersect")
+                )
+            {
+                continue;
+            }
+            if feature
+                .get("outputs")
+                .and_then(Value::as_array)
+                .is_some_and(|outputs| {
+                    outputs.len() == 1
+                        && outputs.first().and_then(Value::as_str) == Some(body.id.as_str())
+                })
+                && feature.get("id").and_then(Value::as_str).is_some()
+            {
+                out.insert(id.to_owned(), cache.clone());
+            }
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    let mut resolved = source.clone();
+    let mut changed = false;
+    for evaluation in &mut resolved.ir.design.evaluations {
+        let Evaluated::State(Position::After(Member::Feature(feature))) = &evaluation.of else {
+            continue;
+        };
+        let Some(cache) = out.get(feature.as_str()) else {
+            continue;
+        };
+        if evaluation.scope == cache.scope && evaluation.configuration == cache.configuration {
+            evaluation.content.clone_from(&cache.content);
+            evaluation.status.clone_from(&cache.status);
+            evaluation.native_ref.clone_from(&cache.native_ref);
+            changed = true;
+        }
+    }
+    changed.then_some(resolved)
+}
+
+/// A face sweep can modify a body without introducing a new identity. Preserve
+/// its single captured output binding so base imports can detect reapplication.
+fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let limits = cadmpeg_core::decode::ResourceLimits::default();
+    if ir.design.evaluations.len() > 100_000 {
+        return;
+    }
+    let Some(features) = model.get_mut("features").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for feature in features {
+        let definition = operation(feature);
+        if !matches!(
+            definition.get("op").and_then(Value::as_str),
+            Some("join" | "cut" | "intersect")
+        ) {
+            continue;
+        }
+        let Some(profile) = definition.get("profile").map(profile::planar) else {
+            continue;
+        };
+        if !matches!(
+            profile.get("kind").and_then(Value::as_str),
+            Some("historical" | "historical_faces")
+        ) {
+            continue;
+        }
+        let Some(id) = feature.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let mut candidates = ir.design.evaluations.iter().filter(|evaluation|
+            evaluation.content.is_some() && matches!(&evaluation.of,
+                Evaluated::State(Position::After(Member::Feature(feature))) if feature.as_str() == id));
+        let Some(evaluation) = candidates.next() else {
+            continue;
+        };
+        if candidates.next().is_some()
+            || !matches!(
+                &evaluation.status,
+                cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+            )
+        {
+            continue;
+        }
+        let Ok(state) = ir.resolved_evaluation_state(&evaluation.id, &limits) else {
+            continue;
+        };
+        if let [body] = state.records().bodies.as_slice() {
+            if feature
+                .get("outputs")
+                .and_then(Value::as_array)
+                .is_some_and(Vec::is_empty)
+            {
+                if let Some(row) = feature.as_object_mut() {
+                    row.insert("outputs".to_owned(), json!([body.id.as_str()]));
+                }
+            }
+        }
+    }
+}
+
 /// Only body-building features can be omitted for an unchanged stored transition.
 fn unchanged_geometry(feature: &Value) -> bool {
     if feature
@@ -3042,6 +4309,60 @@ fn map_feature(
     report: &mut Report,
     preceding: &mut Vec<Value>,
 ) -> Result<Mapped, String> {
+    if let Some(reference) = operation(feature).get("profile").map(profile::planar) {
+        if reference.get("kind").and_then(Value::as_str) == Some("sketch_regions") {
+            let value = reference.get("value").unwrap_or(&Value::Null);
+            if let Some(sketch) = value.get("sketch").and_then(Value::as_str) {
+                let missing = value
+                    .get("regions")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .any(|region| {
+                        region.get("kind").and_then(Value::as_str) == Some("loops")
+                            && region
+                                .get("outer")
+                                .and_then(Value::as_u64)
+                                .and_then(|index| usize::try_from(index).ok())
+                                .and_then(|index| {
+                                    ctx.row("sketches", sketch)?
+                                        .get("profiles")?
+                                        .get(index)?
+                                        .as_array()
+                                })
+                                .is_some_and(Vec::is_empty)
+                    });
+                if missing {
+                    return Err("it selects a sketch profile that does not exist".to_owned());
+                }
+            }
+        }
+    }
+    // The design projection calls captured face selections `historical`. Keep
+    // the face-specific mapper arm, including its input membership and replay proofs.
+    let mut normalized = feature.clone();
+    for path in [
+        "/definition/value/value/profile",
+        "/definition/value/value/construction/value/profile",
+    ] {
+        if let Some(reference) = normalized.pointer_mut(path) {
+            let reference = if reference.get("kind").and_then(Value::as_str) == Some("planar") {
+                reference.get_mut("value")
+            } else {
+                Some(reference)
+            };
+            if let Some(reference) = reference {
+                if reference.get("kind").and_then(Value::as_str) == Some("historical")
+                    && reference.pointer("/value/faces").is_some()
+                {
+                    if let Some(fields) = reference.as_object_mut() {
+                        fields.insert("kind".into(), json!("historical_faces"));
+                    }
+                }
+            }
+        }
+    }
+    let feature = &normalized;
     let definition = operation(feature);
     if matches!(
         operation_kind(feature),
@@ -3081,7 +4402,14 @@ fn map_feature(
         Some("spatial_sketch") => {
             spatial::map(feature, definition, ctx, report).map(Mapped::Feature)
         }
-        Some("extrude") => extrude::map(feature, definition, ctx, preceding).map(Mapped::Feature),
+        Some("extrude") => {
+            let proven = feature_profile_cap(feature, ctx).inspect_err(|_| {
+                ctx.profile_mismatch = true;
+            })?;
+            let mapped = extrude::map(feature, definition, ctx, preceding)?;
+            if proven { ctx.profile_unverified = false; }
+            Ok(Mapped::Feature(mapped))
+        },
         Some("revolve") => revolve::map(feature, definition, ctx).map(Mapped::Feature),
         Some("loft") => loft::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("sweep") => sweep::map(feature, definition, ctx).map(Mapped::Feature),
@@ -3109,7 +4437,7 @@ fn map_feature(
             // The decoder found the thread but admitted none of its record layouts, so the
             // design carries no designation, nominal size, pitch, faces or modeled flag:
             // nothing says whether it is a cosmetic annotation or a modeled groove.
-            Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces and whether it is cosmetic or modeled are unknown".to_owned())
+            Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".to_owned())
         }
         Some("cosmetic_thread") => thread::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("pattern")
@@ -3133,6 +4461,7 @@ fn map_feature(
         Some("move_body") => move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("delete_face") => delete_face::map(feature, definition, ctx).map(Mapped::Feature),
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
+        Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding),
         Some("sheet_metal_base_flange") => {
             sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
         }
@@ -4203,6 +5532,32 @@ mod tests {
     }
 
     #[test]
+    fn fusion_component_markers_are_not_needed_and_positions_emit_no_feature() {
+        let model = with(
+            cube(),
+            vec![
+                datum(1),
+                design::native(2, "Component marker", "f3d:NewComponent"),
+                design::native(3, "Captured position", "f3d:Position"),
+                datum(4),
+            ],
+            Vec::new(),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(
+            mapping.result.unwrap_err(),
+            "no feature in the history builds geometry"
+        );
+        let statuses: Vec<_> = mapping.features.iter().map(|f| f.status).collect();
+        assert_eq!(statuses, [FeatureStatus::NotNeeded; 3]);
+        assert_eq!(mapping.features[1].kind, "insert_component");
+    }
+
+    #[test]
     fn component_copies_and_moves_in_the_timeline_stop_the_history() {
         let copy = design::native(2, "CopyPaste 1", "component_transfer");
         let moved = design::native(3, "CutPaste 1", "component_transfer");
@@ -4445,7 +5800,7 @@ mod tests {
         source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let model = &wire["model"];
         let mut ctx = Context::new(model).with_geometry(&wire["geometry"]);
-        ctx.source = Some(&source);
+        ctx.set_source(&source);
         let outputs: Value = serde_json::from_str(
             &outputs
                 .to_string()

@@ -596,6 +596,31 @@ fn raw_joint_model(definition: Value) -> Model {
     let family = definition["kind"].as_str().unwrap_or_default().to_owned();
     let mut model = joint_model();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    // This fixture is an assembly scope, not the part history used to build its
+    // displayed children. A scope read is transactional: an extrude in this
+    // timeline would prevent its joints from being read at all.
+    for arena in [
+        "features",
+        "sketches",
+        "sketch_entities",
+        "sketch_constraints",
+        "parameters",
+    ] {
+        wire["model"].as_object_mut().unwrap().remove(arena);
+    }
+    let mut design = serde_json::to_value(cadmpeg_ir::CadIr::empty()).unwrap()["design"].clone();
+    let additions = json!({
+        "scopes": [{"definition": "synthetic:test:product#root", "roots": ["synthetic:test:timeline#joints"],
+            "active_arrangements": [], "occurrences": {}, "current": [], "unproduced": []}],
+        "containers": [{"kind": "ordered", "value": {"id": "synthetic:test:timeline#joints",
+            "kind": "timeline", "members": [], "folders": [], "rollback": {"kind": "end"}}}],
+        "features": []
+    });
+    design
+        .as_object_mut()
+        .unwrap()
+        .extend(additions.as_object().unwrap().clone());
+    wire["design"] = design;
     let identity = dutchman_core::placement::IDENTITY;
     wire["model"]["product_definitions"] = json!([
         {"id": "synthetic:test:product#part", "kind": "part", "bom_properties": {}, "bodies": [], "sketches": [], "storage":{"kind":"embedded"}, "occurrences":[], "instance_bodies":[]},
@@ -951,7 +976,7 @@ fn joint_attachment_offsets_grounding_and_operand_refusals_are_explicit() {
     let mut model = raw_joint_model(json!({"kind": "ball"}));
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["assembly_joints"][0]["operands"]["value"]["connectors"][0]["operand"]
-        ["container"]["occurrence_path"] = json!(["NestedPart"]);
+        ["container"]["occurrence_path"] = json!(["synthetic:test:occurrence#nested-part"]);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let (script, report) = written(&model, FreeCadWriter::new());
     assert!(assembly_data(&script)["joints"]
