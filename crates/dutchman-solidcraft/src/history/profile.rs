@@ -156,7 +156,9 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
         );
     }
     if kind == "sketch" {
-        let sketch = value.as_str().ok_or("reading this profile sketch reference is not supported yet")?;
+        let sketch = value
+            .as_str()
+            .ok_or("reading this profile sketch reference is not supported yet")?;
         if !sketch_entities(ctx, sketch).into_iter().any(profile_curve) {
             return Err(
                 "its profile sketch has no resolved non-construction curves; the source must state its profile geometry before this feature can be mapped"

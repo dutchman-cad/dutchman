@@ -196,7 +196,9 @@ pub(super) fn profile<'a>(
     let target = pick.get("target").unwrap_or(&Value::Null);
     let sketch = match kind(target) {
         Some("sketch") => payload(target).as_str().and_then(|id| sketches.resolve(id)),
-        Some("sketch_region") => text(payload(target), "sketch").and_then(|id| sketches.resolve(id)),
+        Some("sketch_region") => {
+            text(payload(target), "sketch").and_then(|id| sketches.resolve(id))
+        }
         Some("sketch_entity") => payload(target)
             .as_str()
             .and_then(|id| sketches.sketch_of(id)),
@@ -212,8 +214,12 @@ pub(super) fn profile<'a>(
             return Err("mixed curve and region profile picks are not supported yet".into());
         }
         let same = match kind(target) {
-            Some("sketch") => payload(target).as_str().and_then(|id| sketches.resolve(id)) == Some(sketch),
-            Some("sketch_region") => text(payload(target), "sketch").and_then(|id| sketches.resolve(id)) == Some(sketch),
+            Some("sketch") => {
+                payload(target).as_str().and_then(|id| sketches.resolve(id)) == Some(sketch)
+            }
+            Some("sketch_region") => {
+                text(payload(target), "sketch").and_then(|id| sketches.resolve(id)) == Some(sketch)
+            }
             Some("sketch_entity") => {
                 payload(target)
                     .as_str()

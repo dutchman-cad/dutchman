@@ -11,13 +11,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     let model = read(format, Path::new(&input), &mut Report::default())?;
     let projected = design_history::project(&model.ir, &mut Report::default());
-    let summary = projected.as_ref().map(|(_, p)| json!({
-        "mode":"design", "mapped":p.features.saturating_sub(p.unprojected),
-        "blocked":p.unprojected
-    }));
-    serde_json::to_writer(std::io::stdout(), &json!({
-        "design":model.ir.design, "summary":summary,
-        "projection":projected.map(|(value, _)| value)
-    }))?;
+    let summary = projected.as_ref().map(|(_, p)| {
+        json!({
+            "mode":"design", "mapped":p.features.saturating_sub(p.unprojected),
+            "blocked":p.unprojected
+        })
+    });
+    serde_json::to_writer(
+        std::io::stdout(),
+        &json!({
+            "design":model.ir.design, "summary":summary,
+            "projection":projected.map(|(value, _)| value)
+        }),
+    )?;
     Ok(())
 }

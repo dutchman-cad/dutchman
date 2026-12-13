@@ -123,9 +123,11 @@ impl<'a> Sketches<'a> {
             return Some(*key);
         }
         let wanted = super::parameters::unqualified(id);
-        let mut matches = self.sketches.keys().copied().filter(|candidate| {
-            super::parameters::unqualified(candidate) == wanted
-        });
+        let mut matches = self
+            .sketches
+            .keys()
+            .copied()
+            .filter(|candidate| super::parameters::unqualified(candidate) == wanted);
         let found = matches.next()?;
         matches.next().is_none().then_some(found)
     }
@@ -898,12 +900,22 @@ mod curve_tests {
     #[test]
     fn sketch_lookup_requires_a_unique_member_identity() {
         let mut design = json!({"sketches":[{"id":"f3d:model:sketch#1"}]});
-        assert_eq!(Sketches::new(&design).resolve("f3d:member.f3d@model:sketch#1"),
-            Some("f3d:model:sketch#1"));
-        design["sketches"].as_array_mut().unwrap().push(
-            json!({"id":"f3d:other.f3d@model:sketch#1"}));
-        assert_eq!(Sketches::new(&design).resolve("f3d:member.f3d@model:sketch#1"), None);
-        assert_eq!(Sketches::new(&design).resolve("f3d:model:sketch#1"), Some("f3d:model:sketch#1"));
+        assert_eq!(
+            Sketches::new(&design).resolve("f3d:member.f3d@model:sketch#1"),
+            Some("f3d:model:sketch#1")
+        );
+        design["sketches"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"f3d:other.f3d@model:sketch#1"}));
+        assert_eq!(
+            Sketches::new(&design).resolve("f3d:member.f3d@model:sketch#1"),
+            None
+        );
+        assert_eq!(
+            Sketches::new(&design).resolve("f3d:model:sketch#1"),
+            Some("f3d:model:sketch#1")
+        );
     }
 
     use super::*;
