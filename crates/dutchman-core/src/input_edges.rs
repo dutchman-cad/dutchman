@@ -53,6 +53,19 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
         };
         let mut sample = json!({"edge": id, "interior": placed(interior)?, "tangent": tangent,
             "curve_kind": if circular { "circle" } else { "line" }, "faces": [], "supports": [], "start": placed(position(edge.start()?)?)?, "end": placed(position(edge.end()?)?)?});
+        let endpoint_tangent = |parameter| {
+            let direction = cadmpeg_ir::eval::decode::curve_tangent(&ctx, &curve.geometry, parameter).ok()?;
+            cadmpeg_ir::units::UnitVector3::normalized(transform.apply_vector(direction.get())?.get())
+        };
+        if let Some(fields) = sample.as_object_mut() {
+            fields.insert("start_vertex".into(), json!(edge.start()?));
+            fields.insert("end_vertex".into(), json!(edge.end()?));
+            fields.insert("start_tangent".into(), json!(endpoint_tangent(a)?));
+            fields.insert("end_tangent".into(), json!(endpoint_tangent(b)?));
+            if !circular {
+                fields.insert("carrier".into(), json!({"range":[a,b],"curve":{"kind":"line","source":curve.geometry}}));
+            }
+        }
         if circular {
             let carrier = circle_carrier(curve.geometry.solved()?, transform)?;
             sample.as_object_mut()?.insert("carrier".into(), json!({"range":[a,b],"curve":carrier}));

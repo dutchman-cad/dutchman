@@ -1861,3 +1861,11 @@ unresolved rules stay blocked with their stated rule in the reason. No geometric
 proximity search expands a rule. Stored input circles retain their analytic carrier
 and parameter range, including rigid placement, for the existing closed-circle
 blend mapping (SolidCraft 0.44.1 or newer). Other closed curve types remain refused.
+
+An explicit edge rule with connected G1 propagation expands through shared stored
+vertex IDs, using endpoint tangents evaluated from the stored curve carriers.
+Parallel means `1 - abs(dot(unit tangents)) <= 1e-6`, matching the existing
+SolidCraft blend direction tolerance (about 0.081 degrees). Sharp junctions stop
+the chain; exclusions are subtracted after expansion. Missing input topology,
+vertex identities, endpoint tangents, or carriers keep a named refusal. Rule
+expansion never joins edges by nearby positions and is capped at 256 edges.

@@ -1229,3 +1229,9 @@ resolved edge. Its summary is saved to `.lane/out/probe.counts.txt`. Rules with 
 explicit resolved result map by input edge identity; unresolved rules stay named
 blockers. Stored circles now keep their exact carriers when input topology is
 sampled; ellipse and spline blends remain not supported yet.
+
+Explicit connected G1 edge rules now expand from resolved seeds over the stored
+input topology. The probe prints all feature seed selections, including pattern
+seeds after a chamfer, and compares projected chamfer edge counts with legacy set
+entry counts when retained. A pattern that selects edges instead of whole feature
+results remains refused with its target or selection named.

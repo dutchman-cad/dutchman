@@ -53,6 +53,7 @@ mod spatial;
 mod spatial_profiles;
 pub mod states;
 mod sweep;
+mod tangent_rule;
 pub(crate) mod timeline;
 
 #[cfg(test)]

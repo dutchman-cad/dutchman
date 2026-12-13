@@ -836,10 +836,13 @@ fn input_topology_in(
         kept.push(face);
         face_geometry.push(json!({"face": face, "surface": surface, "reversed": reversed}));
     }
+    let edge_vertices: Vec<Value> = stored_edges.iter().map(|(id, row)| {
+        json!({"edge":id,"start":row.pointer("/ends/start"),"end":row.pointer("/ends/end")})
+    }).collect();
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
     Some(json!({
         "id": if pinned.is_some() { format!("{feature}:{}:design-input", evaluation.id.as_str()) } else { format!("{feature}:design-input") }, "input_of": feature, "bodies": bodies.keys().collect::<Vec<_>>(),
-        "faces": kept, "edges": edges, "edge_geometry": sampled, "entity_names": entity_names,
+        "faces": kept, "edges": edges, "edge_vertices":edge_vertices, "edge_geometry": sampled, "entity_names": entity_names,
         "face_geometry": face_geometry, "face_owners": owners,
         "body_writers": [], "vertices": [],
     }))

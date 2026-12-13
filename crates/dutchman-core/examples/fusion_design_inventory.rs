@@ -19,6 +19,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let mut wire = serde_json::to_value(&model.ir)?;
     if let Some(fields) = wire.as_object_mut() {
+        if let Ok((rows, _)) = dutchman_core::design_history::project(&model.ir, &mut Report::default()) {
+            fields.insert("lane_projection".into(), rows);
+        }
         fields.insert(
             "lane_input_topologies".into(),
             serde_json::to_value(states)?,

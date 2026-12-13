@@ -216,7 +216,7 @@ fn feature_picks(selection: &Value, feature: &str, plan: &Plan) -> Result<Vec<St
     }
     let picks = selection.get("picks").unwrap_or(&Value::Null);
     if kind(picks) != Some("named") {
-        return Err("its seeds are not named picks".to_owned());
+        return Err(format!("its pattern seed selection {} is not supported yet; whole named feature results are required", picks));
     }
     let picks = payload(picks).as_array().map_or(&[][..], Vec::as_slice);
     if picks.is_empty() {
@@ -235,10 +235,10 @@ fn feature_picks(selection: &Value, feature: &str, plan: &Plan) -> Result<Vec<St
         if kind(target) != Some("feature_result")
             || !pick.as_object().is_some_and(|pick| pick.len() == 1)
         {
-            return Err(
-                "its seeds are not whole feature results, which is all that is projected yet"
-                    .to_owned(),
-            );
+            return Err(format!(
+                "its pattern seed target {} is not supported yet; whole feature results are required",
+                target
+            ));
         }
         let id = payload(target).as_str().ok_or("its seed is malformed")?;
         match plan.positions.get(id) {
