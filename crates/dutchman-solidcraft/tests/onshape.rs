@@ -44,7 +44,14 @@ fn model(name: &str) -> (Model, Report) {
         "../dutchman-core/tests/fixtures/onshape-{name}.onshape-bundle"
     ));
     let mut report = Report::default();
-    let model = dutchman_core::read(Format::OnshapeBundle, &path, &mut report).unwrap();
+    let model = dutchman_core::read(Format::OnshapeBundle, &path, &mut report)
+        .unwrap_or_else(|error| {
+            let fallback = report
+                .losses()
+                .iter()
+                .find(|loss| loss.code.as_deref() == Some("onshape/in-tree-reader"));
+            panic!("public Onshape bundle {name} failed: {error}; fallback marker: {fallback:?}");
+        });
     (model, report)
 }
 
@@ -559,7 +566,15 @@ fn synthetic_bundle_named(name: &str, mut edit: impl FnMut(&mut Value)) -> (Mode
         &bytes,
         &mut report,
     )
-    .unwrap();
+    .unwrap_or_else(|error| {
+        let fallback = report
+            .losses()
+            .iter()
+            .find(|loss| loss.code.as_deref() == Some("onshape/in-tree-reader"));
+        panic!(
+            "public synthetic Onshape bundle failed: {error}; fallback marker: {fallback:?}"
+        );
+    });
     (model, report)
 }
 

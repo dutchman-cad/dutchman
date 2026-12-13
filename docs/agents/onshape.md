@@ -92,12 +92,13 @@ give it a valid REST feature envelope (type tag, ID, name, suppression state and
 parameters) and an explicit list rollback position. Unsupported construction
 should be the test condition, independently of missing record metadata.
 
-Reader unit tests must state which implementation they exercise. Tests of the
-still-supported in-tree fallback’s parser and admission behavior use
-`read_onshape_in_tree`; normalized-design and public conversion tests keep the
-automatic codec route. Assert the native namespace distinction so routing changes
-cannot silently change the tested reader. Do not route public integration tests
-through the fallback to conceal a codec behavior gap.
+Regression inputs used by public conversion must exercise the same automatic
+codec-first route. Calling `read_onshape_in_tree` is not evidence that users reach
+fallback for that input: dispatch selects it only for `UnsupportedDialect` or
+`NotImplemented`. Keep a public-route test unless that eligible refusal has been
+established. A successful partial decode, malformed input or resource refusal does
+not select fallback. On failure, retain the `onshape/in-tree-reader` report marker
+(or its absence) with the decoder error to identify the selected route.
 
 Typed region boundaries carry entity or fragment identity, without a `reversed`
 field. Whole-boundary projection recovers traversal from connected geometry and

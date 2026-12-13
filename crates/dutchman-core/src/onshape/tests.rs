@@ -35,15 +35,20 @@ fn changed_fixture(fixture: &[u8], mut edit: impl FnMut(&mut Value)) -> Vec<u8> 
 
 fn read(bytes: &[u8]) -> (Value, Report) {
     let mut report = Report::default();
-    // These are unit tests of the reader retained for codec refusals.
-    // Public codec routing is covered by tests/onshape_design.rs.
-    let model = crate::read_onshape_in_tree(
+    // Exercise the same codec-first dispatch as a user's conversion.
+    let model = crate::read_bytes(
+        Format::OnshapeBundle,
         std::path::Path::new("synthetic.onshape-bundle"),
         bytes,
         &mut report,
     )
-    .unwrap();
-    assert!(model.ir.native.namespace("onshape").is_some());
+    .unwrap_or_else(|error| {
+        let fallback = report
+            .losses()
+            .iter()
+            .find(|loss| loss.code.as_deref() == Some("onshape/in-tree-reader"));
+        panic!("public Onshape decode failed: {error}; fallback marker: {fallback:?}");
+    });
     let mut wire = crate::ir_wire::to_value(&model.ir).unwrap()["model"].clone();
     wire["features"]
         .as_array_mut()
@@ -1922,7 +1927,7 @@ fn directed_regions_reject_open_separated_crossing_and_reversed_boundaries() {
             resolved["disambiguationData"][0]["entities"] = json!(boundaries);
             replace_query(selected(response), &resolved);
         });
-        let result = super::review::decode_in_tree(&bytes);
+        let result = super::review::decode(&bytes);
         let wire = super::review::wire(&result);
         let feature = &wire["model"]["features"][1]["definition"]["value"];
         assert_eq!(
@@ -2014,7 +2019,7 @@ fn stored_attachment_frame_maps_and_missing_or_contradictory_axes_refuse() {
                 "x":if datum=="contradictory" {json!({"x":0.0,"y":0.0,"z":1.0})} else {json!({"x":0.0,"y":1.0,"z":0.0})}});
             },
         );
-        let result = super::review::decode_in_tree(&bytes);
+        let result = super::review::decode(&bytes);
         let wire = super::review::wire(&result);
         assert_eq!(
             wire["model"]["features"][2]["definition"]["value"]["kind"],
@@ -2137,7 +2142,7 @@ fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
         "thickness2",
         "midplane",
     ] {
-        let result = super::review::decode_in_tree(&stored_thin_bundle(false, false, "ADD", Some(missing)));
+        let result = super::review::decode(&stored_thin_bundle(false, false, "ADD", Some(missing)));
         let wire = super::review::wire(&result);
         assert_eq!(
             wire["model"]["features"][2]["definition"]["value"]["kind"], "native",
@@ -2165,7 +2170,7 @@ fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
             }
         },
     );
-    let result = super::review::decode_in_tree(&bytes);
+    let result = super::review::decode(&bytes);
     assert_eq!(
         super::review::wire(&result)["model"]["features"][2]["definition"]["value"]["kind"],
         "native"
@@ -2217,7 +2222,7 @@ fn exact_conic_intersections_map_closed_lenses_and_refuse_missing_intervals() {
                 query["disambiguationData"][0]["entities"] = json!(edges);
                 replace_query(selected(response), &query);
             });
-            let result = super::review::decode_in_tree(&bytes);
+            let result = super::review::decode(&bytes);
             let wire = super::review::wire(&result);
             assert_eq!(
                 wire["model"]["features"][1]["definition"]["value"]["kind"],

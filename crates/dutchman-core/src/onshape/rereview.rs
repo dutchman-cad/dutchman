@@ -116,7 +116,7 @@ fn dependencies_prove_producers_across_independent_sketches_and_refuse_missing_t
             } else {
                 vec![(2, json!([])), (3, json!([body()]))]
             };
-            let result = decode_in_tree(&bundle(
+            let result = decode(&bundle(
                 vec![
                     sketch("profile"),
                     extrude("producer", "profile"),
@@ -198,7 +198,7 @@ fn scope_lists_admit_empty_and_proved_targets_and_refuse_malformed_or_unresolved
                 _ => {}
             }
             operation["parameters"].as_array_mut().unwrap().push(scope);
-            let result = decode_in_tree(&bundle(
+            let result = decode(&bundle(
                 vec![sketch("profile"), extrude("producer", "profile"), operation],
                 &[(1, json!([])), (2, json!([body()]))],
             ));
@@ -363,7 +363,7 @@ fn through_bore_keeps_thread_depth_from_its_own_controls() {
                     }
             });
         }
-        let result = decode_in_tree(&bundle(vec![sketch("profile"), hole], &[]));
+        let result = decode(&bundle(vec![sketch("profile"), hole], &[]));
         let output = wire(&result);
         assert_eq!(
             kind(&output, 1),
@@ -428,7 +428,7 @@ fn malformed_members_and_oversized_tables_keep_independent_history() {
             };
             members.insert(format!("partstudios/studio/{path}"), bytes);
         });
-        let result = decode_in_tree(&bytes);
+        let result = decode(&bytes);
         assert_eq!(
             kind(&wire(&result), 0),
             "sketch",
@@ -451,7 +451,7 @@ fn malformed_members_and_oversized_tables_keep_independent_history() {
 
 #[test]
 fn ambiguous_topology_producers_remain_native_instead_of_selecting_the_previous_feature() {
-    let result = decode_in_tree(&bundle(
+    let result = decode(&bundle(
         vec![
             sketch("profile"),
             extrude("first", "profile"),
@@ -489,7 +489,7 @@ fn repeated_feature_ids_refuse_ambiguous_consumers_and_keep_independent_records(
             (3, json!([body()])),
         ],
     );
-    let result = decode_in_tree(&bytes);
+    let result = decode(&bytes);
     let output = wire(&result);
     let features = output["model"]["features"].as_array().unwrap();
     assert_eq!(
@@ -578,7 +578,7 @@ fn created_body_scope_survives_modification_but_refuses_contradictions_and_id_re
         if matches!(case, "ambiguous" | "ambiguous-creation") {
             states.remove(1);
         }
-        let result = decode_in_tree(&bundle(
+        let result = decode(&bundle(
             vec![
                 sketch("profile"),
                 extrude("producer", "profile"),
