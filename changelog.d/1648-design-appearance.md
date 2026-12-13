@@ -1,3 +1,3 @@
 ### Formats
 
-- Fusion appearances keep their opacity and refraction index in SolidCraft, unsupported appearance properties are named, and face colors survive faces that were renamed.
+- Face colors survive renamed faces when their body, trim identity, and surface geometry still match; ambiguous matches retain a loss note. See docs/guide.md.

@@ -1864,3 +1864,31 @@ fn named_body_producers_bind_final_parts_without_stored_states() {
     assert_eq!(rows[2]["outputs"], json!([]));
     assert!(!codes(&report).contains(&super::CODE_UNBOUND_PARTS.to_owned()));
 }
+
+#[test]
+fn native_attached_plates_name_the_missing_design_data() {
+    for (kind, missing) in [
+        ("sheet_metal_attached_plate", "paired bend reference"),
+        ("sheet_metal_bend", "bend-to-plate reference"),
+    ] {
+        let mut ir = design_only(
+            vec![feature(
+                1,
+                "Attached sheet",
+                native(&format!("test:{kind}")),
+            )],
+            vec![],
+            None,
+        );
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("not supported yet")
+                    && loss.detail.contains(missing))
+        );
+        assert_eq!(operation(&rows(&ir)[0])["kind"], "native");
+    }
+}

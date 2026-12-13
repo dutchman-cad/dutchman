@@ -20,10 +20,10 @@ pub(super) fn project(
             let label = kind(&normalized).ok_or("its split kind is missing")?;
             let mut row = payload(&normalized).clone();
             if label == "combine" {
-                let target = selection(row.pointer("/operands/target"))?;
-                let tools = selection(row.pointer("/operands/tools"))?;
+                let target = projected_selection(row.pointer("/operands/target"), feature, plan)?;
+                let tools = projected_selection(row.pointer("/operands/tools"), feature, plan)?;
                 if let Some(fields) = row.as_object_mut() {
-                    fields.insert("operands".into(), json!({"target":{"kind":"bodies","value":target},"tools":{"kind":"bodies","value":tools}}));
+                    fields.insert("operands".into(), json!({"target":target,"tools":tools}));
                 }
             } else {
                 let targets = if label == "split_face" {
@@ -607,4 +607,15 @@ mod topology_target_tests {
             "face"
         ));
     }
+}
+
+/// Preserve the producer of a pinned body instead of treating a local identity as final.
+fn projected_selection(value: Option<&Value>, feature: &str, plan: &Plan) -> Result<Value, String> {
+    if let Some(value) =
+        value.filter(|v| v.pointer("/at/kind").and_then(Value::as_str) == Some("pinned"))
+    {
+        return super::pattern::generated_seeds(value, feature, plan)
+            .map(|(selection, _)| selection);
+    }
+    Ok(json!({"kind":"bodies","value":selection(value)?}))
 }
