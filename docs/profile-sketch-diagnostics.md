@@ -109,3 +109,24 @@ The raw example output contains decoded design and topology records and is inten
 only for the pipe into the counting probe. Save raw comparison snapshots only under
 `.lane/`. Public-file improvement still needs a build-host rerun; absent resolved
 identities or witnesses require reader support rather than profile guessing.
+
+## Planar input faces and unnamed sketches
+
+A decoded native sketch tag without an identity now reports: “its profile names a
+sketch without saying which one; this is not supported yet”. The reader must supply
+that identity; normalization cannot recover it.
+
+Native selections with the explicit `kind: profile` purpose tag retain the same
+input-state and identity proof as untagged selections. That purpose tag is removed
+only when passing the proven profile selection to the generic input-face resolver.
+The historical-face writer emits one sketch from every outer and inner boundary
+loop, using the stored input edge geometry, and retains the feature's replay proof.
+Explicit non-planar input surfaces remain refused even when their rim happens to
+lie in a plane. Missing or open boundary loops remain named refusals.
+
+Probe output now includes the actual projected operation status and a fixed refusal
+category. `first_profile_diagnostic` selects a refused profile feature, and
+`first_blocked` identifies the first native projection row in timeline order.
+An opaque source pick can belong to a mapped feature; its source target kind alone
+must not be counted as a blocker. These are projection results; writer replay can
+still refuse geometry it cannot prove.

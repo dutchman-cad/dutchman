@@ -630,7 +630,13 @@ pub(super) fn swept_profile(
         .transpose()?
         .flatten();
     if matches!(resolved, Some(super::profile_reference::Resolved::Faces)) {
-        let faces = extent::input_faces(selection.ok_or("its profile is missing")?, feature,
+        let mut face_selection = selection.ok_or("its profile is missing")?.clone();
+        if face_selection.get("kind").and_then(Value::as_str) == Some("profile") {
+            if let Some(fields) = face_selection.as_object_mut() {
+                fields.remove("kind");
+            }
+        }
+        let faces = extent::input_faces(&face_selection, feature,
             &plan.input_topologies).map_err(|reason| format!(
                 "a native profile resolves to an input face, but reading that face is not supported yet: {reason}"))?;
         let mut value = payload(&faces).clone();
@@ -2208,9 +2214,20 @@ mod native_profile_tests {
         let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
         let mut plan = Plan::new(&design).unwrap();
-        plan.input_topologies = vec![json!({"id":"input","input_of":"consumer", "faces":["face"]})];
-        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
-            "target":{"kind":"native"},"resolved":[{"kind":"face","value":"face"}]}]}});
+        let geometry: Vec<Value> = [5.0, 2.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| {
+                json!({"edge":format!("rim-{i}"),"faces":["face"],
+                "start":{"x":r,"y":0.0,"z":0.0},"end":{"x":r,"y":0.0,"z":0.0},
+                "interior":{"x":-r,"y":0.0,"z":0.0},"tangent":{"x":0.0,"y":1.0,"z":0.0}})
+            })
+            .collect();
+        plan.input_topologies = vec![json!({"id":"input","input_of":"consumer", "faces":["face"],
+            "edge_geometry":geometry})];
+        let selection = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native"},"resolved":[{"kind":"face","value":"face"}],
+            "witness":{"surface":{"kind":"plane"},"curves":[]}}]}});
         let sketches = Sketches::new(&design);
         let (profile, dependencies) =
             swept_profile(Some(&selection), "consumer", &plan, &sketches).unwrap();
@@ -2218,6 +2235,13 @@ mod native_profile_tests {
         assert_eq!(profile["value"]["state"], "input");
         assert_eq!(profile["value"]["faces"], json!(["face"]));
         assert!(dependencies.is_empty());
+        assert_eq!(
+            plan.input_topologies[0]["edge_geometry"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
         plan.input_topologies.push(plan.input_topologies[0].clone());
         assert!(
             swept_profile(Some(&selection), "consumer", &plan, &sketches)

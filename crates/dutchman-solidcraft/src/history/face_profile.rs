@@ -136,7 +136,34 @@ pub(super) fn map(
     ctx: &mut Context,
     section: Option<usize>,
 ) -> Result<(String, Value), String> {
-    let mut faces = boundaries(feature, value, ctx)?;
+    let mut faces = boundaries(feature, value, ctx).map_err(|reason| {
+        format!("{reason}; a profile without complete face boundary loops is not supported yet")
+    })?;
+    // A closed planar rim alone is not proof of a planar surface (a spherical
+    // cap also has one). Honor the explicit surface of the stored input face.
+    if let Some(state) = ctx
+        .arena("feature_input_topologies")
+        .iter()
+        .find(|state| state.get("id") == value.get("state"))
+    {
+        let selected = value.get("faces").and_then(Value::as_array);
+        if state
+            .get("face_geometry")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                selected.is_some_and(|ids| row.get("face").is_some_and(|id| ids.contains(id)))
+            })
+            .any(|row| {
+                row.pointer("/surface/kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind != "plane")
+            })
+        {
+            return Err("a non-planar input face cannot be used as a profile sketch; this is not supported yet".into());
+        }
+    }
     if section.is_some() {
         let [face] = faces.as_slice() else {
             return Err("a loft section of several faces is not mapped yet".to_owned());
@@ -2337,6 +2364,50 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
     use super::*;
+
+    #[test]
+    fn a_planar_input_face_maps_its_outer_and_hole_loops_to_one_sketch() {
+        let geometry: Vec<Value> = [5.0, 2.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| {
+                let mut sample = row((r, 0.0), (-r, 0.0), (r, 0.0), (0.0, 1.0));
+                sample["edge"] = json!(format!("boundary-{i}"));
+                sample["faces"] = json!(["cap"]);
+                sample
+            })
+            .collect();
+        let mut model = json!({"feature_input_topologies":[{"id":"state","input_of":"extrude",
+            "faces":["cap"],"edge_geometry":geometry,
+            "face_geometry":[{"face":"cap","surface":{"kind":"plane"}}]}]});
+        let feature = json!({"id":"extrude"});
+        let value = json!({"state":"state","faces":["cap"],"native":[]});
+        let mut ctx = Context::testing(&model);
+        let (key, selection) = map(&feature, &value, &mut ctx, None).unwrap();
+        assert!(ctx.sketches.contains_key(&key));
+        assert_eq!(selection, json!({"type":"all"}));
+        assert_eq!(ctx.extra.len(), 1);
+        assert_eq!(ctx.extra[0]["type"], "sketch");
+        assert_eq!(
+            ctx.extra[0]["sketch"]["curves"].as_array().unwrap().len(),
+            2
+        );
+        let proof = ctx.blends[0].face.as_ref().unwrap();
+        assert_eq!(loops(&proof.faces[0].edges).unwrap().len(), 2);
+        assert!((proof.faces[0].area - 21.0 * std::f64::consts::PI).abs() < 1e-6);
+        // Keep the input-face replay proof: closed loops alone do not prove the
+        // selected face or its outward normal against the rebuilt input body.
+        assert_eq!(proof.faces[0].source_id.as_deref(), Some("cap"));
+        model["feature_input_topologies"][0]["face_geometry"][0]["surface"]["kind"] =
+            json!("sphere");
+        assert!(map(&feature, &value, &mut Context::testing(&model), None)
+            .unwrap_err()
+            .contains("non-planar"));
+        model["feature_input_topologies"][0]["edge_geometry"] = json!([]);
+        assert!(map(&feature, &value, &mut Context::testing(&model), None)
+            .unwrap_err()
+            .contains("boundary loops"));
+    }
 
     #[test]
     fn next_face_coverage_checks_the_profile_interior() {

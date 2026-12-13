@@ -32,7 +32,12 @@ pub(super) fn resolve(selection: &Value) -> Result<Option<Resolved>, String> {
     {
         return Ok(None);
     }
-    super::ops::refuse_stated(selection, &["at", "picks"], &[])?;
+    let allowed = if selection.get("kind").and_then(Value::as_str) == Some("profile") {
+        &["at", "picks", "kind"][..]
+    } else {
+        &["at", "picks"][..]
+    };
+    super::ops::refuse_stated(selection, allowed, &[])?;
     if selection.get("at") != Some(&json!({"kind":"input"}))
         || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
     {
@@ -63,6 +68,11 @@ pub(super) fn resolve(selection: &Value) -> Result<Option<Resolved>, String> {
             {
                 faces += 1;
                 continue;
+            }
+            if target.pointer("/value/kind").and_then(Value::as_str) == Some("sketch")
+                && target.pointer("/value/value").is_none_or(Value::is_null)
+            {
+                return Err("its profile names a sketch without saying which one; this is not supported yet".into());
             }
             return Err("a native profile pick has no resolved sketch region, boundary curves, or input face; reading this selection is not supported yet".into());
         }
@@ -138,5 +148,19 @@ mod tests {
         assert!(resolve(&selection)
             .err()
             .is_some_and(|reason| reason.contains("model edge")));
+    }
+}
+
+#[cfg(test)]
+mod missing_sketch_tests {
+    use super::*;
+    #[test]
+    fn an_unnamed_sketch_gets_a_plain_refusal() {
+        let selection = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{"kind":"sketch"}}}]}});
+        assert_eq!(
+            resolve(&selection).err().as_deref(),
+            Some("its profile names a sketch without saying which one; this is not supported yet")
+        );
     }
 }
