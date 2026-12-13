@@ -3285,6 +3285,18 @@ fn snapshot_with(mut fields: Value) -> Response {
     if fields.get("entityIds").is_none() {
         fields["entityIds"] = json!([]);
     }
+    // Match every table emitted by snapshot.fs. A missing table tests an
+    // incomplete snapshot, rather than the sketch/placement under review.
+    for (key, value) in [
+        ("entities", json!([])),
+        ("createdBy", json!({})),
+        ("variables", json!({})),
+        ("sketchPlanes", json!({})),
+    ] {
+        if fields.get(key).is_none() {
+            fields[key] = value;
+        }
+    }
     fn encode(value: &Value) -> Value {
         match value {
             Value::Object(map) => {

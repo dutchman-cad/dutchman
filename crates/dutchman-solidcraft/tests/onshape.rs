@@ -666,7 +666,8 @@ fn typed_parameter_plate(kind: ParameterPlate) -> (Model, Report) {
         None,
     );
     second["definition"]["value"]["value"]["tokens"] = json!([
-        reference(1), {"kind":"text","value":if inches {" * 1"} else {" / 10"}}
+        {"kind":"text","value":"("}, reference(1),
+        {"kind":"text","value":if inches {" * 1)"} else {" / 10)"}}
     ]);
     if inches {
         first["unit"] = json!([{"symbol":"in","power":1}]);
@@ -688,10 +689,12 @@ fn typed_parameter_plate(kind: ParameterPlate) -> (Model, Report) {
             length["unit"] = first["unit"].clone();
             depth["unit"] = first["unit"].clone();
             length["definition"]["value"]["value"]["tokens"] = json!([
-                reference(1), {"kind":"text","value":" * (20 / 25.4)"}
+                {"kind":"text","value":"("}, reference(1),
+                {"kind":"text","value":" * (20 / 25.4))"}
             ]);
             depth["definition"]["value"]["value"]["tokens"] = json!([
-                reference(2), {"kind":"text","value":" / 12.7"}
+                {"kind":"text","value":"("}, reference(2),
+                {"kind":"text","value":" / 12.7)"}
             ]);
         }
         wire["design"]["parameters"] = json!([first, second, length, depth]);

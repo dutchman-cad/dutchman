@@ -24,6 +24,8 @@ pub struct Parameter {
     pub cell: Option<String>,
     /// The parameters its expression names, by identity, in order of first use.
     pub dependencies: Vec<String>,
+    /// The declared length display unit; evaluated lengths remain in millimeters.
+    pub display_unit: Option<&'static str>,
     pub entry: ParameterEntry,
 }
 
@@ -218,6 +220,18 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             owner: owner.map(|(_, id)| id.to_owned()),
             cell: cell.map(str::to_owned),
             dependencies,
+            display_unit: if unit == Some("mm") {
+                match row.pointer("/unit/0/symbol").and_then(Value::as_str) {
+                    Some("mm") => Some("mm"),
+                    Some("cm") => Some("cm"),
+                    Some("m") => Some("m"),
+                    Some("in") => Some("in"),
+                    Some("ft") => Some("ft"),
+                    _ => None,
+                }
+            } else {
+                None
+            },
             entry: ParameterEntry {
                 name: name.into(),
                 value,

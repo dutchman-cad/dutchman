@@ -103,3 +103,15 @@ not select fallback. On failure, retain the `onshape/in-tree-reader` report mark
 Typed region boundaries carry entity or fragment identity, without a `reversed`
 field. Whole-boundary projection recovers traversal from connected geometry and
 hole membership; direction flags belong only to the projected model view.
+
+Synthetic snapshot responses must include the tables emitted by `snapshot.fs`:
+`entityIds`, `entities`, `createdBy`, `variables`, and `sketchPlanes`, along with
+`schemaVersion`. Empty tables are explicit; missing tables test snapshot refusal.
+Keep these mocks on public offline conversion, including incomplete-plane cases.
+
+A full-range explicit boundary uses a singleton fragment (`index: 0, count: 1`),
+not an `interval` field in a design boundary. The projection computes numeric
+intervals from the carrier. Intersected carriers still require complete cut counts.
+Historical rail fixtures distinguish native selection identities without inventing
+which feature generated an edge. Attached bend fixtures supply complete relief
+and transition records when testing the pinned schema.

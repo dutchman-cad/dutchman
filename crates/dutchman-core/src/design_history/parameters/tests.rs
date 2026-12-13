@@ -404,3 +404,25 @@ fn a_structural_group_does_not_discard_the_scopes_parameters() {
         }
     }
 }
+
+#[test]
+fn length_display_units_do_not_change_canonical_caches_or_bound_dimensions() {
+    for unit in ["mm", "cm", "m", "in", "ft"] {
+        let mut row = parameter("p", 0, None);
+        row["unit"][0]["symbol"] = json!(unit);
+        row["value"]["value"] = json!(25.4);
+        let result = read(&document(vec![row.clone()]), "part");
+        assert_eq!(result.source, Source::Design);
+        assert_eq!(result.rows[0].display_unit, Some(unit));
+        assert_eq!(result.rows[0].entry.unit, Some("mm"));
+        assert_eq!(result.rows[0].entry.value, Some(ParameterAmount::Number(25.4)));
+        let design = json!({"parameters":[row]});
+        assert_eq!(
+            bound(&design, &json!({"kind":"parameter","value":"p"}))
+                .unwrap()
+                .unwrap()
+                .value,
+            25.4
+        );
+    }
+}

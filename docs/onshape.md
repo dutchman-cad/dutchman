@@ -125,9 +125,10 @@ conversion falls back to the STEP body. Sketch dimensions and blind extrude dept
 that use `#name` retain the parameter dependency, including symmetric extrudes.
 The reader evaluates lengths in millimeters while keeping literal units in the
 written expression and a compatible display unit on design parameters. Neutral
-parameter properties explicitly request retention without sketches, and feature
-properties identify symmetric parameters measured over the total span. Readers
-without these capabilities retain their previous default output.
+design-level parameters remain available when no sketch maps. Declared length
+units (millimeters, centimeters, meters, inches, or feet) are retained for display
+while evaluated lengths remain in millimeters. Feature properties identify
+symmetric parameters measured over the total span.
 
 Thin extrusions map explicit sketch-curve selections from `wallShape` in the stored
 `MODEL` domain. `midplane`, `flipWall`, `oppositeDirection`, and the active thickness

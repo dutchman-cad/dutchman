@@ -197,12 +197,14 @@ fn retain_intervals(ring: &mut Value, source: &[Boundary]) {
         if edge.get("interval").is_some() || edge.get("fragment").is_some() {
             continue;
         }
-        let Some(boundary) = source.iter().find(|boundary| {
+        let Some(_boundary) = source.iter().find(|boundary| {
             edge.get("entity").and_then(Value::as_str) == Some(boundary.entity.as_str())
         }) else {
             continue;
         };
-        edge["interval"] = json!(boundary.interval);
+        // The pinned boundary schema names fragments, never numeric intervals.
+        // Arrangement returned a whole carrier, so its only fragment is explicit.
+        edge["fragment"] = json!({"index":0,"count":1});
     }
 }
 
@@ -752,7 +754,7 @@ mod explicit_trim_regressions {
         };
         let mut ring = json!([{"entity":id}]);
         retain_intervals(&mut ring, std::slice::from_ref(&boundary));
-        assert_eq!(ring, json!([{"entity":id,"interval":[0.0,1.0]}]));
+        assert_eq!(ring, json!([{"entity":id,"fragment":{"index":0,"count":1}}]));
         let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
             "target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1",
                 "region":{"outer":ring,"holes":[]}}}}]}});

@@ -142,6 +142,7 @@ fn design(model: &Model) -> Vec<DesignParameter> {
                 (ParameterAmount::Boolean(b), _) => ParameterValue::Boolean(b),
                 (ParameterAmount::Text(t), _) => ParameterValue::String(t),
             });
+            let retain_without_sketches = parameter.owner.is_none();
             DesignParameter {
                 id: Id(parameter.id),
                 owner: parameter.owner.map(Id),
@@ -152,7 +153,16 @@ fn design(model: &Model) -> Vec<DesignParameter> {
                 expression: entry.expression,
                 value,
                 dependencies: parameter.dependencies.into_iter().map(Id).collect(),
-                properties: BTreeMap::new(),
+                properties: {
+                    let mut properties = BTreeMap::new();
+                    if let Some(unit) = parameter.display_unit {
+                        properties.insert("display_unit".to_owned(), unit.to_owned());
+                    }
+                    if retain_without_sketches {
+                        properties.insert("retain_without_sketches".to_owned(), "true".to_owned());
+                    }
+                    properties
+                },
             }
         })
         .collect()

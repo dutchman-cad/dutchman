@@ -402,6 +402,11 @@ pub(super) fn ring(
             }
             cuts.sort_by(f64::total_cmp);
             cuts.dedup_by(|x, y| near(c.at(*x), c.at(*y)));
+            // A single explicit fragment of an unsplit closed carrier starts at
+            // its own parameter origin. Intersected carriers still need cut proof.
+            if c.closed() && n == 1 && cuts.is_empty() {
+                cuts.push(a);
+            }
             let expected = if c.closed() { n } else { n - 1 };
             if cuts.len() as u64 != expected {
                 if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
@@ -527,6 +532,36 @@ mod tests {
     fn edge(id: &str, k: u64, n: u64) -> Value {
         json!({"entity":id,"fragment":{"index":k,"count":n}})
     }
+    #[test]
+    fn explicit_whole_fragments_keep_intervals_and_require_complete_cut_counts() {
+        let curves = BTreeMap::from([("round".into(), circle(0.))]);
+        let resolved = ring(&json!([edge("round", 0, 1)]), &curves).unwrap();
+        assert_eq!(resolved[0]["interval"], json!([0., TAU]));
+        let intersected = BTreeMap::from([
+            ("round".into(), circle(0.)),
+            ("across".into(), line((-2., 0.), (2., 0.))),
+        ]);
+        assert!(ring(&json!([edge("round", 0, 1)]), &intersected)
+            .unwrap_err()
+            .contains("cut count mismatch"));
+        let square = BTreeMap::from([
+            ("bottom".into(), line((0., 0.), (1., 0.))),
+            ("right".into(), line((1., 0.), (1., 1.))),
+            ("top".into(), line((1., 1.), (0., 1.))),
+            ("left".into(), line((0., 1.), (0., 0.))),
+        ]);
+        let resolved = ring(
+            &json!([edge("bottom", 0, 1), edge("right", 0, 1),
+                edge("top", 0, 1), edge("left", 0, 1)]),
+            &square,
+        )
+        .unwrap();
+        assert_eq!(resolved.as_array().unwrap().len(), 4);
+        for edge in resolved.as_array().unwrap() {
+            assert_eq!(edge["interval"], json!([0., 1.]));
+        }
+    }
+
     #[test]
     fn duplicate_reversed_carriers_preserve_cut_numbering() {
         let curves = BTreeMap::from([
