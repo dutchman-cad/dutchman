@@ -507,6 +507,31 @@ impl Plan {
             })
     }
 
+    /// Skip only an unnamed Fusion placeholder with no recipe, stored result or consumer.
+    fn skippable_opaque(&self, feature: &Value, operation: &Value, id: &str) -> bool {
+        let own_kind = text(payload(operation), "kind");
+        kind(operation) == Some("native")
+            && own_kind.is_some_and(|kind| kind.starts_with("f3d:"))
+            && text(feature, "name").is_none_or(str::is_empty)
+            && payload(operation).as_object().is_some_and(|fields| {
+                fields.keys().all(|key| {
+                    matches!(key.as_str(), "kind" | "native_options" | "source_settings")
+                })
+            })
+            && ["native_options", "source_settings"].iter().all(|key| {
+                payload(operation)
+                    .get(key)
+                    .is_none_or(|v| v.as_object().is_some_and(serde_json::Map::is_empty))
+            })
+            && self.owned.get(id).is_none_or(Vec::is_empty)
+            && !json::rows(&self.design, "evaluations").any(|evaluation| {
+                contains_reference(evaluation.get("of").unwrap_or(&Value::Null), id)
+            })
+            && !self.features.iter().any(|(other, feature)| {
+                self.positions.get(other) > self.positions.get(id) && input_references(feature, id)
+            })
+    }
+
     /// Writes the rows of one timeline feature: the sketches it owns, then itself.
     fn feature(
         &self,
@@ -589,6 +614,13 @@ impl Plan {
                 Some("f3d:Position") => return,
                 _ => {}
             }
+        }
+        if refusal.is_none() && self.skippable_opaque(feature, operation, id) {
+            let mut row = out.row(&header);
+            row["source_properties"]["skipped_opaque_fusion"] = json!("true");
+            set_operation(&mut row, native_operation("unidentified Fusion operation"));
+            out.features.push(row);
+            return;
         }
         if kind(operation) == Some("spatial_sketch") {
             let built = refusal.map_or_else(
@@ -1213,3 +1245,23 @@ mod solid_edge_admission {
 
 #[cfg(test)]
 mod visibility_retention_tests;
+
+// Traverse typed JSON references without interpreting native file bytes.
+fn contains_reference(value: &Value, id: &str) -> bool {
+    match value {
+        Value::String(value) => value == id,
+        Value::Array(values) => values.iter().any(|value| contains_reference(value, id)),
+        Value::Object(values) => values.values().any(|value| contains_reference(value, id)),
+        _ => false,
+    }
+}
+
+fn input_references(value: &Value, id: &str) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(|value| input_references(value, id)),
+        Value::Object(values) => values.iter().any(|(key, value)| {
+            (key == "inputs" && contains_reference(value, id)) || input_references(value, id)
+        }),
+        _ => false,
+    }
+}

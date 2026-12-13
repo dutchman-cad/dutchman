@@ -2152,6 +2152,23 @@ fn map_into(
             ));
             continue;
         }
+        if feature
+            .pointer("/source_properties/projected_from")
+            .and_then(Value::as_str)
+            == Some("design")
+            && feature
+                .pointer("/source_properties/skipped_opaque_fusion")
+                .and_then(Value::as_str)
+                == Some("true")
+        {
+            out.push(outcome(
+                FeatureStatus::LeftOut,
+                Some(
+                    "an unidentified Fusion operation with no stored result was skipped".to_owned(),
+                ),
+            ));
+            continue;
+        }
         if unchanged_geometry(feature) {
             report.push(
                 Severity::Info,
@@ -5446,6 +5463,23 @@ mod tests {
             .unwrap_err(),
             "its one input body is not the one body an earlier feature named"
         );
+    }
+
+    #[test]
+    fn skipped_opaque_fusion_does_not_block_later_history() {
+        let skipped = design::native(1, "", "f3d:opaque");
+        let model = with(cube(), vec![skipped, datum(2)], Vec::new());
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(mapping.features[0].status, FeatureStatus::LeftOut);
+        assert_eq!(
+            mapping.features[0].reason.as_deref(),
+            Some("an unidentified Fusion operation with no stored result was skipped")
+        );
+        assert_eq!(mapping.features[1].status, FeatureStatus::NotNeeded);
     }
 
     #[test]
