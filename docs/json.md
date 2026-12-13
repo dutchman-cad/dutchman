@@ -2599,3 +2599,8 @@ boundary in global design timeline order, across streams and scopes.
 Where a design scope stores no evaluation, a blend's `edges` may be `kind: "carrier_edge"`:
 `value.edges` lists each pick's witness `curve` (a `line` or `circle` in model coordinates) and,
 where the source names it, the producing `feature`.
+
+Sketch profile picks with native annotations or resolved geometry retain their explicit
+sketch curve or region targets. Unsupported mixed-sketch selections use the existing
+feature `reason` field to say that the picks do not identify curves or regions of the
+same sketch. No report fields are added.

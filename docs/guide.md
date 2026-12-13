@@ -1842,3 +1842,7 @@ sketch curves rather than reporting a missing neutral target.
 Resolved point-to-point coincidences from planar design history remain carried, including
 points whose coincidence already holds in the solved geometry. Unresolved operands and
 unsupported contact specifications still receive a refusal.
+
+Sketch profile selections can include several regions of one sketch. Native annotations
+on explicit curve and region picks do not replace their sketch identities. Boundary
+closure and availability before the consuming feature are still checked.

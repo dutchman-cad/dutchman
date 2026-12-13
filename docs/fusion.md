@@ -1203,3 +1203,9 @@ the feature in the design's global timeline order, including evaluations stored
 in another stream or scope. An unevaluated intervening feature does not hide that
 state. A pinned `at` anchor uses exactly its stated position; it does not fall back
 to a nearby evaluation. Missing input geometry remains a refusal.
+
+Explicit sketch profile picks retain their curve or region identity when the reader
+also supplies native annotations or resolved geometry. Several regions may belong to
+one sketch. A region may explicitly use a construction curve to close its boundary;
+unselected construction curves do not partition the sketch. Picks from different
+sketches, or snapshot copies without a stated identity link, remain unsupported.

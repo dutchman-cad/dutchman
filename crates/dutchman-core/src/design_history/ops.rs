@@ -227,10 +227,10 @@ pub(super) fn profile<'a>(
         if !same
             || pick.as_object().is_none_or(|p| {
                 p.keys()
-                    .any(|k| k != "target" && !(kind(target) == Some("native") && k == "native"))
+                    .any(|k| k != "target" && k != "native" && k != "resolved")
             })
         {
-            return Err("its profile picks are not boundaries of one sketch".to_owned());
+            return Err("its profile picks do not identify curves or regions of the same sketch; this selection is not supported yet".to_owned());
         }
     }
     let carrier = carrier(sketch, feature, plan, sketches)?;
@@ -586,7 +586,15 @@ pub(super) fn swept_profile(
     if selection
         .and_then(|v| v.pointer("/picks/value"))
         .and_then(Value::as_array)
-        .is_some_and(|picks| picks.iter().any(|pick| pick.get("resolved").is_some()))
+        .is_some_and(|picks| {
+            picks.iter().any(|pick| {
+                pick.get("resolved").is_some()
+                    && !matches!(
+                        pick.pointer("/target/kind").and_then(Value::as_str),
+                        Some("sketch" | "sketch_entity" | "sketch_region")
+                    )
+            })
+        })
     {
         return Ok((
             super::body::historical(selection, feature, plan)?,
@@ -2015,11 +2023,46 @@ mod face_extent_tests {
             "sketches":[sketch],"sketch_entities":entities});
         let plan = Plan::new(&d).unwrap();
         let sketches = Sketches::new(&d);
-        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":entity}}]}});
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":entity},"native":{"codec":"synthetic"},"resolved":[]}]}});
         let (selected, dependencies) =
             swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
         assert_eq!(selected["value"]["entities"], json!([entity]));
         assert_eq!(dependencies, [feature_id(1)]);
+    }
+
+    #[test]
+    fn annotated_revolve_regions_keep_explicit_boundaries() {
+        for construction in [false, true] {
+            let (sketch, mut entities) = square_sketch(1, 1);
+            entities[0]["construction"] = json!(construction);
+            let edges: Vec<_> = entities.iter().map(|e| json!({"entity":e["id"]})).collect();
+            let region = json!({"outer":edges,"holes":[]});
+            let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"sketch_region","value":{"sketch":sketch_id(1),"region":region}},
+                 "native":{"codec":"synthetic"},"resolved":[]}
+            ]}});
+            let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                    {"kind":"feature","value":feature_id(1)},{"kind":"feature","value":feature_id(2)}]}}],
+                "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                    {"id":feature_id(2),"definition":{"operation":{"kind":"revolve","value":{"profile":selection}}}}],
+                "sketches":[sketch],"sketch_entities":entities});
+            let plan = Plan::new(&d).unwrap();
+            let sketches = Sketches::new(&d);
+            let (selected, _) = swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
+            assert_eq!(selected["value"]["regions"][0]["kind"], "loops");
+            assert!(selected["value"]["regions"][0]["outer"].is_number());
+            // Multiple regions of one sketch remain separate selections.
+            let pick = selection["picks"]["value"][0].clone();
+            selection["picks"]["value"].as_array_mut().unwrap().push(pick);
+            let (selected, _) = swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
+            assert_eq!(selected["value"]["regions"].as_array().unwrap().len(), 2);
+            selection["picks"]["value"][1]["instance"] = json!("other-instance");
+            assert!(swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).is_err());
+            selection["picks"]["value"][1].as_object_mut().unwrap().remove("instance");
+            selection["picks"]["value"][1]["target"]["value"]["sketch"] = json!("unknown-copy");
+            assert!(swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap_err().contains("same sketch"));
+        }
     }
 
     #[test]

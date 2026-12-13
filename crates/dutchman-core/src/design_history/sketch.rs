@@ -415,8 +415,16 @@ impl Sketches<'_> {
             .ok_or("the region sketch has no curves")?;
         let mut curves = BTreeMap::new();
         for entity in entities {
-            // Construction geometry does not partition a sketch's profile arrangement.
-            if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+            // Unselected construction geometry does not partition the arrangement.
+            // Explicit region edges still need their own carriers to prove closure.
+            if entity.get("construction").and_then(Value::as_bool) == Some(true)
+                && !region
+                    .get("outer")
+                    .into_iter()
+                    .chain(rows(region, "holes"))
+                    .flat_map(|ring| ring.as_array().into_iter().flatten())
+                    .any(|edge| edge.get("entity") == entity.get("id"))
+            {
                 continue;
             }
             if let Some(row) = entity_row(entity, sketch)? {
