@@ -130,6 +130,11 @@ pub(super) fn project(
                 .ok_or("the source operation kind is not stated")?;
             Ok((json!({"kind":"native","value":{"kind":source_kind,"parameters":{}}}), Vec::new()))
         }
+        Some("native") if matches!(text(payload(operation), "kind"),
+            Some("onshape:derived" | "onshape:importDerived")) =>
+        {
+            Err("this Derived insert is not supported yet: the design reader did not supply its referenced Part Studio as a design, so no companion can be written; the final geometry is kept. Export the referenced Part Studio as STEP and convert it separately".into())
+        }
         Some("native") => Err(format!(
             "{} is not mapped yet: the source states only its own kind",
             text(payload(operation), "kind").unwrap_or("this feature")

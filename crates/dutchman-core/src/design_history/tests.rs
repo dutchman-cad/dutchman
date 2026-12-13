@@ -2040,3 +2040,28 @@ fn a_resolved_sketch_keeps_its_plane_helper_dependency() {
         Some(&json!("sketch"))
     );
 }
+
+#[test]
+fn a_native_derived_insert_explains_why_no_companion_is_written() {
+    for kind in ["onshape:derived", "onshape:importDerived"] {
+        let ir = design_only(vec![feature(1, "Derived", native(kind))], vec![], None);
+        let (rows, summary) = super::project(&ir, &mut Report::default()).unwrap();
+        assert_eq!(summary.unprojected, 1);
+        let row = &rows["features"][0];
+        assert_eq!(operation(row)["kind"], "native");
+        let reason = operation(row)["value"]["projection_reason"]
+            .as_str()
+            .unwrap();
+        assert!(
+            reason.contains("referenced Part Studio as a design"),
+            "{reason}"
+        );
+        assert!(reason.contains("no companion can be written"), "{reason}");
+        assert!(reason.contains("final geometry is kept"), "{reason}");
+        assert!(
+            reason.contains("Export the referenced Part Studio as STEP"),
+            "{reason}"
+        );
+        assert_eq!(ir.geometry.bodies.len(), 1);
+    }
+}

@@ -51,3 +51,9 @@ must not be reported as unused merely because its placement is unresolved.
 Resolved planar sketches retain their source-plane construction references as
 helper dependencies. A solved frame alone does not imply that a binder is unused;
 its source geometry must still satisfy the writer's existing helper checks.
+
+When an Onshape Derived insert arrives only as a native operation, the projection
+cannot supply a referenced design or publish its companion. Its refusal names that
+missing reference and keeps the final geometry. Exporting the referenced Part Studio
+as STEP and converting it separately is a workaround; it does not make the insert
+editable.
