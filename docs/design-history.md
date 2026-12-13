@@ -123,3 +123,8 @@ refusals directly. Rejected metadata stays unavailable to history while source
 bytes, independent feature responses and the final STEP export remain available.
 The STEP geometry must still decode and survive a typed round-trip and neutral
 validation. Native Onshape codec diagnostics are a separate integration boundary.
+
+Spline-domain regression coverage retains the geometry adapter's whole-domain
+acceptance and trimmed-domain refusal. Accepted NURBS data must survive typed
+design projection exactly. An unread sketch and its dependent feature remain
+native records; coverage forbids inventing a whole-domain replacement spline.

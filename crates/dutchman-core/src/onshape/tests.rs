@@ -1505,29 +1505,77 @@ fn a_part_binds_to_the_feature_that_made_it_by_its_unique_name() {
 
 #[test]
 fn a_spline_segment_maps_only_over_its_whole_knot_domain() {
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, native, new_body, sketch_id, square_sketch,
+    };
     for (end, whole) in [(2.0, true), (1.5, false)] {
-        let bytes = changed(|response| {
-            response["features"][0]["entities"].as_array_mut().unwrap().push(json!({
-                "btType":"BTMSketchCurveSegment-155","entityId":"wave","startPointId":"wave.start","endPointId":"wave.end",
-                "startParam":0.0,"endParam":end,
-                "geometry":{"btType":"BTCurveGeometrySpline-118","isPeriodic":false,"isRational":false,"dimension":2,"degree":3,
-                    "controlPointCount":4,"controlPoints":[0.0,0.03,0.005,0.035,0.01,0.03,0.015,0.035],
-                    "knots":[0.0,0.0,0.0,0.0,2.0,2.0,2.0,2.0]}}));
-        });
-        let (wire, report) = read(&bytes);
+        let source = json!({
+            "btType":"BTMSketchCurveSegment-155","entityId":"wave","startPointId":"wave.start","endPointId":"wave.end",
+            "startParam":0.0,"endParam":end,
+            "geometry":{"btType":"BTCurveGeometrySpline-118","isPeriodic":false,"isRational":false,"dimension":2,"degree":3,
+                "controlPointCount":4,"controlPoints":[0.0,0.03,0.005,0.035,0.01,0.03,0.015,0.035],
+                "knots":[0.0,0.0,0.0,0.0,2.0,2.0,2.0,2.0]}});
+        let admitted = super::sketch::geometry(&source);
+        assert_eq!(admitted.is_ok(), whole);
+        let (operation, sketches, expected_curve) = if whole {
+            let curve = admitted.unwrap();
+            let (sketch, mut entities) = square_sketch(1, 1);
+            entities.push(design_curve("wave", "nurbs", curve["curve"].clone()));
+            (
+                json!({"kind":"sketch","value":sketch_id(1)}),
+                vec![(sketch, entities)],
+                Some(curve["curve"].clone()),
+            )
+        } else {
+            assert!(admitted
+                .unwrap_err()
+                .contains("trimmed sketch splines are not supported yet"));
+            // A source sketch that cannot be read is retained as a native feature,
+            // without inventing a solved whole-domain curve for its trimmed entity.
+            (native("onshape:trimmed_sketch_spline"), Vec::new(), None)
+        };
+        let extrusion = if whole {
+            extrude(1, Some(blind(5.0)), new_body())
+        } else {
+            native("onshape:extrude_with_unread_profile")
+        };
+        let ir = design_only(
+            vec![
+                feature(1, "Sketch", operation),
+                feature(2, "Extrude", extrusion),
+            ],
+            sketches,
+            None,
+        );
+        let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
+        assert!(validation.is_ok(), "{validation:#?}");
+        let mut report = Report::default();
+        crate::design_history::project(&ir, &mut report).unwrap();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
+        wire["features"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|row| row["ordinal"].as_u64());
         if whole {
             assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
-            assert!(wire["sketch_entities"]
+            let curves: Vec<_> = wire["sketch_entities"]
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|e| e["geometry"]["kind"] == "nurbs"));
+                .filter(|entity| entity["geometry"]["kind"] == "nurbs")
+                .collect();
+            assert_eq!(curves.len(), 1);
+            assert_eq!(curves[0]["geometry"]["curve"], expected_curve.unwrap());
         } else {
             assert_eq!(kinds(&wire)[0], "native");
-            assert!(report.losses().iter().any(|l| {
-                l.detail
-                    .contains("trimmed sketch splines are not supported yet")
-            }));
+            assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+                == Some(crate::design_history::CODE_FEATURE)
+                && loss.subject == "Sketch"));
+            assert!(!wire["sketch_entities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|entity| entity["geometry"]["kind"] == "nurbs"));
         }
     }
 }
