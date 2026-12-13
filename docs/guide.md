@@ -1824,3 +1824,7 @@ parameter, the relation is reported as not carried rather than applied as active
 Native circle-center alignments can be retained when the design supplies a complete pair
 of resolved sketch entities, no dimension values, and the point is the solved center of
 the circle or arc. Unresolved operands and off-center points remain reported as not carried.
+
+Sheet attachment and flange selections can name distinct generated edges when each pick
+resolves to one edge in that feature's own historical input state. Final-state or repeated
+edges remain refused.

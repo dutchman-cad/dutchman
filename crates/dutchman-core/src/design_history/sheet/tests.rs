@@ -247,6 +247,54 @@ fn referenced_rule_keeps_neutral_factor_and_checks_conflicts() {
 }
 
 #[test]
+fn generated_flange_edge_targets_still_require_their_own_input_state() {
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"before","input_of":feature_id(2),"edges":["edge-a","edge-b"]}));
+    let picks: Vec<_> = ["edge-a", "edge-b"]
+        .iter()
+        .enumerate()
+        .map(|(index, edge)| {
+            json!({
+        "target":{"kind":"entity","value":{"kind":"generated","value":{
+            "kind":"edge","feature":feature_id(1),"index":index}}},
+        "resolved":[{"kind":"edge","value":edge}]})
+        })
+        .collect();
+    let mut value = sheet(
+        "flange",
+        json!({"edges":{"at":{"kind":"input"},
+        "picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}}),
+    );
+    let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+        serde_json::from_value(value.clone()).unwrap();
+    let project_row = |value: &Value| {
+        project(
+            value,
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+    };
+    assert_eq!(
+        project_row(&value).unwrap().0["value"]["edges"]["value"]["edges"],
+        json!(["edge-a", "edge-b"])
+    );
+    value["kind"]["value"]["edges"]["picks"]["value"][1]["resolved"][0]["value"] =
+        json!("final-edge");
+    assert!(project_row(&value).unwrap_err().contains("do not belong"));
+    value["kind"]["value"]["edges"]["picks"]["value"][1]["resolved"][0]["value"] = json!("edge-a");
+    assert!(project_row(&value).unwrap_err().contains("repeated"));
+    value["kind"]["value"]["edges"]["picks"]["value"][1]["target"]["value"]["value"]["kind"] =
+        json!("face");
+    assert!(project_row(&value)
+        .unwrap_err()
+        .contains("whole named input edges"));
+}
+
+#[test]
 fn attached_bends_preserve_the_explicit_plate_pair_and_own_input_edges() {
     let d = design();
     let mut plan = Plan::new(&d).unwrap();

@@ -440,7 +440,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
             else {
                 return Err("its flange needs one identity per input edge".into());
             };
-            if kind(target) != Some("feature_result") || kind(identity) != Some("edge") {
+            if !super::body::topology_target(target, "edge") || kind(identity) != Some("edge") {
                 return Err("its flange does not select whole named input edges".into());
             }
             payload(identity)

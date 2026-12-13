@@ -247,7 +247,12 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             let edges = v.pointer("/attachment/value/edges")?.as_array()?;
             let picks: Vec<_> = edges
                 .iter()
-                .map(|edge| json!({"target":{"kind":"feature_result","value":super::super::feature_id(2)},"resolved":[{"kind":"edge","value":edge}]}))
+                .enumerate()
+                .map(|(index, edge)| {
+                    json!({"target":{"kind":"entity","value":{"kind":"generated","value":{
+                    "kind":"edge","feature":super::super::feature_id(2),"index":index}}},
+                    "resolved":[{"kind":"edge","value":edge}]})
+                })
                 .collect();
             let mut data = json!({"attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}});
             if kind == "sheet_metal_attached_plate" {
@@ -274,7 +279,7 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 }
             }
             return Some(
-                json!({"kind":"sheet_metal","value":{"kind":{"kind":if kind == "sheet_metal_attached_plate" { "attached_plate" } else { "bend" },"value":data},"native_options":{},"source_settings":{}}}),
+                json!({"kind":"sheet_metal","value":{"kind":{"kind":if kind == "sheet_metal_attached_plate" { "attached_plate" } else { "attached_bend" },"value":data},"native_options":{},"source_settings":{}}}),
             );
         }
         "sheet_metal_edge_flange" => {
@@ -516,6 +521,37 @@ mod tests {
                 row["value"]["helix"]["placement"]["resolved"]["z_axis"]["z"],
                 json!(if reversed { -1.0 } else { 1.0 })
             );
+        }
+    }
+
+    #[test]
+    fn attached_plate_pairs_use_typed_bends_and_distinct_edge_targets() {
+        let attachment = json!({"kind":"historical","value":{"edges":[
+            "test:geometry:edge#1","test:geometry:edge#2"]}});
+        for (kind, value, expected) in [
+            (
+                "sheet_metal_attached_plate",
+                json!({"profile":{"kind":"sketch","value":"test:design:sketch#1"},
+                "thickness":1.0,"side":"forward","attachment":attachment}),
+                "attached_plate",
+            ),
+            (
+                "sheet_metal_bend",
+                json!({"plate":"test:design:feature#4",
+                "inside_radius":2.0,"attachment":attachment}),
+                "attached_bend",
+            ),
+        ] {
+            let row = operation(kind, &value).unwrap();
+            let typed: cadmpeg_ir::design::feature::FeatureOperation =
+                serde_json::from_value(row.clone()).unwrap();
+            let _: cadmpeg_ir::design::feature::FeatureOperation =
+                serde_json::from_value(serde_json::to_value(typed).unwrap()).unwrap();
+            assert_eq!(row["value"]["kind"]["kind"], expected);
+            let picks = &row["value"]["kind"]["value"]["attachment"]["picks"]["value"];
+            assert_ne!(picks[0]["target"], picks[1]["target"]);
+            assert_eq!(picks[0]["resolved"][0]["value"], "test:geometry:edge#1");
+            assert_eq!(picks[1]["resolved"][0]["value"], "test:geometry:edge#2");
         }
     }
 

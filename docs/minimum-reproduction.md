@@ -193,3 +193,7 @@ step or assign a sketch whose owner was removed to an unrelated feature.
 For an annulus made from a circle and a closed spline, state one design region with the
 circle as its outer boundary and the spline as a hole. Two legacy boundary-loop indices
 are not interchangeable with two design regions; create both curves before selecting them.
+
+Synthetic attached plates use the design-layer `attached_bend` operation for their bend,
+and distinct generated-edge targets for multi-edge attachments. A single repeated producer
+target does not state separate input edges.
