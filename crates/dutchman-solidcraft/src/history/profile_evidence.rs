@@ -1,8 +1,12 @@
 //! Feature-local evidence for unresolved profile selections. Never borrow final faces
 //! for an intermediate feature, or use total result volume as a boolean delta.
+use super::{
+    cap, profile,
+    sketch::{cross, dot, number, unit, v3, P2, V3},
+    Context,
+};
 use serde::Serialize;
 use serde_json::Value;
-use super::{cap, profile, sketch::{cross, dot, number, unit, v3, P2, V3}, Context};
 
 const MM: f64 = crate::tolerances::CAP_PLANE_MM;
 const REL_VOLUME: f64 = 0.001;
@@ -23,10 +27,14 @@ pub(crate) struct Evidence {
 
 pub(super) fn result<'a>(feature: &Value, ctx: &'a Context) -> Option<&'a Value> {
     let id = feature.get("id")?;
-    let mut results = ctx.arena("history_bodies").iter()
+    let mut results = ctx
+        .arena("history_bodies")
+        .iter()
         .filter(|nest| nest.get("produced_by") == Some(id));
     let result = results.next()?;
-    if results.next().is_some() { return None; }
+    if results.next().is_some() {
+        return None;
+    }
     result.get("topology")
 }
 
@@ -36,124 +44,235 @@ fn region(reference: &Value, ctx: &Context) -> Option<(String, Vec<P2>)> {
     let value = reference.get("value")?;
     let (sketch, members) = match reference.get("kind")?.as_str()? {
         "sketch_profiles" => {
-            let [index] = value.get("profiles")?.as_array()?.as_slice() else { return None };
+            let [index] = value.get("profiles")?.as_array()?.as_slice() else {
+                return None;
+            };
             let sketch = value.get("sketch")?.as_str()?;
-            (sketch, profile::source_members(ctx, sketch, index).ok()?.to_vec())
+            (
+                sketch,
+                profile::source_members(ctx, sketch, index).ok()?.to_vec(),
+            )
         }
         "sketch" => {
             let sketch = value.as_str()?;
             let entities = profile::sketch_entities(ctx, sketch);
-            let members = entities.iter().filter(|e| e.get("construction").and_then(Value::as_bool) != Some(true))
-                .map(|e| Some(serde_json::json!({"entity":e.get("id")?.as_str()?,"reversed":false})))
+            let members = entities
+                .iter()
+                .filter(|e| e.get("construction").and_then(Value::as_bool) != Some(true))
+                .map(|e| {
+                    Some(serde_json::json!({"entity":e.get("id")?.as_str()?,"reversed":false}))
+                })
                 .collect::<Option<Vec<_>>>()?;
             (sketch, members)
         }
         "sketch_entities" => {
             let sketch = value.get("sketch")?.as_str()?;
-            let members = value.get("entities")?.as_array()?.iter()
-                .map(|id| serde_json::json!({"entity":id,"reversed":false})).collect();
+            let members = value
+                .get("entities")?
+                .as_array()?
+                .iter()
+                .map(|id| serde_json::json!({"entity":id,"reversed":false}))
+                .collect();
             (sketch, members)
         }
         _ => return None,
     };
-    if members.len() > 4096 { return None; }
+    if members.len() > 4096 {
+        return None;
+    }
     let entities = profile::sketch_entities(ctx, sketch);
     let mut lines = Vec::new();
     for member in &members {
         let id = member.get("entity")?;
         let entity = entities.iter().find(|e| e.get("id") == Some(id))?;
-        if entity.pointer("/geometry/kind")?.as_str()? != "line" { return None; }
+        if entity.pointer("/geometry/kind")?.as_str()? != "line" {
+            return None;
+        }
         let start = super::sketch::p2(entity.pointer("/geometry/start"))?;
         let end = super::sketch::p2(entity.pointer("/geometry/end"))?;
         lines.push((start, end));
     }
     let ring = super::crossing::line_ring(&lines)?;
-    if ring.iter().flatten().any(|v| !v.is_finite()) { return None; }
+    if ring.iter().flatten().any(|v| !v.is_finite()) {
+        return None;
+    }
     Some((sketch.to_owned(), ring))
 }
 
 pub(super) fn inspect(feature: &Value, ctx: &Context, volume: Option<f64>) -> Evidence {
-    let count = ctx.arena("history_bodies").iter().filter(|nest| nest.get("produced_by") == feature.get("id")).count();
+    let count = ctx
+        .arena("history_bodies")
+        .iter()
+        .filter(|nest| nest.get("produced_by") == feature.get("id"))
+        .count();
     let mut evidence = Evidence {
-        step: if count > 1 { "several stored result bodies or states" } else { "no stored result state" },
+        step: if count > 1 {
+            "several stored result bodies or states"
+        } else {
+            "no stored result state"
+        },
         stored_result: count > 0,
         stored_result_bodies: count,
-        own_evaluation_result: ctx.arena("feature_result_topologies").iter().any(|result| result.get("output_of") == feature.get("id")),
+        own_evaluation_result: ctx
+            .arena("feature_result_topologies")
+            .iter()
+            .any(|result| result.get("output_of") == feature.get("id")),
         ..Evidence::default()
     };
-    let Some(topology) = result(feature, ctx) else { return evidence };
+    let Some(topology) = result(feature, ctx) else {
+        return evidence;
+    };
     evidence.stored_result = true;
     // A history topology stores one body rather than a bodies arena. The boundary
     // reader needs only its face/loop/edge/carrier arenas.
     let local = Context::new(ctx.model).with_geometry(topology);
     let op = super::operation(feature);
     let revolve = super::operation_kind(feature) == Some("revolve");
-    let definition = if revolve { op.pointer("/construction/value") } else { Some(op) };
-    let Some(definition) = definition else { evidence.step = "unresolved construction"; return evidence };
-    let Some(reference) = definition.get("profile") else { evidence.step = "no profile"; return evidence };
-    let Some((sketch_id, ring)) = region(reference, ctx) else { evidence.step = "curved or compound boundary not supported yet"; return evidence };
-    let Some(sketch) = ctx.sketches.get(&sketch_id) else { evidence.step = "no mapped profile plane"; return evidence };
+    let definition = if revolve {
+        op.pointer("/construction/value")
+    } else {
+        Some(op)
+    };
+    let Some(definition) = definition else {
+        evidence.step = "unresolved construction";
+        return evidence;
+    };
+    let Some(reference) = definition.get("profile") else {
+        evidence.step = "no profile";
+        return evidence;
+    };
+    let Some((sketch_id, ring)) = region(reference, ctx) else {
+        evidence.step = "curved or compound boundary not supported yet";
+        return evidence;
+    };
+    let Some(sketch) = ctx.sketches.get(&sketch_id) else {
+        evidence.step = "no mapped profile plane";
+        return evidence;
+    };
     let (area, center) = moments(&ring);
-    if !area.is_finite() || area <= 0.0 { evidence.step = "profile area unavailable"; return evidence; }
-    let mut frame = cap::End { origin: sketch.origin, normal: sketch.normal, x: sketch.x_dir,
-        y: sketch.y_dir, height: 0.0, travel: 1.0 };
+    if !area.is_finite() || area <= 0.0 {
+        evidence.step = "profile area unavailable";
+        return evidence;
+    }
+    let mut frame = cap::End {
+        origin: sketch.origin,
+        normal: sketch.normal,
+        x: sketch.x_dir,
+        y: sketch.y_dir,
+        height: 0.0,
+        travel: 1.0,
+    };
     if revolve {
         if definition.get("solid").and_then(Value::as_bool) == Some(false) {
-            evidence.step = "surface revolve not supported yet"; return evidence;
+            evidence.step = "surface revolve not supported yet";
+            return evidence;
         }
-        evidence.axis_in_profile_plane = Some(super::revolve::axis(definition.get("axis"), sketch.normal, sketch.origin).is_ok());
-        if evidence.axis_in_profile_plane != Some(true) { evidence.step = "axis outside profile plane"; return evidence; }
-        let Some(origin) = v3(definition.pointer("/axis/origin")) else { return evidence };
-        let Some(axis) = v3(definition.pointer("/axis/direction")).and_then(unit) else { return evidence };
-        let Ok((angle, symmetric)) = super::revolve::sweep(definition.get("extent")) else { evidence.step = "unresolved sweep angle"; return evidence };
+        evidence.axis_in_profile_plane = Some(
+            super::revolve::axis(definition.get("axis"), sketch.normal, sketch.origin).is_ok(),
+        );
+        if evidence.axis_in_profile_plane != Some(true) {
+            evidence.step = "axis outside profile plane";
+            return evidence;
+        }
+        let Some(origin) = v3(definition.pointer("/axis/origin")) else {
+            return evidence;
+        };
+        let Some(axis) = v3(definition.pointer("/axis/direction")).and_then(unit) else {
+            return evidence;
+        };
+        let Ok((angle, symmetric)) = super::revolve::sweep(definition.get("extent")) else {
+            evidence.step = "unresolved sweep angle";
+            return evidence;
+        };
         if (angle - std::f64::consts::TAU).abs() <= 1e-9 {
             evidence.planar_end_faces = Some(planar_count(&local, &frame));
             if op.get("op").and_then(Value::as_str) != Some("new_body") {
-                evidence.step = "body delta unavailable for boolean revolve"; return evidence;
+                evidence.step = "body delta unavailable for boolean revolve";
+                return evidence;
             }
             let radial = cross(sketch.normal, axis);
             let radial_distance = |point: P2| dot(radial, sub(model_point(point, &frame), origin));
             let distances: Vec<_> = ring.iter().map(|&p| radial_distance(p)).collect();
-            if distances.iter().any(|d| !d.is_finite()) ||
-                !(distances.iter().all(|d| *d >= -MM) || distances.iter().all(|d| *d <= MM)) {
-                evidence.step = "profile crosses revolve axis"; return evidence;
+            if distances.iter().any(|d| !d.is_finite())
+                || !(distances.iter().all(|d| *d >= -MM) || distances.iter().all(|d| *d <= MM))
+            {
+                evidence.step = "profile crosses revolve axis";
+                return evidence;
             }
             let swept = area * radial_distance(center).abs() * angle;
             evidence.volume_ratio = ratio(swept, volume);
-            evidence.confirmed = evidence.volume_ratio.is_some_and(|r| (r-1.0).abs() <= REL_VOLUME);
-            evidence.step = if evidence.confirmed { "Pappus volume matches stored new body" } else if volume.is_none() { "stored volume unavailable" } else { "volume mismatch" };
+            evidence.confirmed = evidence
+                .volume_ratio
+                .is_some_and(|r| (r - 1.0).abs() <= REL_VOLUME);
+            evidence.step = if evidence.confirmed {
+                "Pappus volume matches stored new body"
+            } else if volume.is_none() {
+                "stored volume unavailable"
+            } else {
+                "volume mismatch"
+            };
             return evidence;
         }
-        if symmetric { evidence.step = "symmetric partial revolve not supported yet"; return evidence; }
+        if symmetric {
+            evidence.step = "symmetric partial revolve not supported yet";
+            return evidence;
+        }
         // CADIR angles rotate about the oriented source axis. The two cap planes
         // must both match; one matching face is not enough to establish a sweep.
-        let mut end = cap::End { origin, normal: rotate(sketch.normal, axis, angle),
-            x: rotate(sketch.x_dir, axis, angle), y: rotate(sketch.y_dir, axis, angle), height: 0.0, travel: 1.0 };
+        let mut end = cap::End {
+            origin,
+            normal: rotate(sketch.normal, axis, angle),
+            x: rotate(sketch.x_dir, axis, angle),
+            y: rotate(sketch.y_dir, axis, angle),
+            height: 0.0,
+            travel: 1.0,
+        };
         end.origin = add(origin, rotate(sub(sketch.origin, origin), axis, angle));
         let first = boundary_fit(&local, &frame, &ring);
         let last = boundary_fit(&local, &end, &ring);
         evidence.planar_end_faces = Some(first.3 + last.3);
-        evidence.boundary_fraction = first.0.zip(last.0).map(|(a,b)| a.max(b));
+        evidence.boundary_fraction = first.0.zip(last.0).map(|(a, b)| a.max(b));
         evidence.area_ratio = last.1.or(first.1);
         evidence.confirmed = first.2 && last.2;
     } else {
         if definition.get("solid").and_then(Value::as_bool) == Some(false)
-            || definition.get("thin").is_some_and(|v| !v.is_null()) {
-            evidence.step = "thin or surface sweep not supported yet"; return evidence;
+            || definition.get("thin").is_some_and(|v| !v.is_null())
+        {
+            evidence.step = "thin or surface sweep not supported yet";
+            return evidence;
         }
-        if !matches!(definition.pointer("/start/kind").and_then(Value::as_str), None | Some("profile_plane")) {
-            evidence.step = "offset or object start not supported yet"; return evidence;
+        if !matches!(
+            definition.pointer("/start/kind").and_then(Value::as_str),
+            None | Some("profile_plane")
+        ) {
+            evidence.step = "offset or object start not supported yet";
+            return evidence;
         }
         if definition.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
-            || definition.pointer("/extent/side/termination/kind").and_then(Value::as_str) != Some("blind")
-            || number(definition.pointer("/extent/side/draft")).is_some_and(|v| v != 0.0) {
-            evidence.step = "non-blind or drafted sweep not supported yet"; return evidence;
+            || definition
+                .pointer("/extent/side/termination/kind")
+                .and_then(Value::as_str)
+                != Some("blind")
+            || number(definition.pointer("/extent/side/draft")).is_some_and(|v| v != 0.0)
+        {
+            evidence.step = "non-blind or drafted sweep not supported yet";
+            return evidence;
         }
-        let Some(length) = number(definition.pointer("/extent/side/termination/length")).filter(|v| *v > 0.0) else { return evidence };
-        let travel = match definition.pointer("/direction/kind").and_then(Value::as_str) {
+        let Some(length) =
+            number(definition.pointer("/extent/side/termination/length")).filter(|v| *v > 0.0)
+        else {
+            return evidence;
+        };
+        let travel = match definition
+            .pointer("/direction/kind")
+            .and_then(Value::as_str)
+        {
             None | Some("profile_normal") => 1.0,
             Some("reversed_profile_normal") => -1.0,
-            _ => { evidence.step = "explicit sweep direction not supported yet"; return evidence; }
+            _ => {
+                evidence.step = "explicit sweep direction not supported yet";
+                return evidence;
+            }
         };
         frame.height = length * travel;
         let fit = boundary_fit(&local, &frame, &ring);
@@ -163,28 +282,40 @@ pub(super) fn inspect(feature: &Value, ctx: &Context, volume: Option<f64>) -> Ev
         evidence.planar_end_faces = Some(fit.3);
         evidence.confirmed = fit.2;
     }
-    evidence.step = if evidence.confirmed { "stored cap boundary matches" }
-        else if evidence.planar_end_faces == Some(0) { "cap/end face not found" }
-        else { "boundary mismatch or unsupported cap boundary" };
+    evidence.step = if evidence.confirmed {
+        "stored cap boundary matches"
+    } else if evidence.planar_end_faces == Some(0) {
+        "cap/end face not found"
+    } else {
+        "boundary mismatch or unsupported cap boundary"
+    };
     evidence
 }
 
 fn ratio(want: f64, got: Option<f64>) -> Option<f64> {
-    got.filter(|v| v.is_finite() && *v > 0.0).map(|v| want / v).filter(|v| v.is_finite())
+    got.filter(|v| v.is_finite() && *v > 0.0)
+        .map(|v| want / v)
+        .filter(|v| v.is_finite())
 }
 
 fn planar_count(ctx: &Context, frame: &cap::End) -> usize {
-    ctx.arena("faces").iter().filter(|face| on_plane(ctx, face, frame).is_some()).count()
+    ctx.arena("faces")
+        .iter()
+        .filter(|face| on_plane(ctx, face, frame).is_some())
+        .count()
 }
 
 fn on_plane(ctx: &Context, face: &Value, frame: &cap::End) -> Option<()> {
     let surface = ctx.row("surfaces", face.get("surface")?.as_str()?)?;
     let g = surface.pointer("/geometry/value")?;
-    if g.get("kind")?.as_str()? != "plane" { return None; }
+    if g.get("kind")?.as_str()? != "plane" {
+        return None;
+    }
     let normal = v3(g.get("normal")).and_then(unit)?;
     let origin = v3(g.get("origin"))?;
-    (dot(normal, frame.normal).abs() >= 1.0-1e-6 &&
-        (dot(sub(origin, frame.origin), frame.normal)-frame.height).abs() <= MM).then_some(())
+    (dot(normal, frame.normal).abs() >= 1.0 - 1e-6
+        && (dot(sub(origin, frame.origin), frame.normal) - frame.height).abs() <= MM)
+        .then_some(())
 }
 
 fn face_ring(ctx: &Context, face: &Value, frame: &cap::End) -> Option<Vec<P2>> {
@@ -192,82 +323,162 @@ fn face_ring(ctx: &Context, face: &Value, frame: &cap::End) -> Option<Vec<P2>> {
     let loops = cap::face_loops(face);
     let [id] = loops.as_slice() else { return None };
     let lp = ctx.row("loops", id)?;
-    for id in lp.pointer("/boundary/coedges")?.as_array()?.iter().take(4097) {
+    for id in lp
+        .pointer("/boundary/coedges")?
+        .as_array()?
+        .iter()
+        .take(4097)
+    {
         let coedge = ctx.row("coedges", id.as_str()?)?;
         let edge = ctx.row("edges", coedge.get("edge")?.as_str()?)?;
         let curve = ctx.row("curves", edge.pointer("/carrier/curve")?.as_str()?)?;
-        if curve.pointer("/geometry/value/kind")?.as_str()? != "line" { return None; }
+        if curve.pointer("/geometry/value/kind")?.as_str()? != "line" {
+            return None;
+        }
     }
-    if lp.pointer("/boundary/coedges")?.as_array()?.len() > 4096 { return None; }
+    if lp.pointer("/boundary/coedges")?.as_array()?.len() > 4096 {
+        return None;
+    }
     cap::loop_ring(ctx, lp, frame)
 }
 
-fn boundary_fit(ctx: &Context, frame: &cap::End, ring: &[P2]) -> (Option<f64>, Option<f64>, bool, usize) {
-    let faces: Vec<_> = ctx.arena("faces").iter().filter(|face| on_plane(ctx, face, frame).is_some()).collect();
-    let [face] = faces.as_slice() else { return (None,None,false,faces.len()) };
-    let Some(cap) = face_ring(ctx, face, frame) else { return (None,None,false,1) };
-    let size = ring.iter().flat_map(|a| ring.iter().map(move |b| super::sketch::distance(*a,*b)))
+fn boundary_fit(
+    ctx: &Context,
+    frame: &cap::End,
+    ring: &[P2],
+) -> (Option<f64>, Option<f64>, bool, usize) {
+    let faces: Vec<_> = ctx
+        .arena("faces")
+        .iter()
+        .filter(|face| on_plane(ctx, face, frame).is_some())
+        .collect();
+    let [face] = faces.as_slice() else {
+        return (None, None, false, faces.len());
+    };
+    let Some(cap) = face_ring(ctx, face, frame) else {
+        return (None, None, false, 1);
+    };
+    let size = ring
+        .iter()
+        .flat_map(|a| ring.iter().map(move |b| super::sketch::distance(*a, *b)))
         .fold(0.0_f64, f64::max);
     let distance = boundary_distance(ring, &cap);
-    (Some(distance / size.max(MM)), ratio(moments(ring).0, Some(moments(&cap).0)), distance.is_finite() && boundary_equal(ring, &cap), 1)
+    (
+        Some(distance / size.max(MM)),
+        ratio(moments(ring).0, Some(moments(&cap).0)),
+        distance.is_finite() && boundary_equal(ring, &cap),
+        1,
+    )
 }
 
 /// Every source segment must be covered by collinear target intervals in both
 /// directions. Testing vertices alone would accept different connectivity.
 fn boundary_equal(a: &[P2], b: &[P2]) -> bool {
-    if a.len() < 3 || b.len() < 3 || a.len() > 4096 || b.len() > 4096
-        || a.iter().chain(b).flatten().any(|v| !v.is_finite()) { return false; }
-    let covered = |a: &[P2], b: &[P2]| a.iter().zip(a.iter().cycle().skip(1)).take(a.len()).all(|(x,y)| {
-        let d = [y[0]-x[0],y[1]-x[1]];
-        let length = d[0].hypot(d[1]);
-        if length <= MM { return false; }
-        let mut intervals = Vec::new();
-        for (p,q) in b.iter().zip(b.iter().cycle().skip(1)).take(b.len()) {
-            let projection = |v: &P2| ((v[0]-x[0])*d[0]+(v[1]-x[1])*d[1])/length;
-            let height = |v: &P2| ((v[0]-x[0])*d[1]-(v[1]-x[1])*d[0]).abs()/length;
-            if height(p) <= MM && height(q) <= MM {
-                let start = projection(p).min(projection(q)).max(0.0);
-                let end = projection(p).max(projection(q)).min(length);
-                if end >= start { intervals.push((start,end)); }
-            }
-        }
-        intervals.sort_by(|a,b| a.0.total_cmp(&b.0));
-        let mut through = 0.0_f64;
-        for (start,end) in intervals {
-            if start > through + MM { return false; }
-            through = through.max(end);
-        }
-        through >= length-MM
-    });
-    covered(a,b) && covered(b,a)
+    if a.len() < 3
+        || b.len() < 3
+        || a.len() > 4096
+        || b.len() > 4096
+        || a.iter().chain(b).flatten().any(|v| !v.is_finite())
+    {
+        return false;
+    }
+    let covered = |a: &[P2], b: &[P2]| {
+        a.iter()
+            .zip(a.iter().cycle().skip(1))
+            .take(a.len())
+            .all(|(x, y)| {
+                let d = [y[0] - x[0], y[1] - x[1]];
+                let length = d[0].hypot(d[1]);
+                if length <= MM {
+                    return false;
+                }
+                let mut intervals = Vec::new();
+                for (p, q) in b.iter().zip(b.iter().cycle().skip(1)).take(b.len()) {
+                    let projection =
+                        |v: &P2| ((v[0] - x[0]) * d[0] + (v[1] - x[1]) * d[1]) / length;
+                    let height =
+                        |v: &P2| ((v[0] - x[0]) * d[1] - (v[1] - x[1]) * d[0]).abs() / length;
+                    if height(p) <= MM && height(q) <= MM {
+                        let start = projection(p).min(projection(q)).max(0.0);
+                        let end = projection(p).max(projection(q)).min(length);
+                        if end >= start {
+                            intervals.push((start, end));
+                        }
+                    }
+                }
+                intervals.sort_by(|a, b| a.0.total_cmp(&b.0));
+                let mut through = 0.0_f64;
+                for (start, end) in intervals {
+                    if start > through + MM {
+                        return false;
+                    }
+                    through = through.max(end);
+                }
+                through >= length - MM
+            })
+    };
+    covered(a, b) && covered(b, a)
 }
 
 /// Bidirectional segment distance accepts split collinear edges and reversed loops.
 fn boundary_distance(a: &[P2], b: &[P2]) -> f64 {
-    let directed = |a: &[P2], b: &[P2]| a.iter().map(|p| {
-        b.iter().zip(b.iter().cycle().skip(1)).take(b.len()).map(|(x,y)| {
-            let dx = y[0]-x[0]; let dy = y[1]-x[1];
-            let length = dx*dx+dy*dy;
-            let t = if length > 0.0 { (((p[0]-x[0])*dx+(p[1]-x[1])*dy)/length).clamp(0.0,1.0) } else { 0.0 };
-            super::sketch::distance(*p, [x[0]+t*dx,x[1]+t*dy])
-        }).fold(f64::INFINITY, f64::min)
-    }).fold(0.0_f64, f64::max);
-    directed(a,b).max(directed(b,a))
+    let directed = |a: &[P2], b: &[P2]| {
+        a.iter()
+            .map(|p| {
+                b.iter()
+                    .zip(b.iter().cycle().skip(1))
+                    .take(b.len())
+                    .map(|(x, y)| {
+                        let dx = y[0] - x[0];
+                        let dy = y[1] - x[1];
+                        let length = dx * dx + dy * dy;
+                        let t = if length > 0.0 {
+                            (((p[0] - x[0]) * dx + (p[1] - x[1]) * dy) / length).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        super::sketch::distance(*p, [x[0] + t * dx, x[1] + t * dy])
+                    })
+                    .fold(f64::INFINITY, f64::min)
+            })
+            .fold(0.0_f64, f64::max)
+    };
+    directed(a, b).max(directed(b, a))
 }
 
 fn moments(ring: &[P2]) -> (f64, P2) {
-    let (mut area, mut x, mut y) = (0.0,0.0,0.0);
-    for (a,b) in ring.iter().zip(ring.iter().cycle().skip(1)).take(ring.len()) {
-        let c = a[0]*b[1]-b[0]*a[1]; area += c; x += (a[0]+b[0])*c; y += (a[1]+b[1])*c;
+    let (mut area, mut x, mut y) = (0.0, 0.0, 0.0);
+    for (a, b) in ring
+        .iter()
+        .zip(ring.iter().cycle().skip(1))
+        .take(ring.len())
+    {
+        let c = a[0] * b[1] - b[0] * a[1];
+        area += c;
+        x += (a[0] + b[0]) * c;
+        y += (a[1] + b[1]) * c;
     }
-    ((area/2.0).abs(), [x/(3.0*area),y/(3.0*area)])
+    ((area / 2.0).abs(), [x / (3.0 * area), y / (3.0 * area)])
 }
-fn sub(a: V3,b: V3)->V3 { [a[0]-b[0],a[1]-b[1],a[2]-b[2]] }
-fn add(a: V3,b: V3)->V3 { [a[0]+b[0],a[1]+b[1],a[2]+b[2]] }
-fn model_point(p: P2, f: &cap::End)->V3 { add(f.origin,add(f.x.map(|v|v*p[0]),f.y.map(|v|v*p[1]))) }
-fn rotate(p: V3, axis: V3, angle: f64)->V3 {
-    let c=angle.cos(); let s=angle.sin(); let k=dot(p,axis)*(1.0-c); let v=cross(axis,p);
-    [p[0]*c+v[0]*s+axis[0]*k,p[1]*c+v[1]*s+axis[1]*k,p[2]*c+v[2]*s+axis[2]*k]
+fn sub(a: V3, b: V3) -> V3 {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn add(a: V3, b: V3) -> V3 {
+    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
+}
+fn model_point(p: P2, f: &cap::End) -> V3 {
+    add(f.origin, add(f.x.map(|v| v * p[0]), f.y.map(|v| v * p[1])))
+}
+fn rotate(p: V3, axis: V3, angle: f64) -> V3 {
+    let c = angle.cos();
+    let s = angle.sin();
+    let k = dot(p, axis) * (1.0 - c);
+    let v = cross(axis, p);
+    [
+        p[0] * c + v[0] * s + axis[0] * k,
+        p[1] * c + v[1] * s + axis[1] * k,
+        p[2] * c + v[2] * s + axis[2] * k,
+    ]
 }
 
 #[cfg(test)]
@@ -275,32 +486,55 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    fn xyz(p: V3) -> Value { json!({"x":p[0],"y":p[1],"z":p[2]}) }
+    fn xyz(p: V3) -> Value {
+        json!({"x":p[0],"y":p[1],"z":p[2]})
+    }
 
     fn fixture(angle: f64, caps: bool) -> (Value, Value) {
-        let ring = [[2.0,0.0],[4.0,0.0],[4.0,3.0],[2.0,3.0]];
+        let ring = [[2.0, 0.0], [4.0, 0.0], [4.0, 3.0], [2.0, 3.0]];
         let entities: Vec<_> = ring.iter().zip(ring.iter().cycle().skip(1)).take(4).enumerate()
             .map(|(i,(a,b))| json!({"id":format!("e{i}"),"sketch":"s","construction":false,
                 "geometry":{"kind":"line","start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}},"endpoint_refs":[]})).collect();
-        let members: Vec<_> = (0..4).map(|i| json!({"entity":format!("e{i}"),"reversed":false})).collect();
+        let members: Vec<_> = (0..4)
+            .map(|i| json!({"entity":format!("e{i}"),"reversed":false}))
+            .collect();
         let mut topology = json!({"faces":[],"surfaces":[],"loops":[],"coedges":[],"edges":[],"vertices":[],"curves":[],"points":[]});
         if caps {
-            for (index,theta) in [0.0,angle].into_iter().enumerate() {
-                let normal = rotate([0.0,0.0,1.0],[0.0,1.0,0.0],theta);
+            for (index, theta) in [0.0, angle].into_iter().enumerate() {
+                let normal = rotate([0.0, 0.0, 1.0], [0.0, 1.0, 0.0], theta);
                 topology["surfaces"].as_array_mut().unwrap().push(json!({"id":format!("surface{index}"),"geometry":{"value":{"kind":"plane","normal":xyz(normal),"origin":xyz([0.0;3])}}}));
                 topology["faces"].as_array_mut().unwrap().push(json!({"id":format!("face{index}"),"surface":format!("surface{index}"),"loops":{"outer":format!("loop{index}")}}));
-                let uses: Vec<_> = (0..4).map(|i| json!(format!("coedge{index}-{i}"))).collect();
-                topology["loops"].as_array_mut().unwrap().push(json!({"id":format!("loop{index}"),"boundary":{"coedges":uses}}));
-                for (i,(a,b)) in ring.iter().zip(ring.iter().cycle().skip(1)).take(4).enumerate() {
+                let uses: Vec<_> = (0..4)
+                    .map(|i| json!(format!("coedge{index}-{i}")))
+                    .collect();
+                topology["loops"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id":format!("loop{index}"),"boundary":{"coedges":uses}}));
+                for (i, (a, b)) in ring
+                    .iter()
+                    .zip(ring.iter().cycle().skip(1))
+                    .take(4)
+                    .enumerate()
+                {
                     let edge = format!("edge{index}-{i}");
                     let curve = format!("curve{index}-{i}");
                     let start = format!("v{index}-{i}-start");
                     let end = format!("v{index}-{i}-end");
-                    topology["coedges"].as_array_mut().unwrap().push(json!({"id":format!("coedge{index}-{i}"),"edge":edge}));
+                    topology["coedges"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id":format!("coedge{index}-{i}"),"edge":edge}));
                     topology["edges"].as_array_mut().unwrap().push(json!({"id":edge,"ends":{"start":start,"end":end},"carrier":{"curve":curve}}));
-                    topology["curves"].as_array_mut().unwrap().push(json!({"id":curve,"geometry":{"value":{"kind":"line"}}}));
-                    for (vertex,p) in [(start,a),(end,b)] {
-                        topology["vertices"].as_array_mut().unwrap().push(json!({"id":vertex,"point":vertex}));
+                    topology["curves"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id":curve,"geometry":{"value":{"kind":"line"}}}));
+                    for (vertex, p) in [(start, a), (end, b)] {
+                        topology["vertices"]
+                            .as_array_mut()
+                            .unwrap()
+                            .push(json!({"id":vertex,"point":vertex}));
                         topology["points"].as_array_mut().unwrap().push(json!({"id":vertex,"position":xyz(rotate([p[0],p[1],0.0],[0.0,1.0,0.0],theta))}));
                     }
                 }
@@ -312,50 +546,70 @@ mod tests {
             "profile":{"kind":"sketch_profiles","value":{"sketch":"s","profiles":[0]}},
             "axis":{"origin":xyz([0.0;3]),"direction":xyz([0.0,1.0,0.0])},
             "extent":{"kind":"one_sided","termination":{"kind":"angle","angle":angle}}}}}}}});
-        (wire,feature)
+        (wire, feature)
     }
 
     fn evidence(wire: &Value, feature: &Value, volume: Option<f64>) -> Evidence {
         let mut ctx = Context::testing(wire);
-        super::super::sketch::map(&json!({"id":"sketch-feature","name":"Sketch"}),
-            &json!({"sketch":{"kind":"planar","sketch":"s"}}), &mut ctx,
-            &mut dutchman_core::Report::default()).unwrap();
-        inspect(feature,&ctx,volume)
+        super::super::sketch::map(
+            &json!({"id":"sketch-feature","name":"Sketch"}),
+            &json!({"sketch":{"kind":"planar","sketch":"s"}}),
+            &mut ctx,
+            &mut dutchman_core::Report::default(),
+        )
+        .unwrap();
+        inspect(feature, &ctx, volume)
     }
 
     #[test]
     fn partial_revolve_requires_both_stored_cap_boundaries() {
-        let (mut wire,feature) = fixture(std::f64::consts::FRAC_PI_2,true);
-        let fit = evidence(&wire,&feature,None);
+        let (mut wire, feature) = fixture(std::f64::consts::FRAC_PI_2, true);
+        let fit = evidence(&wire, &feature, None);
         assert!(fit.confirmed, "{}", fit.step);
-        assert_eq!(fit.planar_end_faces,Some(2));
-        wire["history_bodies"][0]["topology"]["faces"].as_array_mut().unwrap().pop();
-        assert!(!evidence(&wire,&feature,None).confirmed);
+        assert_eq!(fit.planar_end_faces, Some(2));
+        wire["history_bodies"][0]["topology"]["faces"]
+            .as_array_mut()
+            .unwrap()
+            .pop();
+        assert!(!evidence(&wire, &feature, None).confirmed);
         wire["history_bodies"] = json!([]);
-        assert_eq!(evidence(&wire,&feature,None).step,"no stored result state");
+        assert_eq!(
+            evidence(&wire, &feature, None).step,
+            "no stored result state"
+        );
     }
 
     #[test]
     fn full_revolve_uses_pappus_only_for_a_new_body_and_requires_measured_volume() {
-        let (wire,mut feature) = fixture(std::f64::consts::TAU,false);
+        let (wire, mut feature) = fixture(std::f64::consts::TAU, false);
         let volume = 6.0 * 3.0 * std::f64::consts::TAU;
-        assert!(evidence(&wire,&feature,Some(volume)).confirmed);
-        assert!(!evidence(&wire,&feature,None).confirmed);
-        assert!(!evidence(&wire,&feature,Some(volume*1.1)).confirmed);
+        assert!(evidence(&wire, &feature, Some(volume)).confirmed);
+        assert!(!evidence(&wire, &feature, None).confirmed);
+        assert!(!evidence(&wire, &feature, Some(volume * 1.1)).confirmed);
         feature["definition"]["value"]["value"]["op"] = json!("cut");
-        assert!(!evidence(&wire,&feature,Some(volume)).confirmed);
+        assert!(!evidence(&wire, &feature, Some(volume)).confirmed);
         feature["definition"]["value"]["value"]["op"] = json!("new_body");
-        feature["definition"]["value"]["value"]["construction"]["value"]["axis"]["origin"] = xyz([0.0,0.0,1.0]);
-        assert_eq!(evidence(&wire,&feature,Some(volume)).axis_in_profile_plane,Some(false));
+        feature["definition"]["value"]["value"]["construction"]["value"]["axis"]["origin"] =
+            xyz([0.0, 0.0, 1.0]);
+        assert_eq!(
+            evidence(&wire, &feature, Some(volume)).axis_in_profile_plane,
+            Some(false)
+        );
     }
 
     #[test]
     fn split_edges_preserve_boundaries_but_equal_area_or_shared_vertices_do_not() {
-        let square = [[0.0,0.0],[4.0,0.0],[4.0,4.0],[0.0,4.0]];
-        let split = [[0.0,0.0],[2.0,0.0],[4.0,0.0],[4.0,4.0],[0.0,4.0]];
-        assert!(boundary_equal(&square,&split));
-        assert!(boundary_equal(&split,&square));
-        assert!(!boundary_equal(&square,&[[0.0,0.0],[4.0,4.0],[4.0,0.0],[0.0,4.0]]));
-        assert!(!boundary_equal(&square,&[[-2.0,1.0],[6.0,1.0],[6.0,3.0],[-2.0,3.0]]));
+        let square = [[0.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        let split = [[0.0, 0.0], [2.0, 0.0], [4.0, 0.0], [4.0, 4.0], [0.0, 4.0]];
+        assert!(boundary_equal(&square, &split));
+        assert!(boundary_equal(&split, &square));
+        assert!(!boundary_equal(
+            &square,
+            &[[0.0, 0.0], [4.0, 4.0], [4.0, 0.0], [0.0, 4.0]]
+        ));
+        assert!(!boundary_equal(
+            &square,
+            &[[-2.0, 1.0], [6.0, 1.0], [6.0, 3.0], [-2.0, 3.0]]
+        ));
     }
 }

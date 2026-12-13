@@ -38,10 +38,14 @@ pub(crate) struct Measure {
 /// beside the replay, when it has one body, for the distance between their surfaces.
 pub(crate) trait Host {
     /// Compare the complete candidate state with its own stored result, including surfaces.
-    fn result_fit(&mut self, _feature: &Value, _prefix: &History, _budget: Duration) -> Fit { Fit::Unknown }
+    fn result_fit(&mut self, _feature: &Value, _prefix: &History, _budget: Duration) -> Fit {
+        Fit::Unknown
+    }
 
     /// Volume of the uniquely bound stored result body, measured by the kernel.
-    fn result_volume(&mut self, _feature: &Value, _budget: Duration) -> Option<f64> { None }
+    fn result_volume(&mut self, _feature: &Value, _budget: Duration) -> Option<f64> {
+        None
+    }
 
     /// Complete final-body measurements and a surface comparison for every body.
     fn extent_fit(&mut self, _prefix: &History, _budget: Duration) -> Fit {
@@ -305,52 +309,104 @@ pub(super) fn map(
 
 /// Enumerate source regions even at intermediate features. Whole-carrier readings
 /// are only the fallback when loop regions cannot be enumerated.
-fn source_candidates(feature: &Value, ctx: &Context, history: &History, params: &[Value]) -> Vec<Value> {
+fn source_candidates(
+    feature: &Value,
+    ctx: &Context,
+    history: &History,
+    params: &[Value],
+) -> Vec<Value> {
     let first = candidates(feature, ctx);
-    if first.is_empty() { return first; }
-    match regions(feature, ctx, history, params, &mut Unmeasured, Instant::now()) {
+    if first.is_empty() {
+        return first;
+    }
+    match regions(
+        feature,
+        ctx,
+        history,
+        params,
+        &mut Unmeasured,
+        Instant::now(),
+    ) {
         Some(Ok(regions)) => regions,
         _ => first,
     }
 }
 
 fn source_confirmed(
-    feature: &Value, ctx: &mut Context, report: &mut Report, history: &mut History,
-    params: &[Value], check: &mut Check<'_>,
+    feature: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+    check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
-    if super::profile_evidence::result(feature, ctx).is_none() { return None; }
+    if super::profile_evidence::result(feature, ctx).is_none() {
+        return None;
+    }
     let started = Instant::now();
     let candidates = source_candidates(feature, ctx, history, params);
-    if candidates.is_empty() { return None; }
+    if candidates.is_empty() {
+        return None;
+    }
     let volume = check.result_volume(feature, MEASURE_BUDGET);
     let mut matches = Vec::new();
     let mut incomplete = false;
     for candidate in &candidates {
-        if started.elapsed() >= MEASURE_BUDGET { return Some(Err(deadline_reason())); }
+        if started.elapsed() >= MEASURE_BUDGET {
+            return Some(Err(deadline_reason()));
+        }
         let evidence = super::profile_evidence::inspect(candidate, ctx, volume);
-        if evidence.confirmed { matches.push(candidate); continue; }
+        if evidence.confirmed {
+            matches.push(candidate);
+            continue;
+        }
         // A kernel comparison of the complete stored state also covers curved
         // profiles and intermediate joins/cuts without guessing a body delta.
-        if evidence.boundary_fraction.is_some() || evidence.volume_ratio.is_some() { continue; }
-        let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut None) else { continue };
+        if evidence.boundary_fraction.is_some() || evidence.volume_ratio.is_some() {
+            continue;
+        }
+        let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut None) else {
+            continue;
+        };
         let remaining = MEASURE_BUDGET.saturating_sub(started.elapsed());
         match check.result_fit(feature, &trial.prefix, remaining) {
-            Fit::Matches(measure) if measure.deviation.is_some_and(|d| d.within()) => matches.push(candidate),
-            Fit::Differs(_) => {},
+            Fit::Matches(measure) if measure.deviation.is_some_and(|d| d.within()) => {
+                matches.push(candidate)
+            }
+            Fit::Differs(_) => {}
             _ => incomplete = true,
         }
     }
     if matches.len() > 1 {
-        return Some(Err("its inferred profile is ambiguous: several candidate regions match its stored result".to_owned()));
+        return Some(Err(
+            "its inferred profile is ambiguous: several candidate regions match its stored result"
+                .to_owned(),
+        ));
     }
-    if started.elapsed() >= MEASURE_BUDGET { return Some(Err(deadline_reason())); }
-    if incomplete { return None; }
-    let [candidate] = matches.as_slice() else { return None };
+    if started.elapsed() >= MEASURE_BUDGET {
+        return Some(Err(deadline_reason()));
+    }
+    if incomplete {
+        return None;
+    }
+    let [candidate] = matches.as_slice() else {
+        return None;
+    };
     let trial = Trial::map(candidate, None, ctx, history, params, &mut None)?;
-    if started.elapsed() >= MEASURE_BUDGET { return Some(Err(deadline_reason())); }
-    let mapped = trial.admit(ctx, history, report, Measure {
-        against: InferredAgainst::StoredBodies, deviation: None,
-    }, candidates.len(), 1);
+    if started.elapsed() >= MEASURE_BUDGET {
+        return Some(Err(deadline_reason()));
+    }
+    let mapped = trial.admit(
+        ctx,
+        history,
+        report,
+        Measure {
+            against: InferredAgainst::StoredBodies,
+            deviation: None,
+        },
+        candidates.len(),
+        1,
+    );
     ctx.profile_unverified = false;
     report.push_coded(Severity::Degraded, describe(feature), "history/profile-region-inferred",
         "Dutchman inferred a unique profile region from the feature's own stored result: matching sweep caps, Pappus volume, or complete stored-state replay");
@@ -360,57 +416,92 @@ fn source_confirmed(
 /// Probe every unresolved selection independently, including features behind a blocker.
 /// Only enums, booleans, counts and dimensionless measurements leave this function.
 pub(crate) fn probe(model: &dutchman_core::Model, check: &mut Check<'_>) -> Value {
-    let Ok(document) = dutchman_core::ir_wire::to_value(&model.ir) else { return json!({"error":"model unavailable"}) };
+    let Ok(document) = dutchman_core::ir_wire::to_value(&model.ir) else {
+        return json!({"error":"model unavailable"});
+    };
     let wire = document.get("model").unwrap_or(&Value::Null);
-    let mut ctx = Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
+    let mut ctx =
+        Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
     ctx.source = Some(model);
     let mut history = History::default();
     let mut rows = Vec::new();
     let mut features: Vec<_> = ctx.arena("features").iter().collect();
     features.sort_by_key(|feature| feature.get("ordinal").and_then(Value::as_u64));
     for feature in features {
-        if feature.get("suppressed").and_then(Value::as_bool) == Some(true) { continue; }
+        if feature.get("suppressed").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
         let kind = super::operation_kind(feature).unwrap_or("other");
         if kind == "sketch" || kind.starts_with("datum") {
-            if let Ok(Mapped::Feature(mapped)) = map_feature(feature, &mut ctx, &mut Report::default(), &mut history.features) {
+            if let Ok(Mapped::Feature(mapped)) = map_feature(
+                feature,
+                &mut ctx,
+                &mut Report::default(),
+                &mut history.features,
+            ) {
                 history.features.push(mapped);
             }
             continue;
         }
-        if !matches!(kind, "extrude" | "revolve") { continue; }
+        if !matches!(kind, "extrude" | "revolve") {
+            continue;
+        }
         let candidates = source_candidates(feature, &ctx, &history, &[]);
-        if candidates.is_empty() { continue; }
+        if candidates.is_empty() {
+            continue;
+        }
         let volume = check.result_volume(feature, MEASURE_BUDGET);
         let started = Instant::now();
-        let evidence: Vec<_> = candidates.iter().map(|candidate| {
-            let evidence = super::profile_evidence::inspect(candidate, &ctx, volume);
-            let mut row = serde_json::to_value(&evidence).unwrap_or(Value::Null);
-            let step = if !evidence.stored_result { "no stored result state" }
-                else if evidence.confirmed { "source evidence matches" }
-                else if let Some(trial) = Trial::map(candidate, None, &ctx, &history, &[], &mut None) {
+        let evidence: Vec<_> = candidates
+            .iter()
+            .map(|candidate| {
+                let evidence = super::profile_evidence::inspect(candidate, &ctx, volume);
+                let mut row = serde_json::to_value(&evidence).unwrap_or(Value::Null);
+                let step = if !evidence.stored_result {
+                    "no stored result state"
+                } else if evidence.confirmed {
+                    "source evidence matches"
+                } else if let Some(trial) =
+                    Trial::map(candidate, None, &ctx, &history, &[], &mut None)
+                {
                     let remaining = MEASURE_BUDGET.saturating_sub(started.elapsed());
-                    if remaining.is_zero() { "probe time allowance exhausted" }
-                    else { match check.result_fit(feature, &trial.prefix, remaining) {
-                        Fit::Matches(_) => "complete stored result matches",
-                        Fit::Unknown => "stored result replay unavailable",
-                        Fit::Differs(why) => body_check_step(&why),
-                    } }
-                } else { "candidate cannot be mapped in the probe context" };
-            if let Some(fields) = row.as_object_mut() { fields.insert("body_check_step".to_owned(),json!(step)); }
-            row
-        }).collect();
+                    if remaining.is_zero() {
+                        "probe time allowance exhausted"
+                    } else {
+                        match check.result_fit(feature, &trial.prefix, remaining) {
+                            Fit::Matches(_) => "complete stored result matches",
+                            Fit::Unknown => "stored result replay unavailable",
+                            Fit::Differs(why) => body_check_step(&why),
+                        }
+                    }
+                } else {
+                    "candidate cannot be mapped in the probe context"
+                };
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("body_check_step".to_owned(), json!(step));
+                }
+                row
+            })
+            .collect();
         rows.push(json!({"kind":kind,"candidate_regions":candidates.len(),"candidates":evidence}));
     }
     json!({"features":rows})
 }
 
 fn body_check_step(reason: &str) -> &'static str {
-    if reason.contains("volume") { "volume mismatch" }
-    else if reason.contains("area") { "area mismatch" }
-    else if reason.contains("face count") { "face count mismatch" }
-    else if reason.contains("surface") { "surface boundary mismatch" }
-    else if reason.contains("bod") { "body count, box or center mismatch" }
-    else { "stored result replay differs" }
+    if reason.contains("volume") {
+        "volume mismatch"
+    } else if reason.contains("area") {
+        "area mismatch"
+    } else if reason.contains("face count") {
+        "face count mismatch"
+    } else if reason.contains("surface") {
+        "surface boundary mismatch"
+    } else if reason.contains("bod") {
+        "body count, box or center mismatch"
+    } else {
+        "stored result replay differs"
+    }
 }
 
 fn circular_start(

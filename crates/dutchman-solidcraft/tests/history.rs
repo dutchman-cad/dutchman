@@ -29086,39 +29086,60 @@ fn an_inferred_region_can_be_confirmed_by_its_exact_stored_cap_boundary() {
 #[test]
 fn an_intermediate_extrude_chooses_one_of_several_regions_from_its_own_result() {
     let profile = json!({"kind":"sketch_selection","value":{"sketch":SKETCH,"selections":["synthetic:opaque:region"]}});
-    let mut model = cube_with_history(10.0,profile,None);
+    let mut model = cube_with_history(10.0, profile, None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let mut topology = wire["geometry"].as_object().unwrap().clone();
-    topology.insert("body".to_owned(),wire["geometry"]["bodies"][0].clone());
+    topology.insert("body".to_owned(), wire["geometry"]["bodies"][0].clone());
     topology.remove("bodies");
     wire["model"]["history_bodies"] = json!([{
         "id":"synthetic:result:body#1","produced_by":"f3d:model:feature#2",
         "state":{"ordinal":1,"identifier":1},"topology":topology
     }]);
-    let points = [[20.0,0.0],[24.0,0.0],[24.0,4.0],[20.0,4.0]];
+    let points = [[20.0, 0.0], [24.0, 0.0], [24.0, 4.0], [20.0, 4.0]];
     let mut members = Vec::new();
     for i in 0..4 {
-        let id = 5+i as u32;
-        wire["model"]["sketch_entities"].as_array_mut().unwrap()
-            .push(line(id,points[i],points[(i+1)%4]));
+        let id = 5 + i as u32;
+        wire["model"]["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(line(id, points[i], points[(i + 1) % 4]));
         members.push(json!({"entity":format!("f3d:model:sketch-entity#{id}"),"reversed":false}));
     }
-    wire["model"]["sketches"][0]["profiles"].as_array_mut().unwrap().push(json!(members));
+    wire["model"]["sketches"][0]["profiles"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!(members));
     wire["model"]["features"].as_array_mut().unwrap().push(json!({
         "id":"synthetic:later:blocker","ordinal":2,"suppressed":false,
         "definition":{"kind":"operation","value":{"kind":"native","value":{"kind":"Synthetic blocker","parameters":{}}}},
         "dependencies":[],"source_properties":{},"source_content":[],"outputs":[]
     }));
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    let (_,report) = convert(&model,&SolidCraftWriter::new().verification(Verification::Off));
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
     let feature = &report.outcome().unwrap().features[1];
-    assert_eq!(feature.status,dutchman_core::FeatureStatus::Mapped,"{report:?}");
-    assert_eq!(feature.inferred.as_ref().unwrap().candidates,2);
-    assert_eq!(feature.inferred.as_ref().unwrap().against,dutchman_core::InferredAgainst::StoredBodies);
+    assert_eq!(
+        feature.status,
+        dutchman_core::FeatureStatus::Mapped,
+        "{report:?}"
+    );
+    assert_eq!(feature.inferred.as_ref().unwrap().candidates, 2);
+    assert_eq!(
+        feature.inferred.as_ref().unwrap().against,
+        dutchman_core::InferredAgainst::StoredBodies
+    );
     assert!(!feature.profile_unverified);
     // Losing the feature-local result must not fall back to unrelated final faces.
     wire["model"]["history_bodies"] = json!([]);
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    let (_,report) = convert(&model,&SolidCraftWriter::new().verification(Verification::Off));
-    assert_eq!(report.outcome().unwrap().features[1].status,dutchman_core::FeatureStatus::Blocked);
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(
+        report.outcome().unwrap().features[1].status,
+        dutchman_core::FeatureStatus::Blocked
+    );
 }
