@@ -748,7 +748,7 @@ fn only_a_group_of_sketches_inside_a_timeline_is_projected() {
                     {"kind": "feature", "value": "extrude"}]),
             )],
         ),
-        "only a group of sketches is projected",
+        "only independent groups are projected",
     );
     declined(
         ordered_with(
@@ -1986,5 +1986,56 @@ fn feature_result_profiles_reach_the_mapper_with_their_producer() {
             "kind":"planar","value":{"kind":"feature","value":producer}})
         );
         assert_eq!(row["dependencies"], json!([producer]));
+    }
+}
+
+#[test]
+fn independent_groups_keep_structural_nodes_beside_the_body_timeline() {
+    use crate::ir_read::{ReadView, Source};
+    for structural in [true, false] {
+        let ir = timeline_beside_section_group(Vec::new());
+        let mut wire = serde_json::to_value(ir).unwrap();
+        let operation = if structural {
+            native("fcstd:tree_node")
+        } else {
+            extrude(1, Some(blind(1.0)), new_body())
+        };
+        wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(feature(3, "Sheet rules", operation));
+        let group = wire["design"]["containers"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["value"]["id"] == SECTIONS)
+            .unwrap();
+        group["value"]["members"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"feature","value":feature_id(3)}));
+        wire["design"]["scopes"][0]["roots"] = json!([SECTIONS, TIMELINE]);
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let projected = super::project(&ir, &mut Report::default());
+        let view = ReadView::new(&ir).unwrap();
+        let timeline = super::timeline::scoped::read(&view, SCOPE);
+        if structural {
+            let (rows, _) = projected.unwrap();
+            let node = rows["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == feature_id(3))
+                .unwrap();
+            assert_eq!(node["definition"]["value"]["kind"], "tree_node");
+            assert_eq!(timeline.source, Source::Design, "{:?}", timeline.fallback);
+            assert_eq!(
+                timeline.rows[0].members,
+                vec![feature_id(1), feature_id(2), feature_id(3)]
+            );
+        } else {
+            assert!(projected.is_none());
+            assert_eq!(timeline.source, Source::Declined);
+        }
     }
 }

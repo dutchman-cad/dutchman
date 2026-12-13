@@ -1804,3 +1804,8 @@ suppressed, later, self-referencing, and non-sketch producers retain named refus
 An inferred profile earlier in the timeline can be checked against a complete, current
 body snapshot stored immediately after that feature. A cache that only aliases the final
 geometry is insufficient. Saved face counts remain part of the checkpoint comparison.
+
+A document group beside a part's feature timeline may retain independent sketches and
+explicit structural tree nodes, including parameter-owning nodes. These groups do not stop
+body history or discard parameter expressions. Unordered body-producing or unknown group
+members still need an established feature order.

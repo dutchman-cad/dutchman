@@ -376,3 +376,31 @@ fn quantity_literals_keep_the_expression_and_its_parameter_reference() {
         "Width[m] + 1[unknown]"
     );
 }
+
+#[test]
+fn a_structural_group_does_not_discard_the_scopes_parameters() {
+    for native_kind in ["fcstd:tree_node", "fcstd:unknown"] {
+        let view = ReadView::from_test_document(json!({"model":{},"design":{
+            "scopes":[{"definition":"part","roots":["group","body"]}],
+            "containers":[
+                {"kind":"ordered","value":{"id":"body","kind":"timeline","members":[
+                    {"kind":"feature","value":"pad"}]}},
+                {"kind":"unordered","value":{"id":"group","kind":"group","members":[
+                    {"kind":"feature","value":"sheet"}]}}
+            ],
+            "features":[{"id":"pad","name":"Pad"},
+                {"id":"sheet","name":"Sheet","definition":{"operation":{
+                    "kind":"native","value":{"kind":native_kind}}}}],
+            "parameters":[parameter("width",0,Some("sheet"))]
+        }}));
+        let result = read(&view, "part");
+        if native_kind.ends_with(":tree_node") {
+            assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+            assert_eq!(result.rows.len(), 1);
+            assert_eq!(result.rows[0].entry.expression, "size / 2");
+            assert_eq!(result.rows[0].owner.as_deref(), Some("sheet"));
+        } else {
+            assert_eq!(result.source, Source::Declined);
+        }
+    }
+}

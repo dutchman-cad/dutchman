@@ -29,6 +29,18 @@ pub(super) struct ScopeOrder {
     pub rolled_back: BTreeSet<String>,
 }
 
+// Sketch owners and explicit structural nodes build no body geometry. Their
+// relative order beside the body timeline does not imply a modelling recipe.
+pub(super) fn independent_group_feature(feature: &Value) -> bool {
+    let Some(operation) = feature.pointer("/definition/operation") else {
+        return false;
+    };
+    matches!(kind(operation), Some("sketch" | "spatial_sketch"))
+        || (kind(operation) == Some("native")
+            && text(payload(operation), "kind").and_then(|name| name.rsplit(':').next())
+                == Some("tree_node"))
+}
+
 /// The order of every scope's history. A design of several scopes, one per product
 /// definition, states each component's own history; a scope with no root container has none.
 pub(super) fn order(design: &Value) -> Result<Order, String> {
@@ -43,10 +55,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
     let several = scopes.len() > 1;
     let mut flat = Flat {
         sketches: rows(design, "features")
-            .filter(|feature| {
-                let operation = feature.get("definition").and_then(|d| d.get("operation"));
-                matches!(operation.and_then(kind), Some("sketch" | "spatial_sketch"))
-            })
+            .filter(|feature| independent_group_feature(feature))
             .filter_map(|feature| text(feature, "id").map(str::to_owned))
             .collect(),
         ..Flat::default()
@@ -121,7 +130,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
 #[derive(Default)]
 struct Flat {
     members: Vec<String>,
-    /// The features that only own a sketch, which is all a group may hold.
+    /// Independent sketch owners and structural nodes a group may hold.
     sketches: BTreeSet<String>,
     seen: BTreeSet<String>,
     containers: BTreeSet<String>,
@@ -160,7 +169,7 @@ fn group(containers: &BTreeMap<&str, &Value>, id: &str, flat: &mut Flat) -> Resu
         }
         if !flat.sketches.contains(target) {
             return Err(format!(
-                "the group {id} holds {target}, which is not a sketch, and only a group of sketches is projected"
+                "the group {id} holds {target}, which is not a sketch or structural node, and only independent groups are projected"
             ));
         }
         if !flat.seen.insert(target.to_owned()) {
