@@ -2672,8 +2672,8 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
         (
             "chamfer",
             json!({"sets":[{"edges":selection,
-            "size":{"kind":"distance","value":lit(json!(2.0))}}]}),
-            vec!["", "/sets/0"],
+            "size":{"kind":"distance","value":lit(json!(2.0))}}],"controls":{}}),
+            vec!["", "/sets/0", "/controls"],
         ),
     ] {
         for location in locations {
@@ -2691,11 +2691,11 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
                     },
                 ),
                 (
-                    json!({"kind":"native","value":"chamfer"}),
+                    json!({"kind":"native","value":"f3d:chamfer"}),
                     if family == "chamfer" {
                         "its resolved historical input topology is missing"
                     } else {
-                        r#"native fillet corner value "chamfer" is not supported yet"#
+                        r#"native fillet corner value "f3d:chamfer" is not supported yet"#
                     },
                 ),
                 (

@@ -1018,9 +1018,9 @@ fn refuse_blend_stated(
         match (kind, super::json::kind(style)) {
             ("fillet", Some("rolling_ball")) | ("chamfer", Some("chamfer")) => {}
             // The legacy Fusion writer accepts exactly corner_type="chamfer".
-            // A native spelling of that same enum has identical semantics; do not
-            // guess at numeric enums or accept other codecs' opaque records.
-            ("chamfer", Some("native")) if payload(style).as_str() == Some("chamfer") => {}
+            // Fusion emits this exact namespaced native enum for that default.
+            // Do not strip prefixes or guess at other codecs' corner semantics.
+            ("chamfer", Some("native")) if payload(style).as_str() == Some("f3d:chamfer") => {}
             ("fillet", Some("setback")) => {
                 return Err("setback fillet corners are not supported yet".into());
             }
@@ -1781,7 +1781,7 @@ mod blend_tests {
         let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":"edge"}}]}});
         let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
         for mut operation in [
-            json!({"sets":[{"edges":selection,"size":{"kind":"distance","value":{"kind":"literal","value":2.0}}}]}),
+            json!({"sets":[{"edges":selection,"size":{"kind":"distance","value":{"kind":"literal","value":2.0}}}],"controls":{}}),
             json!({"groups":[{"edges":selection,"spec":{"kind":"distance","distance":{"kind":"literal","value":2.0}}}]}),
         ] {
             let project = |op: &Value| {
@@ -1800,16 +1800,28 @@ mod blend_tests {
             } else {
                 "/groups/0"
             };
-            for location in ["", group_path] {
+            let mut locations = vec!["", group_path];
+            if operation.get("sets").is_some() {
+                locations.push("/controls");
+            }
+            for location in locations {
                 for style in [
                     Value::Null,
                     json!({"kind":"chamfer"}),
-                    json!({"kind":"native","value":"chamfer"}),
+                    json!({"kind":"native","value":"f3d:chamfer"}),
                 ] {
                     let mut candidate = operation.clone();
                     candidate.pointer_mut(location).unwrap()["corner_style"] = style;
                     assert_eq!(project(&candidate).unwrap().0, baseline);
                 }
+            }
+            for value in ["chamfer", "other:chamfer", "f3d:miter", "f3d:blend"] {
+                let mut candidate = operation.clone();
+                candidate["corner_style"] = json!({"kind":"native","value":value});
+                assert_eq!(
+                    project(&candidate).unwrap_err(),
+                    format!("native chamfer corner value {value:?} is not supported yet")
+                );
             }
             for style in ["miter", "blend", "setback", "native"] {
                 operation["corner_style"] = json!({"kind":style});
