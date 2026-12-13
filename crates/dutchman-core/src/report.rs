@@ -480,6 +480,8 @@ pub struct FeatureOutcome {
     pub source_id: Option<String>,
     /// Source face ids that could not be found during face-profile proof.
     pub selected_face_ids: Vec<String>,
+    /// Face-order evidence for a two-offset fillet, or `none` when unproven.
+    pub fillet_order_evidence: Option<String>,
     /// Link to the features retained in the saved design.
     pub output: FeatureOutput,
     /// Its name in the source, when it has one.

@@ -845,3 +845,9 @@ rebuild features whose kernel results changed once on first open in 0.62.
 SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
 format 23, keeps the default target at 0.52, and preserves all existing writer
 settings and version gates.
+
+Two-offset fillet face order uses the topology stored immediately after that fillet,
+when available, so later cuts or blends cannot erase the proof. Without a stored
+result it uses final faces. If neither side order is proven it stops; the schema's
+`offset_one` and `offset_two` names do not bind distances to support-face picks,
+and no operand-order or flip-based proof is inferred from those names.

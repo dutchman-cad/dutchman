@@ -48,7 +48,7 @@
 //!
 //! A two-offset fillet (tangency weight 1) is SolidCraft's `two_distance` fillet, whose section
 //! is the same tangent conic between square faces. Its face order is settled the same way, from
-//! each offset's line on the source's final support faces; an open curved edge is accepted only
+//! each offset's line on the fillet's stored result support faces (or final faces when absent); an open curved edge is accepted only
 //! where it runs on tangentially to a straight one, which settles the order for it.
 
 use std::collections::BTreeSet;
@@ -101,8 +101,9 @@ const TWO_OFFSET_WEIGHT: &str =
 const TWO_OFFSET_CURVE: &str = "two-offset fillets on curved edges that do not run on from a straight input edge are not supported yet: which face takes which offset cannot be proven";
 const TWO_OFFSET_SQUARE: &str =
     "two-offset fillets on non-perpendicular input faces are not supported yet";
-const TWO_OFFSET_UNSHOWN: &str = "two-offset fillets need the source's final faces to show where each offset ends, and they do not either way round, which is not supported yet";
-const TWO_OFFSET_BOTH: &str = "two-offset fillets whose offsets the source's final body shows both ways round are not supported yet";
+const TWO_OFFSET_UNSHOWN: &str = "two-offset fillets need the source faces to show where each offset ends, and they do not either way round, which is not supported yet";
+const TWO_OFFSET_BOTH: &str =
+    "two-offset fillets whose offsets the source body shows both ways round are not supported yet";
 const CURVATURE: &str = "curvature-continuous fillets are not supported yet: SolidCraft's curvature-continuous fillet has a different fullness, which would change the fillet's shape";
 /// The first SolidCraft release whose `type: curvature` fillet can take the source's fullness.
 /// Up to 0.60.1 its fullness is fixed (equal in area to the circular fillet), while Fusion's
@@ -183,7 +184,8 @@ pub(crate) struct Unequal {
     /// The source's final circular edges, for chamfers on full circles.
     circles: Vec<CutCircle>,
     /// A two-offset fillet: each offset ends on its own support face, not on one blend face.
-    fillet: bool,
+    pub(super) fillet: bool,
+    pub(super) evidence: &'static str,
 }
 
 /// Circle geometry used to locate an unequal chamfer's resulting edges.
@@ -928,6 +930,7 @@ fn group(
     if two_offsets && !runs_on_from_straight(&inputs) {
         return Err(TWO_OFFSET_CURVE.to_owned());
     }
+    let (proof_ctx, evidence) = result_context(feature, ctx, two_offsets)?;
     let unequal = match setbacks {
         Some(_) if !two_offsets && inputs.iter().any(|input| !input.straight && input.circle.is_none()) => return Err(
             "unequal chamfers on curved input edges other than full circles are not supported yet"
@@ -938,16 +941,17 @@ fn group(
                 distance,
                 second,
                 faces: if inputs.iter().any(|input| input.straight) {
-                    source_faces(ctx)?
+                    proof_ctx.iter().map(source_faces).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect()
                 } else {
                     Vec::new()
                 },
                 circles: if inputs.iter().any(|input| input.circle.is_some()) {
-                    source_circles(ctx)?
+                    proof_ctx.iter().map(source_circles).collect::<Result<Vec<_>, _>>()?.into_iter().flatten().collect()
                 } else {
                     Vec::new()
                 },
                 fillet: two_offsets,
+                evidence,
             })
         }
         None => None,
@@ -2161,6 +2165,51 @@ impl Cut {
             supports: None,
         }
     }
+}
+
+/// Prefer topology explicitly bound to this feature, never a later feature's result.
+fn result_context<'a>(
+    feature: &Value,
+    ctx: &Context<'a>,
+    fillet: bool,
+) -> Result<(Vec<Context<'a>>, &'static str), String> {
+    let id = feature.get("id").and_then(Value::as_str);
+    let nests: Vec<&Value> = ctx
+        .arena("history_bodies")
+        .iter()
+        .filter(|nest| {
+            fillet && id.is_some() && nest.get("produced_by").and_then(Value::as_str) == id
+        })
+        .collect();
+    if nests.len() > PLANES {
+        return Err("too many stored fillet result bodies to prove face order".to_owned());
+    }
+    // Resolve each local topology separately before combining geometric evidence.
+    if nests.is_empty() {
+        return Ok((
+            vec![Context::new(ctx.model).with_geometry(ctx.geometry)],
+            "final faces",
+        ));
+    }
+    let mut contexts = Vec::new();
+    let mut faces = 0usize;
+    let mut edges = 0usize;
+    for nest in nests {
+        let topology = nest
+            .get("topology")
+            .ok_or("the fillet's stored result topology is missing")?;
+        let local = Context::new(topology).with_geometry(topology);
+        faces = faces.saturating_add(local.arena("faces").len());
+        edges = edges.saturating_add(local.arena("edges").len());
+        if faces > PLANES || edges > LINES {
+            return Err(
+                "the fillet's stored result has too many faces or edges to prove face order"
+                    .to_owned(),
+            );
+        }
+        contexts.push(local);
+    }
+    Ok((contexts, "own result state"))
 }
 
 /// The source's final planar faces with their straight boundary edges.
@@ -4591,6 +4640,7 @@ mod tests {
             faces,
             circles: Vec::new(),
             fillet: false,
+            evidence: "final faces",
         }
     }
 
@@ -4654,6 +4704,95 @@ mod tests {
         let mut unequal = unequal(super::Second::Distance(second), faces);
         unequal.fillet = true;
         super::cuts(&unequal, inputs, &vec![cube("A", 0.0)], &[])
+    }
+
+    #[test]
+    fn stored_fillet_supports_prove_offsets_after_final_faces_disappear() {
+        let mut topology = json!({"faces": [], "surfaces": [], "loops": [],
+            "coedges": [], "edges": [], "vertices": [], "points": [], "curves": []});
+        for (i, face) in supports(1.0, 3.0).into_iter().enumerate() {
+            let id = format!("{i}");
+            let (a, b) = face.lines[0];
+            topology["faces"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": id, "surface": id,
+                "loops": {"outer": id}}));
+            topology["surfaces"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": id,
+                "geometry": {"value": {"kind": "plane", "normal": face.normal,
+                    "origin": a}}}));
+            topology["loops"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": id,
+                "boundary": {"coedges": [id]}}));
+            topology["coedges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": id, "edge": id}));
+            topology["edges"].as_array_mut().unwrap().push(json!({"id": id,
+                "ends": {"start": format!("{i}a"), "end": format!("{i}b")}, "carrier": {"curve": id}}));
+            topology["curves"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id": id,
+                "geometry": {"value": {"kind": "line"}}}));
+            for (suffix, position) in [("a", a), ("b", b)] {
+                let vertex = format!("{i}{suffix}");
+                topology["vertices"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id": vertex, "point": vertex}));
+                topology["points"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id": vertex, "position": position}));
+            }
+        }
+        let model =
+            json!({"faces": [], "history_bodies": [{"produced_by": "f", "topology": topology}]});
+        let ctx = Context::testing(&model);
+        let (own, evidence) = super::result_context(&json!({"id": "f"}), &ctx, true).unwrap();
+        assert_eq!(evidence, "own result state");
+        let faces = super::source_faces(own.first().unwrap()).unwrap();
+        assert_eq!(faces.len(), 2);
+        assert!(two_offset_cuts(3.0, faces, &[top_front(0.0)]).is_ok());
+        assert!(
+            two_offset_cuts(3.0, super::source_faces(&ctx).unwrap(), &[top_front(0.0)]).is_err()
+        );
+    }
+
+    #[test]
+    fn fillet_face_evidence_prefers_its_own_result_and_never_a_later_one() {
+        let model = json!({"faces": [{"id": "final"}], "history_bodies": [
+            {"produced_by": "f", "topology": {"faces": [{"id": "own"}]}},
+            {"produced_by": "later", "topology": {"faces": [{"id": "later"}]}}
+        ]});
+        let ctx = Context::testing(&model);
+        let feature = json!({"id": "f"});
+        let (own, evidence) = super::result_context(&feature, &ctx, true).unwrap();
+        assert_eq!(evidence, "own result state");
+        assert_eq!(own.first().unwrap().arena("faces"), &[json!({"id": "own"})]);
+        let absent = json!({"id": "absent"});
+        let (final_body, evidence) = super::result_context(&absent, &ctx, true).unwrap();
+        assert_eq!(evidence, "final faces");
+        assert_eq!(
+            final_body.first().unwrap().arena("faces"),
+            &[json!({"id": "final"})]
+        );
+        // An existing result with no support faces must not borrow later/final faces.
+        let empty = json!({"history_bodies": [{"produced_by": "f", "topology": {}}],
+            "faces": [{"id": "final"}]});
+        let ctx = Context::testing(&empty);
+        let (own, evidence) = super::result_context(&feature, &ctx, true).unwrap();
+        assert_eq!(evidence, "own result state");
+        assert!(super::source_faces(own.first().unwrap())
+            .unwrap()
+            .is_empty());
+        assert!(two_offset_cuts(3.0, vec![], &[top_front(0.0)]).is_err());
     }
 
     #[test]
@@ -5036,6 +5175,7 @@ mod tests {
             faces: Vec::new(),
             circles,
             fillet: false,
+            evidence: "final faces",
         };
         let cuts = |unequal: &super::Unequal, faces: &[Vec<crate::verify::ReplayedFace>]| {
             super::cuts(
@@ -5111,6 +5251,7 @@ mod tests {
             faces: Vec::new(),
             circles: vec![circle(10.0, 3.5), circle(8.0, 2.5)],
             fillet: false,
+            evidence: "final faces",
         };
         pending.unequal = Some(unequal.clone());
         let before = vec![

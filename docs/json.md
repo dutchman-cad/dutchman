@@ -2545,3 +2545,8 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+`history.features[].fillet_order_evidence` is optional for two-offset fillets:
+`own result state` or `final faces` identifies a successful face-order proof;
+`none` means it was not established. Absent when that proof was not attempted.
+Operand order is not used without an explicit schema binding to support faces.

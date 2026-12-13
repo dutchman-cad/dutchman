@@ -1670,6 +1670,7 @@ fn map_into(
         let outcome = |status, reason: Option<String>| FeatureOutcome {
             source_id: feature.get("id").and_then(Value::as_str).map(str::to_owned),
             selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
             output: Default::default(),
             name: name(feature).map(str::to_owned),
             kind: kind(feature),
@@ -2668,6 +2669,18 @@ pub(crate) fn prove_blends(
             }
             proven => proven,
         };
+        if let Some(unequal) = pending.unequal.as_ref().filter(|u| u.fillet) {
+            if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
+                outcome.fillet_order_evidence = Some(
+                    if proven.is_ok() {
+                        unequal.evidence
+                    } else {
+                        "none"
+                    }
+                    .to_owned(),
+                );
+            }
+        }
         let admitted = proven.is_ok();
         match proven {
             Ok(proven @ (Proven::Bodies { .. } | Proven::Path)) => {
@@ -3467,6 +3480,7 @@ mod tests {
             .map(|_| FeatureOutcome {
                 source_id: None,
                 selected_face_ids: Vec::new(),
+                fillet_order_evidence: None,
                 output: Default::default(),
                 name: None,
                 kind: "fillet".to_owned(),
@@ -4618,6 +4632,7 @@ mod tests {
         let outcome = |final_body: bool| FeatureOutcome {
             source_id: None,
             selected_face_ids: Vec::new(),
+            fillet_order_evidence: None,
             output: Default::default(),
             name: Some("Base Feature 1".to_owned()),
             kind: "base_feature".to_owned(),
