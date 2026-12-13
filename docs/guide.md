@@ -1848,3 +1848,6 @@ curves prove exactly one simple closed line region and the source body check con
 that inferred selection. A closed boundary alone does not confirm a native pick.
 Several regions or incomplete
 geometry still require the existing source-body confirmation.
+
+Native body operand limits and diagnostic scripts are described in
+[native body operands](native-body-reference.md).

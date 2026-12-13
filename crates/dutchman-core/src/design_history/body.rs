@@ -290,6 +290,118 @@ fn moved_bodies(value: Option<&Value>) -> Result<Vec<String>, String> {
     }
     Ok(bodies)
 }
+/// Resolve operands against the consumer's exact stored evaluation. Native text is
+/// provenance; only resolved topology or an edge/face witness can prove ownership.
+pub(super) fn input_bodies(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Vec<String>, String> {
+    super::ops::refuse_stated(value, &["at", "picks"], &[])?;
+    if value.get("at") != Some(&json!({"kind":"input"})) {
+        return Err("its body selection is not at its input state".into());
+    }
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| text(s, "input_of") == Some(feature));
+    let state = states.next().ok_or("its input topology is missing")?;
+    if states.next().is_some() {
+        return Err("its input topology is ambiguous".into());
+    }
+    let held = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .filter(|v| v.len() <= 10_000)
+        .ok_or("its input bodies are missing")?;
+    let picks = value
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|v| {
+            !v.is_empty()
+                && v.len() <= 10_000
+                && value.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+        })
+        .ok_or("its body picks are missing or exceed the limit")?;
+    let refusal = "a native body reference is not supported yet: its body is not resolved in this feature's earlier input evaluation; provide a resolved input body or face/edge witness";
+    let mut bodies = BTreeSet::new();
+    for pick in picks {
+        super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
+        let resolved = pick.get("resolved").and_then(Value::as_array);
+        let entity = match resolved.map(Vec::as_slice) {
+            Some([entity]) => Some(entity),
+            Some(_) => return Err("its body pick must resolve to one identity".into()),
+            None => pick.get("target"),
+        }
+        .ok_or(refusal)?;
+        let mut body = (kind(entity) == Some("body"))
+            .then(|| payload(entity).as_str())
+            .flatten()
+            .filter(|id| held.iter().any(|v| v.as_str() == Some(id)));
+        if body.is_none() && kind(entity) == Some("face") {
+            body = state
+                .get("face_owners")
+                .and_then(Value::as_array)
+                .and_then(|owners| {
+                    owners
+                        .iter()
+                        .find(|row| row.get("face") == Some(payload(entity)))
+                })
+                .and_then(|row| text(row, "body"));
+        }
+        if body.is_none() {
+            let face_selection =
+                json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+            if let Ok(faces) =
+                super::extent::input_faces(&face_selection, feature, &plan.input_topologies)
+            {
+                let face = faces.pointer("/value/faces/0");
+                body = state
+                    .get("face_owners")
+                    .and_then(Value::as_array)
+                    .and_then(|owners| owners.iter().find(|row| row.get("face") == face))
+                    .and_then(|row| text(row, "body"));
+            }
+        }
+        if body.is_none() {
+            let edges = state
+                .get("edges")
+                .and_then(Value::as_array)
+                .map(Vec::as_slice)
+                .unwrap_or(&[]);
+            if let Ok(edge) = super::ops::resolve_blend_edge(pick, state, edges) {
+                let faces = state
+                    .get("edge_geometry")
+                    .and_then(Value::as_array)
+                    .and_then(|rows| rows.iter().find(|r| text(r, "edge") == Some(edge)))
+                    .and_then(|r| r.get("faces"))
+                    .and_then(Value::as_array);
+                let owners: BTreeSet<_> = state
+                    .get("face_owners")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter(|row| {
+                        faces
+                            .is_some_and(|faces| row.get("face").is_some_and(|f| faces.contains(f)))
+                    })
+                    .filter_map(|row| text(row, "body"))
+                    .collect();
+                if owners.len() == 1 {
+                    body = owners.into_iter().next();
+                }
+            }
+        }
+        let body = body
+            .filter(|id| held.iter().any(|v| v.as_str() == Some(id)))
+            .ok_or(refusal)?;
+        if !bodies.insert(body.to_owned()) {
+            return Err("its body selection repeats a body".into());
+        }
+    }
+    Ok(bodies.into_iter().collect())
+}
+
 pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
     named(value, "body")
 }
@@ -684,12 +796,23 @@ fn combine_selection(
     // tool naming, retention and version gates in the SolidCraft mapper.
     match selection(Some(value)) {
         Ok(bodies) => return Ok((json!({"kind":"bodies","value":bodies}), Vec::new())),
-        Err(reason) if reason == "a native body reference is not supported yet" => {}
-        Err(reason) => return Err(reason),
+        Err(_) => {}
     }
     // Read the neutral resolved identities without replacing a native target with
     // a topology reference (topology references are not typed selection targets).
-    let bodies = named_with_resolved_native(Some(value), "body", true)?;
+    if let Ok(bodies) = input_bodies(value, feature, plan) {
+        let state = plan
+            .input_topologies
+            .iter()
+            .find(|s| text(s, "input_of") == Some(feature))
+            .ok_or("its input topology is missing")?;
+        return Ok((
+            json!({"kind":"historical","value":{"state":state.get("id"),"bodies":bodies}}),
+            Vec::new(),
+        ));
+    }
+    let bodies = named_with_resolved_native(Some(value), "body", true)
+        .map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();
     let mut dependencies = Vec::new();

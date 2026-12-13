@@ -173,3 +173,90 @@ fn accepted_combine_operands_do_not_require_stored_result_resolution() {
         "a native body reference is not supported yet"
     );
 }
+
+#[test]
+fn body_operands_bind_only_to_the_consumers_evaluation() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "bodies":["test:model:body#1"],"faces":["test:model:face#1"],
+        "face_owners":[{"face":"test:model:face#1","body":"test:model:body#1"}],
+        "edges":["test:model:edge#1"],"edge_geometry":[{"edge":"test:model:edge#1","faces":["test:model:face#1"]}]})];
+    for (target, resolved) in [
+        (json!({"kind":"body","value":"test:model:body#1"}), None),
+        (
+            json!({"kind":"feature_result","value":"test:design:feature#1"}),
+            Some(json!({"kind":"body","value":"test:model:body#1"})),
+        ),
+        (
+            json!({"kind":"native","value":{}}),
+            Some(json!({"kind":"body","value":"test:model:body#1"})),
+        ),
+        (
+            json!({"kind":"native","value":{}}),
+            Some(json!({"kind":"face","value":"test:model:face#1"})),
+        ),
+        (
+            json!({"kind":"native","value":{}}),
+            Some(json!({"kind":"edge","value":"test:model:edge#1"})),
+        ),
+    ] {
+        let mut pick = json!({"target":target});
+        if let Some(resolved) = resolved {
+            pick["resolved"] = json!([resolved]);
+        }
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+        assert_eq!(
+            input_bodies(&selection, "consumer", &plan).unwrap(),
+            ["test:model:body#1"]
+        );
+        assert!(input_bodies(&selection, "later", &plan).is_err());
+    }
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"resolved":[{"kind":"body","value":"test:model:body#later"}]}]}});
+    assert!(input_bodies(&selection, "consumer", &plan)
+        .unwrap_err()
+        .contains("not resolved"));
+}
+
+#[test]
+fn native_body_face_witness_uses_the_extent_resolver() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let surface = json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},"normal":{"x":0,"y":0,"z":1}});
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "bodies":["body"],"faces":["face"],"face_owners":[{"face":"face","body":"body"}],
+        "face_geometry":[{"face":"face","surface":surface,"reversed":false}]})];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"witness":{"surface":surface}}]}});
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["body"]
+    );
+    plan.input_topologies[0]["bodies"] = json!([]);
+    assert!(input_bodies(&selection, "consumer", &plan).is_err());
+}
+
+#[test]
+fn native_body_edge_witness_requires_unique_input_ownership() {
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let mut plan = Plan::new(&design).unwrap();
+    let start = json!({"x":0,"y":0,"z":0});
+    let end = json!({"x":2,"y":0,"z":0});
+    let point = json!({"x":1,"y":0,"z":0});
+    plan.input_topologies = vec![json!({"id":"input","input_of":"consumer",
+        "bodies":["body"],"edges":["edge"],
+        "face_owners":[{"face":"face","body":"body"}],
+        "edge_geometry":[{"edge":"edge","faces":["face"],"start":start,"end":end,"interior":point}]})];
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"witness":{"endpoints":[start,end],"point":point}}]}});
+    assert_eq!(
+        input_bodies(&selection, "consumer", &plan).unwrap(),
+        ["body"]
+    );
+    plan.input_topologies[0]["face_owners"] = json!([]);
+    assert!(input_bodies(&selection, "consumer", &plan).is_err());
+}

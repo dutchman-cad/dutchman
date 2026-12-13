@@ -480,7 +480,8 @@ impl<'a> StateIndex<'a> {
         })
     }
 
-    pub(super) fn input_topology(&self, feature: &str) -> Option<Value> {
+    /// The exact stored input evaluation projected to selection topology.
+    pub fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)
     }
     /// A pinned selection names an exact position, never a nearest-state fallback.

@@ -194,7 +194,7 @@ pub(super) fn faces(
 
 // Like blend edges, extent faces must belong to the consumer's stored input state.
 // Native labels are provenance, never topology identities.
-fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
+pub(super) fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
     super::ops::refuse_stated(value, &["at", "picks"], &[])?;
     if value.get("at") != Some(&json!({"kind":"input"}))
         || kind(value.get("picks").unwrap_or(&Value::Null)) != Some("named")

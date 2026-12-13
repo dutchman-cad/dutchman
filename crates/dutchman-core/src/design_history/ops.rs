@@ -354,7 +354,7 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
             fields.remove("kind");
         }
     }
-    let selected = super::body::selection(Some(&selection))?;
+    let selected = super::body::input_bodies(&selection, feature, plan)?;
     let mut states = plan
         .input_topologies
         .iter()
@@ -1398,7 +1398,7 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
 
 // Resolve only whole edges in the consumer's stored input state. A native name is
 // provenance, never an edge id; geometry must identify exactly one member.
-fn resolve_blend_edge<'a>(
+pub(super) fn resolve_blend_edge<'a>(
     pick: &Value,
     state: &'a Value,
     members: &'a [Value],
