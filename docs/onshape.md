@@ -747,3 +747,8 @@ The fallback REST reader uses the STEP member for final geometry only. Its snaps
 design does not replace the Part Studio timeline, sketches, or parameters. When
 REST history is retained in the Onshape namespace, that history takes precedence
 over STEP snapshot rows in the document view.
+
+When a decoded producer has both a captured state-transition output and a
+separate captured tool body, history keeps both as result evidence. Repeated
+body identities keep the state-transition witness once. A captured tool does
+not replace the proof required for a later Boolean selection.

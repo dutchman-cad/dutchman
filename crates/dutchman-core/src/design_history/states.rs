@@ -192,16 +192,16 @@ impl<'a> StateIndex<'a> {
 
     /// Bodies made by a feature, using the shared state resolutions.
     pub fn made_by(&self, feature: &str) -> Vec<StateBody> {
-        let found = made_by_in(self, feature);
-        if !found.is_empty() {
-            return found;
-        }
+        let mut found = made_by_in(self, feature);
+        // A producer may have both a state-transition output and a separately
+        // captured tool result. Neither form of evidence replaces the other.
+        let mut seen: BTreeSet<String> = found.iter().map(|body| body.id.clone()).collect();
         // A feature's unmerged tool can retain its full result after a later
         // input checkpoint replaces the model state at the same position.
         let Some(place) = self.outputs.places.get(feature) else {
             return found;
         };
-        self.ir
+        let tools = self.ir
             .design
             .evaluations
             .iter()
@@ -240,7 +240,9 @@ impl<'a> StateIndex<'a> {
                     })
                     .collect::<Vec<_>>()
             })
-            .collect()
+            .filter(|body| seen.insert(body.id.clone()));
+        found.extend(tools);
+        found
     }
     /// Bodies consumed by a feature, using the shared state resolutions.
     pub fn consumed_by(&self, feature: &str) -> Vec<StateBody> {

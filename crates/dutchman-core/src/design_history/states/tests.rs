@@ -51,6 +51,43 @@ fn history(evaluations: impl FnOnce(&Value, &Value) -> Vec<Value>) -> CadIr {
 }
 
 #[test]
+fn captured_tools_supplement_state_outputs_without_duplicating_bodies() {
+    for distinct in [false, true] {
+        let ir = history(|earlier, nothing| {
+            let tool_records = if distinct {
+                serde_json::from_str::<Value>(
+                    &serde_json::to_string(earlier)
+                        .unwrap()
+                        .replace("synthetic:earlier:", "synthetic:tool:"),
+                )
+                .unwrap()
+            } else {
+                earlier.clone()
+            };
+            let mut tool = state(3, 1, &tool_records);
+            tool["of"] = json!({"kind":"tool","value":feature_id(1)});
+            vec![state(1, 1, earlier), state(2, 2, nothing), tool]
+        });
+        let made = made_by(&ir, &feature_id(1));
+        assert_eq!(made.len(), if distinct { 2 } else { 1 }, "{made:?}");
+        assert_eq!(made[0].id, "synthetic:earlier:body#0");
+        for body in &made {
+            let records = topology(&ir, body).unwrap();
+            assert!(records
+                .bodies
+                .iter()
+                .any(|record| record.id.as_str() == body.id));
+            assert!(!records.faces.is_empty());
+        }
+        if distinct {
+            assert_eq!(made[1].id, "synthetic:tool:body#0");
+        } else {
+            assert_eq!(made[0].evaluation, "test:design:evaluation#1");
+        }
+    }
+}
+
+#[test]
 fn a_body_only_a_stored_state_holds_is_the_one_its_feature_made() {
     let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
     let made = made_by(&ir, &feature_id(1));
