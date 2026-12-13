@@ -32,3 +32,9 @@ Region projection regressions build synthetic typed design sketches and selectio
 in code. Whole-region picks reference directed loops in the projected sketch;
 tests resolve those loop references to check selected edges, holes, and shared-edge
 traversal. Compressed native query decoding remains in cadmpeg.
+
+The design reader retains source members as embedded assets. Equivalent geometry
+and history can therefore have different retained source bytes, for example when
+a bundle uses another accepted schema spelling or adds optional sketch information.
+Regression comparisons verify those expected source differences explicitly and
+require all remaining document fields to agree.

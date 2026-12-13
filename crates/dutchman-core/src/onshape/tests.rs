@@ -2332,6 +2332,37 @@ fn sketch_information_row_count_is_bounded() {
         && loss.detail.contains("row limit")));
 }
 
+// Source assets are part of the design reader's output. A changed source member
+// must differ byte-for-byte even when all projected geometry and history agree.
+fn take_source_asset(model: &mut Value, name: &str) -> Value {
+    let assets = model["assets"].as_array_mut().unwrap();
+    assert_eq!(
+        assets.iter().filter(|asset| asset["name"] == name).count(),
+        1
+    );
+    let index = assets
+        .iter()
+        .position(|asset| asset["name"] == name)
+        .unwrap();
+    assets.remove(index)
+}
+
+fn assert_embedded_source(asset: &Value, bundle: &[u8], name: &str) {
+    use base64::Engine;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bundle)).unwrap();
+    let mut bytes = Vec::new();
+    archive
+        .by_name(name)
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(asset["content"]["kind"], "embedded");
+    let retained = base64::engine::general_purpose::STANDARD
+        .decode(asset["content"]["data"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(retained, bytes);
+}
+
 #[test]
 fn optional_sketch_information_preserves_existing_default_plane_output() {
     let baseline = super::review::decode(FIXTURE);
@@ -2349,10 +2380,23 @@ fn optional_sketch_information_preserves_existing_default_plane_output() {
         );
     });
     let updated = super::review::decode(&bytes);
+    let baseline_wire = super::review::wire(&baseline);
+    let mut updated_wire = super::review::wire(&updated);
+    let name = "partstudios/studio/sketches.json";
+    assert!(baseline_wire["model"]["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|asset| asset["name"] != name));
+    let added = take_source_asset(&mut updated_wire["model"], name);
+    assert_embedded_source(&added, &bytes, name);
     assert_eq!(
-        super::review::wire(&baseline),
-        super::review::wire(&updated)
+        added["id"],
+        "onshape:document:asset#partstudios/studio/sketches.json"
     );
+    assert_eq!(added["media_type"], "application/json");
+    assert_eq!(baseline_wire, updated_wire);
+    super::review::validate(baseline);
     super::review::validate(updated);
 }
 
@@ -2380,8 +2424,18 @@ fn with_schema(schema: &str) -> Vec<u8> {
 
 #[test]
 fn the_neutral_bundle_schema_opens_like_the_dutchman_spelling() {
-    let (old, _) = read(&with_schema("dutchman.onshape-bundle/1"));
-    let (neutral, _) = read(&with_schema("onshape-bundle/1"));
+    let old_bytes = with_schema("dutchman.onshape-bundle/1");
+    let neutral_bytes = with_schema("onshape-bundle/1");
+    let (mut old, _) = read(&old_bytes);
+    let (mut neutral, _) = read(&neutral_bytes);
+    let mut old_manifest = take_source_asset(&mut old, "manifest.json");
+    let mut neutral_manifest = take_source_asset(&mut neutral, "manifest.json");
+    assert_embedded_source(&old_manifest, &old_bytes, "manifest.json");
+    assert_embedded_source(&neutral_manifest, &neutral_bytes, "manifest.json");
+    // Only the manifest's schema spelling changes; retained asset metadata must agree.
+    old_manifest["content"]["data"] = Value::Null;
+    neutral_manifest["content"]["data"] = Value::Null;
+    assert_eq!(old_manifest, neutral_manifest);
     assert_eq!(old, neutral);
 }
 
