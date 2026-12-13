@@ -268,3 +268,9 @@ loops follow the outer loop is refused by name.
 ## Bodies named without geometry
 
 A feature result can name a body without its shape. Later features can still target that body.
+
+Typed design combine features preserve join, cut, and intersection as editable
+Booleans when each target and tool body identity belongs to one earlier stored
+feature result. This includes native picks with an explicit resolved body identity;
+native expressions are not interpreted. Missing, ambiguous, and forward body
+references stay refused with the final geometry retained. Tool retention is preserved.

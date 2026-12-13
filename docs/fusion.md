@@ -1203,3 +1203,9 @@ the feature in the design's global timeline order, including evaluations stored
 in another stream or scope. An unevaluated intervening feature does not hide that
 state. A pinned `at` anchor uses exactly its stated position; it does not fall back
 to a nearby evaluation. Missing input geometry remains a refusal.
+
+Typed design combine features preserve join, cut, and intersection as editable
+Booleans when each target and tool body identity belongs to one earlier stored
+feature result. This includes native picks with an explicit resolved body identity;
+native expressions are not interpreted. Missing, ambiguous, and forward body
+references stay refused with the final geometry retained. Tool retention is preserved.

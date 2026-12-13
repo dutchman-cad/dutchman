@@ -14,14 +14,19 @@ pub(super) fn project(
 ) -> Projection {
     let label = kind(operation).ok_or("its body operation is missing")?;
     let value = payload(operation);
+    let mut dependencies = Vec::new();
     let row = match label {
         "combine" | "split" => {
             let normalized = normalize(operation)?;
             let label = kind(&normalized).ok_or("its split kind is missing")?;
             let mut row = payload(&normalized).clone();
             if label == "combine" {
-                let target = projected_selection(row.pointer("/operands/target"), feature, plan)?;
-                let tools = projected_selection(row.pointer("/operands/tools"), feature, plan)?;
+                let (target, target_dependencies) =
+                    combine_selection(row.pointer("/operands/target"), feature, plan)?;
+                let (tools, tool_dependencies) =
+                    combine_selection(row.pointer("/operands/tools"), feature, plan)?;
+                dependencies.extend(target_dependencies);
+                dependencies.extend(tool_dependencies);
                 if let Some(fields) = row.as_object_mut() {
                     fields.insert("operands".into(), json!({"target":target,"tools":tools}));
                 }
@@ -211,7 +216,9 @@ pub(super) fn project(
         }
         _ => return Err(format!("a {label} is not projected yet")),
     };
-    Ok((row, Vec::new()))
+    dependencies.sort();
+    dependencies.dedup();
+    Ok((row, dependencies))
 }
 pub(super) fn historical(
     selection: Option<&Value>,
@@ -649,16 +656,86 @@ mod topology_target_tests {
     }
 }
 
-/// Preserve the producer of a pinned body instead of treating a local identity as final.
-fn projected_selection(value: Option<&Value>, feature: &str, plan: &Plan) -> Result<Value, String> {
-    if let Some(value) =
-        value.filter(|v| v.pointer("/at/kind").and_then(Value::as_str) == Some("pinned"))
-    {
-        return super::pattern::generated_seeds(value, feature, plan)
-            .map(|(selection, _)| selection);
-    }
-    Ok(json!({"kind":"bodies","value":selection(value)?}))
-}
-
 #[cfg(test)]
 mod tests;
+
+/// Bind combine operands to stored result identities, never to display names or
+/// a guessed single output. The downstream mapper proves the producer replayed.
+fn combine_selection(
+    value: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+) -> Result<(Value, Vec<String>), String> {
+    let refusal = "a named combine body has no unique earlier stored result";
+    let value = value.ok_or(refusal)?;
+    if value.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
+        return super::pattern::generated_seeds(value, feature, plan);
+    }
+    let mut selection = value.clone();
+    // Native targets remain opaque. Only the design reader's explicit resolved
+    // body identity can replace one; no native bytes or expressions are read here.
+    if let Some(picks) = selection
+        .pointer_mut("/picks/value")
+        .and_then(Value::as_array_mut)
+    {
+        if picks.len() > 10_000 {
+            return Err(refusal.into());
+        }
+        for pick in picks {
+            if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native") {
+                let resolved = pick
+                    .get("resolved")
+                    .and_then(Value::as_array)
+                    .ok_or(refusal)?;
+                let [body] = resolved.as_slice() else {
+                    return Err(refusal.into());
+                };
+                if kind(body) != Some("body") {
+                    return Err(refusal.into());
+                }
+                let body = body.clone();
+                if let Some(fields) = pick.as_object_mut() {
+                    fields.insert("target".into(), body);
+                }
+            }
+        }
+    }
+    let bodies = self::selection(Some(&selection))?;
+    let consumer = plan.positions.get(feature).ok_or(refusal)?;
+    let mut references = Vec::new();
+    let mut dependencies = Vec::new();
+    for body in bodies {
+        let mut producers = BTreeSet::new();
+        for state in &plan.result_topologies {
+            let Some(producer) = state.get("output_of").and_then(Value::as_str) else {
+                continue;
+            };
+            if plan
+                .positions
+                .get(producer)
+                .is_some_and(|position| position < consumer)
+                && state
+                    .get("members")
+                    .and_then(Value::as_array)
+                    .is_some_and(|members| {
+                        members.iter().any(|member| {
+                            member.get("kind").and_then(Value::as_str) == Some("body")
+                                && member.get("id").and_then(Value::as_str) == Some(body.as_str())
+                        })
+                    })
+            {
+                producers.insert(producer);
+            }
+        }
+        if producers.len() != 1 {
+            return Err(refusal.into());
+        }
+        let producer = producers.into_iter().next().ok_or(refusal)?;
+        references.push(json!({"feature":producer,"local_id":body}));
+        dependencies.push(producer.to_owned());
+    }
+    Ok((
+        json!({"kind":"generated","value":{"bodies":references}}),
+        dependencies,
+    ))
+}

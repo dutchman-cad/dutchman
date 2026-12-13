@@ -108,25 +108,43 @@ fn split_dispatch_uses_resolved_topology_instead_of_the_producer() {
 }
 
 #[test]
-fn boolean_projection_keeps_both_operands() {
+fn boolean_projection_keeps_both_produced_operands() {
     let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
-    let plan = Plan::new(&d).unwrap();
+    let mut plan = Plan::new(&d).unwrap();
+    for (id, position) in [("target-maker", 0), ("tool-maker", 1), ("f", 2)] {
+        plan.positions.insert(id.into(), position);
+    }
+    plan.result_topologies = vec![
+        json!({"output_of":"target-maker","members":[{"kind":"body","id":"test:model:body#target"}]}),
+        json!({"output_of":"tool-maker","members":[{"kind":"body","id":"test:model:body#tool"}]}),
+    ];
     let sketches = Sketches::new(&d);
     let binder = Binder::new(&d);
-    let pick = |id: &str| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"test:design:feature#1"},"resolved":[{"kind":"body","value":id}]}]}});
-    for keep in [true, false] {
-        let op = json!({"kind":"combine","value":{"target":pick("test:model:body#target"),"tools":pick("test:model:body#tool"),"op":{"kind":"cut"},"tools_after":if keep {"kept"} else {"consumed"},"native_options":{},"source_settings":{}}});
-        let row = project(&op, "f", &plan, &sketches, &binder).unwrap().0;
-        assert_eq!(
-            row["value"]["operands"]["target"]["value"],
-            json!(["test:model:body#target"])
-        );
-        assert_eq!(
-            row["value"]["operands"]["tools"]["value"],
-            json!(["test:model:body#tool"])
-        );
-        assert_eq!(row["value"]["keep_tools"], keep);
+    let pick = |id: &str| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"native","value":{"codec":"synthetic","value":{"kind":"text","value":"opaque"}}},"resolved":[{"kind":"body","value":id}]}]}});
+    for op in ["join", "cut", "intersect"] {
+        for keep in [true, false] {
+            let mut operation = json!({"kind":"combine","value":{"target":pick("test:model:body#target"),"tools":pick("test:model:body#tool"),"op":{"kind":op},"tools_after":if keep {"kept"} else {"consumed"},"native_options":{},"source_settings":{}}});
+            let (row, dependencies) = project(&operation, "f", &plan, &sketches, &binder).unwrap();
+            assert_eq!(row["value"]["op"], op);
+            assert_eq!(row["value"]["keep_tools"], keep);
+            for (operand, producer, body) in [
+                ("target", "target-maker", "target"),
+                ("tools", "tool-maker", "tool"),
+            ] {
+                assert_eq!(
+                    row["value"]["operands"][operand],
+                    json!({"kind":"generated","value":{"bodies":[{"feature":producer,"local_id":format!("test:model:body#{body}")}]}})
+                );
+            }
+            assert_eq!(dependencies, ["target-maker", "tool-maker"]);
+            operation["value"]["tools"] = pick("test:model:body#never-produced");
+            assert!(project(&operation, "f", &plan, &sketches, &binder)
+                .unwrap_err()
+                .contains("no unique earlier stored result"));
+        }
     }
+    plan.positions.insert("tool-maker".into(), 3);
+    assert!(combine_selection(Some(&pick("test:model:body#tool")), "f", &plan).is_err());
 }
 
 #[test]

@@ -293,7 +293,7 @@ fn operation_of(output: &Value) -> Result<Option<&'static str>, String> {
         Some("apply") => {
             if boolean.get("targets").is_some() {
                 return Err(
-                    "it combines with bodies it names, which is not projected yet".to_owned(),
+                    "its named Boolean targets are not supported yet for this operation".to_owned(),
                 );
             }
             let op = boolean.get("op").and_then(kind);
