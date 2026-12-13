@@ -4701,6 +4701,15 @@ fn curved_hole(rounded: bool, placement: Value) -> Model {
             (0.0, 1.0),
         ));
     }
+    // The typed captured topology keeps explicit membership independently of
+    // samples. New curved edges must be members as well as sampled carriers.
+    let edges: Vec<_> = geometry
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| edge["edge"].clone())
+        .collect();
+    wire["model"]["feature_input_topologies"][0]["edges"] = json!(edges);
     Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
@@ -8675,12 +8684,28 @@ fn solidcraft_cuts_an_annulus_around_a_periodic_spline() {
 #[test]
 fn opening_the_spline_does_not_infer_a_hole() {
     let mut model = spline_annulus();
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let curve = &mut wire["model"]["sketch_entities"][0]["geometry"]["curve"];
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let spline = wire["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|entity| entity["id"] == "f3d:model:sketch-entity#1")
+        .unwrap();
+    let curve = &mut spline["definition"]["value"]["value"];
     curve["periodic"] = json!(false);
     curve["knots"] = json!([0., 0., 0., 1., 2., 3., 4., 4., 4.]);
     curve["poles"]["points"][5] = json!({"u": 12., "v": -10.});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    // Opening the curve removes the source's closed hole region. State the
+    // whole-sketch selection rather than retaining that now-stale region pick.
+    let pad = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["definition"]["operation"]["kind"] == "extrude")
+        .unwrap();
+    pad["definition"]["operation"]["value"]["profile"] = json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":SKETCH}}]}});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -12881,6 +12906,7 @@ fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
     for case in ["too many states", "absent member", "too many faces"] {
         let mut model = historical_curved_end("new_body", torus_ring());
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let mut extra_features = Vec::new();
         let states = wire["model"]["feature_input_topologies"]
             .as_array_mut()
             .unwrap();
@@ -12890,6 +12916,15 @@ fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
                 for i in 0..10_000 {
                     let mut other = states[0].clone();
                     other["id"] = json!(format!("test:ring:feature-input#extra-{i}"));
+                    let consumer = format!("test:ring:feature#extra-{i}");
+                    other["input_of"] = json!(consumer);
+                    // A typed design has one authoritative state per position.
+                    // Exercise the inventory limit with distinct positions rather
+                    // than duplicate snapshots of the same consumer.
+                    extra_features.push(json!({"id":consumer,"ordinal":3+i,
+                        "name":"Extra state position","outputs":[],
+                        "definition":{"kind":"operation","value":{"kind":"native",
+                            "value":{"kind":"tree_node","parameters":{}}}}}));
                     states.push(other);
                 }
                 "exceeds the face resolution limit"
@@ -12907,6 +12942,10 @@ fn historical_curved_end_requires_bounded_states_and_unique_face_membership() {
                 "not planar"
             }
         };
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .extend(extra_features);
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
         let (_, report) = convert(&model, &trim_extent_writer());
         assert!(curved_end_import(&report).is_none(), "{case}: {report:?}");
@@ -16761,7 +16800,12 @@ fn arc_angle_chamfers_keep_older_targets() {
 /// stored example B-rep is deliberately unchanged, as in `input_blend`: the input
 /// topology and SolidCraft's replay, never that final B-rep, select the blend edges.
 fn multibody_blend(kind: &str, dimension: Value) -> Model {
-    let base = input_blend(kind, dimension, false);
+    let seed = if kind == "fillet" {
+        json!({"kind":"constant","radius":1.0})
+    } else {
+        json!({"kind":"distance","distance":1.0})
+    };
+    let base = input_blend(kind, seed, false);
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     let m = &mut wire["geometry"];
     let mut body = m["bodies"][0].clone();
@@ -16779,8 +16823,10 @@ fn multibody_blend(kind: &str, dimension: Value) -> Model {
     extrude["name"] = json!("Lower extrusion");
     extrude["outputs"] = json!(["synthetic:lower:body#0"]);
     extrude["definition"]["value"]["value"]["direction"] =
-        json!({"kind": "explicit", "vector": {"x": 0.0, "y": 0.0, "z": -1.0}});
+        json!({"kind":"reversed_profile_normal"});
     m["features"].as_array_mut().unwrap().insert(2, extrude);
+    m["features"][3]["definition"]["value"]["value"]["groups"][0]
+        [if kind == "fillet" { "radius" } else { "spec" }] = dimension;
     m["features"][3]["ordinal"] = json!(3);
     m["features"][3]["outputs"] = json!(["synthetic:cube:body#0", "synthetic:lower:body#0"]);
     m["features"][3]["definition"]["value"]["value"]["groups"][0]["edges"]["value"]["edges"] =
@@ -25259,16 +25305,12 @@ fn opaque_generated_edge_identities_are_supported_cadir_but_need_source_geometry
 #[test]
 fn variable_fillet_without_radius_origin_keeps_source_geometry() {
     for (reverse, endpoints) in [(false, false), (true, false), (false, true), (true, true)] {
-        let base = input_blend(
-            "fillet",
-            json!({"kind": "variable", "points": [
-            {"parameter": 0.0, "radius": 0.5},
-            {"parameter": 0.4, "radius": 1.5},
-            {"parameter": 1.0, "radius": 1.0}]}),
-            false,
-        );
+        let base = input_blend("fillet", json!({"kind":"constant","radius":1.0}), false);
         let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
         let m = &mut wire["model"];
+        m["features"][2]["definition"]["value"]["value"]["groups"][0]["radius"] = json!({"kind":"variable","points":[
+                {"parameter":0.0,"radius":0.5},{"parameter":0.4,"radius":1.5},
+                {"parameter":1.0,"radius":1.0}]});
         m["features"][2]["definition"]["value"]["value"]["groups"][0]["edges"]["value"]["edges"] =
             json!(["test:input:entity#near", "test:input:entity#opposite"]);
         m["feature_input_topologies"][0]["faces"] =
@@ -25282,20 +25324,41 @@ fn variable_fillet_without_radius_origin_keeps_source_geometry() {
         samples[1]["tangent"] = json!({"x": 1.0, "y": 0.0, "z": 0.0});
         samples[1]["start"] = json!({"x": 0.0, "y": 0.0, "z": 10.0});
         samples[1]["end"] = json!({"x": 10.0, "y": 0.0, "z": 10.0});
-        for sample in samples {
-            if !endpoints {
-                let row = sample.as_object_mut().unwrap();
-                row.remove("start");
-                row.remove("end");
+        // Build complete typed carriers first; endpoint absence and carrier
+        // direction are properties of that captured topology, not of a sample
+        // row that no longer exists in the document.
+        let ir = common::legacy::from_value(wire).unwrap();
+        let mut design = serde_json::to_value(&ir).unwrap();
+        for evaluation in design["design"]["evaluations"].as_array_mut().unwrap() {
+            let records = &mut evaluation["content"]["delta"]["records"];
+            for edge in records["edges"].as_array_mut().into_iter().flatten() {
+                if !endpoints {
+                    edge.as_object_mut().unwrap().remove("ends");
+                }
+                if reverse {
+                    if let Some(range) = edge
+                        .pointer_mut("/carrier/param_range")
+                        .and_then(Value::as_array_mut)
+                    {
+                        let start = range[0].as_f64().unwrap();
+                        let end = range[1].as_f64().unwrap();
+                        *range = vec![json!(-end), json!(-start)];
+                    }
+                }
             }
             if reverse {
-                for axis in ["x", "y", "z"] {
-                    sample["tangent"][axis] = json!(-sample["tangent"][axis].as_f64().unwrap());
+                for curve in records["curves"].as_array_mut().into_iter().flatten() {
+                    if curve["geometry"]["value"]["kind"] == "line" {
+                        for axis in ["x", "y", "z"] {
+                            let coordinate = &mut curve["geometry"]["value"]["direction"][axis];
+                            *coordinate = json!(-coordinate.as_f64().unwrap());
+                        }
+                    }
                 }
             }
         }
         let model = Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ir: dutchman_core::ir_wire::from_value(design).unwrap(),
             ..base
         };
         let (document, report) = convert(
@@ -25321,14 +25384,10 @@ fn variable_fillet_without_radius_origin_keeps_source_geometry() {
 #[test]
 fn variable_fillet_generated_edge_without_radius_origin_keeps_source_geometry() {
     for (start, end) in [(3.0, 1.0), (1.0, 3.0)] {
-        let base = input_blend(
-            "fillet",
-            json!({"kind": "variable", "points": [
-                {"parameter": 0.0, "radius": start},
-                {"parameter": 1.0, "radius": end}]}),
-            false,
-        );
+        let base = input_blend("fillet", json!({"kind":"constant","radius":1.0}), false);
         let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+        wire["model"]["features"][2]["definition"]["value"]["value"]["groups"][0]["radius"] = json!({"kind":"variable","points":[
+                {"parameter":0.0,"radius":start},{"parameter":1.0,"radius":end}]});
         wire["model"]["feature_input_topologies"] = json!([]);
         wire["model"]["features"][2]["definition"]["value"]["value"]["groups"][0]["edges"] = json!({"kind": "generated", "value": {
                 "edges": [{"feature": "f3d:model:feature#2", "local_id": "synthetic-edge"}],
@@ -27771,7 +27830,7 @@ fn inventor_native_record_classes_explain_the_stop_without_guessing_sheet_metal(
                 "suppressed": false, "dependencies": [], "source_properties": {},
                 "source_content": [], "outputs": [],
                 "definition": {"kind": "operation", "value": {"kind": "native", "value": {
-                    "kind": "InventorClass:abcd1234", "parameters": {}
+                    "kind": "inventor:class_abcd1234", "parameters": {}
                 }}}
             }));
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();

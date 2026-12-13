@@ -12,6 +12,17 @@ pub(super) fn project(
 ) -> Result<(Value, Vec<String>), String> {
     let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone())
         .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
+    native_options(operation)?;
+    // Even recognized neutral settings remain outside the supported projection.
+    for field in ["native_options", "source_settings"] {
+        if operation
+            .get(field)
+            .and_then(Value::as_object)
+            .is_none_or(|m| !m.is_empty())
+        {
+            return Err(format!("sweep {field} are not supported yet"));
+        }
+    }
     let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
         .chain(super::json::rows(&plan.design, "spatial_sketches"))
         .cloned()
@@ -34,19 +45,15 @@ pub(super) fn project(
         consumer: feature,
         topologies: &plan.input_topologies,
     };
-    for field in ["native_options", "source_settings"] {
-        if operation
-            .get(field)
-            .and_then(Value::as_object)
-            .is_none_or(|m| !m.is_empty())
-        {
-            return Err(format!("sweep {field} are not supported yet"));
-        }
-    }
     // Use the same profile projection as extrude and revolve: a section can name
     // regions (including trimmed boundaries), not only a whole sketch.
     let mut normalized = operation.clone();
-    let section = if operation.get("section").and_then(kind) == Some("profile") {
+    let section = if operation.get("section").and_then(kind) == Some("profile")
+        && operation
+            .pointer("/section/picks/kind")
+            .and_then(Value::as_str)
+            == Some("named")
+    {
         let (selected, _) =
             super::ops::swept_profile(operation.get("section"), feature, plan, _sketches)?;
         if let Some(map) = normalized.as_object_mut() {
@@ -252,6 +259,9 @@ impl Selections<'_> {
             let target = pick
                 .get("target")
                 .ok_or_else(|| format!("its {what} is not resolved"))?;
+            if what == "path" && kind(target) == Some("native") {
+                return Err("a path given by a native reference is not mapped yet".into());
+            }
             let id = payload(target)
                 .as_str()
                 .ok_or_else(|| format!("its {what} target is missing"))?;
@@ -300,13 +310,55 @@ impl Selections<'_> {
     }
 }
 
+fn native_options(op: &Value) -> Result<(), String> {
+    for arena in ["native_options", "source_settings"] {
+        let options = op
+            .get(arena)
+            .and_then(Value::as_object)
+            .ok_or("its sweep options are unreadable")?;
+        for (key, option) in options {
+            let value = option
+                .get("value")
+                .and_then(super::json::literal)
+                .ok_or_else(|| format!("its sweep option {key} is not resolved"))?;
+            let refusal = match key.as_str() {
+                "dutchman:path_tangent" if value == &json!(false) => None,
+                "dutchman:path_tangent" => Some("sweeps that extend the path through tangent-connected edges are not mapped yet"),
+                "dutchman:linearize" if value == &json!(false) => None,
+                "dutchman:linearize" => Some("sweeps that simplify linear edges and planar faces are not mapped yet"),
+                "dutchman:extra_sections" if value == &json!(false) => None,
+                "dutchman:extra_sections" => Some("sweeps through several sections are not mapped yet"),
+                "dutchman:transformation" => match value.as_str() {
+                    Some("constant") => None,
+                    Some("linear") => Some("sweeps with linear section interpolation are not mapped yet"),
+                    Some("multi_section") => Some("sweeps with multiple section interpolation are not mapped yet"),
+                    Some("s_shape") => Some("sweeps with S-shaped section interpolation are not mapped yet"),
+                    Some("interpolation") => Some("sweeps with native smooth section interpolation are not mapped yet"),
+                    _ => return Err("its sweep section interpolation is not supported yet".into()),
+                },
+                _ => return Err(format!("its sweep option {key} is not supported yet")),
+            };
+            if let Some(reason) = refusal {
+                return Err(reason.into());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let section = op
         .get("section")
         .ok_or("its sweep section is not resolved")?;
     let section = match kind(section) {
         Some("profile") => {
-            let profile = selections.read(section, "section")?;
+            let profile = selections.read(section, "section").map_err(|reason| {
+                if reason.contains("is not resolved") {
+                    "its sweep section is not resolved".to_owned()
+                } else {
+                    reason
+                }
+            })?;
             json!({"kind":"profile","value":{"kind":"planar","value":profile}})
         }
         Some("generated") => json!({"kind":"generated"}),

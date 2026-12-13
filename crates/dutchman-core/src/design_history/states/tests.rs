@@ -295,3 +295,35 @@ fn evaluation_indexes_keep_the_first_matching_duplicate() {
         &evaluations[0]
     ));
 }
+
+#[test]
+fn historical_output_bindings_require_the_producers_stored_geometry() {
+    for captured in [false, true] {
+        let ir = history(|earlier, nothing| {
+            if captured {
+                vec![state(1, 1, earlier), state(2, 2, nothing)]
+            } else {
+                Vec::new()
+            }
+        });
+        let mut wire = serde_json::to_value(&ir).unwrap();
+        wire["design"]["names"] = json!([[{"kind":"body","value":"synthetic:earlier:body#0"},
+            {"name":{"kind":"generated","value":{"kind":"body","feature":feature_id(1),"role":{"kind":"body"}}}}]]);
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let (rows, _) = crate::design_history::project(&ir, &mut crate::Report::default()).unwrap();
+        let base = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(1))
+            .unwrap();
+        assert_eq!(
+            base["outputs"],
+            if captured {
+                json!(["synthetic:earlier:body#0"])
+            } else {
+                json!([])
+            }
+        );
+    }
+}

@@ -188,3 +188,42 @@ The FreeCAD preflight regression uses the public CC0 P01a sketch-and-pad fixture
 It requires full editable history both from the direct writer planner and through
 preflight. A failure prints the forecast's planner detail, or the direct planner's
 decode and planning reports, to distinguish missing reader data from planning loss.
+
+Origin-neutral extrusion tapers retain signed end angles through the typed draft
+operand for positive-distance, one-sided spans starting at the profile origin.
+Symmetric, two-sided, unbounded, and independently drafted start spans remain
+not supported yet; the original geometry is kept. The writer still applies its
+release window, same-side-span, and unsupported-setting checks.
+
+Loft curve-list sections use ordered sketch-entity picks, while selected regions
+retain region picks. Projection keeps that distinction and the writer refuses a
+curve-list section containing several loops. Native sections retain the diagnostic
+that no resolved boundary or point was supplied.
+
+A historical output binding needs a producing feature and stored geometry proving
+the body. Final-body shorthand in synthetic fixtures must not survive removal of
+that body as if it were independently captured history. A sketch's cached placement
+also retains its construction prerequisites, so used datum helpers remain visible
+in history reports. Typed native Inventor class labels of the form
+`inventor:class_<eight hexadecimal digits>` retain the class-specific refusal;
+the feature's display name is not used to infer its construction.
+
+Point roles in the typed sketch retain curve endpoint identities for coincidence,
+signed distance and endpoint tangency. Coincident coordinates alone do not establish
+a tangent contact. A same-sketch projected or included curve retains its copy
+relation when its solved geometry exactly matches the source curve.
+
+A spatial extrusion can select an ordered chain of spatial sketch entities with
+an explicitly stated plane. Projection keeps that frame; it does not infer a plane
+from the curves or include unselected curves. The writer still checks that the
+selected boundary is planar and closed, that its sketch is available earlier, and
+that replay confirms the result against the source body.
+
+The typed draft convention narrows material for a positive angle. Projection
+converts that sign to the writer's outward taper convention on each travel side.
+Inner loops stated to taper with the outer loop remain a named unsupported case.
+Unsupported sweep interpolation and path options, flange widths and height limits,
+and placed holes constrained to sketch picks also retain their specific refusals.
+
+Synthetic cached sketch placements carry prerequisite feature picks in construction
+inputs. Construction post-processing steps are not feature dependencies.

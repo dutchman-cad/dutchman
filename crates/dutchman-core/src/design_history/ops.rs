@@ -135,6 +135,15 @@ pub(super) fn project(
         {
             Err("this Derived insert is not supported yet: the design reader did not supply its referenced Part Studio as a design, so no companion can be written; the final geometry is kept. Export the referenced Part Studio as STEP and convert it separately".into())
         }
+        Some("native") if text(payload(operation), "kind")
+            .and_then(|name| name.strip_prefix("inventor:class_"))
+            .is_some_and(|class| class.len() == 8 && class.bytes().all(|byte| byte.is_ascii_hexdigit())) =>
+        {
+            let class = text(payload(operation), "kind")
+                .and_then(|name| name.strip_prefix("inventor:class_"))
+                .ok_or("its native record class is missing")?;
+            Err(format!("InventorClass:{class} is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"))
+        }
         // The enclosing diagnostic already names the feature. Keep the reason
         // readable rather than prefixing it with a raw format-specific kind tag.
         Some("native") => Err("the source states only its own kind".to_owned()),
@@ -548,6 +557,9 @@ pub(super) fn swept_profile(
     plan: &Plan,
     sketches: &Sketches<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    if let Some(selected) = plan.spatial_profiles.selection(feature, plan) {
+        return selected;
+    }
     if let Some(producer) = selection.and_then(feature_profile) {
         return Ok((
             json!({"kind":"feature","value":producer}),
@@ -722,7 +734,9 @@ fn extrude(
         if binder.number(end)? <= 0.0 {
             return Err("a taper against the profile normal is not supported yet".into());
         }
-        let angle = binder.number(draft.get("end").ok_or("its taper angle is not resolved")?)?;
+        // CADIR's positive draft narrows material; the writer's positive taper
+        // grows it outward. Convert the convention once for the travel side.
+        let angle = -binder.number(draft.get("end").ok_or("its taper angle is not resolved")?)?;
         if let Some(side) = row
             .get_mut("extent")
             .and_then(|extent| extent.get_mut("side"))
@@ -986,6 +1000,8 @@ fn blend(
                 Some("distance_angle") => {
                     json!({"kind":"distance_angle","distance":payload(size).get("distance"),"angle":payload(size).get("angle")})
                 }
+                Some("native") if kind == "fillet" => return Err(
+                    "fillets other than constant-radius or chord-length are not supported yet".into()),
                 Some("offsets") => {
                     return Err(
                         "fillets other than constant-radius or chord-length are not supported yet"
@@ -994,7 +1010,7 @@ fn blend(
                 }
                 Some("variable") => {
                     return Err(
-                        "variable rounds need a proven chain direction, which is not supported yet"
+                        "variable fillets need a proven chain direction: their radius stations are not bound to a source start vertex, which is not supported yet"
                             .into(),
                     )
                 }
@@ -1057,7 +1073,7 @@ fn blend(
             Some("distance_angle") if kind == "chamfer" => &["distance", "angle"],
             Some("variable") => {
                 return Err(
-                    "variable rounds need a proven chain direction, which is not supported yet"
+                    "variable fillets need a proven chain direction: their radius stations are not bound to a source start vertex, which is not supported yet"
                         .to_owned(),
                 )
             }
@@ -1229,7 +1245,7 @@ fn resolve_blend_edge<'a>(
         }
     }
     if kind(target) == Some("native") && pick.get("witness").is_none_or(Value::is_null) {
-        return Err("its edge pick has no resolved input edge or witness".into());
+        return Err("its native or generated edge identity has no resolved source geometry, which is not supported yet; its edge pick has no resolved input edge or witness".into());
     }
     if members.is_empty() {
         return Err("its selected edges are not in its historical input topology".into());

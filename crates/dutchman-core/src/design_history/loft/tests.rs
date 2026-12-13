@@ -77,7 +77,7 @@ fn selected_section_regions_survive_projection_and_keep_timeline_checks() {
     let row = operand(&doc).unwrap();
     assert_eq!(
         row["sections"][0]["value"],
-        json!({"kind":"sketch_profiles","value":{"sketch":"test:design:sketch#1","profiles":[0]}})
+        json!({"kind":"sketch_regions","value":{"sketch":"test:design:sketch#1","regions":[{"kind":"loops","outer":0,"holes":[]}]}})
     );
     doc["design"]["sketches"][0]["owner"] = json!("loft");
     assert!(operand(&doc).unwrap_err().contains("not available before"));

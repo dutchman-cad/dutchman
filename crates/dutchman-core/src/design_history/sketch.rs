@@ -7,6 +7,9 @@ use serde_json::{json, Value};
 #[path = "fragments.rs"]
 mod fragments;
 
+#[path = "sketch_loci.rs"]
+mod loci;
+
 use super::json::{kind, payload, rows, text, vector, xyz};
 
 /// The planar sketches of a design, projected on demand.
@@ -158,6 +161,10 @@ impl<'a> Sketches<'a> {
                 rows.push(row);
             }
         }
+        loci::bindings(
+            self.entities.get(sketch).map_or(&[][..], Vec::as_slice),
+            &mut rows,
+        );
         let mut row = json!({"id": sketch, "placement": self.placement(record), "profiles": self.boundaries(sketch)});
         if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
             object.insert("name".to_owned(), json!(name));
@@ -675,7 +682,8 @@ pub(super) fn whole_loops_as_profiles(selected: Value) -> Value {
 
 /// Relations whose operands have a direct counterpart in the mapper's planar rows.
 pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
-    rows(design, "sketch_constraints").filter_map(|row| {
+    let roles = loci::Roles::new(design);
+    let mut projected_rows: Vec<Value> = rows(design, "sketch_constraints").filter_map(|row| {
         let sketch = text(row, "sketch")?;
         if !sketches.iter().any(|s| text(s, "id") == Some(sketch)) { return None; }
         let relation = row.get("relation")?;
@@ -694,8 +702,8 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
         };
         let locus = |key: &str| {
             let operand = v.get(key)?;
-            (kind(operand) == Some("entity") && payload(operand).is_string())
-                .then(|| json!({"kind":"entity", "value":payload(operand)}))
+            if kind(operand) != Some("entity") { return None; }
+            roles.locus(sketch, payload(operand).as_str()?)
         };
         let definition = match kind(relation)? {
             "length" | "distance" | "radial" | "angle" if parameter().is_none() =>
@@ -705,6 +713,13 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 && v.get("contact").is_none_or(Value::is_null) =>
                 json!({"kind":"coincident_loci", "loci":[locus("a")?, locus("b")?]}),
             k @ ("horizontal" | "vertical") => json!({"kind": k, "entity": entity("a")?}),
+            "tangent" if v.get("contact").is_some() => {
+                match roles.contact(sketch, v) {
+                    Some((first,second)) => json!({"kind":"tangent_loci","first":first,"second":second}),
+                    None => json!({"kind":"native","native_kind":"tangent with unresolved contact",
+                        "entities":[],"operands":[],"native_properties":{}}),
+                }
+            }
             k @ ("parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" | "curvature") =>
                 json!({"kind": k, "first": entity("a")?, "second": entity("b")?}),
             "fixed" => json!({"kind": "fixed", "entity": entity("of")?}),
@@ -720,11 +735,6 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                     Some("vertical") => "vertical_distance",
                     _ => return None,
                 };
-                let locus = |key: &str| {
-                    let operand = v.get(key)?;
-                    (kind(operand) == Some("entity"))
-                        .then(|| json!({"kind":"entity", "value":payload(operand)}))
-                };
                 json!({"kind":axis, "first":locus("a")?, "second":locus("b")?,
                     "parameter":parameter()?})
             }
@@ -735,6 +745,7 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 let [a, b] = operands.as_slice() else { return None };
                 json!({"kind": "angle", "first": payload(a), "second": payload(b), "parameter": parameter()?})
             }
+            "native" if text(v, "kind") == Some("disabled") => json!({"kind":"disabled"}),
             "native" => {
                 // Preserve only a complete list of neutral entity identities. Dropping
                 // an unresolved operand could turn a different relation into a pair.
@@ -752,6 +763,11 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 "entities": [], "operands": [], "native_properties": {}}),
         };
         let mut projected = json!({"id": row.get("id")?, "sketch": sketch, "definition": definition});
+        // A retained virtual-space relation is counted as a refusal, never
+        // interpreted as a relation on ordinary sketch coordinates.
+        if kind(relation) == Some("native") && text(v, "kind") == Some("virtual_space") {
+            projected["virtual_space"] = json!(true);
+        }
         if let Some(active) = row.get("active") {
             if kind(active) == Some("literal") && payload(active).is_boolean() {
                 if let Some(fields) = projected.as_object_mut() {
@@ -770,7 +786,77 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             }
         }
         Some(projected)
-    }).collect()
+    }).collect();
+    // A same-plane, whole-curve derivation whose exact solved geometry agrees
+    // is the editable projected-copy relation the sketch writer can retain.
+    for entity in rows(design, "sketch_entities") {
+        let Some(sketch) = text(entity, "sketch") else {
+            continue;
+        };
+        if !sketches.iter().any(|s| text(s, "id") == Some(sketch)) {
+            continue;
+        }
+        let Some(body) = entity.pointer("/definition/value") else {
+            continue;
+        };
+        let Some(form) = body
+            .get("form")
+            .filter(|form| kind(form) == Some("derived"))
+        else {
+            continue;
+        };
+        let derivation = payload(form);
+        if !matches!(
+            derivation.get("mode").and_then(kind),
+            Some("project" | "include")
+        ) || derivation.get("piece").is_some()
+            || derivation.get("link").is_some()
+            || derivation.pointer("/source/native").is_some()
+            || derivation
+                .pointer("/source/picks/kind")
+                .and_then(Value::as_str)
+                != Some("named")
+            || derivation
+                .pointer("/source/at/kind")
+                .and_then(Value::as_str)
+                != Some("input")
+        {
+            continue;
+        }
+        let Some(picks) = derivation
+            .pointer("/source/picks/value")
+            .and_then(Value::as_array)
+        else {
+            continue;
+        };
+        let [pick] = picks.as_slice() else { continue };
+        if pick.as_object().is_none_or(|o| o.len() != 1)
+            || pick.pointer("/target/kind").and_then(Value::as_str) != Some("sketch_entity")
+        {
+            continue;
+        }
+        let Some(source) = pick
+            .pointer("/target/value")
+            .and_then(Value::as_str)
+            .and_then(|id| roles.entity(sketch, id))
+        else {
+            continue;
+        };
+        let source_curve = match source.pointer("/definition/kind").and_then(Value::as_str) {
+            Some("free") => source.pointer("/definition/value"),
+            Some("defined") => source.pointer("/definition/value/solved"),
+            _ => None,
+        };
+        if source_curve.is_none() || source_curve != body.get("solved") {
+            continue;
+        }
+        let Some(id) = text(entity, "id") else {
+            continue;
+        };
+        projected_rows.push(json!({"id":format!("design:derived:sketch-constraint#{}",id.replace('#',"_")),
+            "sketch":sketch,"definition":{"kind":"projected_copy","source":source.get("id"),"result":id}}));
+    }
+    projected_rows
 }
 
 #[cfg(test)]

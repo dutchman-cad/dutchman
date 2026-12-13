@@ -176,7 +176,10 @@ fn resolved_flange_edges_still_require_historical_membership() {
     );
     value["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["value"] =
         json!("final-edge");
-    assert!(project_row(&value).unwrap_err().contains("do not belong"));
+    assert_eq!(
+        project_row(&value).unwrap_err(),
+        "its selected flange edge does not belong to its input body"
+    );
     value["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["kind"] = json!("face");
     assert!(project_row(&value).is_err());
 }

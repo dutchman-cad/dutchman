@@ -1,6 +1,9 @@
 //! Planar relations and boundary-based profile picks from synthetic model rows.
 use serde_json::{json, Value};
 
+#[path = "legacy_loci.rs"]
+mod loci;
+
 fn operand(id: &Value) -> Value {
     json!({"kind": "entity", "value": id})
 }
@@ -12,7 +15,11 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
         .and_then(Value::as_array)
     {
         let mut translated = Vec::new();
-        for (index, row) in rows.iter().enumerate() {
+        for (index, original) in rows.iter().enumerate() {
+            let Some(row) = loci::prepare(original, wire) else {
+                continue;
+            };
+            let row = &row;
             if let Some((axis, relations)) = axis_angle(row, index) {
                 let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
                 entities.retain(|entity| entity["id"] != axis["id"]);
@@ -42,6 +49,28 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
             continue;
         };
         let op = &row["definition"]["value"];
+        if op["kind"] == "revolve" {
+            let reference = &op["value"]["construction"]["value"]["axis"]["reference"];
+            if reference["kind"] == "sketch_curves" {
+                let sketch = &reference["value"]["sketch"];
+                let all_in_sketch = reference["value"]["curves"].as_array().is_some_and(|ids| {
+                    ids.iter().all(|id| {
+                        source["model"]["sketch_entities"]
+                            .as_array()
+                            .is_some_and(|entities| {
+                                entities.iter().any(|entity| {
+                                    entity["id"] == *id && entity["sketch"] == *sketch
+                                })
+                            })
+                    })
+                });
+                if !all_in_sketch {
+                    // The cached line is usable, but a foreign sketch's local
+                    // curve name cannot establish a neutral construction input.
+                    feature["definition"]["operation"]["value"]["axis"]["inputs"] = json!([]);
+                }
+            }
+        }
         if op["kind"] == "loft" {
             if let Some(sections) = feature
                 .pointer_mut("/definition/operation/value/sections")
@@ -82,7 +111,24 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                         Some(json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":{"outer":outer,"holes":[]}}}}))
                     }).collect::<Option<Vec<Value>>>())
                     };
-                    if let Some(picks) = picks {
+                    if let Some(mut picks) = picks {
+                        if profile["kind"] == "sketch_profiles" {
+                            // Curve-list sections and region sections have distinct
+                            // neutral selections, even when both use whole curves.
+                            picks = picks
+                                .iter()
+                                .flat_map(|pick| {
+                                    pick["target"]["value"]["region"]["outer"]
+                                        .as_array()
+                                        .into_iter()
+                                        .flatten()
+                                        .map(|edge| {
+                                            json!({"target":{
+                                        "kind":"sketch_entity","value":edge["entity"]}})
+                                        })
+                                })
+                                .collect();
+                        }
                         section["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
                     }
                 }
@@ -314,6 +360,13 @@ fn constraints(row: &Value) -> Vec<Value> {
 fn constraint(row: &Value) -> Value {
     let d = &row["definition"];
     let kind = d["kind"].as_str().unwrap_or("unknown");
+    if row["virtual_space"] == true {
+        let mut translated = row.clone();
+        translated["definition"] =
+            json!({"kind":"native","native_kind":"virtual_space","entities":[]});
+        translated.as_object_mut().unwrap().remove("virtual_space");
+        return constraint(&translated);
+    }
     let pair = || json!({"a": operand(&d["first"]), "b": operand(&d["second"])});
     let (kind, value) = match kind {
         "horizontal" | "vertical" => (kind, json!({"a": operand(&d["entity"])})),
@@ -323,6 +376,12 @@ fn constraint(row: &Value) -> Value {
         "equal" => (
             kind,
             json!({"members": [operand(&d["first"]), operand(&d["second"])]}),
+        ),
+        "coincident_loci" => ("coincident", json!({"a":d["loci"][0],"b":d["loci"][1]})),
+        "tangent_loci" => (
+            "tangent",
+            json!({"a":operand(&d["first_curve"]),
+            "b":operand(&d["second_curve"]),"contact":{"kind":"ends","value":[d["first"]["value"],d["second"]["value"]]}}),
         ),
         "fixed" => (kind, json!({"of": operand(&d["entity"])})),
         "distance" => (

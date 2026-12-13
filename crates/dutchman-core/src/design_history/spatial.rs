@@ -210,6 +210,40 @@ fn constraint_row(row: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Resul
             }
             json!({"kind":"point_distance","first":operand("a")?,"second":operand("b")?,"parameter":payload(dimension)})
         }
+        "parallel" if body.pointer("/b/kind").and_then(Value::as_str) == Some("model") => {
+            let selection = body
+                .pointer("/b/value")
+                .ok_or("its spatial axis is missing")?;
+            if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+                || selection.as_object().is_none_or(|o| o.len() != 2)
+                || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+            {
+                return Err("its spatial axis is not an input principal axis".into());
+            }
+            let picks = selection
+                .pointer("/picks/value")
+                .and_then(Value::as_array)
+                .ok_or("its spatial axis pick is missing")?;
+            let [pick] = picks.as_slice() else {
+                return Err("its spatial axis pick is ambiguous".into());
+            };
+            let target = pick
+                .get("target")
+                .ok_or("its spatial axis target is missing")?;
+            if pick.as_object().is_none_or(|o| o.len() != 1)
+                || kind(target) != Some("principal")
+                || payload(target).get("container").is_some()
+            {
+                return Err("its spatial axis is not a definition principal axis".into());
+            }
+            let direction = match text(payload(target), "entity") {
+                Some("x_axis") => [1.0, 0.0, 0.0],
+                Some("y_axis") => [0.0, 1.0, 0.0],
+                Some("z_axis") => [0.0, 0.0, 1.0],
+                _ => return Err("its spatial principal pick is not an axis".into()),
+            };
+            json!({"kind":"parallel_to_direction","entity":operand("a")?,"direction":xyz(direction)})
+        }
         "coincident" | "parallel" | "perpendicular" | "collinear" | "tangent" => {
             json!({"kind":family,"first":operand("a")?,"second":operand("b")?})
         }

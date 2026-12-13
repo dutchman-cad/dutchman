@@ -227,6 +227,14 @@ pub(crate) fn map(
         if split_spline(sketch, None) {
             return Err(SPLIT.to_owned());
         }
+        if reference.get("kind").and_then(Value::as_str) == Some("sketch_entities")
+            && profiles
+                .get("loops")
+                .and_then(Value::as_array)
+                .is_some_and(|loops| loops.len() > 1)
+        {
+            return Err(SEVERAL_LOOPS.to_owned());
+        }
         sections.push(json!({"sketch": sketch.feature, "profiles": profiles}));
     }
     // A surface loft is a sheet of its own; SolidCraft makes it a new surface body.

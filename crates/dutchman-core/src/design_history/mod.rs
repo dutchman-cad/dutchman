@@ -50,6 +50,7 @@ pub mod retention;
 mod sheet;
 mod sketch;
 mod spatial;
+mod spatial_profiles;
 pub mod states;
 mod sweep;
 pub(crate) mod timeline;
@@ -385,8 +386,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
         if out.sketches.iter().any(|row| text(row, "id") == Some(id)) {
             continue;
         }
-        let owner = text(record, "owner");
-        if owner.is_some_and(|id| plan.positions.contains_key(id)) {
+        if plan.sketch_features.contains_key(id) {
             continue;
         }
         match sketches.build(id) {
@@ -432,8 +432,14 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
                         .pointer("/definition/value/kind")
                         .and_then(Value::as_str)
                         == Some("sketch");
+                    let produced: BTreeSet<String> = outputs_index
+                        .made_by(id)
+                        .into_iter()
+                        .map(|body| body.id)
+                        .collect();
                     outputs.retain(|id| {
                         final_bodies.contains(id.as_str())
+                            || produced.contains(id)
                             || (sketch && historical_bodies.contains(id.as_str()))
                     });
                 }
@@ -464,6 +470,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 /// The history the design states, ahead of any row.
 struct Plan {
     design: Value,
+    spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     datum_inputs: BTreeSet<String>,
     result_topologies: Vec<Value>,
@@ -527,6 +534,16 @@ impl Plan {
             if sketch_features.contains_key(sketch) || !in_timeline.contains(owner) {
                 continue;
             }
+            // A stored body is a snapshot, not a recipe using its owned sketch.
+            // Keep that sketch for reference without inventing a timeline row.
+            if features
+                .get(owner)
+                .and_then(|feature| feature.pointer("/definition/operation/kind"))
+                .and_then(Value::as_str)
+                == Some("stored")
+            {
+                continue;
+            }
             sketch_features.insert(sketch.to_owned(), synthetic(owner, sketch));
             owned
                 .entry(owner.to_owned())
@@ -541,6 +558,7 @@ impl Plan {
             .collect();
         Ok(Self {
             design: design.clone(),
+            spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             datum_inputs: BTreeSet::new(),
             result_topologies: Vec::new(),
@@ -713,7 +731,13 @@ impl Plan {
                 Err,
             );
             match built {
-                Ok((sketch, entities, constraints)) => {
+                Ok((mut sketch, entities, constraints)) => {
+                    if let Some(profiles) = payload(operation)
+                        .as_str()
+                        .and_then(|id| self.spatial_profiles.sketches.get(id))
+                    {
+                        sketch["profiles"] = json!(profiles);
+                    }
                     let mut row = out.row(&header);
                     set_operation(
                         &mut row,

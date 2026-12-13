@@ -140,9 +140,10 @@ impl Selections<'_> {
                 }) {
                     return Err("a loft section crosses sketches or mixes selection kinds".into());
                 }
-                return Ok(super::sketch::whole_loops_as_profiles(
-                    self.projected.selected(selection, owner),
-                ));
+                return Ok(self.projected.selected(selection, owner));
+            }
+            if !path && kind(target) == Some("native") && picks.len() == 1 {
+                return Ok(json!({"kind":"native","value":"design native section"}));
             }
             let id = payload(target)
                 .as_str()
@@ -151,7 +152,7 @@ impl Selections<'_> {
                 self.sketch(id)?;
                 return Ok(json!({"kind":"sketch","value":id}));
             }
-            if !path || kind(target) != Some("sketch_entity") {
+            if kind(target) != Some("sketch_entity") {
                 return Err("this loft section selection is not supported yet".into());
             }
             let entity = self
@@ -165,6 +166,12 @@ impl Selections<'_> {
             }
             sketch = Some(owner);
             curves.push(id);
+        }
+        if !path {
+            let owner = sketch.ok_or("a loft section has no sketch")?;
+            return Ok(
+                json!({"kind":"sketch_entities","value":{"sketch":owner,"entities":curves}}),
+            );
         }
         Ok(json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves}}))
     }
