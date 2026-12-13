@@ -1828,3 +1828,7 @@ the circle or arc. Unresolved operands and off-center points remain reported as 
 Sheet attachment and flange selections can name distinct generated edges when each pick
 resolves to one edge in that feature's own historical input state. Final-state or repeated
 edges remain refused.
+
+A whole-sketch loft section still refuses several closed loops when other consumers only
+name part of the sketch's boundaries. A bounded proof of closed line rings supplies the
+missing count; selecting one explicit region keeps its existing behavior.

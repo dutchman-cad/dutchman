@@ -13,7 +13,7 @@ use dutchman_core::{Inferred, InferredAgainst, InferredSelection, Report, Severi
 use serde_json::{json, Value};
 
 #[path = "infer_line_rings.rs"]
-mod line_rings;
+pub(super) mod line_rings;
 
 /// What measuring one candidate's replay against the source found.
 #[derive(Clone, Debug, PartialEq)]

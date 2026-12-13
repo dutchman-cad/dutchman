@@ -5,7 +5,7 @@ use serde_json::{json, Value};
 // still decide whether any candidate may be kept. Limit quadratic endpoint matching.
 const MAX_LINES: usize = 256;
 
-pub(super) fn recover(entities: &[&Value]) -> Option<Value> {
+pub(in crate::history) fn recover(entities: &[&Value]) -> Option<Value> {
     let mut edges = Vec::new();
     for entity in entities {
         if entity.get("construction").and_then(Value::as_bool) == Some(true) {
