@@ -1781,3 +1781,6 @@ loops is refused rather than choosing one of them.
 
 Curve identities recovered as candidates for an unresolved native profile still require
 confirmation against the stored body; they do not by themselves prove an exact selection.
+
+A sheet-metal corner explicitly recorded as leaving geometry and topology unchanged needs
+no replay feature and does not stop the remaining history.

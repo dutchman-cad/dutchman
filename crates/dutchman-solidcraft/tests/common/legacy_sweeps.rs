@@ -81,6 +81,11 @@ fn extent(v: &Value) -> Value {
 pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
     let mut out = match kind {
         "spatial_sketch" => return Some(json!({"kind":"spatial_sketch","value":v.get("sketch")?})),
+        "sheet_metal_corner" if v.get("effect")?.as_str()? == "unchanged" => {
+            return Some(json!({"kind":"sheet_metal","value":{
+                "kind":{"kind":"unchanged_corner","value":{"bend":v.get("bend")?}},
+                "native_options":{},"source_settings":{}}}));
+        }
         "sweep" => {
             let shape = v.get("shape")?;
             let section = shape.get("section")?;

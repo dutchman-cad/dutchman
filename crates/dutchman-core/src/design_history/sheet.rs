@@ -143,7 +143,9 @@ fn operation(
     let data = payload(operation);
     match kind(operation) {
         Some("hem") => {
-            let reason = if data.get("side").is_none() { "a hem with unresolved fold direction is not supported yet" } else {
+            let reason = if data.get("side").is_none() {
+                "a hem with unresolved fold direction is not supported yet"
+            } else {
                 match kind(data.get("form").unwrap_or(&Value::Null)) {
                     Some("rolled") => "a rolled hem is not supported yet",
                     Some("teardrop") => "a teardrop hem is not supported yet",
@@ -158,27 +160,41 @@ fn operation(
             super::ops::refuse_stated(data, &["profile", "thickness", "side", "rule"], &[])?;
             let profile = profile(data.get("profile").ok_or("its profile is missing")?)?;
             let mut row = json!({"profile":profile});
-            if let Some(v) = data.get("thickness") { if let Some(fields) = row.as_object_mut() { fields.insert("thickness".into(), json!(number(v)?)); } }
+            if let Some(v) = data.get("thickness") {
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("thickness".into(), json!(number(v)?));
+                }
+            }
             if let Some(v) = data.get("side") {
                 let side = match v.as_str() {
-                    Some("along") => "forward", Some("against") => "reverse",
+                    Some("along") => "forward",
+                    Some("against") => "reverse",
                     Some("symmetric") => "symmetric",
                     _ => return Err("its sheet thickness side is not supported yet".into()),
                 };
-                if let Some(fields) = row.as_object_mut() { fields.insert("side".into(), json!(side)); }
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("side".into(), json!(side));
+                }
             }
             rule(data, &mut row, plan)?;
             Ok(json!({"kind":"sheet_metal_base_flange", "value":row}))
         }
         Some("contour_flange") => {
-            super::ops::refuse_stated(data, &["profile", "extent", "thickness", "bend", "rule"], &[("vertex_bends", "vertex bends")])?;
-            let thickness = data.get("thickness").ok_or("its contour thickness is missing")?;
+            super::ops::refuse_stated(
+                data,
+                &["profile", "extent", "thickness", "bend", "rule"],
+                &[("vertex_bends", "vertex bends")],
+            )?;
+            let thickness = data
+                .get("thickness")
+                .ok_or("its contour thickness is missing")?;
             if kind(thickness) != Some("one_side") {
                 return Err("its contour thickness is not on one side".into());
             }
             let thickness = payload(thickness);
             let side = match thickness.get("side").and_then(kind) {
-                Some("left") => "left", Some("right") => "right",
+                Some("left") => "left",
+                Some("right") => "right",
                 _ => return Err("its contour thickness side is not supported yet".into()),
             };
             let bend = data.get("bend").ok_or("its contour bend is missing")?;
@@ -186,30 +202,61 @@ fn operation(
             if text(bend, "radius_side") != Some("inside") {
                 return Err("its contour inside radius is not stated".into());
             }
-            let (extent, reversed) = super::extent::extrude(data.get("extent").ok_or("its contour extent is missing")?, binder)?;
-            let selection = data.get("profile").ok_or("its contour profile is missing")?;
-            if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") || selection.get("native").is_some() {
+            let (extent, reversed) = super::extent::extrude(
+                data.get("extent").ok_or("its contour extent is missing")?,
+                binder,
+            )?;
+            let selection = data
+                .get("profile")
+                .ok_or("its contour profile is missing")?;
+            if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+                || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+                || selection.get("native").is_some()
+            {
                 return Err("its contour profile has no complete input selection".into());
             }
-            let picks = selection.pointer("/picks/value").and_then(Value::as_array).filter(|v| !v.is_empty() && v.len() <= 10_000).ok_or("its contour profile picks are missing or too numerous")?;
+            let picks = selection
+                .pointer("/picks/value")
+                .and_then(Value::as_array)
+                .filter(|v| !v.is_empty() && v.len() <= 10_000)
+                .ok_or("its contour profile picks are missing or too numerous")?;
             let mut sketch = None;
             let mut entities = Vec::new();
             for pick in picks {
                 let target = pick.get("target").ok_or("its contour target is missing")?;
-                if kind(target) != Some("sketch_entity") || pick.as_object().is_none_or(|v| v.len() != 1) {
+                if kind(target) != Some("sketch_entity")
+                    || pick.as_object().is_none_or(|v| v.len() != 1)
+                {
                     return Err("its contour profile is not an ordered sketch-entity chain".into());
                 }
-                let id = payload(target).as_str().ok_or("its contour entity identity is missing")?;
-                let owner = sketches.sketch_of(id).ok_or("its contour entity is missing")?;
-                if sketch.is_some_and(|s| s != owner) { return Err("its contour entities belong to different sketches".into()); }
+                let id = payload(target)
+                    .as_str()
+                    .ok_or("its contour entity identity is missing")?;
+                let owner = sketches
+                    .sketch_of(id)
+                    .ok_or("its contour entity is missing")?;
+                if sketch.is_some_and(|s| s != owner) {
+                    return Err("its contour entities belong to different sketches".into());
+                }
                 sketch = Some(owner);
                 entities.push(id);
             }
             let sketch = sketch.ok_or("its contour sketch is missing")?;
             let (record, _, _) = sketches.build(sketch)?;
-            let direction = record.pointer("/placement/frame/normal").and_then(super::json::vector).ok_or("its contour travel frame is not resolved")?;
-            let direction = if reversed { direction.map(|n| -n) } else { direction };
-            let thickness = number(thickness.get("value").ok_or("its contour thickness is missing")?)?;
+            let direction = record
+                .pointer("/placement/frame/normal")
+                .and_then(super::json::vector)
+                .ok_or("its contour travel frame is not resolved")?;
+            let direction = if reversed {
+                direction.map(|n| -n)
+            } else {
+                direction
+            };
+            let thickness = number(
+                thickness
+                    .get("value")
+                    .ok_or("its contour thickness is missing")?,
+            )?;
             let radius = number(bend.get("radius").ok_or("its contour radius is missing")?)?;
             let mut construction = json!({
                 "profile":{"kind":"sketch_entities","value":{"sketch":sketch,"entities":entities}},
@@ -217,15 +264,28 @@ fn operation(
             });
             let mut operands = json!({"thickness":thickness,"bend_radius":radius});
             rule(data, &mut operands, plan)?;
-            if let (Some(factor), Some(fields)) = (operands.get("neutral_factor"), construction.as_object_mut()) { fields.insert("neutral_factor".into(), factor.clone()); }
+            if let (Some(factor), Some(fields)) =
+                (operands.get("neutral_factor"), construction.as_object_mut())
+            {
+                fields.insert("neutral_factor".into(), factor.clone());
+            }
             Ok(json!({"kind":"sheet_metal_contour_flange","value":{"construction":construction}}))
         }
         Some("attached_plate") => {
             super::ops::refuse_stated(data, &["profile", "thickness", "side", "attachment"], &[])?;
-            let profile = profile(data.get("profile").ok_or("its attached-plate profile is missing")?)?;
+            let profile = profile(
+                data.get("profile")
+                    .ok_or("its attached-plate profile is missing")?,
+            )?;
             let side = match text(data, "side") {
-                Some("along") => "forward", Some("against") => "reverse", Some("symmetric") => "symmetric",
-                _ => return Err("its attached-plate thickness side is missing or not supported yet".into()),
+                Some("along") => "forward",
+                Some("against") => "reverse",
+                Some("symmetric") => "symmetric",
+                _ => {
+                    return Err(
+                        "its attached-plate thickness side is missing or not supported yet".into(),
+                    )
+                }
             };
             let attachment = attachment(data, feature, plan)?;
             Ok(json!({"kind":"sheet_metal_attached_plate","value":{
@@ -233,33 +293,56 @@ fn operation(
                 "side":side,"attachment":attachment}}))
         }
         Some("bend") | Some("attached_bend") => {
-            super::ops::refuse_stated(data, &["plate", "attachment", "inside_radius", "relief", "transition"], &[])?;
-            let plate = text(data, "plate").ok_or("its attached bend plate reference is missing")?;
+            super::ops::refuse_stated(
+                data,
+                &[
+                    "plate",
+                    "attachment",
+                    "inside_radius",
+                    "relief",
+                    "transition",
+                ],
+                &[],
+            )?;
+            let plate =
+                text(data, "plate").ok_or("its attached bend plate reference is missing")?;
             let attachment = attachment(data, feature, plan)?;
             let mut row = json!({"plate":plate,"attachment":attachment,
                 "inside_radius":number(data.get("inside_radius").ok_or("its attached bend inside_radius is missing")?)?});
             for key in ["relief", "transition"] {
                 if let Some(value) = data.get(key) {
                     let mut value = value.clone();
-                    let allowed: &[&str] = if key == "relief" { &["form", "width", "depth", "minimum_remnant", "seam_gap"] } else { &["form", "radius"] };
+                    let allowed: &[&str] = if key == "relief" {
+                        &["form", "width", "depth", "minimum_remnant", "seam_gap"]
+                    } else {
+                        &["form", "radius"]
+                    };
                     super::ops::refuse_stated(&value, allowed, &[])?;
                     if let Some(fields) = value.as_object_mut() {
                         for (name, operand) in fields.iter_mut() {
-                            if name != "form" { *operand = json!(number(operand)?); }
+                            if name != "form" {
+                                *operand = json!(number(operand)?);
+                            }
                         }
                     }
-                    if let Some(fields) = row.as_object_mut() { fields.insert(key.into(), value); }
+                    if let Some(fields) = row.as_object_mut() {
+                        fields.insert(key.into(), value);
+                    }
                 }
             }
             Ok(json!({"kind":"sheet_metal_bend","value":row}))
         }
-        Some("unchanged_corner") => Err("its unchanged corner's preceding bend correspondence is not supported yet in the design layer".into()),
-        Some("flange") => Err("its edge flange needs complete historical input edge geometry".into()),
+        Some("unchanged_corner") => unchanged_corner(data),
+        Some("flange") => {
+            Err("its edge flange needs complete historical input edge geometry".into())
+        }
         Some("flat_pattern") => {
             super::ops::refuse_stated(data, &[], &[])?;
             Ok(json!({"kind":"native", "value":{"kind":"FlatPattern","parameters":{}}}))
         }
-        Some(other) => Err(format!("sheet-metal {other} operands are not supported yet")),
+        Some(other) => Err(format!(
+            "sheet-metal {other} operands are not supported yet"
+        )),
         None => Err("a sheet-metal kind is missing".into()),
     }
 }
@@ -448,6 +531,14 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     let mut row = Value::Object(row);
     rule(data, &mut row, plan)?;
     Ok(json!({"kind":"sheet_metal_edge_flange","value":row}))
+}
+
+// This variant proves geometry and topology unchanged. The bend is provenance,
+// not a recipe requiring replay or correspondence with a newly built bend.
+fn unchanged_corner(data: &Value) -> Result<Value, String> {
+    super::ops::refuse_stated(data, &["bend"], &[])?;
+    let bend = text(data, "bend").ok_or("its unchanged corner names no bend")?;
+    Ok(json!({"kind":"sheet_metal_corner","value":{"bend":bend,"effect":"unchanged"}}))
 }
 
 #[cfg(test)]

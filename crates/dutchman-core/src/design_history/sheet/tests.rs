@@ -326,3 +326,23 @@ fn attached_plate_keeps_profile_side_and_sketch_dependency() {
     .unwrap_err()
     .contains("input state"));
 }
+
+#[test]
+fn an_explicitly_unchanged_corner_reaches_the_writers_no_op() {
+    let source = sheet("unchanged_corner", json!({"bend":feature_id(1)}));
+    let _: cadmpeg_ir::design::feature::FeatureOperation =
+        serde_json::from_value(json!({"kind":"sheet_metal","value":source})).unwrap();
+    let (row, dependencies) = run(source).unwrap();
+    assert_eq!(
+        row,
+        json!({"kind":"sheet_metal_corner","value":{
+        "bend":feature_id(1),"effect":"unchanged"}})
+    );
+    assert!(dependencies.is_empty());
+    assert!(run(sheet("unchanged_corner", json!({}))).is_err());
+    assert!(run(sheet(
+        "unchanged_corner",
+        json!({"bend":feature_id(1),"relief":1.0})
+    ))
+    .is_err());
+}
