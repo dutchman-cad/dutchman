@@ -298,6 +298,7 @@ mod tests {
         let rule = super::super::sheet::rule("r", 2.0, None, None, None, None, false);
         assert_eq!(rule["corner_relief_shape"], "notch");
         for (relief, shape) in [
+            (CornerRelief::Notch, "notch"),
             (CornerRelief::Round, "round"),
             (CornerRelief::Rectangular, "rectangular"),
             (CornerRelief::Tear, "tear"),
