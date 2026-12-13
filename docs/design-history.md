@@ -268,3 +268,8 @@ loops follow the outer loop is refused by name.
 ## Bodies named without geometry
 
 A feature result can name a body without its shape. Later features can still target that body.
+
+Symmetric span projection accepts an explicitly stated whole amount as the total
+span, and a half amount as the distance on each side. The retained total/per_side
+spellings keep the same interpretation. Missing or unknown measures, nonpositive
+amounts and totals that overflow still decline; projection never guesses a measure.

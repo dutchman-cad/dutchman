@@ -32,9 +32,9 @@ fn total(span: &Value, binder: &Binder<'_>) -> Result<f64, String> {
         return Err("a symmetric amount is not positive".to_owned());
     }
     match span.get("measure").and_then(Value::as_str) {
-        Some("total") => Ok(amount),
-        Some("per_side") if (2.0 * amount).is_finite() => Ok(2.0 * amount),
-        Some("per_side") => Err("the symmetric total is too large to project".to_owned()),
+        Some("whole" | "total") => Ok(amount),
+        Some("half" | "per_side") if (2.0 * amount).is_finite() => Ok(2.0 * amount),
+        Some("half" | "per_side") => Err("the symmetric total is too large to project".to_owned()),
         _ => Err("the source does not state what a symmetric amount measures".to_owned()),
     }
 }
@@ -514,6 +514,35 @@ mod tests {
                 )
             );
         }
+    }
+
+    #[test]
+    fn symmetric_measures_require_explicit_finite_positive_amounts() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for (measure, amount) in [
+            ("whole", 8.0),
+            ("half", 4.0),
+            ("total", 8.0),
+            ("per_side", 4.0),
+        ] {
+            let span = json!({"kind":"symmetric","measure":measure,
+                              "amount":{"kind":"literal","value":amount}});
+            assert_eq!(total(&span, &binder).unwrap(), 8.0);
+            for value in [0.0, -1.0] {
+                let mut bad = span.clone();
+                bad["amount"]["value"] = json!(value);
+                assert!(total(&bad, &binder).is_err());
+            }
+        }
+        for measure in [Value::Null, json!("unknown")] {
+            let span = json!({"kind":"symmetric","measure":measure,
+                              "amount":{"kind":"literal","value":8.0}});
+            assert!(total(&span, &binder).is_err());
+        }
+        let span = json!({"kind":"symmetric","measure":"half",
+                          "amount":{"kind":"literal","value":f64::MAX}});
+        assert!(total(&span, &binder).unwrap_err().contains("too large"));
     }
 
     #[test]

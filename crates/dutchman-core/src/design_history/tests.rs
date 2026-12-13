@@ -269,6 +269,23 @@ fn a_sketch_and_a_blind_extrude_become_two_rows_in_order() {
 }
 
 #[test]
+fn symmetric_measure_spellings_preserve_the_resolved_total() {
+    for (measure, amount) in [("whole", 8.0), ("half", 4.0)] {
+        let mut ir = block(Some(json!({
+            "kind":"symmetric", "measure":measure, "amount":lit(json!(amount))
+        })));
+        project(&mut ir, &mut Report::default()).unwrap();
+        let projected = rows(&ir);
+        let pad = projected.iter().find(|row| row["name"] == "Block").unwrap();
+        assert_eq!(operation(pad)["kind"], "extrude", "{measure}: {pad}");
+        assert_eq!(
+            operation(pad)["value"]["extent"]["side"]["termination"]["length"],
+            8.0
+        );
+    }
+}
+
+#[test]
 fn the_extents_the_design_states_become_the_extents_the_mapper_reads() {
     let along = |a: Value, b: Value| json!({"kind": "between", "start": a, "end": b});
     let amount = |v: f64| json!({"kind": "amount", "value": lit(json!(v))});
