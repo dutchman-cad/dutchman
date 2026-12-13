@@ -32,6 +32,6 @@ function(context is Context, queries is map)
         sketchPlanes[featureId] = try silent(evOwnerSketchPlane(context, { "entity" : query }));
     }
     return { "schemaVersion" : 1, "entityIds" : entityIds,
-        "entities" : entities, "createdBy" : created,
+        "entities" : entities, "featureCreations" : created,
         "variables" : getAllVariables(context), "sketchPlanes" : sketchPlanes };
 }
