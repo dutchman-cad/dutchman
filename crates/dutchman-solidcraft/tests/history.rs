@@ -14465,6 +14465,36 @@ fn major_elliptical_arcs_are_exact_conic_chains_in_a_whole_sketch() {
 }
 
 #[test]
+fn design_native_center_alignments_require_the_solved_circle_center() {
+    for (center, carried) in [([20.0, 20.0], true), ([21.0, 20.0], false)] {
+        let mut model = sketch_relation_history(
+            json!({"kind":"native", "native_kind":"circle_center_alignment",
+            "entities":["f3d:model:sketch-entity#5","f3d:model:sketch-entity#8"]}),
+        );
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let point = wire["design"]["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == "f3d:model:sketch-entity#8")
+            .unwrap();
+        point["definition"] =
+            json!({"kind":"free","value":{"kind":"point","value":{"u":center[0],"v":center[1]}}});
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert_eq!(document["features"][0]["type"], "sketch");
+        let lost = report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("constraints not carried"));
+        assert_eq!(lost, !carried, "{:?}", report.losses());
+    }
+}
+
+#[test]
 fn inactive_design_constraints_do_not_change_the_sketch_or_loss_counts() {
     let mut model =
         sketch_relation_history(json!({"kind":"horizontal", "entity":"f3d:model:sketch-entity#1"}));

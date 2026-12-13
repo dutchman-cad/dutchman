@@ -658,6 +658,19 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 let [a, b] = operands.as_slice() else { return None };
                 json!({"kind": "angle", "first": payload(a), "second": payload(b), "parameter": parameter()?})
             }
+            "native" => {
+                // Preserve only a complete list of neutral entity identities. Dropping
+                // an unresolved operand could turn a different relation into a pair.
+                let entities = v.get("operands").and_then(Value::as_array)
+                    .filter(|operands| operands.len() <= 10_000)
+                    .and_then(|operands| operands.iter().map(|operand| {
+                        (kind(operand) == Some("entity")).then(|| payload(operand).as_str()).flatten()
+                    }).collect::<Option<Vec<_>>>())
+                    .filter(|_| v.get("values").and_then(Value::as_array).is_some_and(Vec::is_empty))
+                    .unwrap_or_default();
+                json!({"kind":"native", "native_kind":text(v,"kind").unwrap_or("design relation"),
+                    "entities":entities, "operands":[], "native_properties":{}})
+            }
             _ => json!({"kind": "native", "native_kind": text(v, "kind").unwrap_or("design relation"),
                 "entities": [], "operands": [], "native_properties": {}}),
         };
@@ -699,6 +712,32 @@ mod curve_tests {
                 "second":{"kind":"entity","value":"q"}, "parameter":"d"}})]
             );
         }
+    }
+
+    #[test]
+    fn native_relations_keep_complete_entity_pairs_only() {
+        let relation = json!({"kind":"native","value":{"kind":"circle_center_alignment",
+            "operands":[{"kind":"entity","value":"circle"},{"kind":"entity","value":"center"}],"values":[]}});
+        let project = |relation: Value| {
+            constraints(
+                &json!({"sketch_constraints":[{
+            "id":"c","sketch":"s","relation":relation}]}),
+                &[json!({"id":"s"})],
+            )
+        };
+        assert_eq!(
+            project(relation.clone())[0]["definition"]["entities"],
+            json!(["circle", "center"])
+        );
+        let mut unresolved = relation.clone();
+        unresolved["value"]["operands"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"unread"}));
+        assert_eq!(project(unresolved)[0]["definition"]["entities"], json!([]));
+        let mut dimensioned = relation;
+        dimensioned["value"]["values"] = json!([{"kind":"parameter","value":"d"}]);
+        assert_eq!(project(dimensioned)[0]["definition"]["entities"], json!([]));
     }
 
     #[test]

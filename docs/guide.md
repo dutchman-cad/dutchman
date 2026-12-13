@@ -1817,3 +1817,7 @@ identities have no sketch-entity binding; solved sketch geometry remains exact.
 Planar sketch constraints retain literal activity from the design: inactive relations do not
 change the sketch or count as lost constraints. If activity depends on an unresolved
 parameter, the relation is reported as not carried rather than applied as active.
+
+Native circle-center alignments can be retained when the design supplies a complete pair
+of resolved sketch entities, no dimension values, and the point is the solved center of
+the circle or arc. Unresolved operands and off-center points remain reported as not carried.
