@@ -343,6 +343,10 @@ pub(crate) fn map(
             extent.insert("start_offset".to_owned(), json!(mm(offset)));
         }
     }
+    // The draft section is still the sketch, even when From/start_offset moves
+    // the beginning of the solid. No emitted field re-anchors that section at
+    // the source start. Keep the original rather than scale its start boundary.
+    taper_start(&extent, start_height, slanted_start)?;
     if let Some(plane) = extent.remove(PLANE_END) {
         // SolidCraft has no construction plane to end at, and a To Object point could
         // become a pick of an existing face. The plane is parallel to the sketch, so the
@@ -867,6 +871,22 @@ fn extent(
     Ok(out)
 }
 
+/// The current writer has no start-relative draft section. Negative taper is
+/// inward along travel, just like the source; reversing its sign cannot fix a
+/// displaced neutral section. A slanted start has no single neutral height.
+fn taper_start(
+    extent: &Map<String, Value>,
+    start_height: f64,
+    slanted: bool,
+) -> Result<(), String> {
+    if (slanted || start_height.abs() > 1e-9)
+        && (extent.contains_key("taper") || extent.contains_key("taper2"))
+    {
+        return Err("extrude draft from a displaced or slanted start is not supported yet: the writer cannot anchor the untapered section at the start face or offset; keep the original geometry".to_owned());
+    }
+    Ok(())
+}
+
 /// The heights along the sketch normal, `(low, high)`, of a two-sided blind extrude whose
 /// second extent is negative. The second extent is a signed distance from the sketch plane,
 /// against the first side's travel; a negative one puts both ends on the same side of the plane.
@@ -1266,6 +1286,33 @@ mod tests {
 
     fn blind(length: f64) -> Value {
         json!({"termination": {"kind": "blind", "length": length}})
+    }
+
+    #[test]
+    fn inward_draft_cannot_move_its_untapered_section_to_a_face_start() {
+        // Synthetic section projected to a plane 7 mm from its sketch. If the
+        // draft remains sketch-relative, its boundary at that plane moves by
+        // 7 * tan(angle), although the source's projected start must not move.
+        let angle = -0.2_f64.atan();
+        let mut side = blind(4.0);
+        side["draft"] = json!(angle);
+        for forward in [true, false] {
+            let mapped =
+                extent(Some(&json!({"kind":"one_sided", "side":side})), forward).unwrap();
+            assert!(mapped["taper"].as_str().unwrap().starts_with('-'));
+            assert!((7.0 * angle.tan() + 1.4).abs() < 1e-12);
+            for height in [7.0, -7.0] {
+                assert!(taper_start(&mapped, height, false)
+                    .unwrap_err()
+                    .contains("untapered section"));
+            }
+            assert!(taper_start(&mapped, 0.0, true).is_err());
+            assert!(taper_start(&mapped, 0.0, false).is_ok());
+        }
+        let plain =
+            extent(Some(&json!({"kind":"one_sided", "side":blind(4.0)})), true).unwrap();
+        assert!(taper_start(&plain, 7.0, false).is_ok());
+        assert!(taper_start(&plain, 0.0, true).is_ok());
     }
 
     #[test]

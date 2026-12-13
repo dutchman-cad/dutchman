@@ -12200,6 +12200,38 @@ fn face_ended_extrude(from_face: bool, offset: f64, resolved: bool) -> Model {
     model
 }
 
+#[test]
+fn face_started_inward_draft_keeps_the_original_instead_of_a_shifted_start_section() {
+    // Existing synthetic cube fixture only; these dimensions are unrelated to
+    // native examples. The top face is displaced from the profile's sketch.
+    for draft in [-0.2_f64.atan(), 0.2_f64.atan()] {
+        for start in [
+            json!({"kind":"from_face", "face":{"kind":"resolved", "value":{
+                "faces":["synthetic:cube:face#top"]}}, "offset":0.0}),
+            json!({"kind":"offset_profile_plane", "offset":7.0}),
+        ] {
+            let mut model = face_ended_extrude(true, 0.0, true);
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            let definition = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+            definition["op"] = json!("join");
+            definition["start"] = start;
+            definition["extent"]["side"]["draft"] = json!(draft);
+            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            let (document, report) = convert(&model, &trim_extent_writer());
+            assert!(
+                history_line(&report).contains("cannot anchor the untapered section"),
+                "{}",
+                history_line(&report)
+            );
+            let features = document["features"].as_array().unwrap();
+            assert!(!features.iter().any(|feature| {
+                feature["name"] == "Face extent" && feature["type"] == "extrude"
+            }));
+            assert!(features.iter().any(|feature| feature["type"] == "import"));
+        }
+    }
+}
+
 fn trim_extent_writer() -> SolidCraftWriter {
     SolidCraftWriter::new()
         .verification(Verification::Off)

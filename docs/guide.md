@@ -1699,3 +1699,12 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+Extrude draft at a displaced start face, start plane or profile offset is not
+supported yet. The current writer cannot anchor the untapered profile section at
+that start; a sketch-relative taper can move its start edges even when the far cap
+matches. These features keep the original geometry with a reason naming the
+untapered section. Slanted starts with draft are refused too. Negative taper
+remains inward along travel; reversing its sign does not fix the reference plane.
+Untapered displaced starts and draft beginning at the sketch plane retain their
+existing mapping rules.

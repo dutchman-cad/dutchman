@@ -2551,3 +2551,8 @@ A historical blend refusal for a distant input pick identifies the one-based row
 is from the input pick to the nearest rebuilt edge, not a whole-body distance or
 proof that this checkpoint's feature caused the divergence. Check its predecessors
 as well. This clarifies reason text without adding report fields.
+
+A drafted extrusion whose start is displaced from its sketch plane, or slanted,
+can report that the writer cannot anchor the untapered section at the start face
+or offset. This blocks that feature and retains its original geometry rather than
+writing a shifted start boundary. This changes reason text without new fields.

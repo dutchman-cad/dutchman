@@ -1153,3 +1153,12 @@ missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
+
+Extrude draft at a displaced start face, start plane or profile offset is not
+supported yet. The current writer cannot anchor the untapered profile section at
+that start; a sketch-relative taper can move its start edges even when the far cap
+matches. These features keep the original geometry with a reason naming the
+untapered section. Slanted starts with draft are refused too. Negative taper
+remains inward along travel; reversing its sign does not fix the reference plane.
+Untapered displaced starts and draft beginning at the sketch plane retain their
+existing mapping rules.
