@@ -1209,3 +1209,9 @@ also supplies native annotations or resolved geometry. Several regions may belon
 one sketch. A region may explicitly use a construction curve to close its boundary;
 unselected construction curves do not partition the sketch. Picks from different
 sketches, or snapshot copies without a stated identity link, remain unsupported.
+
+Fragment cut-count refusals identify the sketch by name and the curve by its
+one-based position in that sketch's decoded entity list. They state how many
+split points the source records and how many Dutchman found, without exposing
+internal identifiers or archive paths. Line–circle touches within the sketch
+arrangement's positional tolerance count once; distinct crossings still count twice.

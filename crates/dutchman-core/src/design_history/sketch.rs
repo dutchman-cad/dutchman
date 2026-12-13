@@ -439,9 +439,19 @@ impl Sketches<'_> {
         }
         let mut result = region.clone();
         let object = result.as_object_mut().ok_or("the region is not stated")?;
+        let labels = entities
+            .iter()
+            .enumerate()
+            .filter_map(|(index, entity)| {
+                Some((
+                    text(entity, "id")?.to_owned(),
+                    format!("curve {}", index + 1),
+                ))
+            })
+            .collect();
         let resolve = |boundary: &Value, hole| {
-            if fragmented {
-                fragments::ring(boundary, &curves)
+            let resolved = if fragmented {
+                fragments::ring_named(boundary, &curves, &labels)
             } else if boundary
                 .as_array()
                 .is_some_and(|edges| edges.iter().any(|edge| edge.get("interval").is_some()))
@@ -449,7 +459,13 @@ impl Sketches<'_> {
                 Ok(boundary.clone())
             } else {
                 fragments::whole_ring(boundary, &curves, hole)
-            }
+            };
+            resolved.map_err(|reason| {
+                format!(
+                    "Sketch \"{}\": {reason}",
+                    self.name(sketch).unwrap_or("Unnamed sketch")
+                )
+            })
         };
         object.insert(
             "outer".into(),
@@ -607,7 +623,7 @@ impl Sketches<'_> {
                         if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
                             let curve_kind = ["point", "reference_line", "ellipse", "elliptical_arc", "nurbs"]
                                 .into_iter().find(|kind| reason.contains(&format!("intersections with {kind} "))).unwrap_or("other");
-                            let check = if reason.contains("cut count mismatch") { "cut_count" }
+                            let check = if reason.contains("the source divides this curve") { "cut_count" }
                                 else if reason.contains("close uniquely") { "ambiguous_chain" }
                                 else if reason.contains("does not close") { "open_chain" }
                                 else if reason.contains("intersections with") { "curve_kind" }
@@ -1138,6 +1154,32 @@ mod selection_tests {
 #[cfg(test)]
 mod trimmed_boundary_tests {
     use super::*;
+
+    #[test]
+    fn fragment_failure_names_the_sketch_and_curve_without_internal_paths() {
+        let sketch = "private/archive/BulkStream.dat#sketch";
+        let id = "private/archive/BulkStream.dat#curve";
+        let carrier = crate::design_history::tests::typed_region_carrier(
+            sketch,
+            id,
+            "circle",
+            json!({"center":{"u":0.,"v":0.},"radius":2.}),
+        );
+        let diameter = crate::design_history::tests::typed_region_carrier(
+            sketch,
+            "private/archive/BulkStream.dat#diameter",
+            "line",
+            json!({"start":{"u":-3.,"v":0.},"end":{"u":3.,"v":0.}}),
+        );
+        let design = json!({"sketches":[{"id":sketch,"name":"Section"}],"sketch_entities":[carrier, diameter]});
+        let sketches = Sketches::new(&design);
+        let region = json!({"outer":[{"entity":id,"fragment":{"index":0,"count":3}}],"holes":[]});
+        let reason = sketches.resolve_region(sketch, &region).unwrap_err();
+        assert!(reason.contains("Sketch \"Section\": curve 1"));
+        assert!(reason.contains("at 3 points, but 2 were found"));
+        assert!(!reason.contains("private"));
+        assert!(!reason.contains("BulkStream"));
+    }
 
     #[test]
     fn trimmed_region_carriers_are_not_whole_sketch_loops() {

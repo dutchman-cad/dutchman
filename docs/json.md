@@ -2604,3 +2604,8 @@ Sketch profile picks with native annotations or resolved geometry retain their e
 sketch curve or region targets. Unsupported mixed-sketch selections use the existing
 feature `reason` field to say that the picks do not identify curves or regions of the
 same sketch. No report fields are added.
+
+Fragment split-count failures continue to use `history.features[].reason`. The
+reason identifies the sketch name and the curve's one-based position in that
+sketch's decoded entity list, then gives the expected and found split-point
+counts. Internal entity identifiers and archive paths are omitted.
