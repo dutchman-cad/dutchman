@@ -27,3 +27,8 @@ substitute for trimmed region boundaries.
 Parameter ordinals in the model-history JSON view restart for each owner.
 Two sketches can each own a dimension at ordinal zero; dimensions of the same
 owner retain their relative order.
+
+Region projection regressions build synthetic typed design sketches and selections
+in code. Whole-region picks reference directed loops in the projected sketch;
+tests resolve those loop references to check selected edges, holes, and shared-edge
+traversal. Compressed native query decoding remains in cadmpeg.

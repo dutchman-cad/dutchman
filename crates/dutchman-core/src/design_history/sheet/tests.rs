@@ -254,9 +254,11 @@ fn attached_bends_preserve_the_explicit_plate_pair_and_own_input_edges() {
         .push(json!({"id":"bend-input","input_of":feature_id(2),"edges":["edge"]}));
     for plate in [feature_id(1), feature_id(7)] {
         let value = sheet(
-            "bend",
+            "attached_bend",
             json!({"plate":plate,
-            "attachment":selection(json!({"kind":"edge","value":"edge"})),
+            "attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":"feature_result","value":plate},
+                "resolved":[{"kind":"edge","value":"edge"}]}]}},
             "inside_radius":{"kind":"literal","value":2.0},
             "relief":{"form":"style_default","width":{"kind":"literal","value":1.0},"depth":{"kind":"literal","value":0.5},"minimum_remnant":{"kind":"literal","value":0.0},"seam_gap":{"kind":"literal","value":0.0}},
             "transition":{"form":"style_default","radius":{"kind":"literal","value":0.0}}}),
