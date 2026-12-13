@@ -280,13 +280,18 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     let design = serde_json::to_value(&ir.design).ok()?;
+    project_design(ir, &design, report)
+}
+
+/// Project the serialized design through the same timeline and operation gates.
+fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
     if without_design_history(ir) {
-        return project_without_history(&design, report);
+        return project_without_history(design, report);
     }
     if ir.design.features.is_empty() {
         return None;
     }
-    let mut plan = match Plan::new(&design) {
+    let mut plan = match Plan::new(design) {
         Ok(plan) => plan,
         Err(reason) => {
             report.push_coded(
@@ -343,8 +348,8 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body.id})).collect::<Vec<_>>()}))
     }).collect();
-    let sketches = sketch::Sketches::new(&design);
-    let binder = parameters::Binder::new(&design);
+    let sketches = sketch::Sketches::new(design);
+    let binder = parameters::Binder::new(design);
     for id in &plan.order.members {
         plan.feature(id, &sketches, &binder, &mut out, report);
     }

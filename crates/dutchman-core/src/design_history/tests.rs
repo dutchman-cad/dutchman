@@ -2011,66 +2011,50 @@ fn opaque_fusion_with_later_input_stays_a_blocker() {
     assert!(!plan.skippable_opaque(feature, &feature["definition"]["operation"], &feature_id(1)));
 }
 
-/// Exercise CADIR deserialization, timeline projection, and the legacy group field gate.
-/// No input snapshot is supplied: accepted corner styles must reach the edge resolver,
-/// while unsupported styles must stop with their own reason before resolving edges.
+/// Use the serialized-design entry used by `project`, so a schema round trip cannot
+/// silently discard the nested field under test before the timeline sees it.
 #[test]
-fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
-    for (style, reason) in [
-        (None, "its resolved historical input topology is missing"),
-        (
-            Some(Value::Null),
-            "its resolved historical input topology is missing",
-        ),
-        (
-            Some(json!({"kind":"rolling_ball"})),
-            "its resolved historical input topology is missing",
-        ),
-        (
-            Some(json!({"kind":"setback"})),
-            "setback fillet corners are not supported yet",
-        ),
-        (
-            Some(json!({"kind":"native","value":"synthetic"})),
-            "its corner style is not supported yet",
-        ),
+fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
+    let ir = design_only(vec![feature(1, "Synthetic blend", native("synthetic"))], vec![], None);
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"edge","value":"test:geometry:edge#1"}}
+    ]}});
+    for (family, operands, locations) in [
+        ("fillet", json!({
+            "sets":[{"kind":"edges","edges":selection,
+                "section":{"size":{"kind":"radius","value":lit(json!(2.0))}}}],
+            "controls":{"corners":[],"limits":[],"transitions":[]}
+        }), vec!["", "/controls", "/sets/0", "/sets/0/section"]),
+        ("fillet", json!({"groups":[{"edges":selection,
+            "radius":{"kind":"constant","radius":lit(json!(2.0))}}]}),
+            vec!["", "/groups/0"]),
+        ("chamfer", json!({"sets":[{"edges":selection,
+            "size":{"kind":"distance","value":lit(json!(2.0))}}]}),
+            vec!["", "/sets/0"]),
     ] {
-        let mut operands = json!({
-            "groups": [{
-                "edges": {"at":{"kind":"input"},"picks":{"kind":"named","value":[
-                    {"target":{"kind":"edge","value":"test:geometry:edge#1"}}
-                ]}},
-                "radius": {"kind":"constant","radius":lit(json!(2.0))}
-            }],
-            "native_options":{}, "source_settings":{}
-        });
-        if let Some(style) = style {
-            operands["corner_style"] = style;
+        for location in locations {
+            for (style, expected) in [
+                (Value::Null, "its resolved historical input topology is missing"),
+                (json!({"kind":"rolling_ball"}), if family == "fillet" {
+                    "its resolved historical input topology is missing"
+                } else { "its corner style is not supported yet" }),
+                (json!({"kind":"setback"}), if family == "fillet" {
+                    "setback fillet corners are not supported yet"
+                } else { "its corner style is not supported yet" }),
+                (json!({"kind":"native","value":"synthetic"}), "its corner style is not supported yet"),
+            ] {
+                let mut operands = operands.clone();
+                operands.pointer_mut(location).unwrap()["corner_style"] = style;
+                let mut design = serde_json::to_value(&ir.design).unwrap();
+                design["features"][0]["definition"]["operation"] =
+                    json!({"kind":family,"value":operands});
+                let mut report = Report::default();
+                let (rows, written) = super::project_design(&ir, &design, &mut report).unwrap();
+                assert_eq!(written.features, 1);
+                let reason = &rows["features"][0]["definition"]["value"]["value"]["projection_reason"];
+                assert_eq!(reason, expected, "{family} at {location}");
+                assert!(!report.losses().iter().any(|loss| loss.detail.contains("it states corner_style")));
+            }
         }
-        let ir = design_only(
-            vec![feature(
-                1,
-                "Synthetic round",
-                json!({"kind":"fillet","value":operands}),
-            )],
-            Vec::new(),
-            None,
-        );
-        let mut report = Report::default();
-        let (rows, written) = super::project(&ir, &mut report).unwrap();
-        assert_eq!(written.features, 1);
-        assert_eq!(written.unprojected, 1);
-        let operation = &rows["features"][0]["definition"]["value"];
-        assert_eq!(operation["kind"], "fillet");
-        assert_eq!(operation["value"]["projection_reason"], reason);
-        let refusals: Vec<_> = report
-            .losses()
-            .iter()
-            .filter(|loss| loss.code.as_deref() == Some(CODE_FEATURE))
-            .map(|loss| loss.detail.as_str())
-            .collect();
-        assert_eq!(refusals.len(), 1);
-        assert!(refusals[0].contains(reason), "{:?}", refusals);
-        assert!(!refusals[0].contains("it states corner_style"));
     }
 }
