@@ -32,8 +32,15 @@ fn row(feature: &Value) -> Result<Datum, String> {
         .get("element")
         .and_then(kind)
         .is_some_and(|name| name == "frame");
-    if datum.get("link").is_some() {
-        return Err("datum link is not supported yet".into());
+    if let Some(link) = datum.get("link") {
+        if datum.pointer("/element/kind").and_then(Value::as_str) != Some("plane")
+            || matches!(
+                link.get("state").and_then(Value::as_str),
+                Some("broken" | "out_of_date")
+            )
+        {
+            return Err("datum link does not resolve to a current plane yet".into());
+        }
     }
     let options = datum
         .get("native_options")
@@ -48,13 +55,21 @@ fn row(feature: &Value) -> Result<Datum, String> {
         ) || (frame
             && key.starts_with("f3d:reference:")
             && value.get("kind").and_then(Value::as_str) == Some("integer"));
-        if !provenance {
+        let plane_link = datum.get("link").is_some()
+            && key == "fcstd:TraceSupport"
+            && value == &json!({"kind":"bool","value":{"kind":"literal","value":false}});
+        if !provenance && !plane_link {
             return Err(format!("datum native option {key} is not supported yet"));
         }
     }
     let typed: cadmpeg_ir::design::ops::datum::Datum =
-        serde_json::from_value(payload(operation).clone())
-            .map_err(|error| format!("the datum is not completely readable: {error}"))?;
+        serde_json::from_value(payload(operation).clone()).map_err(|error| {
+            if datum.get("link").is_some() {
+                "datum link is not supported yet".to_owned()
+            } else {
+                format!("the datum is not completely readable: {error}")
+            }
+        })?;
     let _ = typed;
     let element = datum.get("element").ok_or("a datum element is missing")?;
     let name = kind(element).ok_or("a datum kind is missing")?;
@@ -163,6 +178,145 @@ pub(super) fn principal_frame(construction: &Value) -> Option<Value> {
     };
     Some(json!({"origin": super::json::xyz([0.0; 3]),
         "normal": super::json::xyz(normal), "x_axis": super::json::xyz(x)}))
+}
+
+/// Resolve only an untransformed input plane that the design actually states.
+/// Captured witnesses are usable only with a current preceding evaluation.
+pub(super) fn project_in(feature: &Value, plan: &super::Plan) -> Result<Value, String> {
+    bounded(feature)?;
+    let Some(link) = feature.pointer("/definition/operation/value/link") else {
+        return project(feature);
+    };
+    let _: cadmpeg_ir::design::ops::datum::Datum = serde_json::from_value(
+        feature
+            .pointer("/definition/operation/value")
+            .cloned()
+            .unwrap_or(Value::Null),
+    )
+    .map_err(|error| format!("the linked datum is not completely readable: {error}"))?;
+    if feature
+        .pointer("/definition/operation/value/element/value/resolved")
+        .is_some()
+    {
+        return project(feature);
+    }
+    if link.get("transform").is_some() || link.get("scale").is_some() {
+        return Err("the linked plane's transformed placement is not resolved yet".into());
+    }
+    let construction = feature.pointer("/definition/operation/value/element/value");
+    let selection = link
+        .get("source")
+        .or_else(|| {
+            let construction = construction?;
+            coincident_target(construction)?;
+            construction.pointer("/inputs/0/reference/value")
+        })
+        .ok_or("the linked plane source is not resolved yet")?;
+    let picks = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|picks| picks.len() == 1)
+        .ok_or("the linked plane source is not unique yet")?;
+    let pick = picks.first().ok_or("the linked plane source is missing")?;
+    if ["context", "domain"]
+        .iter()
+        .any(|key| pick.get(key).is_some())
+    {
+        return Err("the linked plane occurrence is not resolved yet".into());
+    }
+    let id = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or("the linked plane has no identity")?;
+    let source_id = pick
+        .pointer("/target/value/feature")
+        .and_then(Value::as_str)
+        .filter(|_| pick.pointer("/target/kind").and_then(Value::as_str) == Some("datum"));
+    let input = selection.pointer("/at/kind").and_then(Value::as_str) == Some("input");
+    let pinned_source = selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned")
+        && selection.pointer("/at/value/kind").and_then(Value::as_str) == Some("after")
+        && selection
+            .pointer("/at/value/value/kind")
+            .and_then(Value::as_str)
+            == Some("feature")
+        && source_id.is_some()
+        && selection
+            .pointer("/at/value/value/value")
+            .and_then(Value::as_str)
+            == source_id;
+    if !input && !pinned_source {
+        return Err("the linked plane is not resolved in its preceding state yet".into());
+    }
+    let mut plane = None;
+    if let Some(source) = source_id.and_then(|source| plan.features.get(source)) {
+        if source_id
+            .and_then(|source| plan.positions.get(source))
+            .zip(plan.positions.get(id))
+            .is_some_and(|(before, current)| before < current)
+        {
+            if let Ok(projected) = project(source) {
+                if projected.get("kind").and_then(Value::as_str) == Some("datum_plane") {
+                    if let Some(frame) = projected.pointer("/value/frame") {
+                        plane = Some(
+                            json!({"origin":frame.get("origin"), "normal":frame.get("normal"),
+                            "x_axis":frame.get("u_axis")}),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    if plane.is_none() && input && plan.datum_inputs.contains(id) {
+        if let Some(frame) = pick.pointer("/witness/frame") {
+            plane = Some(
+                json!({"origin":frame.get("origin"),"normal":frame.get("z_axis"),"x_axis":frame.get("x_axis")}),
+            );
+        } else if let Some(surface) = pick.pointer("/witness/surface") {
+            let value = surface;
+            if kind(surface) == Some("plane") {
+                plane = Some(
+                    json!({"origin":value.get("origin"),"normal":value.get("normal"),"x_axis":value.get("u_axis")}),
+                );
+            }
+        }
+        if plane.is_none() {
+            if let Some(face) = pick
+                .get("resolved")
+                .and_then(Value::as_array)
+                .filter(|ids| ids.len() == 1)
+                .and_then(|ids| ids.first())
+                .filter(|reference| kind(reference) == Some("face"))
+                .and_then(|reference| payload(reference).as_str())
+            {
+                plane = plan
+                    .input_topologies
+                    .iter()
+                    .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(id))
+                    .flat_map(|state| {
+                        state
+                            .get("face_geometry")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                    })
+                    .find(|row| row.get("face").and_then(Value::as_str) == Some(face))
+                    .and_then(|row| row.get("surface"))
+                    .filter(|surface| kind(surface) == Some("plane"))
+                    .map(|surface| { let value = surface; json!({"origin":value.get("origin"),"normal":value.get("normal"),"x_axis":value.get("u_axis")}) });
+            }
+        }
+    }
+    let plane = plane.ok_or("the datum link has no resolved plane in its preceding state yet")?;
+    let _: cadmpeg_ir::design::construction::PlaneValue = serde_json::from_value(plane.clone())
+        .map_err(|_| "the linked plane's origin and axes are not completely resolved yet")?;
+    let mut resolved = feature.clone();
+    if let Some(construction) = resolved
+        .pointer_mut("/definition/operation/value/element/value")
+        .and_then(Value::as_object_mut)
+    {
+        construction.insert("resolved".into(), plane);
+    }
+    project(&resolved)
 }
 
 /// The model-history operation of a datum feature: a plane, an axis or a point, as the

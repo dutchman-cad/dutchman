@@ -279,7 +279,7 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
-    let design = serde_json::to_value(&ir.design).ok()?;
+    let mut design = serde_json::to_value(&ir.design).ok()?;
     if without_design_history(ir) {
         return project_without_history(&design, report);
     }
@@ -301,6 +301,19 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
         }
     };
     let outputs_index = states::StateIndex::new(ir);
+    plan.datum_inputs = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| {
+            plan.features
+                .get(*id)
+                .and_then(|feature| feature.pointer("/definition/operation/value/link"))
+                .is_some()
+        })
+        .filter(|id| outputs_index.has_current_input(id))
+        .cloned()
+        .collect();
     // The faces and edges a pick can only name in the state just before its feature.
     plan.input_topologies = plan
         .order
@@ -343,6 +356,36 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body.id})).collect::<Vec<_>>()}))
     }).collect();
+    // Attached sketches may pick a linked plane rather than carry a second
+    // copy of its solved frame. Give the sketch reader the same proven plane.
+    if let Some(features) = design.get_mut("features").and_then(Value::as_array_mut) {
+        for feature in features {
+            if feature
+                .pointer("/definition/operation/value/link")
+                .is_none()
+            {
+                continue;
+            }
+            let Ok(projected) = datum::project_in(feature, &plan) else {
+                continue;
+            };
+            if projected.get("kind").and_then(Value::as_str) != Some("datum_plane") {
+                continue;
+            }
+            if let (Some(frame), Some(construction)) = (
+                projected.pointer("/value/frame"),
+                feature
+                    .pointer_mut("/definition/operation/value/element/value")
+                    .and_then(Value::as_object_mut),
+            ) {
+                construction.insert(
+                    "resolved".into(),
+                    json!({"origin":frame.get("origin"),
+                    "normal":frame.get("normal"),"x_axis":frame.get("u_axis")}),
+                );
+            }
+        }
+    }
     let sketches = sketch::Sketches::new(&design);
     let binder = parameters::Binder::new(&design);
     for id in &plan.order.members {
@@ -406,6 +449,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 struct Plan {
     design: Value,
     input_topologies: Vec<Value>,
+    datum_inputs: BTreeSet<String>,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -482,6 +526,7 @@ impl Plan {
         Ok(Self {
             design: design.clone(),
             input_topologies: Vec::new(),
+            datum_inputs: BTreeSet::new(),
             result_topologies: Vec::new(),
             positions,
             order,
@@ -501,7 +546,8 @@ impl Plan {
             .is_some_and(|kind| {
                 matches!(
                     kind,
-                    "extrude"
+                    "datum"
+                        | "extrude"
                         | "sweep"
                         | "loft"
                         | "revolve"
@@ -678,9 +724,8 @@ impl Plan {
         };
         let built = match refusal {
             Some(reason) => Err(reason),
-            None if kind(operation) == Some("datum") => {
-                datum::project(feature).map(|projected| (projected, datum_dependencies.clone()))
-            }
+            None if kind(operation) == Some("datum") => datum::project_in(feature, self)
+                .map(|projected| (projected, datum_dependencies.clone())),
             None => ops::project(operation, id, self, sketches, binder),
         };
         // The parameters a projected row's dimensions bound are named on it, so the source's
@@ -979,6 +1024,14 @@ impl Rows {
             Ok((definition, dependencies)) => {
                 let mut row = self.row(&header);
                 set_dependencies(&mut row, &dependencies);
+                if kind(operation) == Some("datum") && payload(operation).get("link").is_some() {
+                    if let Some(properties) = row
+                        .get_mut("source_properties")
+                        .and_then(Value::as_object_mut)
+                    {
+                        properties.insert("linked_plane".into(), json!("true"));
+                    }
+                }
                 if kind(operation) == Some("native") {
                     if let Some(tag @ ("As-built" | "As-built Joint")) = operation
                         .pointer("/value/kind")

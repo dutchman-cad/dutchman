@@ -4368,7 +4368,20 @@ fn map_feature(
         operation_kind(feature),
         Some("datum_principal_plane" | "datum_plane" | "datum_offset_plane")
     ) {
-        return datum::map(feature, ctx).map(|()| Mapped::Nothing);
+        datum::map(feature, ctx)?;
+        if feature
+            .pointer("/source_properties/linked_plane")
+            .and_then(Value::as_str)
+            == Some("true")
+            && datum::carried_by_sketches(feature, ctx)
+        {
+            report.push(
+                Severity::Info,
+                describe(feature),
+                "helper not converted: its source plane is carried by the sketches that use it",
+            );
+        }
+        return Ok(Mapped::Nothing);
     }
     // A coordinate frame (a joint origin) builds no geometry; the joints that use it carry
     // their own frames.

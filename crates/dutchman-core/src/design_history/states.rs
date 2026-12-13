@@ -318,6 +318,16 @@ impl<'a> StateIndex<'a> {
             "faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_owners":[],"face_geometry":[],"body_writers":[]}),
         )
     }
+    pub(super) fn has_current_input(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        evaluation(self.ir, place.scope, &place.before).is_some_and(|evaluation| {
+            evaluation.status == cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+                && self.resolve(evaluation).is_some()
+        })
+    }
+
     pub(super) fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature)
     }

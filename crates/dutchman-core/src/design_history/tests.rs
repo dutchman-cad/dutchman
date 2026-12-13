@@ -2065,3 +2065,77 @@ fn a_native_derived_insert_explains_why_no_companion_is_written() {
         assert_eq!(ir.geometry.bodies.len(), 1);
     }
 }
+
+#[test]
+fn linked_planes_use_resolved_source_or_current_input_witness() {
+    let plane = json!({"origin":xyz([0.0,0.0,20.0]),"normal":xyz([0.0,0.0,1.0]),"x_axis":xyz([1.0,0.0,0.0])});
+    for mode in [
+        "resolved",
+        "source",
+        "pinned",
+        "witness",
+        "surface",
+        "no-evaluation",
+        "stale",
+        "broken",
+    ] {
+        let source = datum(1, "Source plane", "plane", construction(plane.clone()));
+        let mut linked = datum(2, "DatumReference", "plane", construction(plane.clone()));
+        let mut pick = json!({"target":{"kind":"datum","value":{"feature":feature_id(1)}}});
+        if matches!(mode, "witness" | "surface" | "no-evaluation" | "stale") {
+            pick = json!({"target":{"kind":"native","value":{}},"witness":{"curves":[],"frame":{
+                "origin":xyz([0.0,0.0,20.0]),"x_axis":xyz([1.0,0.0,0.0]),
+                "y_axis":xyz([0.0,1.0,0.0]),"z_axis":xyz([0.0,0.0,1.0])}}});
+        }
+        linked["definition"]["operation"]["value"]["link"] = json!({"source":{
+            "at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}}});
+        if mode == "pinned" {
+            linked["definition"]["operation"]["value"]["link"]["source"]["at"] = json!({
+                "kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}}});
+        }
+        if mode == "surface" {
+            linked["definition"]["operation"]["value"]["link"]["source"]["picks"]["value"][0]
+                ["witness"] = json!({
+                "curves":[], "surface":{"kind":"plane","origin":xyz([0.0,0.0,20.0]),
+                    "normal":xyz([0.0,0.0,1.0]),"u_axis":xyz([1.0,0.0,0.0])}});
+        }
+        if mode == "broken" {
+            linked["definition"]["operation"]["value"]["link"]["state"] = json!("broken");
+        }
+        if !matches!(mode, "resolved" | "broken") {
+            linked["definition"]["operation"]["value"]["element"]["value"]
+                .as_object_mut()
+                .unwrap()
+                .remove("resolved");
+        }
+        let mut ir = design_only(vec![source, linked], vec![], None);
+        if matches!(mode, "witness" | "surface" | "stale") {
+            let mut wire = serde_json::to_value(&ir).unwrap();
+            wire["design"]["evaluations"] = json!([{
+                "id":"test:design:evaluation#linked-plane", "scope":SCOPE,"status":"current",
+                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}}},
+                "content":{"base":{"kind":"empty"},"delta":{"records":wire["geometry"],
+                    "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]);
+            if mode == "stale" {
+                wire["design"]["evaluations"][0]["status"] = json!("stale");
+            }
+            ir = crate::ir_wire::from_value(wire).unwrap();
+        }
+        let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+        let linked = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(2))
+            .unwrap();
+        if matches!(mode, "no-evaluation" | "stale" | "broken") {
+            assert_eq!(operation(linked)["kind"], "native", "{mode}: {linked}");
+        } else {
+            assert_eq!(operation(linked)["kind"], "datum_plane", "{mode}: {linked}");
+            assert_eq!(operation(linked)["value"]["frame"]["origin"]["z"], 20.0);
+        }
+        if matches!(mode, "resolved" | "source" | "pinned" | "broken") {
+            assert_eq!(linked["dependencies"], json!([feature_id(1)]));
+        }
+    }
+}

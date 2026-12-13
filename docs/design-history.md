@@ -57,3 +57,7 @@ cannot supply a referenced design or publish its companion. Its refusal names th
 missing reference and keeps the final geometry. Exporting the referenced Part Studio
 as STEP and converting it separately is a workaround; it does not make the insert
 editable.
+
+A linked plane datum uses its resolved plane or an earlier resolved source datum.
+A captured plane witness is used only with a current preceding evaluation. Its link
+remains a dependency; broken links and unresolved placements still stop history.
