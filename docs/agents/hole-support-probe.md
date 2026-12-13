@@ -38,7 +38,23 @@ perpendicular axes and the same cylinder-axis crossing tolerance the writer uses
 spatial placement gives `unknown` and a null surface-distance fraction. An unsigned
 axis uses its origin for that distance; a directed placement uses its entry point.
 
-## Every requirement of the saved-support proof
+## Saved-input cylinder proof
+
+The saved surface now supplies the carrier directly when exactly one saved,
+forward cylinder face belongs to a unique input checkpoint for the hole. The
+checkpoint's input feature must resolve uniquely and have the same ordinal as
+the hole. Face membership must occur exactly once; body ownership is insufficient.
+The surface must give a finite origin, finite positive radius and nonzero axis.
+This path requires SolidCraft 0.62 or newer and does not reconstruct the preceding
+builder or derive a finite height from it. The directed placement must be on the
+surface, radial within the existing tolerances and inward. An unsigned placement
+must have its origin on the surface as well as satisfy the existing unique radial
+entry rule. Off-surface and off-radial placements remain refused.
+
+## Fallback builder proof requirements
+
+The following requirements apply when the saved face lacks input membership.
+The historical-input-face path also remains unchanged.
 
 The common checks require:
 
@@ -87,17 +103,17 @@ Once a support is proven, placement must also pass the existing rules:
   checks, and must meet the existing common-plane, common-direction, count and
   version checks. Sketch-location holes retain their separate mapping rules.
 
-## Interpretation of the unchanged stop
+## Interpretation of builder failures
 
-The exact generic curved-face refusal occurs only after the saved-round proof
-returns no match. Failures of radial placement, height or inward direction have
-other messages. Therefore the unchanged generic stop does not justify relaxing
-an axis tolerance. The most plausible restriction is requiring the immediately
-preceding solid to be a supported new-body builder: a hole following another cut,
-blend or hole cannot satisfy it even if an older operation created its carrier.
-A missing/reversed saved support is another possibility. These are hypotheses;
-`writer_failed_checks` from the member run is needed to distinguish them.
+A join/cut extrusion or a multi-curve region need not recreate an existing cylinder
+from one filled circle. Such builder failures no longer block a radial hole when
+the saved face has input membership at the hole ordinal. Without this membership,
+the builder proof retains every earlier requirement. The probe's raw builder
+checks are supplemental and can fail even when the new input-member path succeeds;
+`writer_failed_checks` records actual writer proof failures only for refused holes.
 
-No acceptance checks or tolerances change in this diagnostic revision. Rust tests
-assert named failures for an unmapped preceding builder; Python tests cover input
-ordinal matching, anonymization, axis classification and normalized distance.
+Synthetic Rust tests cover a join extrusion of a non-circle region with a radial
+hole, off-radial and off-surface refusals, tolerance, unsigned placement, ordinal,
+face sense, selection multiplicity and older targets. Existing builder tests still
+cover files lacking input membership. Python tests cover probe anonymization,
+ordinal evidence, axis classification and dimensionless distance.

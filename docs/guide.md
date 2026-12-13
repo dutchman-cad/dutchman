@@ -1689,11 +1689,16 @@ rebuilt history are not labeled perfect; their detailed result cards remain avai
 
 ### Saved cylindrical hole supports
 
-A hole referring to a saved cylindrical face can be rebuilt when the immediately
-preceding solid operation proves the entire entry wall: a full cylinder primitive
-or a blind, undrafted new-body extrusion of one filled circle. The cylinder's axis,
-radius and finite height must match. Directed placements retain their entry point
-and drilling direction and must enter the wall within that height. Unsigned axes
-retain the radial-entry rule, including refusal when the origin cannot choose an
-entry side. Intervening solid operations, reversed faces, annular profiles, draft,
-and unmatched supports remain not supported yet by this saved-face proof.
+A radial hole referring to one forward saved cylindrical face can be rebuilt on
+SolidCraft 0.62 or newer when the face belongs to the hole's input checkpoint at
+its timeline ordinal. The saved surface supplies the cylinder's axis, origin and
+radius, so a preceding join, cut or multi-curve profile need not reconstruct it.
+The spatial placement must lie on the cylinder within tolerance, and its drilling
+axis must be radial and point inward. Ambiguous unsigned entries remain refused.
+
+Without that input-state evidence, the existing proof remains available: the
+immediately preceding solid must establish the full cylinder and finite height
+from a full cylinder primitive or an undrafted blind extrusion of one filled
+circle. Historical input-face placements retain their existing rules. Older
+targets keep the original geometry with a named reason for the new saved-input
+placement path.

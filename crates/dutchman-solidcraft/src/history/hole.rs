@@ -563,6 +563,11 @@ fn placement(
                     let axis = v3(placement.get("axis"))
                         .and_then(unit)
                         .ok_or("its axis is zero")?;
+                    if round.radial_only && !round.on_face(origin) {
+                        return Err(
+                            "its hole axis origin is not on its saved entry cylinder".to_owned()
+                        );
+                    }
                     let (position, direction) = round.entry(origin, axis)?;
                     return Ok((position, direction, None));
                 }
@@ -904,8 +909,9 @@ struct Round {
     origin: V3,
     axis: V3,
     radius: f64,
-    low: f64,
-    high: f64,
+    bounds: Option<(f64, f64)>,
+    // Input membership proves this saved carrier without reconstructing its builder.
+    radial_only: bool,
 }
 
 /// How far, in millimetres, a point may be from the cylinder and still be on it.
@@ -922,15 +928,22 @@ impl Round {
     fn on_face(&self, point: V3) -> bool {
         let (radial, along) = self.radial(point);
         (dot(radial, radial).sqrt() - self.radius).abs() <= ON * self.radius.max(1.0)
-            && along >= self.low - ON
-            && along <= self.high + ON
+            && self
+                .bounds
+                .is_none_or(|(low, high)| along >= low - ON && along <= high + ON)
     }
 
     /// A directed placement supplies the entry point and drilling direction exactly.
     /// Its radial component must enter the material; tangencies have no entry.
     fn drills_inward(&self, position: V3, direction: V3) -> bool {
+        let radial = self.radial(position).0;
         self.on_face(position)
-            && unit(self.radial(position).0).is_some_and(|outward| dot(outward, direction) < -1e-9)
+            && (!self.radial_only
+                || (dot(direction, self.axis).abs() <= 1e-9
+                    && cross(direction, radial)
+                        .iter()
+                        .all(|c| c.abs() <= ON * self.radius.max(1.0))))
+            && unit(radial).is_some_and(|outward| dot(outward, direction) < -1e-9)
     }
 
     /// Where a hole axis along a radius meets the cylinder, and the way it drills in. An axis
@@ -1056,13 +1069,61 @@ fn extruded_round(
         origin,
         axis,
         radius,
-        low: low.min(end),
-        high: low.max(end),
+        bounds: Some((low.min(end), low.max(end))),
+        radial_only: false,
     })
 }
 
-/// A saved cylinder is usable only when the last mapped builder proves its carrier
-/// and finite extent. The saved result alone may contain faces made by the hole.
+/// Membership in the hole's own input checkpoint is temporal evidence. Face/body
+/// ownership alone is insufficient: resolve the input feature and compare ordinals.
+fn saved_face_in_input(feature: &Value, id: &Value, ctx: &Context) -> bool {
+    let (Some(fid), Some(ordinal)) = (
+        feature.get("id").and_then(Value::as_str),
+        feature.get("ordinal").and_then(Value::as_u64),
+    ) else {
+        return false;
+    };
+    let features = ctx.arena("features");
+    let states = ctx.arena("feature_input_topologies");
+    if features.len() > 100_000 || states.len() > 10_000 {
+        return false;
+    }
+    let mut evaluated = features
+        .iter()
+        .filter(|f| f.get("id").and_then(Value::as_str) == Some(fid));
+    let Some(evaluated) = evaluated
+        .next()
+        .filter(|f| f.get("ordinal").and_then(Value::as_u64) == Some(ordinal))
+    else {
+        return false;
+    };
+    // Duplicate feature IDs or input checkpoints do not identify one input state.
+    if features
+        .iter()
+        .filter(|f| f.get("id") == evaluated.get("id"))
+        .count()
+        != 1
+    {
+        return false;
+    }
+    let mut states = states
+        .iter()
+        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(fid));
+    let Some(state) = states.next() else {
+        return false;
+    };
+    if states.next().is_some() {
+        return false;
+    }
+    state
+        .get("faces")
+        .and_then(Value::as_array)
+        .filter(|ids| ids.len() <= 10_000)
+        .is_some_and(|ids| ids.iter().filter(|member| *member == id).count() == 1)
+}
+
+/// Prefer a saved cylinder present at the hole's input ordinal. Without input
+/// membership, retain the existing builder proof of the carrier and finite extent.
 fn saved_round_checked(
     feature: &Value,
     selection: &Value,
@@ -1113,6 +1174,19 @@ fn saved_round_checked(
         .and_then(unit)
         .ok_or("saved_axis_missing")?;
     let radius = number(surface.get("radius")).ok_or("saved_radius_missing")?;
+    if saved_face_in_input(feature, id, ctx) {
+        if radius <= 0.0 {
+            return Err("saved_positive_radius");
+        }
+        return Ok(Round {
+            origin,
+            axis,
+            radius,
+            bounds: None,
+            radial_only: true,
+        });
+    }
+
     let previous = ctx
         .arena("features")
         .iter()
@@ -1212,8 +1286,8 @@ fn saved_round_checked(
         origin,
         axis,
         radius,
-        low: low.min(end),
-        high: low.max(end),
+        bounds: Some((low.min(end), low.max(end))),
+        radial_only: false,
     })
 }
 
@@ -1229,6 +1303,10 @@ fn round_face(
     ctx: &Context,
 ) -> Result<Option<Round>, String> {
     if let Some(round) = selection.and_then(|s| saved_round(feature, s, ctx)) {
+        if round.radial_only && !crate::VersionGate::SavedCylinderHole.supported(ctx.target_version)
+        {
+            return Err("a hole on a saved input cylinder needs SolidCraft 0.62 or newer; keep the original geometry for this target".to_owned());
+        }
         return Ok(Some(round));
     }
     let Some(selection) =
@@ -1246,8 +1324,8 @@ fn round_face(
         origin,
         axis,
         radius,
-        low,
-        high,
+        bounds: Some((low, high)),
+        radial_only: false,
     }))
 }
 
@@ -1883,6 +1961,101 @@ mod tests {
             saved_round_checked(&feature, &definition["face"], &ctx).err(),
             Some("preceding_solid_mapped")
         );
+    }
+
+    /// A join of a multi-edge region deliberately cannot satisfy the circle-builder
+    /// fallback. The cylinder carrier is supplied only by the saved input face.
+    fn joined_input_cylinder() -> (Value, Value, Value) {
+        let feature = json!({"id":"hole", "ordinal":2});
+        let model = json!({
+            "features":[{"id":"join", "ordinal":1, "definition":{"kind":"operation", "value":{"kind":"extrude", "value":{
+                "op":"join", "profile":{"kind":"sketch", "value":"region"},
+                "extent":{"kind":"one_sided", "side":{"termination":{"kind":"blind", "length":9.0}, "draft":0.0}}
+            }}}}, feature.clone()],
+            "sketches":[{"id":"region", "profiles":[[{"entity":"a"},{"entity":"b"},{"entity":"c"}]]}],
+            "faces":[{"id":"wall", "surface":"carrier", "sense":"forward"}],
+            "surfaces":[{"id":"carrier", "geometry":{"kind":"solved", "value":{
+                "kind":"cylinder", "origin":{"x":0,"y":0,"z":0},
+                "axis":{"x":0,"y":0,"z":1}, "radius":4.0}}}],
+            "feature_input_topologies":[{"id":"input", "input_of":"hole", "faces":["wall"]}]
+        });
+        let definition = hole(
+            json!({"profile":null, "face":{"kind":"faces", "value":["wall"]},
+            "placements":[{"kind":"directed", "position":{"x":4,"y":0,"z":6},
+                "direction":{"x":-1,"y":0,"z":0}}]}),
+        );
+        (model, feature, definition)
+    }
+
+    #[test]
+    fn a_radial_hole_on_a_saved_input_cylinder_needs_no_circle_builder() {
+        let (model, feature, definition) = joined_input_cylinder();
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::from_minor(0, 62);
+        let out = map(&feature, &definition, &mut ctx, &mut Report::default()).unwrap();
+        assert_eq!(out["position"], json!([4.0, 0.0, 6.0]));
+        assert_eq!(out["direction"], json!([-1.0, 0.0, 0.0]));
+        let mut near_radial = definition.clone();
+        near_radial["placements"][0]["direction"]["y"] = json!(1e-8);
+        near_radial["placements"][0]["direction"]["z"] = json!(1e-10);
+        assert!(placement(&feature, &near_radial, &mut ctx).is_ok());
+        let mut axis = definition.clone();
+        axis["placements"][0] =
+            json!({"kind":"axis", "origin":{"x":4,"y":0,"z":6}, "axis":{"x":1,"y":0,"z":0}});
+        let (at, into, _) = placement(&feature, &axis, &mut ctx).unwrap();
+        assert_eq!(at, [4.0, 0.0, 6.0]);
+        assert_eq!(into, [-1.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_saved_input_cylinder_refuses_off_radial_and_off_surface_holes() {
+        let (model, feature, definition) = joined_input_cylinder();
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::from_minor(0, 62);
+        for (field, value) in [
+            ("direction", json!({"x":-1,"y":1,"z":0})),
+            ("direction", json!({"x":-1,"y":0,"z":1})),
+            ("direction", json!({"x":1,"y":0,"z":0})),
+            ("position", json!({"x":5,"y":0,"z":6})),
+        ] {
+            let mut changed = definition.clone();
+            changed["placements"][0][field] = value;
+            assert!(placement(&feature, &changed, &mut ctx).is_err(), "{field}");
+        }
+        let mut unsigned = definition.clone();
+        unsigned["placements"][0] =
+            json!({"kind":"axis", "origin":{"x":5,"y":0,"z":6}, "axis":{"x":1,"y":0,"z":0}});
+        assert!(placement(&feature, &unsigned, &mut ctx).is_err());
+    }
+
+    #[test]
+    fn a_saved_input_cylinder_requires_its_own_ordinal_forward_face_and_target() {
+        let (model, feature, definition) = joined_input_cylinder();
+        for (path, value) in [
+            ("/features/1/ordinal", json!(3)),
+            ("/feature_input_topologies/0/input_of", json!("join")),
+            ("/feature_input_topologies/0/faces", json!([])),
+            ("/feature_input_topologies/0/faces", json!(["wall", "wall"])),
+            ("/faces/0/sense", json!("reversed")),
+        ] {
+            let mut changed = model.clone();
+            *changed.pointer_mut(path).unwrap() = value;
+            let mut ctx = Context::testing(&changed);
+            ctx.target_version = crate::SolidCraftVersion::from_minor(0, 62);
+            assert!(
+                placement(&feature, &definition, &mut ctx).is_err(),
+                "{path}"
+            );
+        }
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = crate::SolidCraftVersion::from_minor(0, 61);
+        assert!(placement(&feature, &definition, &mut ctx)
+            .unwrap_err()
+            .contains("needs SolidCraft 0.62"));
+        let mut multiple = definition.clone();
+        multiple["face"]["value"] = json!(["wall", "wall"]);
+        ctx.target_version = crate::SolidCraftVersion::from_minor(0, 62);
+        assert!(placement(&feature, &multiple, &mut ctx).is_err());
     }
 
     /// A sketch 10 mm up on XY with a circle about (3, 4) and a lone point at (-1, 0).

@@ -636,6 +636,8 @@ pub enum VersionGate {
     /// Sketch-point holes that keep a stated direction leaving the material (`single`, `flip`).
     /// 0.54.0 is the oldest release checked to take both.
     HoleSketchPointSide,
+    /// Radial spatial holes on saved cylindrical supports proven at their input ordinal.
+    SavedCylinderHole,
     /// Thread features named by an inch Unified designation such as `1/4-20 UNC-2A`
     /// (solidcraft#20136). No release carries it yet, so it has no minimum version and no
     /// known target supports it. When a release does, give it that release here.
@@ -659,6 +661,7 @@ impl VersionGate {
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
+            Self::SavedCylinderHole => SolidCraftVersion::from_minor(0, 62),
             Self::LinkedDesign => SolidCraftVersion::V0_44_0,
             Self::ThinExtrude => SolidCraftVersion::V0_44_0,
             Self::TopologicalEdges => SolidCraftVersion::V0_44_0,
