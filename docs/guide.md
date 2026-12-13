@@ -1796,3 +1796,7 @@ For a native profile pick with no stored loop table, separate closed rings of st
 lines can supply candidates for body comparison. Ring discovery requires exact shared
 endpoints, consistent direction, and no branches. Touching or intersecting rings remain
 refused; a candidate is kept only after the existing shape and uniqueness checks pass.
+
+A profile selected from a feature result retains its producer identity. Editable history
+requires that producer to be an earlier, active, resolved planar sketch; missing,
+suppressed, later, self-referencing, and non-sketch producers retain named refusals.

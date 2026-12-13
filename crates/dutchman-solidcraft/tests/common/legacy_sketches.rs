@@ -96,35 +96,10 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
         if kind == "sweep" && profile["kind"] != "sketch_regions" {
             continue;
         }
-        // A feature profile names the sketch produced by that feature, rather than
-        // an opaque operation. Keep the producer's identity and timeline checks.
+        // Exact feature-result picks are already translated by swept_profile.
+        // Do not substitute a producer's sketch: missing or inactive producers
+        // must reach the same feature-profile checks as a decoded design.
         if profile["kind"] == "feature" {
-            let producer = source["model"]["features"]
-                .as_array()
-                .and_then(|rows| rows.iter().find(|row| row["id"] == profile["value"]));
-            if let Some(sketch) =
-                producer.and_then(|row| row.pointer("/definition/value/value/sketch/sketch"))
-            {
-                let mut normalized = op["value"].clone();
-                let selected = json!({"kind":"sketch","value":sketch});
-                let converted = if kind == "extrude" {
-                    normalized["profile"] = json!({"kind":"planar","value":selected});
-                    super::extrude(&normalized)
-                } else {
-                    normalized["construction"]["value"]["profile"] = selected;
-                    super::revolve(&normalized)
-                };
-                if let Some(mut converted) = converted {
-                    // The whole sketch and its producer's whole result denote the same
-                    // curves. Keep both typed references so feature provenance survives
-                    // projection without changing the selected sketch geometry.
-                    converted["value"]["profile"]["picks"]["value"]
-                        .as_array_mut()
-                        .unwrap()
-                        .push(json!({"target":{"kind":"feature_result","value":profile["value"]}}));
-                    feature["definition"]["operation"] = converted;
-                }
-            }
             continue;
         }
         if !matches!(
@@ -507,7 +482,7 @@ mod feature_profile_regressions {
     use super::*;
 
     #[test]
-    fn feature_profiles_use_the_producers_sketch() {
+    fn feature_profiles_keep_the_producer_identity() {
         let source = json!({"model":{"features":[
             {"id":"test:design:feature#1","definition":{"value":{"kind":"sketch","value":{
                 "sketch":{"kind":"planar","sketch":"test:design:sketch#1"}}}}},
@@ -518,7 +493,7 @@ mod feature_profile_regressions {
                 "op":"new_body"}}}}
         ]}});
         let mut wire = json!({"design":{"sketch_entities":[],"features":[{
-            "id":"test:design:feature#2","definition":{"operation":{"kind":"native"}}
+            "id":"test:design:feature#2","definition":{"operation":super::super::extrude(&source["model"]["features"][1]["definition"]["value"]["value"]).unwrap()}
         }]}});
         translate(&source, &mut wire);
         let op = &wire["design"]["features"][0]["definition"]["operation"];
@@ -527,7 +502,7 @@ mod feature_profile_regressions {
         assert_eq!(op["kind"], "extrude");
         assert_eq!(
             op["value"]["profile"]["picks"]["value"][0]["target"],
-            json!({"kind":"sketch","value":"test:design:sketch#1"})
+            json!({"kind":"feature_result","value":"test:design:feature#1"})
         );
     }
 }

@@ -1956,3 +1956,35 @@ fn native_assembly_helpers_keep_source_identity_after_projection() {
     let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
     assert!(rows["features"][0].get("source_tag").is_none());
 }
+
+#[test]
+fn feature_result_profiles_reach_the_mapper_with_their_producer() {
+    for producer in [feature_id(1), feature_id(999)] {
+        let mut operation = extrude(1, Some(blind(10.0)), new_body());
+        operation["value"]["profile"] = json!({"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{
+                "kind":"feature_result","value":producer}}]}});
+        let ir = design_only(
+            vec![
+                feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                feature(2, "Extrude", operation),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+        let row = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(2))
+            .unwrap();
+        assert_eq!(row["definition"]["value"]["kind"], "extrude");
+        assert_eq!(
+            row["definition"]["value"]["value"]["profile"],
+            json!({
+            "kind":"planar","value":{"kind":"feature","value":producer}})
+        );
+        assert_eq!(row["dependencies"], json!([producer]));
+    }
+}

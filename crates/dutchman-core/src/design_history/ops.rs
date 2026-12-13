@@ -502,12 +502,39 @@ fn native_profile(selection: &Value) -> Option<Value> {
     Some(json!({"kind":"native","value":text}))
 }
 
+// A bare feature-result pick names its producer, not a sketch inferred from it.
+// Preserve that identity so the mapper checks its earlier active planar mapping.
+fn feature_profile(selection: &Value) -> Option<&str> {
+    if selection.as_object()?.len() != 2
+        || selection.pointer("/at/kind")?.as_str()? != "input"
+        || selection.pointer("/picks/kind")?.as_str()? != "named"
+    {
+        return None;
+    }
+    let [pick] = selection.pointer("/picks/value")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if pick.as_object()?.len() != 1 {
+        return None;
+    }
+    let target = pick.get("target")?;
+    (kind(target) == Some("feature_result"))
+        .then(|| payload(target).as_str())
+        .flatten()
+}
+
 pub(super) fn swept_profile(
     selection: Option<&Value>,
     feature: &str,
     plan: &Plan,
     sketches: &Sketches<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    if let Some(producer) = selection.and_then(feature_profile) {
+        return Ok((
+            json!({"kind":"feature","value":producer}),
+            vec![producer.to_owned()],
+        ));
+    }
     if let Some(native) = selection.and_then(native_profile) {
         return Ok((native, Vec::new()));
     }
@@ -1742,5 +1769,31 @@ mod boolean_target_tests {
         assert!(extrude_op(&output, "consumer", &plan)
             .unwrap_err()
             .contains("ambiguous"));
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod feature_profile_tests {
+    use super::*;
+    #[test]
+    fn bare_feature_results_keep_identity_and_contextual_picks_do_not_collapse() {
+        let source = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":"test:design:feature#1"}}]}});
+        assert_eq!(feature_profile(&source), Some("test:design:feature#1"));
+        for case in ["state", "resolved", "instance", "native", "several"] {
+            let mut pick = source.clone();
+            match case {
+                "state" => pick["at"] = json!({"kind":"current"}),
+                "resolved" => pick["picks"]["value"][0]["resolved"] = json!([]),
+                "instance" => pick["picks"]["value"][0]["instance"] = json!({}),
+                "native" => pick["native"] = json!({}),
+                _ => {
+                    let second = pick["picks"]["value"][0].clone();
+                    pick["picks"]["value"].as_array_mut().unwrap().push(second);
+                }
+            }
+            assert_eq!(feature_profile(&pick), None, "{case}");
+        }
     }
 }

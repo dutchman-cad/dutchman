@@ -931,7 +931,7 @@ fn datum_plane(value: &Value) -> Option<Value> {
     let frame = value.get("frame")?;
     Some(datum(
         "plane",
-        json!({"origin": frame["origin"], "normal": frame["normal"], "x_axis": frame["u_axis"]}),
+        json!({"origin": frame["origin"], "normal": unit_vector(&frame["normal"]), "x_axis": unit_vector(&frame["u_axis"])}),
     ))
 }
 
@@ -1155,6 +1155,12 @@ fn swept_profile(value: &Value) -> Option<Value> {
                 "target":{"kind":"native","value":{}},
                 "native":{"codec":"test","value":{"kind":"text","value":value["value"]}}
             }]}}),
+        );
+    }
+    if value["kind"] == "feature" {
+        return Some(
+            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"feature_result","value":value["value"]}}]}}),
         );
     }
     if value["kind"] == "sketch_selection" {
@@ -2015,6 +2021,21 @@ mod face_extent_schema_tests {
 #[cfg(test)]
 mod block_operand_tests {
     use super::*;
+
+    #[test]
+    fn datum_plane_frames_use_unit_directions() {
+        let row = datum_plane(&json!({"frame":{
+            "origin":{"x":37.0,"y":-23.0,"z":10.0},
+            "normal":{"x":0.0,"y":0.0,"z":-2.0},
+            "u_axis":{"x":3.0,"y":0.0,"z":0.0}}}))
+        .unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        let resolved = &row["value"]["element"]["value"]["resolved"];
+        assert_eq!(resolved["origin"], json!({"x":37.0,"y":-23.0,"z":10.0}));
+        assert_eq!(resolved["normal"], json!({"x":0.0,"y":0.0,"z":-1.0}));
+        assert_eq!(resolved["x_axis"], json!({"x":1.0,"y":0.0,"z":0.0}));
+    }
 
     #[test]
     fn plane_and_unresolved_vertex_ends_use_typed_limits() {
