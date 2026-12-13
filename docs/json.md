@@ -2589,3 +2589,9 @@ Stored design input topology edge samples may additionally include `curve_kind`
 (`line` or `circle`) beside their endpoints, interior point, and tangent. Blend
 witness resolution uses this additive field to check a supplied curve category
 against the feature's input geometry.
+
+Design input topologies for pinned blend selections may include `selection_at`,
+the original pinned anchor (`kind: "pinned"`, with its position in `value`). These
+rows have an evaluation-specific id so they remain distinct from the feature's
+implicit input topology. The implicit input uses the nearest preceding evaluated
+boundary in global design timeline order, across streams and scopes.

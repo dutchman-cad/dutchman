@@ -1105,12 +1105,13 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     if kind(selection) == Some("historical") {
         return Ok(selection.clone());
     }
-    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || !matches!(
-            selection.pointer("/picks/kind").and_then(Value::as_str),
-            Some("named" | "rule")
-        )
-    {
+    if !matches!(
+        selection.pointer("/at/kind").and_then(Value::as_str),
+        Some("input" | "pinned")
+    ) || !matches!(
+        selection.pointer("/picks/kind").and_then(Value::as_str),
+        Some("named" | "rule")
+    ) {
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
     let picks = selection
@@ -1124,11 +1125,18 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         .and_then(Value::as_array)
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)
         .ok_or("its input edge selection is empty or exceeds the blend limit")?;
+    let matches_input = |state: &&Value| {
+        text(state, "input_of") == Some(feature)
+            && if selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
+                state.get("selection_at") == selection.get("at")
+            } else {
+                state.get("selection_at").is_none()
+            }
+    };
     // Keep the source topology proof when available. Otherwise preserve bounded
     // face identities for proof against the writer's replayed input body.
-    if !topologies
-        .iter()
-        .any(|state| text(state, "input_of") == Some(feature))
+    if !topologies.iter().any(|state| matches_input(&state))
+        && selection.pointer("/at/kind").and_then(Value::as_str) == Some("input")
     {
         let bounded: Option<Vec<&Value>> = picks
             .iter()
@@ -1148,9 +1156,7 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     if topologies.len() > 10_000 {
         return Err("its input topology exceeds the blend resolution limit".to_owned());
     }
-    let mut states = topologies
-        .iter()
-        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+    let mut states = topologies.iter().filter(matches_input);
     let state = states
         .next()
         .ok_or("its resolved historical input topology is missing")?;

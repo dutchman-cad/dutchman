@@ -52,6 +52,7 @@ fn walk(
     id: &ContainerId,
     seen: &mut BTreeSet<String>,
     out: &mut Vec<(FeatureId, Position, Position)>,
+    positions: &mut BTreeMap<Position, usize>,
 ) {
     if !seen.insert(id.as_str().to_owned()) {
         return;
@@ -66,12 +67,14 @@ fn walk(
         Container::Unordered { .. } | Container::Unstated { .. } => return,
     };
     let mut before = Position::Start(id.clone());
+    positions.insert(before.clone(), out.len());
     for member in members {
         let after = Position::After(member.clone());
         match member {
             Member::Feature(feature) => out.push((feature.clone(), before.clone(), after.clone())),
-            Member::Container(inner) => walk(containers, inner, seen, out),
+            Member::Container(inner) => walk(containers, inner, seen, out, positions),
         }
+        positions.insert(after.clone(), out.len());
         before = after;
     }
 }
@@ -80,6 +83,7 @@ fn walk(
 pub(super) struct OutputIndex<'a> {
     places: BTreeMap<String, Place<'a>>,
     named: BTreeMap<&'a str, Vec<String>>,
+    positions: BTreeMap<Position, usize>,
 }
 
 impl<'a> OutputIndex<'a> {
@@ -91,18 +95,20 @@ impl<'a> OutputIndex<'a> {
             .map(|container| (container.id().as_str(), container))
             .collect();
         let mut places = BTreeMap::new();
+        let mut positions = BTreeMap::new();
+        let mut order = Vec::new();
         for scope in &ir.design.scopes {
-            let mut order = Vec::new();
+            let first = order.len();
             let mut seen = BTreeSet::new();
             for root in &scope.roots {
-                walk(&containers, root, &mut seen, &mut order);
+                walk(&containers, root, &mut seen, &mut order, &mut positions);
             }
-            for (id, before, after) in order {
+            for (id, before, after) in order.iter().skip(first) {
                 // The scan returned the first occurrence, including across scopes.
                 places.entry(id.as_str().to_owned()).or_insert(Place {
                     scope,
-                    before,
-                    after,
+                    before: before.clone(),
+                    after: after.clone(),
                 });
             }
         }
@@ -124,7 +130,11 @@ impl<'a> OutputIndex<'a> {
                     .push(body.as_str().to_owned());
             }
         }
-        Self { places, named }
+        Self {
+            places,
+            named,
+            positions,
+        }
     }
 
     #[cfg(test)]
@@ -212,6 +222,8 @@ pub struct StateIndex<'a> {
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
     resolved: RefCell<BTreeMap<String, Option<Rc<StoredState>>>>,
+    input_evaluations: BTreeMap<usize, Option<&'a Evaluation>>,
+    pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
 }
 
 struct StoredState {
@@ -223,11 +235,44 @@ struct StoredState {
 impl<'a> StateIndex<'a> {
     /// Index the timeline once, resolving each evaluation only on its first use.
     pub fn new(ir: &'a CadIr) -> Self {
+        let outputs = OutputIndex::new(ir);
+        let mut input_evaluations = BTreeMap::new();
+        let mut pinned_evaluations = BTreeMap::new();
+        let active_scopes: BTreeSet<_> = ir
+            .design
+            .scopes
+            .iter()
+            .map(|scope| (&scope.definition, &scope.active_configuration))
+            .collect();
+        for evaluation in &ir.design.evaluations {
+            let Evaluated::State(position) = &evaluation.of else {
+                continue;
+            };
+            if evaluation.content.is_none()
+                || !active_scopes.contains(&(&evaluation.scope, &evaluation.configuration))
+            {
+                continue;
+            }
+            let Some(rank) = outputs.positions.get(position) else {
+                continue;
+            };
+            pinned_evaluations
+                .entry(position.clone())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(evaluation));
+            // Two evaluations at the same global boundary do not establish a unique input.
+            input_evaluations
+                .entry(*rank)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(evaluation));
+        }
         Self {
             ir,
-            outputs: OutputIndex::new(ir),
+            outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
+            input_evaluations,
+            pinned_evaluations,
         }
     }
 
@@ -396,7 +441,16 @@ impl<'a> StateIndex<'a> {
     }
 
     pub(super) fn input_topology(&self, feature: &str) -> Option<Value> {
-        input_topology_in(self, feature)
+        input_topology_in(self, feature, None)
+    }
+    /// A pinned selection names an exact position, never a nearest-state fallback.
+    pub(super) fn pinned_input_topology(&self, feature: &str, at: &Value) -> Option<Value> {
+        let position: Position = serde_json::from_value(at.get("value")?.clone()).ok()?;
+        let mut topology = input_topology_in(self, feature, Some(&position))?;
+        topology
+            .as_object_mut()?
+            .insert("selection_at".into(), at.clone());
+        Some(topology)
     }
 }
 
@@ -585,9 +639,22 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
     StateIndex::new(ir).input_topology(feature)
 }
 
-fn input_topology_in(index: &StateIndex<'_>, feature: &str) -> Option<Value> {
+fn input_topology_in(
+    index: &StateIndex<'_>,
+    feature: &str,
+    pinned: Option<&Position>,
+) -> Option<Value> {
     let place = index.outputs.places.get(feature)?;
-    let evaluation = index.evaluations.at(place.scope, &place.before)?;
+    let rank = index.outputs.positions.get(&place.before)?;
+    let evaluation = if let Some(position) = pinned {
+        if index.outputs.positions.get(position)? > rank {
+            return None;
+        }
+        (*index.pinned_evaluations.get(position)?)?
+    } else {
+        let (_, evaluation) = index.input_evaluations.range(..=*rank).next_back()?;
+        (*evaluation)?
+    };
     let state = index.resolve(evaluation)?;
     // A state past the sampling bound is never sampled. Decide that on the typed
     // records before copying them to JSON: the copy of a
@@ -730,7 +797,7 @@ fn input_topology_in(index: &StateIndex<'_>, feature: &str) -> Option<Value> {
     }
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
     Some(json!({
-        "id": format!("{feature}:design-input"), "input_of": feature, "bodies": bodies.keys().collect::<Vec<_>>(),
+        "id": if pinned.is_some() { format!("{feature}:{}:design-input", evaluation.id.as_str()) } else { format!("{feature}:design-input") }, "input_of": feature, "bodies": bodies.keys().collect::<Vec<_>>(),
         "faces": kept, "edges": edges, "edge_geometry": sampled, "entity_names": entity_names,
         "face_geometry": face_geometry, "face_owners": owners,
         "body_writers": [], "vertices": [],

@@ -1197,3 +1197,9 @@ selection when their resolved spans agree. Duplicate lines may run in either dir
 round curves must state the same geometry and parameter bounds. Duplicate carriers do
 not create intersection cuts. Collinear carriers with different extents, inconsistent
 fragment counts, and boundaries that do not close uniquely remain named refusals.
+
+For design-layer picks, the implicit input is the nearest evaluated state before
+the feature in the design's global timeline order, including evaluations stored
+in another stream or scope. An unevaluated intervening feature does not hide that
+state. A pinned `at` anchor uses exactly its stated position; it does not fall back
+to a nearby evaluation. Missing input geometry remains a refusal.
