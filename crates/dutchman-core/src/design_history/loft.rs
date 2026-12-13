@@ -27,9 +27,10 @@ pub(super) fn project(
         .iter()
         .map(|(k, v)| (k.as_str(), *v))
         .collect();
+    let faces = |selection: &Value| super::body::historical(Some(selection), feature, plan);
     let selections = Selections {
+        faces: &faces,
         projected: _sketches,
-        input: Some((plan, feature)),
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -54,8 +55,9 @@ fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
 }
 
 struct Selections<'a> {
+    /// Proves a face section's picks against the loft's input topology.
+    faces: &'a dyn Fn(&Value) -> Result<Value, String>,
     projected: &'a Sketches<'a>,
-    input: Option<(&'a Plan, &'a str)>,
     sketches: &'a BTreeMap<&'a str, &'a Value>,
     entities: &'a BTreeMap<&'a str, &'a Value>,
     positions: &'a BTreeMap<&'a str, usize>,
@@ -107,13 +109,18 @@ impl Selections<'_> {
             .filter(|p| !p.is_empty())
             .ok_or("a loft selection is empty")?;
         if !path
-            && picks
-                .iter()
-                .any(|p| p.get("target").and_then(kind) == Some("face"))
+            && picks.iter().any(|pick| {
+                pick.get("resolved").is_some()
+                    || pick.get("target").and_then(kind) == Some("face")
+            })
         {
-            let (plan, feature) = self.input.ok_or("its input topology is missing")?;
-            let historical = super::body::historical(Some(selection), feature, plan)?;
-            return Ok(json!({"kind":"historical_faces","value":payload(&historical)}));
+            // A face section keeps its input membership proof; the replay proves the face.
+            let held = json!({"at": selection.get("at"), "picks": selection.get("picks")});
+            let mut row = (self.faces)(&held)?;
+            row.as_object_mut()
+                .ok_or("a loft face section cannot be formed")?
+                .insert("kind".into(), json!("historical_faces"));
+            return Ok(row);
         }
         let mut sketch = None;
         let mut curves = Vec::new();

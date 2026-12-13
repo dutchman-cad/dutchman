@@ -32,8 +32,8 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let positions = BTreeMap::from([("a", 0), ("b", 1), ("loft", 2)]);
     let projected = Sketches::new(design);
     let selections = Selections {
+        faces: &|_| Err("this document has no input topology".to_owned()),
         projected: &projected,
-        input: None,
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -111,9 +111,10 @@ fn face_sections_require_input_membership_and_preserve_the_checkpoint() {
     let sketches = BTreeMap::new();
     let entities = BTreeMap::new();
     let positions = BTreeMap::new();
+    let faces = |selection: &Value| super::super::body::historical(Some(selection), "loft", &plan);
     let selections = Selections {
+        faces: &faces,
         projected: &projected,
-        input: Some((&plan, "loft")),
         sketches: &sketches,
         entities: &entities,
         positions: &positions,
@@ -126,6 +127,18 @@ fn face_sections_require_input_membership_and_preserve_the_checkpoint() {
     assert_eq!(section["value"]["state"], "checkpoint");
     assert_eq!(section["value"]["faces"], json!(["cap"]));
     pick["picks"]["value"][0]["target"]["value"] = json!("missing");
+    assert!(selections
+        .selection(&pick, false)
+        .unwrap_err()
+        .contains("input topology"));
+    // Producer targets use the newer base's resolved topology identities.
+    pick["picks"]["value"][0] = json!({
+        "target":{"kind":"entity","value":{"kind":"generated","value":{
+            "kind":"face","feature":"test:design:feature#1","index":0}}},
+        "resolved":[{"kind":"face","value":"cap"}]
+    });
+    assert_eq!(selections.selection(&pick, false).unwrap(), section);
+    pick["picks"]["value"][0]["resolved"][0]["value"] = json!("missing");
     assert!(selections
         .selection(&pick, false)
         .unwrap_err()

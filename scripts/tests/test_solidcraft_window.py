@@ -36,7 +36,7 @@ json!({"known_newest": "0.28"})
 ("solidcraft-cli 0.28.0", Some("0.28.0"))
 let eframe = "0.33"; let opacity = "0.35";
 """,
-    "crates/dutchman/src/main.rs": 'for version in ["0.18.2", "0.25.1", "0.28.0"] {}\n',
+    "crates/dutchman/src/cli.rs": 'for version in ["0.18.2", "0.25.1", "0.28.0"] {}\n',
     "crates/dutchman-gui/tests/ui.rs": '(Some("0.28.9"), "current"), (Some("0.29.0"), "newer"), "SolidCraft 0.28 is installed."\n',
     "docs/ARCHITECTURE.md": """\
 format provides the 0.18.2 floor. This stays `solidcraft/23` for 0.28
@@ -143,7 +143,7 @@ class Window(unittest.TestCase):
             "matrix": {window.CI: FILES[window.CI].replace("newest", '"0.28"')},
             "doc": {"docs/guide.md": "Nothing about versions.\n"},
             "docs file": {"docs/web.md": None},
-            "fixtures": {"crates/dutchman/src/main.rs": "fn main() {}\n"},
+            "fixtures": {"crates/dutchman/src/cli.rs": "fn main() {}\n"},
             "stale": {"docs/new-page.md": "The newest is currently 0.28 here.\n"},
         }
         for name, edits in cases.items():
