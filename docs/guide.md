@@ -1809,3 +1809,7 @@ A document group beside a part's feature timeline may retain independent sketche
 explicit structural tree nodes, including parameter-owning nodes. These groups do not stop
 body history or discard parameter expressions. Unordered body-producing or unknown group
 members still need an established feature order.
+
+Solver-only scalar equalities and angle differences remain counted as unsupported sketch
+relations when retained as native design records. Their report explains that scalar
+identities have no sketch-entity binding; solved sketch geometry remains exact.
