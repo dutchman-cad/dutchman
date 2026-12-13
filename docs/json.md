@@ -2537,3 +2537,12 @@ boundaries and recommend checking the source. They retain cadmpeg's fit evidence
 code, severity, stage, and JSON fields are unchanged; this is not a surface-faceting diagnosis.
 
 Doctor file summaries also include `solidcraft_notice`: a compatibility advisory string, or null when no advisory applies.
+
+Appearance mapping losses under `dutchman/appearance.other` also name omitted source
+appearance fields, including shader property keys, textures, and library/material
+identities. We retain a complete representable opaque PBR response and report
+incomplete, out-of-range, or translucent responses instead of inventing values.
+Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
+roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
+The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
+payload, rather than the resolved looks stored alongside it.

@@ -395,6 +395,21 @@ cargo build --release
 cargo test --workspace
 ```
 
+To build the optional combined executable, select its package explicitly:
+
+```sh
+cargo build --release -p dutchman-multicall --bin dutchman
+```
+
+It writes `target/release/dutchman` (`dutchman.exe` on Windows). Run it as
+`dutchman` for the command line, or use `dutchman gui`, `dutchman mcp`, or
+`dutchman web`. The existing `dutchman sync` command keeps its command-line behavior.
+Copies or symlinks named `dutchman-gui`, `dutchman-sync`, `dutchman-mcp`, and
+`dutchman-web` select those programs directly (also with `.exe` on Windows).
+macOS app bundles can name their executable `Dutchman` or `DutchmanSync` to
+launch the desktop app or Sync respectively; these bundle names are case sensitive.
+Existing release packaging continues to use separate executables.
+
 For packagers: the std-only `dutchman-launcher` crate provides a tiny front command for
 installations that ship with Pilot alone. Install its binary as `dutchman`;
 `dutchman --version` identifies it as `dutchman launcher <version>`. Install Dutchman Convert
