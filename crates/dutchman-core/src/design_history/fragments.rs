@@ -160,6 +160,17 @@ impl Angle for f64 {
         (self - a).rem_euclid(TAU)
     }
 }
+// Each ellipse lies inside its major-radius circle and contains its minor-radius
+// disk. Strict separation of these disks proves that the boundaries cannot meet.
+fn separated(c: P, radii: P, d: P, other: P) -> bool {
+    let delta = sub(d, c);
+    let distance = delta.0.hypot(delta.1);
+    distance.is_finite()
+        && (distance > radii.0 + other.0 + EPS
+            || distance + other.0 < radii.1 - EPS
+            || distance + radii.0 < other.1 - EPS)
+}
+
 fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
     match (a, b) {
         (Curve::Line(p, q), Curve::Oval(e)) => {
@@ -180,6 +191,34 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
             Ok(points)
         }
         (Curve::Oval(_), Curve::Line(..)) => intersections(b, a),
+        (Curve::Oval(e), Curve::Oval(f)) if e.axis == f.axis && e.radii == f.radii => {
+            let center = e.local(f.center);
+            if ![center.0, center.1]
+                .iter()
+                .all(|n| n.is_finite() && n.abs() <= 1e50)
+            {
+                return Err("ellipse intersection exceeds the supported size".into());
+            }
+            let points = intersections(
+                Curve::Round((0., 0.), 1., 0., TAU, true),
+                Curve::Round(center, 1., 0., TAU, true),
+            )
+            .map_err(|reason| {
+                if reason.contains("coincident") {
+                    "coincident ellipse curves are not supported yet".to_owned()
+                } else {
+                    reason
+                }
+            })?;
+            let points: Vec<_> = points.into_iter().map(|p| e.world(p)).collect();
+            if points.iter().any(|p| !p.0.is_finite() || !p.1.is_finite()) {
+                return Err("ellipse intersection exceeds the supported size".into());
+            }
+            Ok(points)
+        }
+        (Curve::Oval(e), Curve::Oval(f)) if separated(e.center, e.radii, f.center, f.radii) => {
+            Ok(vec![])
+        }
         (Curve::Oval(e), Curve::Oval(f))
             if e.center == f.center
                 && e.axis == f.axis
@@ -189,7 +228,7 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
             Ok(vec![])
         }
         (Curve::Oval(e), Curve::Round(c, r, ..)) | (Curve::Round(c, r, ..), Curve::Oval(e))
-            if e.center == c && (r < e.radii.1 - EPS || r > e.radii.0 + EPS) =>
+            if separated(e.center, e.radii, c, (r, r)) =>
         {
             Ok(vec![])
         }
@@ -479,6 +518,53 @@ mod ellipse_tests {
         let resolved = ring(&json!([{"entity":"arc"},{"entity":"chord"}]), &curves).unwrap();
         assert_eq!(resolved[0]["interval"], json!([0., 4.]));
         assert_eq!(resolved.as_array().unwrap().len(), 2);
+    }
+    #[test]
+    fn translated_rotated_ellipses_keep_the_lens_intervals() {
+        let left = ellipse(0.7, None);
+        let Curve::Oval(e) = Curve::read(&left).unwrap() else {
+            panic!("ellipse")
+        };
+        let mut right = left.clone();
+        let center = e.world((1., 0.));
+        right["center"] = json!({"u":center.0,"v":center.1});
+        let curves = BTreeMap::from([("left".into(), left), ("right".into(), right)]);
+        let boundary = json!([
+            {"entity":"left","fragment":{"index":1,"count":2}},
+            {"entity":"right","fragment":{"index":0,"count":2}}]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        let edges = resolved.as_array().unwrap();
+        assert_eq!(edges.len(), 2);
+        for edge in edges {
+            let start = edge["interval"][0].as_f64().unwrap();
+            let end = edge["interval"][1].as_f64().unwrap();
+            assert!((end - start - TAU / 3.).abs() < 1e-12);
+        }
+        let mut missing = boundary.clone();
+        missing[0]["fragment"]["count"] = json!(3);
+        assert!(ring(&missing, &curves).is_err());
+        let c = Curve::read(&curves["left"]).unwrap();
+        assert!(intersections(c, c)
+            .unwrap_err()
+            .contains("coincident ellipse"));
+    }
+    #[test]
+    fn bounding_disks_prove_only_strictly_separated_conic_boundaries() {
+        assert!(separated((0., 0.), (10., 5.), (20., 0.), (2., 2.)));
+        assert!(separated((0., 0.), (10., 5.), (1., 0.), (2., 2.)));
+        assert!(separated((0., 0.), (10., 5.), (1., 0.), (20., 20.)));
+        assert!(!separated((0., 0.), (10., 5.), (12., 0.), (2., 2.)));
+        assert!(!separated((0., 0.), (10., 5.), (0., 0.), (7., 7.)));
+        assert!(!separated(
+            (0., 0.),
+            (10., 5.),
+            (f64::MAX, f64::MAX),
+            (2., 2.)
+        ));
+        let a = Curve::read(&ellipse(0.7, None)).unwrap();
+        let far = Curve::Round((100., 100.), 1., 0., TAU, true);
+        assert!(intersections(a, far).unwrap().is_empty());
+        assert!(intersections(far, a).unwrap().is_empty());
     }
     #[test]
     fn unproved_ellipse_intersections_are_refused() {

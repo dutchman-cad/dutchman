@@ -64,3 +64,8 @@ Unsupported thin features remain represented in the design layer. Regression
 coverage checks their native fallback after a typed document round-trip, preserves
 geometry and design records, and retains named refusal and source-fidelity checks.
 An empty design arena is no longer the expected state for these features.
+
+Translated ellipses with equal axes and radii use a shared unit-circle transform
+to prove their intersections. Enclosing major-radius circles and enclosed
+minor-radius disks can also prove strict separation or nesting without adding
+profile cuts. The disk-separation proof declines tangencies and other inconclusive pairs.
