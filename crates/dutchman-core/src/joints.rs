@@ -30,6 +30,7 @@ pub(crate) fn read_for_export(view: &ReadView, definition: &str) -> ScopeRead<Va
 }
 
 fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value, String> {
+    let definition_id = definition;
     view.read_design_first(definition, |scope, record| {
         let order = crate::design_history::timeline::scoped::read(view, definition);
         if order.source != Source::Design && order.fallback != Some(Fallback::EmptyDesign) {
@@ -72,18 +73,52 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                 let operation_kind = text(operation, "kind")?;
                 // Export reads mixed part/assembly timelines. Body operations have no
                 // joints; their envelopes are checked by the history projection instead.
-                if export && matches!(operation_kind,
-                    "sketch" | "spatial_sketch" | "stored" | "native" | "unresolved"
-                    | "extrude" | "revolve" | "sweep" | "loft" | "helical_sweep" | "hole" | "thread"
-                    | "fillet" | "chamfer" | "shell" | "draft" | "offset" | "datum"
-                    | "primitive" | "split" | "combine" | "pattern" | "mirror"
-                    | "sheet_metal" | "move_faces" | "delete_faces" | "replace_faces"
-                    | "transform_bodies" | "delete_bodies" | "organize") {
+                if export
+                    && matches!(
+                        operation_kind,
+                        "sketch"
+                            | "spatial_sketch"
+                            | "stored"
+                            | "native"
+                            | "unresolved"
+                            | "extrude"
+                            | "revolve"
+                            | "sweep"
+                            | "loft"
+                            | "helical_sweep"
+                            | "hole"
+                            | "thread"
+                            | "fillet"
+                            | "chamfer"
+                            | "shell"
+                            | "draft"
+                            | "offset"
+                            | "datum"
+                            | "primitive"
+                            | "split"
+                            | "combine"
+                            | "pattern"
+                            | "mirror"
+                            | "sheet_metal"
+                            | "move_faces"
+                            | "delete_faces"
+                            | "replace_faces"
+                            | "transform_bodies"
+                            | "delete_bodies"
+                            | "organize"
+                    )
+                {
                     continue;
                 }
                 if export && operation_kind == "rigid_group" {
-                    out.push(json!({"id":id,"name":feature.get("name"),
-                        "frame_projection_error":"rigid group member frames are not supported yet"}));
+                    let owner = feature.get("component").and_then(Value::as_str);
+                    rigid_group(
+                        &id,
+                        feature,
+                        owner.unwrap_or(definition_id),
+                        &occurrences,
+                        &mut out,
+                    )?;
                     continue;
                 }
 
@@ -119,7 +154,9 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
                             return Err("a placed occurrence is absent".to_owned());
                         }
                         // Export uses the neutral occurrence placement, already selected by poses.
-                        if !export && (place.get("placement").is_some() || place.get("base").is_some()) {
+                        if !export
+                            && (place.get("placement").is_some() || place.get("base").is_some())
+                        {
                             return Err(
                                 "bound occurrence placement is not supported yet".to_owned()
                             );
@@ -182,6 +219,94 @@ fn read_impl(view: &ReadView, definition: &str, export: bool) -> ScopeRead<Value
         }
         Ok(out)
     })
+}
+
+/// A rigid group states its members and no frames: each member is held where its occurrence
+/// places it. So the group is written as fixed joints from its first member to each other one,
+/// whose two frames are the definition's own frame as each member sees it where it is stored.
+/// Such a joint closes only while both members keep their places relative to each other.
+fn rigid_group(
+    id: &str,
+    feature: &Value,
+    owner: &str,
+    occurrences: &BTreeMap<&str, &Value>,
+    out: &mut Vec<Value>,
+) -> Result<(), String> {
+    let definition = field(feature, "definition")?;
+    let members = list(field(field(definition, "operation")?, "value")?, "members")?;
+    let suppressed = feature
+        .pointer("/suppressed/value")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    // The empty path is the owning definition's origin: its one occurrence, or the document.
+    let mut holders = occurrences
+        .iter()
+        .filter(|(_, row)| row.get("prototype").and_then(Value::as_str) == Some(owner));
+    let origin = match (holders.next(), holders.next()) {
+        (Some((holder, _)), None) => Some(json!({"kind":"occurrence","occurrence":holder})),
+        (None, _) => Some(json!({"kind":"root"})),
+        _ => None,
+    };
+    let mut connectors = Vec::new();
+    let mut unread = definition.get("unstated").is_some_and(nonempty);
+    for member in members {
+        match member_connector(member, origin.as_ref(), occurrences) {
+            Some(connector) => connectors.push(connector),
+            None => unread = true,
+        }
+    }
+    if unread {
+        out.push(json!({"id":id,"name":feature.get("name"),
+            "frame_projection_error":"a rigid group member is not placed by the design"}));
+    }
+    let Some((first, rest)) = connectors.split_first() else {
+        return Ok(());
+    };
+    if out.len().saturating_add(rest.len()) > MAX_ROWS {
+        return Err("too many joint rows".to_owned());
+    }
+    for (number, member) in rest.iter().enumerate() {
+        out.push(
+            json!({"id":format!("{id}:member:{number}"),"name":feature.get("name"),
+            "suppressed":suppressed,"operands":{"kind":"pair","value":{
+                "kind":{"kind":"fixed","angle":0.0,"translation_offset":[0.0,0.0,0.0]},
+                "frame_sense":"aligned","connectors":[first, member]}}}),
+        );
+    }
+    Ok(())
+}
+
+/// One member's side of its group's joints, or `None` when the design does not say where the
+/// member is.
+fn member_connector(
+    member: &Value,
+    origin: Option<&Value>,
+    occurrences: &BTreeMap<&str, &Value>,
+) -> Option<Value> {
+    let path = member.as_array().filter(|path| path.len() <= MAX_PATH)?;
+    let mut ids = Vec::new();
+    let mut placed = IDENTITY;
+    for step in path {
+        if step.get("configuration").is_some() {
+            return None;
+        }
+        let id = step.pointer("/occurrence/value")?.as_str()?;
+        let transform = occurrences.get(id)?.get("transform")?;
+        let transform: [[f64; 4]; 3] = serde_json::from_value(transform.clone()).ok()?;
+        placed = crate::placement::compose(&placed, &transform);
+        ids.push(id);
+    }
+    let Some((top, below)) = ids.split_first() else {
+        return Some(json!({"frame":IDENTITY,
+            "operand":{"container":origin?,"subelements":[]}}));
+    };
+    // Read in the outermost occurrence the path names: the definition's frame as the member's
+    // stored placement sees it.
+    let frame = crate::placement::inverse(&placed);
+    Some(
+        json!({"frame":frame,"operand":{"container":{"kind":"occurrence",
+        "occurrence":top,"occurrence_path":below},"subelements":[]}}),
+    )
 }
 
 fn nonempty(value: &Value) -> bool {
