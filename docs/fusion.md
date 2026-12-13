@@ -1167,3 +1167,10 @@ Slanted starts, external sketch links that cannot be frozen, and displaced draft
 with non-blind or multi-sided extents retain the original geometry with a named
 reason. Existing target-version checks still apply. Untapered starts and draft
 beginning at the sketch plane keep their existing mapping rules.
+
+A displaced extrusion's translated start is retained only when every stored
+source result edge sample matches its own rebuilt checkpoint within the existing
+edge-position tolerance. Missing samples, missing replay or a mismatch stop that
+feature and preserve the original geometry. A reverse blind face start without
+taper also uses a helper at the resolved start, keeping the stated length against
+the normal. The writer never retries with a different taper reference or sign.

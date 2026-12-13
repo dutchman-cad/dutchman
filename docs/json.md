@@ -2559,3 +2559,9 @@ are not copied. The helper appears with the extrusion in that source row's
 `output_ids`. Slanted starts, external links that cannot be frozen, and unsupported
 non-blind or multi-sided combinations keep a specific refusal and the original
 geometry. No report fields or schema versions change.
+
+The start-profile helper note also covers untapered reversed blind face starts.
+A translated extrusion result must match its stored source edge samples; a failed
+or unavailable check blocks its source row and identifies that checkpoint in the
+reason. Private sample markers used by this proof are removed before replay and
+saving and are not report fields or design fields. No schema version changes.

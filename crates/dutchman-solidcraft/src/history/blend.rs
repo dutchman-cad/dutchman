@@ -1548,6 +1548,19 @@ fn measured_open_arc(input: &Input, edge: &ReplayedEdge) -> bool {
     }) && measured_arc_length(edge).is_some_and(|length| same_length(length, input.length))
 }
 
+/// Source result witnesses need containment, not unique selection. Missing
+/// circular measurements cannot establish containment away from exact samples.
+pub(super) fn result_sample_matches(point: V3, bodies: &ReplayedBodies) -> bool {
+    bodies.iter().flat_map(|(_, edges)| edges).any(|edge| {
+        if straight(edge) {
+            on_segment_tolerant(point, (edge.start, edge.end))
+        } else {
+            near(point, edge.start) || near(point, edge.mid) || near(point, edge.end)
+                || measured_open_arc_point(point, edge)
+        }
+    })
+}
+
 /// Test a pick against the measured circular span, including arcs with different samples.
 fn measured_open_arc_point(point: V3, edge: &ReplayedEdge) -> bool {
     let Some(carrier) = edge.circle.as_ref() else {

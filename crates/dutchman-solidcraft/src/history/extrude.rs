@@ -18,6 +18,9 @@ pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 /// Removed from helper sketches by the history mapper after recording them.
 pub(super) const START_PROFILE: &str = "_start_profile";
 
+/// Source result witnesses; removed before any design is replayed or saved.
+pub(super) const RESULT_SAMPLES: &str = "_extrude_result_samples";
+
 /// A work plane or point end after earlier geometry, until the start height turns it into a
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
@@ -347,6 +350,16 @@ pub(crate) fn map(
         }
     }
     let shifted_draft = taper_start(&extent, start_height, slanted_start)?;
+    let reverse_face_start = !forward && !slanted_start && start_height.abs() > 1e-9
+        && definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face")
+        && definition.pointer("/extent/kind").and_then(Value::as_str) == Some("one_sided")
+        && definition.pointer("/extent/side/termination/kind").and_then(Value::as_str) == Some("blind");
+    let translated_start = shifted_draft || reverse_face_start;
+    let result_samples = if translated_start {
+        Some(start_result_samples(feature, ctx)?)
+    } else {
+        None
+    };
     if shifted_draft
         && (definition.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
             || definition
@@ -470,7 +483,7 @@ pub(crate) fn map(
         ctx.profile_unverified = !proven;
     }
 
-    if shifted_draft {
+    if translated_start {
         let source = ctx
             .extra
             .iter()
@@ -510,6 +523,11 @@ pub(crate) fn map(
         "extent": extent,
         "operation": operation,
     });
+    if let Some(samples) = result_samples {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert(RESULT_SAMPLES.to_owned(), json!(samples));
+        }
+    }
     if surface {
         if let Some(fields) = out.as_object_mut() {
             fields.remove("operation");
@@ -906,6 +924,42 @@ fn extent(
         }
     }
     Ok(out)
+}
+
+/// Validate the one prescribed construction against this source checkpoint,
+/// never against a later state and never by trying other draft conventions.
+fn start_result_samples(feature: &Value, ctx: &Context) -> Result<Vec<Value>, String> {
+    let mut states: Vec<&Value> = ctx.arena("feature_result_topologies").iter()
+        .filter(|state| state.get("output_of") == feature.get("id")
+            && state.get("edge_geometry").and_then(Value::as_array).is_some_and(|edges| !edges.is_empty())).collect();
+    if states.is_empty() {
+        let ordinal = feature.get("ordinal").and_then(Value::as_u64)
+            .ok_or("the extrusion's source ordinal is missing")?;
+        if let Some(next) = ctx.arena("features").iter()
+            .filter(|row| row.get("ordinal").and_then(Value::as_u64).is_some_and(|n| n > ordinal))
+            .min_by_key(|row| row.get("ordinal").and_then(Value::as_u64)) {
+            if ctx.arena("features").iter().filter(|row| row.get("ordinal") == next.get("ordinal")).count() != 1 {
+                return Err("the extrusion's next source checkpoint is not unique".to_owned());
+            }
+            states = ctx.arena("feature_input_topologies").iter()
+                .filter(|state| state.get("input_of") == next.get("id")).collect();
+        }
+    }
+    let [state] = states.as_slice() else {
+        return Err("a displaced extrusion start is not supported yet without one stored source result edge checkpoint".to_owned());
+    };
+    let edges = state.get("edge_geometry").and_then(Value::as_array)
+        .filter(|edges| !edges.is_empty() && edges.len() <= 10_000)
+        .ok_or("a displaced extrusion start needs 1 to 10000 stored source result edges")?;
+    let mut samples = Vec::new();
+    for edge in edges {
+        for key in ["start", "interior", "end"] {
+            let sample = edge.get(key).filter(|sample| v3(Some(sample)).is_some())
+                .ok_or("the extrusion's stored result edge samples are incomplete")?;
+            samples.push(sample.clone());
+        }
+    }
+    Ok(samples)
 }
 
 /// A displaced parallel start needs a translated untapered section. Negative

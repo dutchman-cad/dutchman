@@ -103,3 +103,36 @@ proofs remain. Slanted starts and non-blind/multi-sided displaced drafts refuse.
 The helper is reported with history/extrude-start-profile and linked to its source
 row's output IDs. A replay test constructs an inward-tapered join on a synthetic
 cube and checks both the unchanged projected start and the tapered far section.
+
+## Verify the prescribed interpretation, do not select one by fitting
+
+The current design-history projection explicitly refuses extrusion operations
+that state draft (crates/dutchman-core/src/design_history/ops.rs). The legacy model
+row consumed by this writer has a draft angle but no separate reference-plane
+field. It is therefore incorrect to claim that the projected design layer proves
+that every private source uses a start-relative taper. Its stated angle is kept;
+the writer does not choose another reference or reverse its sign to fit samples.
+
+The prescribed translated-start construction now requires a source result edge
+checkpoint (or the immediate next native input). Its private sample marker is
+removed before rendering. After existing input proofs, the result is rolled to
+its own output ID and every stored edge endpoint/interior sample must lie on a
+rebuilt edge within the existing tolerance. Missing evidence or a mismatch cuts
+history at this feature. Circular containment away from known samples requires
+measured carriers, never the probe's fitted circles. This is a directed sample
+check, not a proof of complete B-rep identity; existing body comparisons remain.
+
+Untapered reversed blind face starts also translate their section to the resolved
+start, then use negative travel and the stated length. Their result checkpoint
+must pass the same check. This avoids depending on From's interpretation of a
+reverse endpoint measured at an earlier sketch plane.
+
+The local probe reconstructs the original source sketch frame for helper paths
+and reports the helper plane offset and translation as ratios of stated length.
+It classifies deviating samples at start, far cap or side/existing body, and for
+line-loop or single-circle profiles prints normalized residuals under start,
+sketch and direction-signed taper references. These residuals are diagnostic;
+they never choose the writer's output. Non-simple profiles and missing source
+frames explicitly remain unavailable. Owner-run measurements are still required
+to establish which reference the private source uses; its first divergent sample
+summary alone cannot establish that semantic interpretation.
