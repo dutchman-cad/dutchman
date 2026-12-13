@@ -117,3 +117,9 @@ Variable-warning regressions use typed parameters and literal fillet dimensions
 with an evaluated input state. They retain source suppression-adapter checks and
 exercise the active-consumer warning adapter directly, requiring one named loss
 for an unbound variable use and no such loss for a suppressed consumer.
+
+Optional sketch-information admission regressions check microversion and row-limit
+refusals directly. Rejected metadata stays unavailable to history while source
+bytes, independent feature responses and the final STEP export remain available.
+The STEP geometry must still decode and survive a typed round-trip and neutral
+validation. Native Onshape codec diagnostics are a separate integration boundary.

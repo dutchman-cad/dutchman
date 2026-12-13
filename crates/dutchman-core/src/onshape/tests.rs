@@ -2436,19 +2436,52 @@ fn sketch_information_missing_ambiguous_or_malformed_frames_keep_named_loss_and_
     }
 }
 
-#[test]
-fn sketch_information_microversion_must_match_the_bundle() {
+// Optional-member admission is separate from typed geometry projection. A refused
+// sketch-information member must not remove independent history or the STEP export.
+fn assert_sketch_information_refusal(bytes: &[u8], reason: &str) {
+    use cadmpeg_core::decode::{DecodeArena, DecodeContext};
+    let arena = DecodeArena::new();
+    let policy = crate::decode::policy();
+    let (ctx, _) = DecodeContext::from_root_bytes(bytes, &arena, &policy).unwrap();
+    let mut bundle = archive::Bundle::open(&ctx, bytes).unwrap();
+    let mid = bundle.json("manifest.json").unwrap()["document"]["microversion"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    bundle.validate_microversions(&mid);
+    bundle.admit_topology(&ctx).unwrap();
+    bundle.admit_records();
     let mut report = Report::default();
-    let result = crate::read_bytes(
-        Format::OnshapeBundle,
-        std::path::Path::new("synthetic.onshape-bundle"),
-        &sketch_information_bundle("wrong-microversion", false, false),
-        &mut report,
-    );
-    assert!(result.is_ok());
+    bundle.report_losses(&mut report);
+    let path = "partstudios/studio/sketches.json";
+    assert!(bundle.json(path).is_err());
+    assert!(bundle.bytes(path).is_ok());
+    assert!(bundle.json("partstudios/studio/features.json").is_ok());
     assert!(report.losses().iter().any(|loss| loss.code.as_deref()
         == Some("onshape/member.not-supported")
-        && loss.detail.contains("microversion")));
+        && loss.subject == path
+        && loss.detail.contains(reason)));
+    let result = crate::read_bytes(
+        Format::Step,
+        std::path::Path::new("synthetic.step"),
+        bundle.bytes("partstudios/studio/export.step").unwrap(),
+        &mut report,
+    );
+    assert!(result.is_ok(), "{:?}", report.losses());
+    let model = result.unwrap();
+    assert!(!model.ir.geometry.bodies.is_empty());
+    let typed = crate::ir_wire::from_value(serde_json::to_value(&model.ir).unwrap()).unwrap();
+    assert_eq!(typed.geometry, model.ir.geometry);
+    let validation = cadmpeg_ir::validate_neutral(&typed).unwrap();
+    assert!(validation.is_ok(), "{validation:#?}");
+}
+
+#[test]
+fn sketch_information_microversion_must_match_the_bundle() {
+    assert_sketch_information_refusal(
+        &sketch_information_bundle("wrong-microversion", false, false),
+        "microversion",
+    );
 }
 
 #[test]
@@ -2462,17 +2495,7 @@ fn sketch_information_row_count_is_bounded() {
             );
         },
     );
-    let mut report = Report::default();
-    let result = crate::read_bytes(
-        Format::OnshapeBundle,
-        std::path::Path::new("synthetic.onshape-bundle"),
-        &bytes,
-        &mut report,
-    );
-    assert!(result.is_ok());
-    assert!(report.losses().iter().any(|loss| loss.code.as_deref()
-        == Some("onshape/member.not-supported")
-        && loss.detail.contains("row limit")));
+    assert_sketch_information_refusal(&bytes, "row limit");
 }
 
 // Source assets are part of the design reader's output. A changed source member
