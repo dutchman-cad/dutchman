@@ -1781,3 +1781,9 @@ loops is refused rather than choosing one of them.
 
 Curve identities recovered as candidates for an unresolved native profile still require
 confirmation against the stored body; they do not by themselves prove an exact selection.
+
+When investigating a parts-only design, compare decoded sketches with projected sketches
+and the conversion report's mapped rows before assuming they were dropped. Component
+slices can omit sketches retained independently at document level. An appearance record
+without a target binding does not establish a body's appearance assignment, and occurrence
+arena counts can differ from the expanded assembly's placement count.
