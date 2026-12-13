@@ -124,9 +124,6 @@ pub(super) fn map(
             return Some(found);
         }
     }
-    if let Some(found) = source_confirmed(feature, ctx, report, history, params, check) {
-        return Some(found);
-    }
     let spatial = ctx.target_version >= crate::SolidCraftVersion::V0_44_0
         && super::operation_kind(feature) == Some("extrude")
         && super::operation(feature)
@@ -283,11 +280,34 @@ pub(super) fn map(
     if !inferred_profile && !spatial {
         return None;
     }
+    // Existing admissions take precedence. Recovery may add a mapped feature,
+    // but its ambiguity or unavailable evidence must never veto a legacy match.
+    let measured_failure = if !spatial {
+        match measured(feature, ctx, report, history, params, final_state, check) {
+            Some(Ok(mapped)) => return Some(Ok(mapped)),
+            Some(Err(why)) => Some(why),
+            None => None,
+        }
+    } else { None };
     if !spatial {
-        if let Some(found) = measured(feature, ctx, report, history, params, final_state, check) {
+        if let Some(candidate) = super::profile_evidence::declared(feature,ctx) {
+            if let Some(trial) = Trial::map(&candidate,None,ctx,history,params,&mut None) {
+                *ctx = trial.ctx;
+                history.features = trial.preceding;
+                report.append(trial.notes);
+                report.push_coded(Severity::Degraded,describe(feature),"history/profile-selection-confirmed",
+                    "The design explicitly states this profile's sketch or bounding curves");
+                return Some(Ok(Mapped::Feature(trial.mapped)));
+            }
+        }
+        if let Some(found) = source_confirmed(feature,ctx,report,history,params,check) {
             return Some(found);
         }
+        if super::profile_evidence::no_intermediate_shapes(feature,ctx) {
+            return Some(Err(super::profile_evidence::NO_INTERMEDIATE_SHAPES.to_owned()));
+        }
     }
+    if let Some(why) = measured_failure { return Some(Err(why)); }
     if let Some(why) = difference.filter(|why| {
         inferred_profile && !final_state && (why.contains("volume") || why.contains("face count"))
     }) {
@@ -348,11 +368,19 @@ fn source_confirmed(
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
     let states = super::profile_evidence::states(feature, ctx);
-    let using_final = super::profile_evidence::result(feature, ctx).is_none();
-    if using_final && !(states.input.is_some() && states.final_unchanged) {
+    let no_result = super::profile_evidence::result(feature, ctx).is_none();
+    let using_final = no_result || super::profile_evidence::result_basis(feature,ctx)==Some("unchanged final bodies");
+    if no_result && !(states.input.is_some() && states.final_unchanged) {
         return None;
     }
     let started = Instant::now();
+    // Multiple stored contours need a complete candidate universe. A carrier
+    // boundary alone cannot disambiguate duplicate or unsupported loop regions.
+    if unresolved(feature,ctx)?.iter().any(|(_,selection)| selection.pointer("/value/sketch")
+        .and_then(Value::as_str).is_some_and(|sketch|profile::profile_count(ctx,sketch)>1))
+        && !matches!(regions(feature,ctx,history,params,&mut Unmeasured,started),Some(Ok(_))) {
+        return None;
+    }
     let candidates = source_candidates(feature, ctx, history, params);
     if candidates.is_empty() {
         return None;
@@ -507,7 +535,9 @@ pub(crate) fn probe(model: &dutchman_core::Model, check: &mut Check<'_>) -> Valu
         let states = super::profile_evidence::states(feature, &ctx);
         rows.push(json!({"kind":kind,"candidate_regions":candidates.len(),"candidates":evidence,
             "evaluations":evaluations,"evaluation_lookup":lookup,"scope_diagnostics":scope_diagnostics,"input_state":states.input.is_some(),
-            "result_state":states.result_kind,"final_unchanged":states.final_unchanged}));
+            "result_state":super::profile_evidence::result_basis(feature,&ctx),"final_unchanged":states.final_unchanged,
+            "explicit_profile":super::profile_evidence::declared(feature,&ctx).is_some(),
+            "source_gap":super::profile_evidence::no_intermediate_shapes(feature,&ctx)}));
     }
     json!({"features":rows})
 }

@@ -1037,6 +1037,17 @@ mod tests {
     }
 }
 
+/// Final bodies are feature-local witnesses only after an identity-based non-mutation proof.
+pub(crate) fn final_profile_model(model: &Model, feature: &Value) -> Option<Model> {
+    let document = dutchman_core::ir_wire::to_value(&model.ir).ok()?;
+    let ids = dutchman_core::evaluation_states::unchanged_result_bodies(
+        document.get("model")?, document.get("design").unwrap_or(&Value::Null), feature,
+        document.get("geometry")?,
+    )?;
+    let ids: Vec<_> = ids.iter().map(String::as_str).collect();
+    dutchman_core::with_bodies(model,&ids,"Unchanged profile result".to_owned()).ok()
+}
+
 /// Expected profile result and, when available, the exact input geometry to replay on.
 /// Resolve evaluated topology before consulting the legacy captured-body adapter.
 pub(crate) fn profile_models(model: &Model, feature: &Value) -> Option<(Model, Option<Model>)> {
@@ -1081,6 +1092,9 @@ pub(crate) fn profile_models(model: &Model, feature: &Value) -> Option<(Model, O
             return Some((nested_model(model, nest, "Profile result"), input));
         }
         return None;
+    }
+    if let Some(result) = final_profile_model(model,feature) {
+        return Some((result,input));
     }
     // Final geometry is a result witness only when the input is captured and all
     // remaining active features are known not to change geometry.

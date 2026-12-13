@@ -21813,7 +21813,11 @@ fn an_inferred_native_profile_is_refused_without_a_matching_body_check() {
             ..RecordedEvaluator::default()
         })),
     ] {
-        let (document, report) = convert(&unresolved_square_selection(&[1, 2, 3, 4]), &writer);
+        let mut model = unresolved_square_selection(&[1,2,3,4]);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["outputs"] = json!([]);
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (document, report) = convert(&model,&writer);
         assert_reference_sketches(&document, 1);
         assert_eq!(
             report.outcome().unwrap().features[1].status,
@@ -21823,7 +21827,7 @@ fn an_inferred_native_profile_is_refused_without_a_matching_body_check() {
             .reason
             .as_deref()
             .unwrap()
-            .contains("could not be confirmed"));
+            .contains("this design stores no intermediate shapes to confirm the inferred profile"));
         assert!(!report
             .losses()
             .iter()
@@ -29146,7 +29150,10 @@ fn an_intermediate_extrude_chooses_one_of_several_regions_from_its_own_result() 
 
 #[test]
 fn an_inferred_profile_without_evaluated_witnesses_names_the_missing_states() {
-    let model = unresolved_square_selection(&[]);
+    let mut model = unresolved_square_selection(&[]);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["outputs"] = json!([]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (_, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -29154,9 +29161,18 @@ fn an_inferred_profile_without_evaluated_witnesses_names_the_missing_states() {
     let feature = &report.outcome().unwrap().features[1];
     assert_eq!(feature.status, dutchman_core::FeatureStatus::Blocked);
     let reason = feature.reason.as_deref().unwrap();
-    assert!(reason.contains("input evaluation"), "{reason}");
-    assert!(
-        reason.contains("own or attributable result evaluation"),
-        "{reason}"
-    );
+    assert_eq!(reason,"this design stores no intermediate shapes to confirm the inferred profile");
+}
+
+#[test]
+fn an_inferred_profile_uses_an_unchanged_final_body_without_evaluations() {
+    let mut model = unresolved_square_selection(&[]);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["outputs"] = json!([wire["geometry"]["bodies"][0]["id"]]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (_,report) = convert(&model,&SolidCraftWriter::new().verification(Verification::Off));
+    let feature = &report.outcome().unwrap().features[1];
+    assert_eq!(feature.status,dutchman_core::FeatureStatus::Mapped,"{report:?}");
+    assert_eq!(feature.inferred.as_ref().unwrap().against,dutchman_core::InferredAgainst::OriginalShape);
+    assert!(!feature.profile_unverified);
 }

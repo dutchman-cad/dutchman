@@ -15,6 +15,7 @@ const REL_VOLUME: f64 = 0.001;
 pub(crate) struct Evidence {
     pub(crate) confirmed: bool,
     pub(crate) stored_result: bool,
+    pub(crate) result_basis: Option<&'static str>,
     pub(crate) own_evaluation_result: bool,
     pub(crate) stored_result_bodies: usize,
     pub(crate) step: &'static str,
@@ -41,11 +42,100 @@ pub(super) fn result(feature: &Value, ctx: &Context) -> Option<Value> {
         .arena("history_bodies")
         .iter()
         .filter(|nest| nest.get("produced_by") == Some(id));
-    let result = results.next()?;
-    if results.next().is_some() {
-        return None;
+    if let Some(result) = results.next() {
+        if results.next().is_some() { return None; }
+        return result.get("topology").cloned();
     }
-    result.get("topology").cloned()
+    if let Some(source) = ctx.source {
+        let part = super::base::final_profile_model(source,feature)?;
+        return dutchman_core::ir_wire::to_value(&part.ir).ok()?.get("geometry").cloned();
+    }
+    // Test/planning contexts can use the arena directly only when it contains
+    // exactly the unchanged result bodies; otherwise use the typed body slicer.
+    let ids = dutchman_core::evaluation_states::unchanged_result_bodies(ctx.model,ctx.design,feature,ctx.geometry)?;
+    (ctx.arena("bodies").len() == ids.len()).then(||ctx.geometry.clone())
+}
+
+pub(super) fn result_basis(feature: &Value, ctx: &Context) -> Option<&'static str> {
+    let states = states(feature,ctx);
+    if states.result.is_some() { return states.result_kind; }
+    if ctx.arena("history_bodies").iter().any(|row|row.get("produced_by")==feature.get("id")) {
+        return Some("legacy captured result");
+    }
+    dutchman_core::evaluation_states::unchanged_result_bodies(ctx.model,ctx.design,feature,ctx.geometry)
+        .map(|_| "unchanged final bodies")
+}
+
+pub(super) const NO_INTERMEDIATE_SHAPES: &str =
+    "this design stores no intermediate shapes to confirm the inferred profile";
+
+pub(super) fn no_intermediate_shapes(feature: &Value, ctx: &Context) -> bool {
+    let usable = |topology: &Value| ["faces","edges"].into_iter().any(|arena|
+        topology.get(arena).and_then(Value::as_array).is_some_and(|rows|!rows.is_empty()));
+    let result = result(feature,ctx);
+    if result.as_ref().is_some_and(usable) { return false; }
+    let states = states(feature,ctx);
+    if states.input.as_ref().is_some_and(usable) { return false; }
+    // A composed state holding only body identities does not store their shape.
+    if result.is_some() || states.input.is_some() { return true; }
+    let evaluations = ctx.design.get("evaluations").and_then(Value::as_array);
+    if evaluations.is_none_or(Vec::is_empty) { return true; }
+    dutchman_core::evaluation_states::around_in(ctx.design,ctx.model,feature).ok()
+        .is_some_and(|rows| !rows.is_empty() && rows.iter().all(|row|row.has_bodies == Some(false)))
+}
+
+/// Read a stated input selection for this same feature. A sketch's list of regions
+/// alone is not a selection. Native strings, indices guessed from IDs and rules stay opaque.
+pub(super) fn declared(feature: &Value, ctx: &Context) -> Option<Value> {
+    let op_kind = super::operation_kind(feature)?;
+    if !matches!(op_kind,"extrude" | "revolve") { return None; }
+    let operation = super::operation(feature);
+    let original = if op_kind == "revolve" { operation.pointer("/construction/value/profile")? } else { operation.get("profile")? };
+    let original = profile::planar(original);
+    if original.get("kind")?.as_str()? != "sketch_selection" { return None; }
+    let sketch = original.pointer("/value/sketch")?.as_str()?;
+    let mapped = ctx.sketches.get(sketch)?;
+    let rows = ctx.design.get("features")?.as_array()?;
+    if rows.len()>10_000 { return None; }
+    let mut selected = rows.iter().filter(|row|row.get("id")==feature.get("id"));
+    let row = selected.next()?;
+    if row.get("suppressed").and_then(Value::as_bool)==Some(true) { return None; }
+    if selected.any(|other|other.get("definition")!=row.get("definition")) { return None; }
+    let operation = row.pointer("/definition/operation")?;
+    if operation.get("kind")?.as_str()?!=op_kind { return None; }
+    let stated = operation.pointer("/value/profile")?;
+    if stated.pointer("/at/kind")?.as_str()? != "input" || stated.get("at")?.as_object()?.len()!=1 || stated.get("native").is_some()
+        || stated.as_object()?.keys().any(|key| !matches!(key.as_str(),"at" | "picks"))
+        || stated.pointer("/picks/kind")?.as_str()? != "named" { return None; }
+    if stated.get("picks")?.as_object()?.keys().any(|key| !matches!(key.as_str(),"kind" | "value")) { return None; }
+    let picks = stated.pointer("/picks/value")?.as_array()?;
+    if picks.is_empty() || picks.len()>4096 { return None; }
+    let selection = if let [pick] = picks.as_slice() {
+        if pick.as_object()?.len()!=1 { return None; }
+        let target = pick.get("target")?;
+        if target.as_object()?.len()!=2 { return None; }
+        if target.get("kind")?.as_str()? == "sketch" {
+            if target.get("value")?.as_str()?!=sketch { return None; }
+            Some(serde_json::json!({"kind":"sketch","value":sketch}))
+        } else { None }
+    } else { None };
+    let selection = if let Some(selection) = selection { selection } else {
+        let mut ids = Vec::new();
+        let mut seen = std::collections::BTreeSet::new();
+        for pick in picks {
+            if pick.as_object()?.len()!=1 || pick.get("target")?.as_object()?.len()!=2 || pick.pointer("/target/kind")?.as_str()? != "sketch_entity" { return None; }
+            let id = pick.pointer("/target/value")?.as_str()?;
+            if !seen.insert(id) || mapped.curve(id).is_none() ||
+                ctx.row("sketch_entities",id)?.get("sketch")?.as_str()?!=sketch { return None; }
+            ids.push(id);
+        }
+        serde_json::json!({"kind":"sketch_entities","value":{"sketch":sketch,"entities":ids}})
+    };
+    let mut candidate = feature.clone();
+    let path = if op_kind=="revolve" {"/definition/value/value/construction/value/profile"} else {"/definition/value/value/profile"};
+    let slot = candidate.pointer_mut(path)?;
+    if slot.get("kind").and_then(Value::as_str)==Some("planar") { *slot.get_mut("value")?=selection; } else { *slot=selection; }
+    Some(candidate)
 }
 
 pub(super) fn missing_states(feature: &Value, ctx: &Context) -> &'static str {
@@ -134,6 +224,7 @@ pub(super) fn inspect(feature: &Value, ctx: &Context, volume: Option<f64>) -> Ev
             "input evaluation and own or attributable result evaluation are missing"
         },
         stored_result: count > 0,
+        result_basis: result_basis(feature,ctx),
         stored_result_bodies: count,
         own_evaluation_result: resolved.own_exists
             || ctx
@@ -143,7 +234,9 @@ pub(super) fn inspect(feature: &Value, ctx: &Context, volume: Option<f64>) -> Ev
         ..Evidence::default()
     };
     let Some(topology) = result(feature, ctx) else {
-        if resolved.own_exists {
+        if no_intermediate_shapes(feature,ctx) {
+            evidence.step = NO_INTERMEDIATE_SHAPES;
+        } else if resolved.own_exists {
             evidence.step = "own evaluation has no usable result bodies";
         } else if resolved.input.is_some() {
             evidence.step =
@@ -611,6 +704,41 @@ mod tests {
     }
 
     #[test]
+    fn explicitly_named_bounding_curves_confirm_an_opaque_profile_without_shapes() {
+        let (mut wire,mut feature) = fixture(std::f64::consts::FRAC_PI_2,false);
+        feature["ordinal"] = serde_json::json!(1);
+        feature["definition"]["value"]["value"]["construction"]["value"]["profile"] = serde_json::json!({
+            "kind":"sketch_selection","value":{"sketch":"s","selections":["synthetic:opaque"]}});
+        wire["history_bodies"] = serde_json::json!([]);
+        wire["sketches"][0]["profiles"] = serde_json::json!([]);
+        let sketch = serde_json::json!({"id":"sketch-feature","ordinal":0,"name":"Sketch","suppressed":false,
+            "definition":{"kind":"operation","value":{"kind":"sketch","value":{"sketch":{"kind":"planar","sketch":"s"}}}}});
+        wire["features"] = serde_json::json!([sketch,feature]);
+        let picks: Vec<_> = (0..4).map(|i|serde_json::json!({"target":{"kind":"sketch_entity","value":format!("e{i}")}})).collect();
+        wire["design"] = serde_json::json!({"features":[{"id":"f","definition":{"operation":{"kind":"revolve","value":{
+            "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}
+        }}}}],"evaluations":[]});
+        let mut ctx = Context::testing(&wire);
+        ctx.design = &wire["design"];
+        let mut report = dutchman_core::Report::default();
+        let mut history = super::super::History::default();
+        let mapped = super::super::map_feature(&sketch,&mut ctx,&mut report,&mut history.features).unwrap();
+        if let super::super::Mapped::Feature(mapped) = mapped { history.features.push(mapped); }
+        let explicit = declared(&feature,&ctx).unwrap();
+        assert_eq!(explicit.pointer("/definition/value/value/construction/value/profile/kind").unwrap(),"sketch_entities");
+        let mapped = super::super::infer::map(&feature,&mut ctx,&mut report,&mut history,&[],false,&mut super::super::infer::Unmeasured);
+        assert!(matches!(mapped,Some(Ok(super::super::Mapped::Feature(_)))),"{report:?}");
+        assert!(ctx.inferred.is_none());
+        assert!(report.losses().iter().any(|loss|loss.code.as_deref()==Some("history/profile-selection-confirmed")));
+        drop(ctx);
+        wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"]["picks"]["value"][0]["instance"] = serde_json::json!(["instance"]);
+        let mut ctx = Context::testing(&wire);
+        ctx.design = &wire["design"];
+        super::super::sketch::map(&sketch,&serde_json::json!({"sketch":{"kind":"planar","sketch":"s"}}),&mut ctx,&mut report).unwrap();
+        assert!(declared(&feature,&ctx).is_none());
+    }
+
+    #[test]
     fn an_unscoped_feature_in_a_single_part_timeline_confirms_its_inferred_profile() {
         let (mut wire, mut feature) = fixture(std::f64::consts::FRAC_PI_2, true);
         feature["ordinal"] = json!(1);
@@ -664,6 +792,8 @@ mod tests {
         if let super::super::Mapped::Feature(mapped) = mapped {
             history.features.push(mapped);
         }
+        let mut legacy_ctx = ctx.clone();
+        let mut legacy_history = history.clone();
         let mapped = super::super::infer::map(
             &feature,
             &mut ctx,
@@ -673,6 +803,21 @@ mod tests {
             false,
             &mut super::super::infer::Unmeasured,
         );
+        struct LegacyMatch;
+        impl super::super::infer::Host for LegacyMatch {
+            fn fit(&mut self,_: &super::super::History,_: Option<&[crate::verify::StoredBody]>,_: bool,_: bool) -> super::super::infer::Fit {
+                super::super::infer::Fit::Matches(super::super::infer::Measure {
+                    against:dutchman_core::InferredAgainst::OriginalShape,deviation:None,
+                })
+            }
+            fn result_volume(&mut self,_: &Value,_: std::time::Duration) -> Option<f64> {
+                panic!("recovery must not run before an existing confirmation");
+            }
+        }
+        let legacy = super::super::infer::map(&feature,&mut legacy_ctx,&mut dutchman_core::Report::default(),
+            &mut legacy_history,&[],false,&mut LegacyMatch);
+        assert!(matches!(legacy,Some(Ok(super::super::Mapped::Feature(_)))));
+
         assert!(
             matches!(mapped, Some(Ok(super::super::Mapped::Feature(_)))),
             "{report:?}"
@@ -710,10 +855,7 @@ mod tests {
             wire["design"]["evaluations"] = json!([]);
             let absent = evidence(&wire, &feature, None);
             assert!(!absent.confirmed);
-            assert!(
-                absent.step.contains("input evaluation")
-                    && absent.step.contains("result evaluation")
-            );
+            assert_eq!(absent.step,NO_INTERMEDIATE_SHAPES);
         }
     }
 
@@ -739,7 +881,7 @@ mod tests {
         wire["history_bodies"] = json!([]);
         assert_eq!(
             evidence(&wire, &feature, None).step,
-            "input evaluation and own or attributable result evaluation are missing"
+            NO_INTERMEDIATE_SHAPES
         );
     }
 

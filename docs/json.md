@@ -2562,3 +2562,13 @@ scope/component counts, per-scope feature membership and ownership, evaluation s
 and ordinals, and count-bearing ambiguity reasons. These diagnostics contain no source
 identities and are separate from the versioned conversion report. Implied part-scope
 selection changes no conversion report fields or schema versions.
+
+
+Profile recovery preserves successful existing admissions before considering additional
+source evidence. An explicit design sketch/curve selection uses
+`history/profile-selection-confirmed` without an `inferred` object. A proven unchanged
+final-body witness uses `measured_against: "original_shape"`; the debug probe's `result_basis`
+identifies `unchanged final bodies`. No evaluations plus no usable geometric or explicit
+selection witness produces the reason `this design stores no intermediate shapes to confirm
+the inferred profile`. Body identities without topology are not intermediate shapes. These
+changes add no conversion-report fields or schema versions.

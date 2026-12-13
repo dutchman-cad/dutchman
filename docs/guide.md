@@ -1756,3 +1756,31 @@ and the part's own timeline, a uniquely identified part scope takes precedence a
 says so. Ordinals are validated within that scope rather than across unrelated components;
 an ordered scope timeline supplies order when projected ordinals are missing or repeated.
 Conflicting definitions or equally supported part scopes remain refusals.
+
+
+When a design stores no evaluations, profile recovery first preserves any confirmation the
+existing mapper already accepts. It can then use an input selection that explicitly names
+that feature's whole sketch or bounding sketch entities. A sketch region list by itself is
+not evidence of which region was selected; opaque native references and instance selections
+remain refused. Main's legacy mapper already accepts explicit profile/region/entity operands
+and structurally unique material regions, but requires a body check for unresolved picks.
+Its design projection accepts named whole-sketch operands rather than silently guessing a
+native contour.
+
+Final geometry can supply a result witness without evaluations when the feature names its
+result bodies and every later active operation provably leaves those identities untouched.
+Known independent new-body sweeps and explicitly disjoint body-scoped sweeps can preserve
+a witness. Implicit booleans, unknown operations and later writes of those body IDs cannot.
+The witness is sliced to the feature's bodies and uses the existing boundary, volume or
+complete surface checks; availability alone never confirms a selection. The probe identifies
+this basis as `unchanged final bodies`, reports `explicit_profile`, and flags `source_gap`.
+If no usable evidence exists, the refusal says: “this design stores no intermediate shapes
+to confirm the inferred profile”.
+
+To compare two conversion reports, run
+`python3 -B scripts/profile-comparison.py .lane/r4.json .lane/r5.json`.
+The same command is available as `lanejob/compare-profiles.py`. It writes
+`.lane/out/profile-regressions.counts.txt` and prints only counts, anonymous feature slots,
+standard feature kinds and statuses. Source identities are used only for matching. Duplicate
+or unmatched keys are counted instead of guessed; names, identities and refusal text are
+never printed. A mapped-count total alone cannot identify which feature rows regressed.
