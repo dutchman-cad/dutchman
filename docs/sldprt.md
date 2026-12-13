@@ -290,7 +290,10 @@ For a private-file investigation, `lanejob/planes.sh` builds the CLI and the
 `dutchman-core` example `plane_structure`, then groups the first blocked feature
 of each part by its design schema structure. Run it on the same mounted input as
 `lanejob/m.sh`. Its `.lane/out/planes.counts.txt` contains only aggregate counts,
-allowlisted variant names and field-presence flags. It does not retain conversion
+allowlisted variant names and field-presence flags. Each first stop also includes
+a refusal with quoted text, known report identifiers, and numbers removed. Native
+SolidWorks operations include their type only when it exactly matches the pinned
+codec's public feature-type tokens; all other native names become `other`. It does not retain conversion
 reports or part output. Evaluation origin flags describe geometry in a related
 state, not proof of the datum's placement. No missing datum origin is inferred
 from body geometry, witnesses or unrelated evaluations.

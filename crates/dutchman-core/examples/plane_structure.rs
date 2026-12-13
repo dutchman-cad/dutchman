@@ -33,6 +33,116 @@ fn tag(v: &Value) -> &str {
     }
 }
 
+// Exact public feature-type tokens recognized by the pinned SolidWorks codec's
+// classify_type_token / classify_xml_element allowlists. Never echo an arbitrary
+// native CodecName: its suffix may be source-supplied text.
+fn native_kind(operation: &Value) -> &str {
+    if tag(operation) != "native" {
+        return "none";
+    }
+    let Some(kind) = payload(operation)
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(|s| s.strip_prefix("sldprt:"))
+    else {
+        return "other";
+    };
+    match kind {
+        kind @ ("3DPoint"
+        | "Body-Delete"
+        | "Body-Delete/Keep"
+        | "Body-Delete/Keep "
+        | "Body-Move/Copy"
+        | "BossExtrude"
+        | "BossLoft"
+        | "Boundary"
+        | "BoundaryBoss"
+        | "BoundaryCut"
+        | "Chamfer"
+        | "CirPattern"
+        | "CircularPattern"
+        | "Combine"
+        | "CompositeCurve"
+        | "Coordinate System"
+        | "CoordinateSystem"
+        | "CrvPattern"
+        | "CurveDrivenPattern"
+        | "CurvePattern"
+        | "Cut"
+        | "Cut-Loft"
+        | "Cut-Sweep"
+        | "CutExtrude"
+        | "CutLoft"
+        | "CutWithSurface"
+        | "DeleteBody"
+        | "DeleteFace"
+        | "Dome"
+        | "Draft"
+        | "EquationCurve"
+        | "EquationDrivenCurve"
+        | "ExtendSurface"
+        | "Extrude"
+        | "Extrusion"
+        | "FillSurface"
+        | "FilledSurface"
+        | "Fillet"
+        | "Flex"
+        | "Helix"
+        | "Helix/Spiral"
+        | "HelixSpiral"
+        | "Hole"
+        | "HoleWizard"
+        | "KeepBody"
+        | "Knit"
+        | "KnitSurface"
+        | "LinearPattern"
+        | "Loft"
+        | "Mirror"
+        | "Move Face"
+        | "MoveBody"
+        | "MoveCopyBody"
+        | "MoveFace"
+        | "OffsetSurface"
+        | "Pattern"
+        | "Plane"
+        | "ProjectedCurve"
+        | "ProjectionCurve"
+        | "ReferenceAxis"
+        | "ReferenceCoordinateSystem"
+        | "ReferencePlane"
+        | "ReferencePoint"
+        | "ReplaceFace"
+        | "Revolution"
+        | "Revolve"
+        | "Rib"
+        | "Ruled Surface"
+        | "RuledSurface"
+        | "Scale"
+        | "Shell"
+        | "Sketch"
+        | "Split Line"
+        | "Surface-Extend"
+        | "Surface-Extrude"
+        | "Surface-Fill"
+        | "Surface-Knit"
+        | "Surface-Loft"
+        | "Surface-Offset"
+        | "Surface-Sweep"
+        | "Surface-Trim"
+        | "SurfaceCut"
+        | "SurfaceExtend"
+        | "SurfaceRuled"
+        | "SurfaceTrim"
+        | "Sweep"
+        | "Thicken"
+        | "Thickness"
+        | "TrimSurface"
+        | "VarFillet"
+        | "Wrap") => kind,
+        _ => "other",
+    }
+}
+
 fn principal(v: &Value) -> &str {
     match v.get("entity").and_then(Value::as_str) {
         Some(
@@ -56,22 +166,39 @@ fn has_origin(v: &Value, depth: usize) -> bool {
 
 fn target_summary(target: &Value, design: &Value) -> Value {
     let body = payload(target);
-    let referenced = if tag(target) == "datum" {
+    let reference_feature = if tag(target) == "datum" {
         design
             .get("features")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .find(|f| f.get("id") == body.get("feature"))
-            .and_then(|f| f.pointer("/definition/operation/value/element"))
     } else {
         None
     };
+    let referenced =
+        reference_feature.and_then(|f| f.pointer("/definition/operation/value/element"));
     json!({"target":tag(target), "principal": if tag(target) == "principal" {principal(body)} else {"none"},
     "container":present(body,"container"), "part":present(body,"part"),
     "reference_plane_kind":referenced.map(tag),
+    "reference_overrides":reference_feature.map(|f| json!({
+        "placement":present(f,"placement"), "driven_by":present(f,"driven_by"),
+        "unstated":present(f,"unstated"),
+        "link":f.pointer("/definition/operation/value").is_some_and(|v| present(v,"link")),
+        "native_options":f.pointer("/definition/operation/value/native_options").and_then(Value::as_object).is_some_and(|o| !o.is_empty())})),
     "reference_resolved":referenced.is_some_and(|e| present(payload(e),"resolved")),
     "reference_origin":referenced.is_some_and(|e| has_origin(e,0)),
+    "reference_construction":referenced.map(|e| {
+        let c = payload(e);
+        json!({"after":c.get("after").and_then(Value::as_array).is_some_and(|v| !v.is_empty()),
+            "mode":present(c,"mode"),"solution":present(c,"solution"),
+            "resolved_in":c.get("resolved_in").and_then(Value::as_object).is_some_and(|v| !v.is_empty()),
+            "input_roles":c.get("inputs").and_then(Value::as_array).into_iter().flatten()
+                .map(|i| json!({"relation":tag(&i["role"]["relation"]),
+                    "whole":i.pointer("/role/subject").and_then(Value::as_str) == Some("whole"),
+                    "reversed":present(i,"reversed"),"value":present(i,"value"),
+                    "anchor":tag(&i["reference"]["value"]["at"])})).collect::<Vec<_>>()})
+    }),
     "reference_principal":referenced.map(|e| {
         let target = payload(e).pointer("/inputs/0/reference/value/picks/value/0/target").unwrap_or(&Value::Null);
         if tag(target) == "principal" { principal(payload(target)) } else { "none" }
@@ -207,6 +334,7 @@ fn summary(design: &Value, id: &str) -> Option<Value> {
         .collect();
     Some(json!({"operation":tag(operation), "element":tag(element),
         "constructions":constructions, "evaluations":evaluations, "related_sketches":related_sketches,
+        "native_kind":native_kind(operation),
         "feature_origin":has_origin(feature,0), "placement":present(feature,"placement")}))
 }
 
@@ -235,6 +363,25 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_kinds_require_an_exact_public_solidworks_type() {
+        assert_eq!(
+            native_kind(&json!({"kind":"native","value":{"kind":"sldprt:CutExtrude"}})),
+            "CutExtrude"
+        );
+        for kind in [
+            "sldprt:private-name",
+            "other:CutExtrude",
+            "sldprt:CutExtrude-private",
+            "sldprt:cutextrude",
+        ] {
+            assert_eq!(
+                native_kind(&json!({"kind":"native","value":{"kind":kind}})),
+                "other"
+            );
+        }
+    }
 
     #[test]
     fn private_strings_and_values_do_not_reach_the_summary() {
