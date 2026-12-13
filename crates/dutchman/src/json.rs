@@ -237,18 +237,36 @@ pub fn plain_view(loss: &Value) -> dutchman_core::PlainView {
 /// person sees.
 pub fn is_shown(loss: &Value) -> bool {
     plain_view(loss).shown
+        && !(loss.get("level").and_then(Value::as_str) == Some("Info")
+            && loss.get("subject").and_then(Value::as_str) == Some("history")
+            && loss
+                .get("message")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.starts_with("flattened: ")))
 }
 
-/// Changed notes whose subject contains only a decoder identity belong in developer details.
+/// Raw codes, decoder identities and implementation terminology belong in developer details.
+/// Plain rewritten summaries remain visible; named bodies and features remain ordinary losses.
 /// Named bodies and features deliberately stay in the main report.
 pub fn developer_detail(loss: &Value) -> bool {
-    if loss.get("level").and_then(Value::as_str) != Some("Degraded") {
-        return false;
-    }
     let subject = loss.get("subject").and_then(Value::as_str).unwrap_or("");
     let subject = subject.rsplit(": ").next().unwrap_or(subject);
     if subject.contains('"') {
         return false;
+    }
+    let code = loss.get("code").and_then(Value::as_str).unwrap_or("");
+    let message = loss
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    if code.contains('/')
+        || subject.contains('/')
+        || message
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| matches!(word, "delta_state" | "carrier"))
+    {
+        return true;
     }
     let numeric = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
     ["face ", "edge ", "vertex ", "entity ", "face#", "edge#"]
@@ -296,7 +314,9 @@ pub fn listed_losses(report: &Value, verbose: bool) -> Vec<Value> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|loss| verbose || (is_shown(loss) && !developer_detail(loss)))
+        .filter(|loss| {
+            verbose || (is_shown(loss) && (!developer_detail(loss) || plain_view(loss).rewritten))
+        })
         .cloned()
         .collect();
     losses.sort_by_key(body_priority);
@@ -461,7 +481,10 @@ fn components_of(report: &Value, every_note: bool) -> Vec<Component<'_>> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|loss| every_note || (is_shown(loss) && !developer_detail(loss)))
+        .filter(|loss| {
+            every_note
+                || (is_shown(loss) && (!developer_detail(loss) || plain_view(loss).rewritten))
+        })
     {
         let file = component_of(loss);
         let component = by_file.entry(file.clone()).or_insert_with(|| Component {
@@ -3311,12 +3334,40 @@ mod missing_first_tests {
         assert_eq!(listed_losses(&report, true).len(), 4);
     }
     #[test]
+    fn flattened_info_is_only_in_the_outcome() {
+        let report = json!({"mode":"import","losses":[{"level":"Info","subject":"history","message":"flattened: the design carries no feature history"}]});
+        assert!(listed_losses(&report, false).is_empty());
+        assert_eq!(listed_losses(&report, true).len(), 1);
+        assert!(crate::present::outcome(&report).contains("the design carries no feature history"));
+    }
+
+    #[test]
+    fn raw_internal_notes_fold_at_every_severity_but_summaries_stay() {
+        for level in ["Info", "Degraded", "Dropped"] {
+            for (subject, message) in [
+                ("inventor/source.new", "record"),
+                ("history", "delta_state chain"),
+                ("history", "kernel carrier"),
+            ] {
+                assert!(developer_detail(
+                    &json!({"level":level,"subject":subject,"message":message})
+                ));
+            }
+        }
+        let report = json!({"losses":[{"level":"Degraded","code":"inventor/source.kernel-history-unclosed","subject":"history","message":"kernel carrier"}]});
+        assert_eq!(listed_losses(&report, false).len(), 1);
+        assert_eq!(developer_details(&report).len(), 1);
+        assert!(crate::present::FileView::from_report(&report)
+            .details
+            .is_empty());
+    }
+    #[test]
     fn only_internal_changed_subjects_fold() {
         for subject in ["face 1", "edge#2", "f3d:model:face#123:0"] {
             assert!(developer_detail(
                 &json!({"level":"Degraded","subject":subject})
             ));
-            assert!(!developer_detail(
+            assert!(developer_detail(
                 &json!({"level":"Dropped","subject":subject})
             ));
         }

@@ -3860,7 +3860,7 @@ fn converted_report_screenshots() {
     std::fs::write(dir.join("index.md"), index).unwrap();
 }
 
-/// The plain notes on a card with a Degraded note and an "unverified" history, Details closed and
+/// The plain notes on a flattened result, developer details closed and
 /// open, Day and Night, with neutral paths. Needs a GPU renderer; set DUTCHMAN_GUI_SCREENSHOTS.
 #[cfg(feature = "test-support")]
 #[test]
@@ -3868,6 +3868,21 @@ fn converted_report_screenshots() {
 fn plain_notes_screenshots() {
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
+    let Some(shot_language) = std::env::var_os("DUTCHMAN_NOTES_SHOT_LANGUAGE") else {
+        for language in ["english", "german"] {
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "plain_notes_screenshots"])
+                .env("DUTCHMAN_NOTES_SHOT_LANGUAGE", language)
+                .env(
+                    "DUTCHMAN_LANGUAGE",
+                    if language == "german" { "de" } else { "en" },
+                )
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        return;
+    };
     let mut index = String::new();
     for (language, titles) in [
         ("english", None),
@@ -3880,6 +3895,14 @@ fn plain_notes_screenshots() {
             ]),
         ),
     ] {
+        if shot_language != language {
+            continue;
+        }
+        let (losses_label, details_label, developer_label) = if language == "german" {
+            ("Verluste:", "Einzelheiten", "Entwicklerdetails (5)")
+        } else {
+            ("Losses:", "Details", "Developer details (5)")
+        };
         *dutchman_gui::report_panel::TITLES_FOR_TEST.lock().unwrap() = titles;
         for (theme, name) in [
             (ThemePreference::Light, "day"),
@@ -3892,7 +3915,7 @@ fn plain_notes_screenshots() {
             harness.state_mut().preview_solidcraft(Some("0.46.2"));
             harness.state_mut().set_out_dir(docs.join("Converted"));
             let mut report = developer_notes_report();
-            report["mode"] = serde_json::json!("history");
+
             report["losses"].as_array_mut().unwrap().extend([
                 serde_json::json!({"level":"Degraded","subject":"face 42","message":"surface changed"}),
                 serde_json::json!({"level":"Degraded","subject":"feature \"Fillet\"","message":"radius changed"}),
@@ -3912,7 +3935,9 @@ fn plain_notes_screenshots() {
                     report: Some(report),
                 });
             harness.run_steps(8);
-            harness.get_by_label_contains("Losses:").click_accesskit();
+            harness
+                .get_by_label_contains(losses_label)
+                .click_accesskit();
             harness.run_steps(8);
             shot(
                 &mut harness,
@@ -3923,12 +3948,12 @@ fn plain_notes_screenshots() {
                 "Plain notes, Details closed.",
             );
             assert!(harness.query_by_label_contains("face 42").is_none());
-            harness
-                .get_by_label("Developer details (1)")
-                .click_accesskit();
+            harness.get_by_label(developer_label).click_accesskit();
             harness.run_steps(8);
             assert!(harness.query_by_label_contains("face 42").is_some());
-            harness.get_by_label("Details").click_accesskit();
+            if harness.query_by_label(details_label).is_some() {
+                harness.get_by_label(details_label).click_accesskit();
+            }
             harness.run_steps(8);
             // The results column scrolls; bring its last button into view so the whole list shows.
             harness
@@ -3946,7 +3971,14 @@ fn plain_notes_screenshots() {
         }
     }
     *dutchman_gui::report_panel::TITLES_FOR_TEST.lock().unwrap() = None;
-    std::fs::write(dir.join("plain-notes.md"), index).unwrap();
+    std::fs::write(
+        dir.join(format!(
+            "plain-notes-{}.md",
+            shot_language.to_string_lossy()
+        )),
+        index,
+    )
+    .unwrap();
 }
 
 /// A synthetic Fusion tool library: `kinds` are the Fusion tool types, one tool each.
@@ -7162,7 +7194,7 @@ fn as_is_footer_screenshots() {
             harness.state_mut().preview_solidcraft(Some("0.50.0"));
             harness.state_mut().set_out_dir(docs.join("Converted"));
             let mut report = developer_notes_report();
-            report["mode"] = serde_json::json!("history");
+
             let stem = file.trim_end_matches(".ipt");
             harness
                 .state_mut()
@@ -7349,22 +7381,20 @@ fn notes_lead_with_a_plain_sentence_and_the_raw_codes_sit_behind_details() {
         .query_by_label_contains("source-native record")
         .is_none());
     assert!(harness.query_by_label_contains("0 parts placed").is_none());
-    assert!(harness
-        .query_by_label("Losses: 1 Info, 1 Degraded")
-        .is_some());
-    // Details holds the raw words of the listed note, and nothing else.
-    harness.get_by_label("Details").click_accesskit();
+    assert!(harness.query_by_label("Losses: 1 Degraded").is_some());
+    assert!(harness.query_by_label("Details").is_none());
+    harness
+        .get_by_label("Developer details (4)")
+        .click_accesskit();
     harness.run_steps(8);
-    assert!(harness.query_by_label_contains("delta_state").is_some());
-    assert!(harness
-        .query_by_label_contains("step/native.source-record-omitted")
-        .is_none());
-    assert!(harness
-        .query_by_label_contains("step/attribute.source-record-not-written")
-        .is_none());
-    assert!(harness
-        .query_by_label_contains("rse.segment-pair-untyped")
-        .is_none());
+    for internal in [
+        "delta_state",
+        "step/native.source-record-omitted",
+        "step/attribute.source-record-not-written",
+        "rse.segment-pair-untyped",
+    ] {
+        assert!(harness.query_by_label_contains(internal).is_some());
+    }
     assert!(harness.query_by_label_contains("0 parts placed").is_none());
     // The notes that change nothing are in the full log.
     assert!(harness.query_by_label("Save the full log…").is_some());

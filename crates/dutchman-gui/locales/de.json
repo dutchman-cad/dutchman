@@ -182,5 +182,29 @@
   "onshape.pace_minute": {
     "source": "1 minute",
     "text": "1 Minute"
+  },
+  "result.losses": {
+    "source": "Losses",
+    "text": "Verluste"
+  },
+  "result.details": {
+    "source": "Details",
+    "text": "Einzelheiten"
+  },
+  "result.developer": {
+    "source": "Developer details",
+    "text": "Entwicklerdetails"
+  },
+  "result.info": {
+    "source": "Info",
+    "text": "Hinweise"
+  },
+  "result.degraded": {
+    "source": "Degraded",
+    "text": "Beeinträchtigt"
+  },
+  "result.dropped": {
+    "source": "Dropped",
+    "text": "Weggelassen"
   }
 }

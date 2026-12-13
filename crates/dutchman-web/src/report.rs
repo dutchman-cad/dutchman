@@ -216,7 +216,11 @@ fn card(result: &Value) -> Card {
         .map(|losses| {
             losses
                 .iter()
-                .filter(|loss| !dutchman::json::developer_detail(loss))
+                .filter(|loss| {
+                    dutchman::json::is_shown(loss)
+                        && (!dutchman::json::developer_detail(loss)
+                            || dutchman::json::plain_view(loss).rewritten)
+                })
                 .map(|loss| {
                     let field = |key: &str| {
                         loss.get(key)
@@ -224,7 +228,15 @@ fn card(result: &Value) -> Card {
                             .unwrap_or_default()
                             .to_owned()
                     };
-                    (field("level"), field("subject"), field("message"))
+                    if dutchman::json::plain_view(loss).rewritten {
+                        (
+                            field("level"),
+                            String::new(),
+                            dutchman::json::plain_view(loss).summary,
+                        )
+                    } else {
+                        (field("level"), field("subject"), field("message"))
+                    }
                 })
                 .collect()
         })

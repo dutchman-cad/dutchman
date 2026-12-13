@@ -371,7 +371,10 @@ impl FileView {
         let raw: Vec<&Value> = every_note
             .iter()
             .copied()
-            .filter(|loss| json::is_shown(loss) && !json::developer_detail(loss))
+            .filter(|loss| {
+                json::is_shown(loss)
+                    && (!json::developer_detail(loss) || json::plain_view(loss).rewritten)
+            })
             .collect();
         let flattened = report
             .and_then(|r| r.pointer("/verification/status"))
@@ -515,7 +518,7 @@ impl FileView {
             components,
             details: raw
                 .iter()
-                .filter(|loss| json::plain_view(loss).rewritten)
+                .filter(|loss| json::plain_view(loss).rewritten && !json::developer_detail(loss))
                 .map(|loss| raw_loss_line(loss))
                 .collect(),
             developer_details: every_note
@@ -760,6 +763,19 @@ pub fn outcome(report: &Value) -> String {
     }
     let note = report.get("note").and_then(Value::as_str);
     let mut text = outcome_without_memory_note(report);
+    if text == "Geometry without history." {
+        if let Some(reason) = report
+            .get("losses")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter(|loss| loss.get("subject").and_then(Value::as_str) == Some("history"))
+            .filter_map(|loss| loss.get("message").and_then(Value::as_str))
+            .find_map(|message| message.strip_prefix("flattened: "))
+        {
+            text = format!("Geometry without history: {reason}.");
+        }
+    }
     if let Some(note) = note.filter(|note| !text.contains(note)) {
         text.push(' ');
         text.push_str(note);
