@@ -385,8 +385,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
         if out.sketches.iter().any(|row| text(row, "id") == Some(id)) {
             continue;
         }
-        let owner = text(record, "owner");
-        if owner.is_some_and(|id| plan.positions.contains_key(id)) {
+        if plan.sketch_features.contains_key(id) {
             continue;
         }
         match sketches.build(id) {
@@ -432,8 +431,14 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
                         .pointer("/definition/value/kind")
                         .and_then(Value::as_str)
                         == Some("sketch");
+                    let produced: BTreeSet<String> = outputs_index
+                        .made_by(id)
+                        .into_iter()
+                        .map(|body| body.id)
+                        .collect();
                     outputs.retain(|id| {
                         final_bodies.contains(id.as_str())
+                            || produced.contains(id)
                             || (sketch && historical_bodies.contains(id.as_str()))
                     });
                 }
@@ -525,6 +530,16 @@ impl Plan {
         sketches.sort_unstable();
         for (sketch, owner) in sketches {
             if sketch_features.contains_key(sketch) || !in_timeline.contains(owner) {
+                continue;
+            }
+            // A stored body is a snapshot, not a recipe using its owned sketch.
+            // Keep that sketch for reference without inventing a timeline row.
+            if features
+                .get(owner)
+                .and_then(|feature| feature.pointer("/definition/operation/kind"))
+                .and_then(Value::as_str)
+                == Some("stored")
+            {
                 continue;
             }
             sketch_features.insert(sketch.to_owned(), synthetic(owner, sketch));

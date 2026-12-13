@@ -91,6 +91,17 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             // of the sampled input checkpoint a fixture may replace.
             return e["of"]["kind"] == "tool" && e.get("native_ref").is_none();
         }
+        // A final-body shorthand is not historical proof after that body is
+        // removed from the fixture. Keep only independently captured topology.
+        if generated.starts_with("test:design:evaluation#")
+            && e.get("native_ref").is_some_and(|body| {
+                !wire["geometry"]["bodies"]
+                    .as_array()
+                    .is_some_and(|bodies| bodies.iter().any(|row| row["id"] == *body))
+            })
+        {
+            return false;
+        }
         // A fixture may deliberately remove an output binding. Refresh only the
         // adapter-owned output cache; independently captured input states survive.
         !(generated.starts_with("test:design:evaluation#")
@@ -405,6 +416,22 @@ fn translate_records(records: &mut Value, delta: [f64; 3]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_final_body_shorthand_is_not_a_captured_history_state() {
+        let mut wire = json!({"geometry":{"bodies":[]},"design":{"scopes":[],"containers":[],
+        "evaluations":[
+            {"id":"test:design:evaluation#implicit","native_ref":"removed"},
+            {"id":"test:design:evaluation#captured","content":{"kept":true}}
+        ]}});
+        translate(&mut wire, &json!({"model":{"features":[]}}));
+        assert_eq!(
+            wire["design"]["evaluations"],
+            json!([
+                {"id":"test:design:evaluation#captured","content":{"kept":true}}
+            ])
+        );
+    }
 
     #[test]
     fn outputs_introduce_only_the_declared_body_at_each_position() {

@@ -147,3 +147,22 @@ retain their entities without gaining an editable timeline feature. Synthetic
 snapshot-only inputs use an unordered group rather than inventing a recipe.
 When a synthetic producer explicitly clears its outputs, its previous tool and
 after-feature checkpoints must also be removed; unrelated checkpoints remain.
+
+Origin-neutral extrusion tapers retain signed end angles through the typed draft
+operand. Symmetric spans keep their total-distance convention; two-sided spans
+keep separate angles, including an explicit zero for an undrafted side. Independent
+unbounded ends can retain zero end controls without adding taper. The writer still
+applies its release window, same-side-span and unsupported-setting checks.
+
+Loft curve-list sections use ordered sketch-entity picks, while selected regions
+retain region picks. Projection keeps that distinction and the writer refuses a
+curve-list section containing several loops. Native sections retain the diagnostic
+that no resolved boundary or point was supplied.
+
+A historical output binding needs a producing feature and stored geometry proving
+the body. Final-body shorthand in synthetic fixtures must not survive removal of
+that body as if it were independently captured history. A sketch's cached placement
+also retains its construction prerequisites, so used datum helpers remain visible
+in history reports. Typed native Inventor class labels of the form
+`inventor:class_<eight hexadecimal digits>` retain the class-specific refusal;
+the feature's display name is not used to infer its construction.

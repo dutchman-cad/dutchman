@@ -666,6 +666,7 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 let [a, b] = operands.as_slice() else { return None };
                 json!({"kind": "angle", "first": payload(a), "second": payload(b), "parameter": parameter()?})
             }
+            "native" if text(v, "kind") == Some("disabled") => json!({"kind":"disabled"}),
             "native" => {
                 // Preserve only a complete list of neutral entity identities. Dropping
                 // an unresolved operand could turn a different relation into a pair.
@@ -683,6 +684,11 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 "entities": [], "operands": [], "native_properties": {}}),
         };
         let mut projected = json!({"id": row.get("id")?, "sketch": sketch, "definition": definition});
+        // A retained virtual-space relation is counted as a refusal, never
+        // interpreted as a relation on ordinary sketch coordinates.
+        if kind(relation) == Some("native") && text(v, "kind") == Some("virtual_space") {
+            projected["virtual_space"] = json!(true);
+        }
         if let Some(active) = row.get("active") {
             if kind(active) == Some("literal") && payload(active).is_boolean() {
                 projected["active"] = payload(active).clone();

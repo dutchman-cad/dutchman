@@ -480,6 +480,18 @@ fn to_design(wire: &mut Value) {
                 }
                 continue;
             }
+            // Prefer the original stated owner when it survived the fixture edit.
+            // Only a truly ownerless retained sketch needs a reference carrier.
+            if original_design["sketches"]
+                .as_array()
+                .is_some_and(|sketches| {
+                    sketches.iter().any(|sketch| {
+                        sketch["id"] == id && rows.iter().any(|row| row["id"] == sketch["owner"])
+                    })
+                })
+            {
+                continue;
+            }
             // Existing synthetic reference features must follow edits to product ownership too.
             let mut carrier = json!({"id": format!("synthetic:reference:feature#{index}"),
                 "ordinal": rows.len(), "name": sketch["name"],
@@ -576,8 +588,9 @@ fn to_design(wire: &mut Value) {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let ctx = Ctx::new(&rows, &sketches);
-        let design_features: Vec<Value> = rows
+        let mut ctx = Ctx::new(&rows, &sketches);
+        ctx.retain_stated_owners(&original_design, &rows);
+        let mut design_features: Vec<Value> = rows
             .iter()
             .map(|row| {
                 let mut feature = ctx.feature(row);
@@ -622,6 +635,27 @@ fn to_design(wire: &mut Value) {
                 .push(json!({"kind": "feature", "value": row["id"]}));
         }
         groups.entry(scope.clone()).or_default();
+        if snapshot_only {
+            // The source deliberately removed every timeline row. State its
+            // saved geometry as a snapshot, so owned reference sketches do not
+            // turn the unordered group into an editable sketch-only recipe.
+            let id = "synthetic:reference:feature#snapshot";
+            let bodies: Vec<_> = wire["geometry"]["bodies"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|body| body["id"].clone())
+                .collect();
+            design_features.push(json!({"id":id,"definition":{"operation":{
+                "kind":"stored","value":{"bodies":bodies,"tessellations":[],
+                    "origin":{"kind":"base"},"native_options":{},"source_settings":{}}}}}));
+            groups
+                .entry(scope.clone())
+                .or_default()
+                .push(json!({"kind":"feature","value":id}));
+            design["evaluations"] = json!([]);
+            design["names"] = json!([]);
+        }
         let mut scopes = Vec::new();
         let mut containers = Vec::new();
         for (index, (owner, members)) in groups.into_iter().enumerate() {
@@ -662,6 +696,17 @@ fn to_design(wire: &mut Value) {
                 .filter_map(|sketch| ctx.sketch(sketch))
                 .collect(),
         );
+        for sketch in design["sketches"].as_array_mut().into_iter().flatten() {
+            if let Some(dependencies) = rows
+                .iter()
+                .find(|row| row["id"] == sketch["owner"])
+                .and_then(|row| row["dependencies"].as_array())
+                .filter(|dependencies| !dependencies.is_empty())
+            {
+                // A solved placement still retains its construction prerequisites.
+                sketch["plane"]["after"] = json!(dependencies);
+            }
+        }
         design["sketch_entities"] = Value::Array(
             entities
                 .iter()
@@ -785,6 +830,22 @@ impl Ctx {
             }
         }
         Self { owners }
+    }
+
+    // An edited owner may no longer consume its earlier sketch (for example a
+    // captured base replacing an extrude). Its explicit ownership still keeps
+    // that sketch available as reference geometry, without another timeline row.
+    fn retain_stated_owners(&mut self, design: &Value, features: &[Value]) {
+        for sketch in design["sketches"].as_array().into_iter().flatten() {
+            let (Some(id), Some(owner)) = (sketch["id"].as_str(), sketch["owner"].as_str()) else {
+                continue;
+            };
+            if features.iter().any(|feature| feature["id"] == owner) {
+                self.owners
+                    .entry(id.to_owned())
+                    .or_insert_with(|| owner.to_owned());
+            }
+        }
     }
 
     fn sketch(&self, sketch: &Value) -> Option<Value> {
@@ -1247,11 +1308,35 @@ fn extrude(value: &Value) -> Option<Value> {
         _ => return None,
     };
     let output = output(&value["op"], value["solid"].as_bool().or(Some(true)))?;
-    Some(json!({"kind": "extrude", "value": {
+    let mut operation = json!({"kind": "extrude", "value": {
         "profile": selected,
         "direction": {"kind": "profile_normal", "reversed": lit(json!(reversed))},
         "origin": origin, "span": span, "output": output,
-        "native_options": {}, "source_settings": {}}}))
+        "native_options": {}, "source_settings": {}}});
+    let (first, second) = match extent["kind"].as_str()? {
+        "one_sided" | "symmetric" => (&extent["side"], None),
+        "two_sided" => (&extent["first"], Some(&extent["second"])),
+        _ => return None,
+    };
+    // Independent unbounded ends share the same span as a symmetric cut.
+    // Explicit zero end angles retain their independence without adding taper.
+    let independent_unbounded = first.pointer("/termination/kind").and_then(Value::as_str)
+        == Some("through_all")
+        && second.is_some_and(|side| {
+            side.pointer("/termination/kind").and_then(Value::as_str) == Some("through_all")
+        });
+    if first.get("draft").is_some()
+        || second.is_some_and(|side| side.get("draft").is_some())
+        || independent_unbounded
+    {
+        let mut draft = json!({"end":lit(first.get("draft").cloned().unwrap_or(json!(0.0))),
+            "neutral":"origin","holes":{"kind":"with_region"}});
+        if let Some(second) = second {
+            draft["start"] = lit(second.get("draft").cloned().unwrap_or(json!(0.0)));
+        }
+        operation["value"]["draft"] = draft;
+    }
+    Some(operation)
 }
 
 fn revolve(value: &Value) -> Option<Value> {

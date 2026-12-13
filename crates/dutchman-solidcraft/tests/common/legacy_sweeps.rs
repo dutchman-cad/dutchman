@@ -15,6 +15,9 @@ fn pick(value: &Value) -> Option<Value> {
             "face",
         );
     }
+    if value["kind"] == "unresolved" {
+        return Some(json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}));
+    }
     // Region boundaries are installed by sketches::translate once all entities exist.
     if matches!(
         value["kind"].as_str(),
@@ -89,7 +92,7 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
         "sweep" => {
             let shape = v.get("shape")?;
             let section = shape.get("section")?;
-            let mut out = json!({"section":{"kind":"profile","at":{"kind":"input"}},"path":pick(v.get("path")?)?,"controls":{},"guides":[],"limits":{},"output":result(shape.get("op")?, shape.get("kind")?.as_str()? == "solid")?});
+            let mut out = json!({"section":{"kind":"profile","at":{"kind":"input"}},"path":pick(v.get("path")?)?,"controls":{},"guides":[],"limits":{},"output":result(shape.get("op").unwrap_or(&json!("new_body")), shape.get("kind")?.as_str()? == "solid")?});
             let mut sec = pick(section.get("value")?)?;
             sec["kind"] = json!("profile");
             out["section"] = sec;

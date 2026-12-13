@@ -2352,3 +2352,86 @@ fn sketches_outside_the_timeline_remain_references_without_extra_features() {
         .iter()
         .all(|f| f["id"] != feature_id(3)));
 }
+
+#[test]
+fn origin_neutral_tapers_keep_each_side_and_signed_angle() {
+    let cases = [
+        (blind(3.0), None, "one_sided", "side"),
+        (
+            json!({"kind":"symmetric","measure":"total","amount":lit(json!(8.0))}),
+            None,
+            "symmetric",
+            "side",
+        ),
+        (
+            json!({"kind":"between","start":{"kind":"amount","value":lit(json!(2.0))},
+            "end":{"kind":"amount","value":lit(json!(3.0))}}),
+            Some(-0.2),
+            "two_sided",
+            "first",
+        ),
+        (
+            json!({"kind":"between","start":{"kind":"amount","value":lit(json!(-2.0))},
+            "end":{"kind":"amount","value":lit(json!(8.0))}}),
+            Some(0.0),
+            "two_sided",
+            "first",
+        ),
+        (
+            json!({"kind":"between","start":{"kind":"through_all"},"end":{"kind":"through_all"}}),
+            Some(0.04),
+            "two_sided",
+            "first",
+        ),
+    ];
+    for (span, start, extent_kind, side) in cases {
+        for end in [-0.1, 0.1] {
+            let mut op = extrude(1, Some(span.clone()), new_body());
+            let mut draft =
+                json!({"end":lit(json!(end)),"neutral":"origin","holes":{"kind":"with_region"}});
+            if let Some(start) = start {
+                draft["start"] = lit(json!(start));
+            }
+            op["value"]["draft"] = draft;
+            let ir = design_only(
+                vec![
+                    feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
+                    feature(2, "Tapered", op),
+                ],
+                vec![square_sketch(1, 1)],
+                None,
+            );
+            let rows = rows(&ir);
+            let pad = rows.iter().find(|row| row["id"] == feature_id(2)).unwrap();
+            assert_eq!(operation(pad)["kind"], "extrude");
+            let extent = &operation(pad)["value"]["extent"];
+            assert_eq!(extent["kind"], extent_kind);
+            assert_eq!(extent[side]["draft"], end);
+            if let Some(start) = start {
+                assert_eq!(extent["second"]["draft"], start);
+            }
+        }
+    }
+}
+
+#[test]
+fn non_origin_taper_neutral_planes_remain_refused() {
+    let mut op = extrude(1, Some(blind(3.0)), new_body());
+    op["value"]["draft"] =
+        json!({"end":lit(json!(0.1)),"neutral":"start","holes":{"kind":"with_region"}});
+    let ir = design_only(
+        vec![
+            feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Tapered", op),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let rows = rows(&ir);
+    let pad = rows.iter().find(|row| row["id"] == feature_id(2)).unwrap();
+    assert_eq!(operation(pad)["kind"], "native");
+    assert!(operation(pad)["value"]["projection_reason"]
+        .as_str()
+        .unwrap()
+        .contains("neutral plane"));
+}

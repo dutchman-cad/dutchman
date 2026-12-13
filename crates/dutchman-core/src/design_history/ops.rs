@@ -135,6 +135,15 @@ pub(super) fn project(
         {
             Err("this Derived insert is not supported yet: the design reader did not supply its referenced Part Studio as a design, so no companion can be written; the final geometry is kept. Export the referenced Part Studio as STEP and convert it separately".into())
         }
+        Some("native") if text(payload(operation), "kind")
+            .and_then(|name| name.strip_prefix("inventor:class_"))
+            .is_some_and(|class| class.len() == 8 && class.bytes().all(|byte| byte.is_ascii_hexdigit())) =>
+        {
+            let class = text(payload(operation), "kind")
+                .and_then(|name| name.strip_prefix("inventor:class_"))
+                .ok_or("its native record class is missing")?;
+            Err(format!("InventorClass:{class} is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"))
+        }
         Some("native") => Err(format!(
             "{} is not mapped yet: the source states only its own kind",
             text(payload(operation), "kind").unwrap_or("this feature")
@@ -450,6 +459,7 @@ pub(super) const EXTRUDE_KEYS: &[&str] = &[
     "direction",
     "origin",
     "span",
+    "draft",
     "output",
     "native_options",
     "source_settings",
@@ -605,7 +615,6 @@ fn extrude(
         EXTRUDE_KEYS,
         &[
             ("loops", "a loop nesting"),
-            ("draft", "a draft"),
             ("fit", "a profile fit"),
             ("outside", "an outside setting"),
             ("sheet_cut", "a sheet cut"),
@@ -696,6 +705,86 @@ fn extrude(
             reversed = Some(!state);
         }
     }
+    if let Some(draft) = operation.get("draft") {
+        let _: cadmpeg_ir::design::ops::swept::ExtrudeDraft = serde_json::from_value(draft.clone())
+            .map_err(|error| format!("its taper is not completely readable: {error}"))?;
+        if draft.get("neutral").and_then(Value::as_str) != Some("origin") {
+            return Err("this taper's neutral plane is not supported yet".into());
+        }
+        if draft.pointer("/holes/kind").and_then(Value::as_str) != Some("with_region") {
+            return Err(
+                "extrude draft with inner wires tapering as the outer wire is not supported yet"
+                    .into(),
+            );
+        }
+        let end = binder.number(draft.get("end").ok_or("its taper angle is not resolved")?)?;
+        let start = draft
+            .get("start")
+            .map(|angle| binder.number(angle))
+            .transpose()?;
+        let extent = row
+            .get_mut("extent")
+            .ok_or("its tapered span is not resolved")?;
+        // Two unbounded ends without taper are equivalent to a symmetric span.
+        // Distinct end angles require the original two-sided representation.
+        if extent.get("kind").and_then(Value::as_str) == Some("symmetric")
+            && operation.pointer("/span/kind").and_then(Value::as_str) == Some("between")
+            && start.is_some()
+        {
+            let side = extent
+                .get("side")
+                .cloned()
+                .ok_or("its tapered side is missing")?;
+            *extent = json!({"kind":"two_sided","first":side,"second":side});
+        }
+        match extent.get("kind").and_then(Value::as_str) {
+            Some("one_sided") => {
+                if start.is_some()
+                    || operation
+                        .pointer("/span/start/kind")
+                        .and_then(Value::as_str)
+                        != Some("at_origin")
+                {
+                    return Err("this taper's span is not supported yet".into());
+                }
+                if operation.pointer("/span/end/kind").and_then(Value::as_str) == Some("amount")
+                    && binder.number(
+                        operation
+                            .pointer("/span/end/value")
+                            .ok_or("its tapered span is not resolved")?,
+                    )? <= 0.0
+                {
+                    return Err("a taper against the profile normal is not supported yet".into());
+                }
+                let side = extent
+                    .get_mut("side")
+                    .and_then(Value::as_object_mut)
+                    .ok_or("its tapered side is missing")?;
+                side.insert("draft".into(), json!(end));
+            }
+            Some("symmetric") if start.is_none() => {
+                let side = extent
+                    .get_mut("side")
+                    .and_then(Value::as_object_mut)
+                    .ok_or("its tapered side is missing")?;
+                side.insert("draft".into(), json!(end));
+            }
+            Some("two_sided") => {
+                let first = extent
+                    .get_mut("first")
+                    .and_then(Value::as_object_mut)
+                    .ok_or("its first tapered side is missing")?;
+                first.insert("draft".into(), json!(end));
+                let second = extent
+                    .get_mut("second")
+                    .and_then(Value::as_object_mut)
+                    .ok_or("its second tapered side is missing")?;
+                second.insert("draft".into(), json!(start.unwrap_or(0.0)));
+            }
+            _ => return Err("this taper's span is not supported yet".into()),
+        }
+    }
+
     match reversed {
         Some(true) => {
             row.insert(
@@ -959,7 +1048,7 @@ fn blend(
                 }
                 Some("variable") => {
                     return Err(
-                        "variable rounds need a proven chain direction, which is not supported yet"
+                        "variable fillets need a proven chain direction: their radius stations are not bound to a source start vertex, which is not supported yet"
                             .into(),
                     )
                 }
@@ -1021,7 +1110,7 @@ fn blend(
             Some("distance_angle") if kind == "chamfer" => &["distance", "angle"],
             Some("variable") => {
                 return Err(
-                    "variable rounds need a proven chain direction, which is not supported yet"
+                    "variable fillets need a proven chain direction: their radius stations are not bound to a source start vertex, which is not supported yet"
                         .to_owned(),
                 )
             }
@@ -1193,7 +1282,7 @@ fn resolve_blend_edge<'a>(
         }
     }
     if kind(target) == Some("native") && pick.get("witness").is_none_or(Value::is_null) {
-        return Err("its edge pick has no resolved input edge or witness".into());
+        return Err("its native or generated edge identity has no resolved source geometry, which is not supported yet; its edge pick has no resolved input edge or witness".into());
     }
     let mut candidates = Vec::new();
     for id in members.iter().filter_map(Value::as_str) {
