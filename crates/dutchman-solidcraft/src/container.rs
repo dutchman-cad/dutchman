@@ -75,8 +75,13 @@ impl Container {
     /// Adds `document` and the container stamp, and returns the finished container.
     pub(crate) fn finish(mut self, document: &Value) -> Result<Vec<u8>, Error> {
         validate_numbers(document, "document", "")?;
-        let document = serde_json::to_vec(document).map_err(encode)?;
-        self.part("document.json", &document, CompressionMethod::Deflated)?;
+        let options = SimpleFileOptions::default()
+            .compression_method(CompressionMethod::Deflated)
+            .compression_level(Some(1));
+        self.zip
+            .start_file("document.json", options)
+            .map_err(encode)?;
+        serde_json::to_writer(&mut self.zip, document).map_err(encode)?;
         let stamp =
             serde_json::to_vec(&serde_json::json!({ "format": VERSION })).map_err(encode)?;
         self.part("container.json", &stamp, CompressionMethod::Stored)?;
@@ -272,6 +277,17 @@ mod numeric_tests {
         for doc in [parameter, coordinate, json!({"radius": 1e170})] {
             let error = Container::empty().finish(&doc).unwrap_err().to_string();
             assert!(error.contains("numeric-range guard"));
+        }
+    }
+
+    #[test]
+    fn refuses_extreme_nested_custom_sketch_plane_coordinates() {
+        for coordinate in [1e80, -1e80, f64::INFINITY, f64::NAN] {
+            let doc = json!({"features": [{"plane": {"type": "custom", "plane": {
+                "origin": [coordinate, 0.0, 0.0],
+                "x_dir": [1.0, 0.0, 0.0], "y_dir": [0.0, 1.0, 0.0]
+            }}}]});
+            assert!(Container::empty().finish(&doc).is_err());
         }
     }
 

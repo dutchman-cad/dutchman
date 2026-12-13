@@ -158,6 +158,21 @@ pub(crate) fn design_with_parameters(
     crate::ir_wire::from_str(&wire.to_string()).unwrap()
 }
 
+/// State the synthetic cube as the final output of its single producing feature.
+fn with_final_cube(ir: CadIr) -> CadIr {
+    let geometry = serde_json::to_value(&ir.geometry).unwrap();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([{
+        "id": "test:design:evaluation#1", "scope": SCOPE, "status": "current",
+        "of": {"kind": "state", "value": {"kind": "after",
+            "value": {"kind": "feature", "value": feature_id(1)}}},
+        "content": {"base": {"kind": "empty"}, "delta": {"records": geometry,
+            "removed": [], "names": [], "owners": {}, "members": {},
+            "instance_bodies": [], "poses": []}}
+    }]);
+    crate::ir_wire::from_value(wire).unwrap()
+}
+
 /// A sketch, then an extrude of it, as the Solid Edge codec states them: the sketch is owned by
 /// the extrude and is no timeline member.
 pub(crate) fn block(span: Option<Value>) -> CadIr {
@@ -193,7 +208,7 @@ fn codes(report: &Report) -> Vec<String> {
 
 #[test]
 fn a_sketch_and_a_blind_extrude_become_two_rows_in_order() {
-    let mut ir = block(Some(blind(5.0)));
+    let mut ir = with_final_cube(block(Some(blind(5.0))));
     let mut report = Report::default();
     let written = project(&mut ir, &mut report).unwrap();
     assert_eq!(
@@ -532,6 +547,16 @@ fn operation_kind(ir: &CadIr) -> String {
 }
 
 #[test]
+fn alternate_loops_keep_the_existing_nesting_projection() {
+    let ir = block(Some(blind(5.0)));
+    let expected = rows(&ir);
+    let mut wire = serde_json::to_value(&ir).unwrap();
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["loops"] = json!("alternate");
+    let with_nesting = crate::ir_wire::from_value(wire).unwrap();
+    assert_eq!(rows(&with_nesting), expected);
+}
+
+#[test]
 fn stated_loops_refuse_the_feature_by_name() {
     let nesting = json!("one_level");
     let detail = refusal_with(
@@ -610,7 +635,7 @@ fn a_sketch_that_states_construction_for_every_entity_is_not_reported() {
     for entity in &mut entities {
         entity["construction"] = json!(false);
     }
-    let mut ir = design_only(
+    let mut ir = with_final_cube(design_only(
         vec![feature(
             1,
             "Block",
@@ -618,7 +643,7 @@ fn a_sketch_that_states_construction_for_every_entity_is_not_reported() {
         )],
         vec![(sketch, entities)],
         None,
-    );
+    ));
     let mut report = Report::default();
     project(&mut ir, &mut report).unwrap();
     assert_eq!(codes(&report), [CODE_PROJECTED]);
@@ -1450,7 +1475,7 @@ fn refused_sheet_rule_keeps_its_reason_on_the_native_row() {
             json!({"kind":"sheet_metal","value":{
                 "kind":{"kind":"wall","value":{
                     "profile":whole_sketch(1),
-                    "rule":"synthetic:rule#unsupported_relief"
+                    "rule":"test:design:sheet-metal-rule#unsupported-relief"
                 }},"native_options":{},"source_settings":{}
             }}),
         )],
@@ -1469,6 +1494,30 @@ fn refused_sheet_rule_keeps_its_reason_on_the_native_row() {
         reason.contains("sheet-metal rule") && reason.contains("not resolved"),
         "{reason}"
     );
+}
+
+#[test]
+fn unordered_sketch_owners_remain_editable_history() {
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Sketch",
+            json!({"kind": "sketch", "value": sketch_id(1)}),
+        )],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["containers"][0] = json!({"kind": "unordered", "value": {
+        "id": TIMELINE, "kind": "group",
+        "members": [{"kind": "feature", "value": feature_id(1)}]
+    }});
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    assert!(!super::without_design_history(&ir));
+    let (rows, written) = super::project(&ir, &mut Report::default()).unwrap();
+    assert_eq!(written.features, 1);
+    assert_eq!(written.sketches, 1);
+    assert_eq!(operation(&rows["features"][0])["kind"], "sketch");
 }
 
 #[test]
@@ -1654,4 +1703,256 @@ fn unbound_final_parts_keep_the_timeline_and_name_the_loss() {
     assert!(rows.iter().all(|row| row["outputs"] == json!([])));
     assert!(codes(&report).contains(&super::CODE_UNBOUND_PARTS.to_owned()));
     assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
+}
+
+#[test]
+fn assembly_operations_do_not_become_part_history_blockers() {
+    let ir = block(Some(blind(3.0)));
+    let mut design = serde_json::to_value(&ir.design).unwrap();
+    let features = design["features"].as_array_mut().unwrap();
+    features.extend([
+        feature(2, "Joint", json!({"kind":"joint","value":{}})),
+        feature(3, "Rigid group", json!({"kind":"rigid_group","value":{}})),
+        feature(4, "Later body", extrude(1, Some(blind(5.0)), new_body())),
+    ]);
+    design["containers"][0]["value"]["members"] = json!((1..=4)
+        .map(|n| json!({"kind":"feature","value":feature_id(n)}))
+        .collect::<Vec<_>>());
+    let plan = super::Plan::new(&design).unwrap();
+    let sketches = super::sketch::Sketches::new(&design);
+    let binder = super::parameters::Binder::new(&design);
+    let mut rows = super::Rows::default();
+    let mut report = Report::default();
+    for id in &plan.order.members {
+        plan.feature(id, &sketches, &binder, &mut rows, &mut report);
+    }
+    let operations: Vec<_> = rows
+        .features
+        .iter()
+        .filter_map(|row| {
+            row.pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+        })
+        .collect();
+    assert_eq!(
+        operations,
+        [
+            "sketch",
+            "extrude",
+            "assembly_joint",
+            "assembly_joint",
+            "extrude"
+        ]
+    );
+    assert_eq!(
+        rows.features[2]["definition"]["value"]["value"]["joint"],
+        feature_id(2)
+    );
+    assert_eq!(
+        rows.features[3]["definition"]["value"]["value"]["joint"],
+        feature_id(3)
+    );
+}
+
+#[test]
+fn fusion_component_markers_and_positions_preserve_body_history() {
+    let mut ir = design_only(
+        vec![
+            feature(1, "First body", extrude(1, Some(blind(3.0)), new_body())),
+            feature(2, "Component marker", native("f3d:NewComponent")),
+            feature(3, "Captured position", native("f3d:Position")),
+            feature(4, "Later body", extrude(2, Some(blind(5.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1), square_sketch(2, 4)],
+        None,
+    );
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0);
+    let projected = rows(&ir);
+    let kinds: Vec<_> = projected
+        .iter()
+        .map(|row| operation(row)["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        ["sketch", "extrude", "insert_component", "sketch", "extrude"]
+    );
+    assert_eq!(projected[2]["id"], feature_id(2));
+    assert_eq!(projected.last().unwrap()["id"], feature_id(4));
+    assert!(!codes(&report).contains(&CODE_FEATURE.to_owned()));
+}
+
+#[test]
+fn only_exact_fusion_timeline_native_kinds_are_non_geometric() {
+    for kind in [
+        "f3d:Other",
+        "other:NewComponent",
+        "other:Position",
+        "f3d:PositionExtra",
+        "f3d:NewComponentExtra",
+    ] {
+        let mut ir = design_only(
+            vec![feature(1, "Other native", native(kind))],
+            Vec::new(),
+            None,
+        );
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(written.unprojected, 1, "{kind}");
+        assert_eq!(operation(&rows(&ir)[0])["kind"], "native", "{kind}");
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("the source states only its own kind")),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn named_body_producers_bind_final_parts_without_stored_states() {
+    use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+    use cadmpeg_ir::design::refs::EntityRef;
+    let mut ir = design_only(
+        vec![
+            feature(1, "First", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Second", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let producer = ir.design.features[0].id.clone();
+    let bodies: Vec<_> = ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.clone())
+        .collect();
+    assert!(!bodies.is_empty());
+    let mut entries = ir.design.names.entries().clone();
+    for body in &bodies {
+        entries.insert(
+            EntityRef::Body(body.clone()),
+            NameEntry {
+                name: Some(TopoName::Generated {
+                    kind: NameKind::Body,
+                    feature: producer.clone(),
+                    role: Some(GenerationRole::Body),
+                    generator: None,
+                    index: None,
+                }),
+                native: None,
+            },
+        );
+    }
+    ir.design.names = entries.into();
+    let index = super::states::OutputIndex::new(&ir);
+    for id in [feature_id(1), feature_id(2), feature_id(99)] {
+        assert_eq!(
+            index.named_outputs(&id),
+            super::states::named_outputs(&ir, &id)
+        );
+    }
+    let mut report = Report::default();
+    let (projected, _) = super::project(&ir, &mut report).unwrap();
+    let rows = projected["features"].as_array().unwrap();
+    let expected: Vec<_> = bodies.iter().map(|body| body.as_str().to_owned()).collect();
+    assert_eq!(rows[1]["id"], feature_id(1));
+    assert_eq!(rows[1]["outputs"], json!(expected));
+    assert_eq!(rows[2]["outputs"], json!([]));
+    assert!(!codes(&report).contains(&super::CODE_UNBOUND_PARTS.to_owned()));
+}
+
+#[test]
+fn native_attached_plates_name_the_missing_design_data() {
+    for (kind, missing) in [
+        ("sheet_metal_attached_plate", "paired bend reference"),
+        ("sheet_metal_bend", "bend-to-plate reference"),
+    ] {
+        let mut ir = design_only(
+            vec![feature(
+                1,
+                "Attached sheet",
+                native(&format!("test:{kind}")),
+            )],
+            vec![],
+            None,
+        );
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("not supported yet")
+                    && loss.detail.contains(missing))
+        );
+        assert_eq!(operation(&rows(&ir)[0])["kind"], "native");
+    }
+}
+
+#[test]
+fn document_parameter_ordinals_restart_for_each_owner() {
+    let mut parameters = Vec::new();
+    for (id, owner, position) in [(1, 1, 0), (2, 2, 0), (3, 1, 1)] {
+        let mut parameter = length_parameter(id, &format!("Length {id}"), Some(10.0));
+        parameter["owner"] = json!({"kind":"feature", "value":feature_id(owner)});
+        parameter["position"] = json!(position);
+        parameters.push(parameter);
+    }
+    let ir = design_with_parameters(
+        vec![
+            feature(1, "First", native("test:base")),
+            feature(2, "Second", native("test:base")),
+        ],
+        Vec::new(),
+        None,
+        parameters,
+    );
+    let document = crate::ir_wire::to_value(&ir).unwrap();
+    let rows = document["model"]["parameters"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (id, ordinal) in [(1, 0), (2, 0), (3, 1)] {
+        let parameter = rows
+            .iter()
+            .find(|row| row["id"] == format!("test:design:parameter#{id}"))
+            .unwrap();
+        assert_eq!(parameter["ordinal"], ordinal);
+    }
+}
+
+#[test]
+fn native_assembly_helpers_keep_source_identity_after_projection() {
+    for source_kind in [
+        "fusion:JointOrigin",
+        "fusion:As-built",
+        "fusion:As-built Joint",
+    ] {
+        let ir = design_only(
+            vec![feature(1, "Renamed helper", native(source_kind))],
+            Vec::new(),
+            None,
+        );
+        let mut report = Report::default();
+        let (rows, _) = super::project(&ir, &mut report).unwrap();
+        let row = &rows["features"][0];
+        let tag = source_kind.rsplit(':').next().unwrap();
+        assert_eq!(row["definition"]["value"]["value"]["kind"], tag);
+        if tag != "JointOrigin" {
+            assert_eq!(row["source_tag"], tag);
+        }
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(CODE_DECLINED)));
+    }
+    let ir = design_only(
+        vec![feature(1, "As-built Joint", native("fusion:Other"))],
+        Vec::new(),
+        None,
+    );
+    let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+    assert!(rows["features"][0].get("source_tag").is_none());
 }

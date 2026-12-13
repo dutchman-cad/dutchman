@@ -229,7 +229,7 @@ fn pages_from_records(
                                 },
                             ));
                         }
-                        notes.push(Severity::Degraded, name(drawing), "template primitives and resolved baseline text are kept; stroke, fill, font appearance and editable field associations are not carried");
+                        notes.push(Severity::Degraded, name(drawing), "template primitives and resolved baseline text are kept; stroke, fill, font appearance, and editable field associations are not carried");
                     } else {
                         notes.push_at(Stage::Project, Severity::Dropped, name(drawing), "template has no neutral primitives or resolved text; frame and title block cannot be written");
                     }
@@ -360,9 +360,9 @@ fn pages_from_records(
                         let kind = semantic.and_then(dimensions::kind);
                         if dimensions::lines(kind, &anchors, [x, y], &mut document.entities) {
                             lined_dimensions += 1;
-                            notes.push(Severity::Degraded, subject, "dimension uses neutral reference anchors with generated non-associative lines and open arrows; source line spacing, arrow styling, font family, numeric formatting and associations are not carried");
+                            notes.push(Severity::Degraded, subject, "dimension uses neutral reference anchors with generated non-associative lines and open arrows; source line spacing, arrow styling, font family, numeric formatting, and associations are not carried");
                         } else {
-                            notes.push(Severity::Degraded, subject, "dimension is text only: neutral reference anchors or a supported linear/radial kind are unavailable; lines and arrows cannot be placed; font family, numeric formatting and associations are not carried");
+                            notes.push(Severity::Degraded, subject, "dimension is text only: neutral reference anchors or a supported linear/radial kind are unavailable; lines and arrows cannot be placed; font family, numeric formatting, and associations are not carried");
                         }
                     } else {
                         omitted_dimensions += 1;
@@ -376,7 +376,7 @@ fn pages_from_records(
                 ),
                 Some(form) => {
                     if !matches!(form, PresentationForm::Note) {
-                        notes.push(Severity::Dropped, subject, "callout, leader or symbol geometry is not typed in Drawing; only resolved text can be carried");
+                        notes.push(Severity::Dropped, subject, "callout, leader, or symbol geometry is not typed in Drawing; only resolved text can be carried");
                     }
                     if let Some(text) = &presentation.text {
                         if !presentation.assets.is_empty() {
@@ -424,7 +424,7 @@ fn pages_from_records(
                                 line_index = line_index.saturating_add(1);
                             }
                             notes.push(Severity::Info, subject, format!("kept {written_lines} text entities across {line_index} lines at the page position on ANNOTATIONS"));
-                            notes.push(Severity::Degraded, subject, "text keeps neutral physical height when available, otherwise 2.5 mm, with line spacing at 1.4 times height; font family, alignment and rich styling are not mapped yet");
+                            notes.push(Severity::Degraded, subject, "text keeps neutral physical height when available, otherwise 2.5 mm, with line spacing at 1.4 times height; font family, alignment, and rich styling are not mapped yet");
                         } else {
                             notes.push(
                                 Severity::Dropped,
@@ -498,7 +498,7 @@ fn pages_from_records(
             }
         }
     }
-    report.push(Severity::Info, "drawing output", "DXF carries pages only; 3D model geometry, feature history, sketches, assembly structure and non-drawing data are outside drawing output");
+    report.push(Severity::Info, "drawing output", "DXF carries pages only; 3D model geometry, feature history, sketches, assembly structure, and non-drawing data are outside drawing output");
     Ok(result)
 }
 

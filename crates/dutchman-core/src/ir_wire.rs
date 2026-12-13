@@ -59,10 +59,13 @@ fn parameter_history(ir: &CadIr, document: &mut Value) {
     let view = crate::ir_read::ReadView::from_document(document.clone());
     let mut parameters = crate::design_history::parameters_in(&view);
     parameters.sort_by_key(|parameter| positions.get(&parameter.id).copied().unwrap_or(0));
+    let mut ordinals = std::collections::BTreeMap::new();
     let rows: Vec<Value> = parameters
         .into_iter()
-        .enumerate()
-        .map(|(ordinal, parameter)| {
+        .map(|parameter| {
+            let next = ordinals.entry(parameter.owner.clone()).or_insert(0_u64);
+            let ordinal = *next;
+            *next = next.saturating_add(1);
             let (kind, value) = match parameter.entry.value {
                 Some(ParameterAmount::Number(value)) => match parameter.entry.unit {
                     Some("mm") => ("length", json!(value)),
@@ -106,7 +109,7 @@ fn onshape_history(document: &mut Value) {
         return;
     };
     for name in HISTORY_ARENAS {
-        if let (Some(rows), false) = (namespace.get(name), model.contains_key(name)) {
+        if let Some(rows) = namespace.get(name) {
             model.insert(name.to_owned(), rows.clone());
         }
     }
@@ -141,7 +144,7 @@ fn design_joints(document: &Value) -> Vec<Value> {
     scopes
         .iter()
         .flat_map(|definition| {
-            let read = crate::joints::read(&view, definition);
+            let read = crate::joints::read_for_export(&view, definition);
             if read.source == crate::ir_read::Source::Design {
                 read.rows
             } else {
@@ -158,6 +161,50 @@ pub fn to_string(ir: &CadIr) -> Result<String, serde_json::Error> {
 
 /// The document `value` states, read as `CadIr::from_json` reads it.
 pub fn from_value(mut value: Value) -> Result<CadIr, String> {
+    // Preserve recovery annotations edited through the history view in the design record.
+    let recovery: Vec<_> = value
+        .pointer("/model/features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            Some((
+                row.get("id")?.as_str()?.to_owned(),
+                row.get("source_properties")?.clone(),
+            ))
+        })
+        .collect();
+    if let Some(features) = value
+        .pointer_mut("/design/features")
+        .and_then(Value::as_array_mut)
+    {
+        for feature in features {
+            let Some((_, properties)) = recovery
+                .iter()
+                .find(|(id, _)| feature.get("id").and_then(Value::as_str) == Some(id.as_str()))
+            else {
+                continue;
+            };
+            let Some(settings) = feature
+                .pointer_mut("/definition/operation/value/source_settings")
+                .and_then(Value::as_object_mut)
+            else {
+                continue;
+            };
+            for key in ["historical_face_sketch", "historical_face_profiles"] {
+                if let Some(text) = properties
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|text| !text.trim().is_empty() && text.len() <= 100_000)
+                {
+                    settings.insert(
+                        format!("dutchman:{key}"),
+                        serde_json::json!({"kind":"text","value":{"kind":"literal","value":text}}),
+                    );
+                }
+            }
+        }
+    }
     if let Some(model) = value.get_mut("model").and_then(Value::as_object_mut) {
         for projected in HISTORY_ARENAS.into_iter().chain([
             "assembly_joints",
@@ -166,6 +213,25 @@ pub fn from_value(mut value: Value) -> Result<CadIr, String> {
             "spatial_sketch_constraints",
         ]) {
             model.remove(projected);
+        }
+    }
+    // Older documents omit empty design collections. Keep that input compatible
+    // with the current wire, which explicitly states these collections.
+    if let Some(design) = value.get_mut("design").and_then(Value::as_object_mut) {
+        design
+            .entry("sketches")
+            .or_insert_with(|| serde_json::json!([]));
+        if let Some(containers) = design.get_mut("containers").and_then(Value::as_array_mut) {
+            for container in containers {
+                if container.get("kind").and_then(Value::as_str) == Some("ordered") {
+                    if let Some(fields) = container.get_mut("value").and_then(Value::as_object_mut)
+                    {
+                        fields
+                            .entry("folders")
+                            .or_insert_with(|| serde_json::json!([]));
+                    }
+                }
+            }
         }
     }
     sort_arenas(&mut value);
@@ -233,6 +299,26 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onshape_rest_history_takes_precedence_over_step_snapshot_rows() {
+        let mut document = serde_json::json!({
+            "model": {"features": [{"id": "step-snapshot"}], "sketches": []},
+            "native": {"onshape": {
+                "features": [{"id": "studio-sketch", "ordinal": 0}],
+                "sketches": [{"id": "studio-profile"}]
+            }}
+        });
+        onshape_history(&mut document);
+        assert_eq!(
+            document["model"]["features"],
+            document["native"]["onshape"]["features"]
+        );
+        assert_eq!(
+            document["model"]["sketches"],
+            document["native"]["onshape"]["sketches"]
+        );
+    }
 
     #[test]
     fn scopes_sort_by_definition_without_reordering_timeline_members() {

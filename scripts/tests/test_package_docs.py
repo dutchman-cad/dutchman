@@ -53,7 +53,7 @@ class InstalledGuides(unittest.TestCase):
 
     def test_installed_agents_names_only_existing_commands(self):
         guide = (ROOT / "assets/install/AGENTS.md").read_text()
-        source = (ROOT / "crates/dutchman/src/main.rs").read_text()
+        source = (ROOT / "crates/dutchman/src/cli.rs").read_text()
         commands = re.findall(r'"\$D" ([a-z-]+)', guide)
         self.assertEqual(set(commands), {"formats", "inspect", "convert", "convert-all", "investigate"})
         for command in commands:

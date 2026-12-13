@@ -1335,7 +1335,7 @@ fn screenshots() {
     let failed_input = designs.join("container_metadata_only.f3d");
     std::fs::copy(fixture("container_metadata_only.f3d"), &failed_input).unwrap();
     let mut index = format!(
-        "# Dutchman desktop UI review\n\nBuilt from Dutchman {}. Usually 1100 × 800 logical pixels; long-loss frames use 520 or 1000 × 900. One PNG per state and theme. Day = light; Night = dark.\n\n",
+        "# Dutchman desktop UI review\n\nBuilt from Dutchman {}. Landscape logical pixels; long-loss frames use 1280 × 800. One PNG per state and theme. Day = light; Night = dark.\n\n",
         env!("CARGO_PKG_VERSION")
     );
     for (theme, name) in [
@@ -1381,7 +1381,7 @@ fn screenshots() {
         #[cfg(feature = "test-support")]
         for width in [520.0, 1000.0] {
             let mut harness = screenshot_harness(theme);
-            harness.set_size(egui::vec2(width, 900.0));
+            harness.set_size(egui::vec2(1280.0, 800.0));
             harness.state_mut().set_checker_for_test(true);
             harness
                 .state_mut()
@@ -1429,12 +1429,12 @@ fn screenshots() {
         );
         for (found, case, update, width) in [
             (Some("0.50.9"), "current", false, 1120.0),
-            (Some("0.62.0"), "newer", false, 1120.0),
-            (Some("0.62.0"), "newer-update", true, 1120.0),
+            (Some("0.64.0"), "newer", false, 1120.0),
+            (Some("0.64.0"), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
             (Some("0.24.0"), "older-history", false, 1120.0),
             (None, "none-found", false, 1120.0),
-            (Some("0.62.0"), "narrow", true, 760.0),
+            (Some("0.64.0"), "narrow", true, 760.0),
         ] {
             let mut preview = Harness::builder()
                 .with_size(egui::vec2(width, 680.0))
@@ -1694,6 +1694,20 @@ fn screenshots() {
     std::fs::write(dir.join("INDEX.md"), index).unwrap();
 }
 
+/// Version/path fixture only: never pretend to replay a SolidCraft design.
+fn write_screenshot_cli(path: &Path, version: &str) {
+    std::fs::write(
+        path,
+        format!("#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli {version}'; else exit 1; fi\n"),
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+}
+
 fn screenshot_harness(theme: ThemePreference) -> Harness<'static, App> {
     let harness = Harness::builder()
         .with_size(egui::vec2(1100.0, 800.0))
@@ -1888,7 +1902,7 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
         return;
     }
     for (found, expected) in [
-        (Some("0.62.0"), "is newer than this Dutchman knows"),
+        (Some("0.64.0"), "is newer than this Dutchman knows"),
         (Some("0.17.9"), "is too old to open Dutchman's designs"),
         (
             Some("0.24.0"),
@@ -2219,13 +2233,8 @@ fn readme_screenshots() {
         .unwrap();
         let tools = home.path().join("~/Applications/SolidCraft");
         std::fs::create_dir_all(&tools).unwrap();
-        // Preserve the real check while keeping the machine's installation path private.
-        #[cfg(unix)]
-        std::os::unix::fs::symlink(
-            std::env::var_os("SOLIDCRAFT_CLI").unwrap(),
-            tools.join("solidcraft-cli"),
-        )
-        .unwrap();
+        // Only version discovery needs an executable; conversion below skips replay.
+        write_screenshot_cli(&tools.join("solidcraft-cli"), "0.50.9");
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args(["--ignored", "--exact", "readme_screenshots", "--nocapture"])
             .current_dir(home.path())
@@ -2277,6 +2286,7 @@ fn readme_screenshots() {
                 "Standard preset and live estimate.",
             );
         }
+        harness.state_mut().set_verify(false);
         convert(&mut harness);
         let row = &harness.state().rows()[0];
         assert_eq!(row.status, Status::Converted);
@@ -2347,10 +2357,24 @@ fn solidworks_folder_shows_the_plan_and_hides_inventor_settings() {
 }
 
 #[test]
-#[ignore = "renders a supplied project zip with a GPU; set DUTCHMAN_GUI_SCREENSHOTS and DUTCHMAN_PROJECT_ZIP"]
+#[ignore = "renders a synthetic project zip with a GPU; optionally set DUTCHMAN_PROJECT_ZIP"]
 fn project_zip_screenshots() {
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
-    let input = PathBuf::from(std::env::var_os("DUTCHMAN_PROJECT_ZIP").unwrap());
+    // A supplied project remains useful for manual review; CI uses public synthetic input.
+    let work = tempfile::tempdir().unwrap();
+    let input = std::env::var_os("DUTCHMAN_PROJECT_ZIP")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            use std::io::Write;
+            let path = work.path().join("Synthetic project.zip");
+            let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+            zip.start_file("cube.f3d", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(&std::fs::read(fixture("generated_unit_cube.f3d")).unwrap())
+                .unwrap();
+            zip.finish().unwrap();
+            path
+        });
     std::fs::create_dir_all(&dir).unwrap();
     let mut harness = screenshot_harness(ThemePreference::Light);
     let expected_plan =
@@ -3764,12 +3788,9 @@ fn converted_report_screenshots() {
         return;
     }
     let work = tempfile::tempdir().unwrap();
-    // Use the real checker through a temporary alias so its displayed path has no home name.
+    // The displayed checker path exists on hosted runners too; replay is disabled below.
     let screenshot_cli = work.path().join("solidcraft-cli");
-    #[cfg(unix)]
-    if let Ok(cli) = dutchman_solidcraft::usable_cli(&dutchman_solidcraft::Verification::Auto) {
-        std::os::unix::fs::symlink(cli, &screenshot_cli).unwrap();
-    }
+    write_screenshot_cli(&screenshot_cli, "0.50.9");
     let input = work.path().join("Synthetic cube.f3d");
     std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
     let mut index =
@@ -3778,9 +3799,9 @@ fn converted_report_screenshots() {
         (ThemePreference::Light, "day"),
         (ThemePreference::Dark, "night"),
     ] {
-        for (width, label) in [(1100.0, "wide"), (520.0, "520")] {
+        for label in ["wide", "520"] {
             let mut h = Harness::builder()
-                .with_size(egui::vec2(width, 1100.0))
+                .with_size(egui::vec2(1280.0, 800.0))
                 .build_eframe(|cc| test_app(cc));
             h.ctx.set_theme(theme);
             h.state_mut()
@@ -4124,7 +4145,7 @@ fn unchecked_regions_screenshots() {
     ] {
         for width in [520.0, 1000.0] {
             let mut harness = screenshot_harness(theme);
-            harness.set_size(egui::vec2(width, 700.0));
+            harness.set_size(egui::vec2(1280.0, 800.0));
             harness.state_mut().set_checker_for_test(true);
             harness
                 .state_mut()
@@ -4187,7 +4208,7 @@ fn body_mismatch_screenshots() {
     ] {
         for width in [520.0, 1000.0] {
             let mut harness = screenshot_harness(theme);
-            harness.set_size(egui::vec2(width, 700.0));
+            harness.set_size(egui::vec2(1280.0, 800.0));
             harness.state_mut().set_checker_for_test(true);
             harness
                 .state_mut()
@@ -4894,6 +4915,8 @@ fn solidcraft_window_screenshots() {
     // Isolate settings and paths so no image shows the owner's home folder.
     if std::env::var_os("DUTCHMAN_FIT_CHILD").is_none() {
         let home = tempfile::tempdir().unwrap();
+        let cli = home.path().join("solidcraft-cli");
+        write_screenshot_cli(&cli, "0.50.9");
         let status = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
                 "--ignored",
@@ -4902,6 +4925,7 @@ fn solidcraft_window_screenshots() {
                 "--nocapture",
             ])
             .env("DUTCHMAN_FIT_CHILD", "1")
+            .env("SOLIDCRAFT_CLI", &cli)
             .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", home.path())
             .env_remove("DUTCHMAN_USER_DIR")
@@ -6643,7 +6667,15 @@ fn last_copy(harness: &Harness<'static, App>) -> Option<String> {
 #[test]
 #[ignore = "renders GPU screenshots of the report-flow walk; set DUTCHMAN_REPORT_FLOW_CASES"]
 fn report_flow_case_screenshots() {
-    let cases = PathBuf::from(std::env::var_os("DUTCHMAN_REPORT_FLOW_CASES").unwrap());
+    // This walk replays saved reports rather than converting repository fixtures.
+    // An explicit workflow filter can select it even when the default skip is active.
+    let Some(cases) = std::env::var_os("DUTCHMAN_REPORT_FLOW_CASES") else {
+        eprintln!(
+            "Skipping report_flow_case_screenshots: saved walkthrough fixtures are absent; set DUTCHMAN_REPORT_FLOW_CASES to the cases folder to render this walk."
+        );
+        return;
+    };
+    let cases = PathBuf::from(cases);
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
     let reports = cases.join("1-full-FHCS (SolidCraft)");
@@ -8352,7 +8384,7 @@ fn inner_copper_screenshots() {
         ),
     ] {
         let input = designs.join(name);
-        std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+        std::fs::copy(fixture("synthetic_cube.ipt"), &input).unwrap();
         for (theme, label) in [
             (ThemePreference::Light, "day"),
             (ThemePreference::Dark, "night"),
@@ -8486,10 +8518,10 @@ fn electronics_settings_screenshots() {
         h.ctx.set_theme(theme);
         h.get_by_label("Settings").click_accesskit();
         h.run();
-        let text = if state == "found" {
-            "Version 0.1.0 (your modules folder)"
-        } else {
-            "Electronics module: not found"
+        let text = match state.as_str() {
+            "bundled" => "Version 1.0.0 (included)",
+            "user-newer" => "Version 2.0.0 (your modules folder)",
+            _ => "Electronics module: not found",
         };
         let deadline = Instant::now() + Duration::from_secs(5);
         while h.query_by_label(text).is_none() && Instant::now() < deadline {
@@ -9223,12 +9255,13 @@ fn dropzone_screenshots() {
             .with_size(egui::vec2(1280.0, 800.0))
             .build_eframe(|cc| test_app(cc));
         h.ctx.set_theme(theme);
+        h.state_mut().preview_solidcraft(Some("0.57.0"));
         h.run_steps(8);
         std::thread::sleep(std::time::Duration::from_secs(3));
         h.run_steps(8);
         assert!(
             h.query_by_label("SolidCraft 0.57").is_some(),
-            "set SOLIDCRAFT_CLI to the 0.57 release"
+            "the fixed SolidCraft preview should be visible"
         );
         assert!(h
             .query_by_label("Circuit boards: Altium, KiCad, tscircuit and Gerber")
@@ -9238,6 +9271,232 @@ fn dropzone_screenshots() {
             .save(dir.join(format!("dropzone-{name}.png")))
             .unwrap();
     }
+}
+
+/// Synthetic completed batch, all three groups, landscape, both languages and themes.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders batch summary screenshots"]
+fn batch_summary_screenshots() {
+    batch_review_screenshots(false);
+}
+
+/// Frozen private review, with a result for each problem file; never presses Send.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders private batch review screenshots"]
+fn batch_private_review_screenshots() {
+    batch_review_screenshots(true);
+}
+
+#[cfg(feature = "test-support")]
+fn batch_review_screenshots(private_review: bool) {
+    let test = if private_review {
+        "batch_private_review_screenshots"
+    } else {
+        "batch_summary_screenshots"
+    };
+    if std::env::var_os("DUTCHMAN_BATCH_SHOTS_CHILD").is_none() {
+        for locale in ["en-US", "de-DE"] {
+            let state = screenshot_state::State::new();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", test])
+                .env("DUTCHMAN_BATCH_SHOTS_CHILD", locale)
+                .env("DUTCHMAN_LANGUAGE", locale)
+                .env("LC_ALL", format!("{locale}.UTF-8"))
+                .envs(state.env())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        let state = if private_review {
+            "batch-review"
+        } else {
+            "batch-summary"
+        };
+        let mut comparison = String::from("| Theme | English | German |\n|---|---|---|\n");
+        for theme in ["day", "night"] {
+            comparison.push_str(&format!("| {theme} | ![English]({state}-en-US-{theme}.png) | ![German]({state}-de-DE-{theme}.png) |\n"));
+        }
+        std::fs::write(dir.join(format!("{state}-comparison.md")), comparison).unwrap();
+        return;
+    }
+    let locale = std::env::var("DUTCHMAN_BATCH_SHOTS_CHILD").unwrap();
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut index = String::new();
+    let demo = screenshot_state::demo();
+    let german = locale == "de-DE";
+    let perfect = if german {
+        "Perfekt konvertiert: 1"
+    } else {
+        "Converted perfectly: 1"
+    };
+    let problems = if german {
+        "Echte Probleme: 2"
+    } else {
+        "Real problems: 2"
+    };
+    let notes = if german {
+        "Nur Hinweise: 1"
+    } else {
+        "Notes only: 1"
+    };
+    let send = if german {
+        "Privat senden: 2"
+    } else {
+        "Send privately: 2"
+    };
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        harness.ctx.set_theme(theme);
+        let rows = [
+            ("bracket.f3d", serde_json::json!({"ok": true, "mode": "history", "verification": {"status": "verified"}, "losses": []})),
+            ("housing.f3d", serde_json::json!({"ok": true, "verification": {"status": "differs"}, "losses": []})),
+            ("handle.f3d", serde_json::json!({"ok": true, "verification": {"status": "flattened"}, "losses": []})),
+            ("cover.f3d", serde_json::json!({"ok": true, "losses": [{"level": "Info", "subject": "seam edges", "message": "Seam edges kept on the imported body"}]})),
+        ].into_iter().map(|(name, report)| dutchman_gui::app::Row {
+            input: { let path = demo.join(name); std::fs::write(&path, b"synthetic screenshot source").unwrap(); path }, output: Some(PathBuf::from(name).with_extension("sc")),
+            status: Status::Converted, progress: None, report: Some(report), job: None, size: None,
+        }).collect();
+        harness.state_mut().set_out_dir(demo.join("Converted"));
+        harness.state_mut().preview_batch_for_test(rows);
+        harness.run_steps(8);
+        harness.get_by_label(perfect).scroll_to_me();
+        harness.run_steps(8);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let open_action = if german {
+            "In SolidCraft öffnen"
+        } else {
+            "Open it in SolidCraft"
+        };
+        let problem_action = if german {
+            "Senden Sie die Dateien, damit Dutchman sie beheben kann"
+        } else {
+            "Send them so Dutchman can fix them"
+        };
+        for label in [perfect, problems, notes, send, open_action, problem_action] {
+            assert!(
+                window.contains_rect(harness.get_by_label(label).rect()),
+                "{locale}: {label} clipped"
+            );
+        }
+        let note_explanation = if german {
+            "Diese Hinweise ändern die Form nicht."
+        } else {
+            "These notes don't change the shape."
+        };
+        assert!(
+            harness.query_by_label(note_explanation).is_none(),
+            "notes must start collapsed"
+        );
+        let state = if private_review {
+            harness.get_by_label(send).click();
+            harness.run_steps(8);
+            harness
+                .get_by_label(if german {
+                    "Privaten Stapel-Upload prüfen"
+                } else {
+                    "Review private batch upload"
+                })
+                .scroll_to_me();
+            harness.run_steps(8);
+            for file in ["housing.f3d", "handle.f3d"] {
+                let label = demo.join(file).display().to_string();
+                assert!(
+                    window.contains_rect(harness.get_by_label(&label).rect()),
+                    "{locale}: {file} clipped"
+                );
+            }
+            let ready = if german {
+                "Bereit; noch nichts gesendet"
+            } else {
+                "Ready; nothing sent yet"
+            };
+            let summary = if german {
+                "Zusammenfassung zum Senden"
+            } else {
+                "Summary to send"
+            };
+            assert_eq!(harness.query_all_by_label(summary).count(), 2);
+            assert_eq!(harness.query_all_by_label(ready).count(), 2);
+            for result in harness.query_all_by_label(ready) {
+                assert!(
+                    window.contains_rect(result.rect()),
+                    "{locale}: per-file result clipped"
+                );
+            }
+            let controls = if locale == "de-DE" {
+                ["Senden", "Abbrechen"]
+            } else {
+                ["Send", "Cancel"]
+            };
+            let consent = if locale == "de-DE" {
+                "Prüfen Sie jede Zusammenfassung und Datei unten. Erst wenn Sie „Senden“ drücken, wird etwas hochgeladen. „Senden“ lädt sie privat zu uns hoch; Ihre Protokolle bleiben auf diesem Computer, und die Dateien werden nie als öffentliche Tests verwendet."
+            } else {
+                "Check each summary and file below. Nothing is uploaded until you press Send. Send uploads them privately to us; your logs stay on this computer, and the files are never used as public tests."
+            };
+            for label in [
+                if german {
+                    "Privaten Stapel-Upload prüfen"
+                } else {
+                    "Review private batch upload"
+                },
+                consent,
+                &demo.join("housing.f3d").display().to_string(),
+            ] {
+                assert!(
+                    window.contains_rect(harness.get_by_label(label).rect()),
+                    "{locale}: {label} clipped at review top"
+                );
+            }
+            shot(&mut harness, &dir, &mut index, &format!("batch-review-top-{locale}"), name,
+                "Synthetic private batch review at the top: heading, consent and first file; nothing sent.");
+            // The summaries come before the controls, so reveal the bottom of the
+            // results panel before checking and capturing the action buttons.
+            // AccessKit scroll requests do not move this ScrollArea, so wheel it down with the
+            // pointer over the results panel, as a person would.
+            let over_results = harness.get_by_label(consent).rect().center();
+            let footer_top = harness.get_by_label("Convert").rect().top();
+            for _ in 0..40 {
+                let last_control = harness.get_by_label(controls[1]).rect();
+                if window.contains_rect(last_control) && last_control.bottom() <= footer_top {
+                    break;
+                }
+                harness.hover_at(over_results);
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -120.0),
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(2);
+            }
+            harness.run_steps(4);
+            for label in controls {
+                let rect = harness.get_by_label(label).rect();
+                assert!(
+                    window.contains_rect(rect),
+                    "{locale}: {label} clipped at {rect:?}"
+                );
+                assert!(
+                    rect.bottom() <= footer_top,
+                    "{locale}: {label} covered by bottom bar at {rect:?}"
+                );
+            }
+            "batch-review-bottom"
+        } else {
+            "batch-summary"
+        };
+        shot(&mut harness, &dir, &mut index, &format!("{state}-{locale}"), name,
+            "Synthetic completed batch; English and German at 1280×800. Private review shows per-file readiness; nothing sent.");
+    }
+    std::fs::write(dir.join(format!("{test}-{locale}.md")), index).unwrap();
 }
 
 /// CI's screenshots workflow runs this integration target with test-support enabled.

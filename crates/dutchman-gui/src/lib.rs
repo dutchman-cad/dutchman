@@ -3,6 +3,7 @@
 //! `dutchman` command, on background threads, so the window never waits on them.
 
 pub mod app;
+mod batch_summary;
 mod doctor;
 #[doc(hidden)]
 pub mod fusion_export;
@@ -241,3 +242,9 @@ mod telemetry_send;
 mod file_filters;
 #[doc(hidden)]
 pub mod updates;
+
+/// Program entry point.
+pub mod gui_entry;
+
+/// Program entry point.
+pub mod sync_entry;
