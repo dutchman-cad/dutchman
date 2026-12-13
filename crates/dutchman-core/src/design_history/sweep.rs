@@ -161,7 +161,13 @@ impl Selections<'_> {
                 || (kind(target) == Some("entity")
                     && target.pointer("/value/kind").and_then(Value::as_str) == Some("generated")
                     && target.pointer("/value/value/kind").and_then(Value::as_str) == Some("edge")))
-                && pick.as_object().is_some_and(|p| p.len() == 2)
+                && pick.as_object().is_some_and(|p| {
+                    p.keys()
+                        .all(|key| matches!(key.as_str(), "target" | "resolved" | "native"))
+                        && (p.get("native").is_none()
+                            || (kind(target) == Some("native")
+                                && super::json::native_pick_text(pick).is_some()))
+                })
             {
                 let resolved = pick
                     .get("resolved")
@@ -223,12 +229,6 @@ impl Selections<'_> {
         }
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("its {what} is not resolved"))?;
-        if picks
-            .iter()
-            .any(|pick| pick.get("target").and_then(kind) == Some("native"))
-        {
-            return Err(format!("its {what} uses native selection records, which are not supported yet; select resolved sketch curves"));
-        }
         if picks.iter().any(|pick| {
             (pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
                 && pick.pointer("/resolved/0/kind").and_then(Value::as_str) == Some("edge"))
@@ -239,6 +239,12 @@ impl Selections<'_> {
                     == Some("edge")
         }) {
             return self.input_edges(picks);
+        }
+        if picks
+            .iter()
+            .any(|pick| pick.get("target").and_then(kind) == Some("native"))
+        {
+            return Err(format!("its {what} uses native selection records, which are not supported yet; select resolved sketch curves"));
         }
         let mut sketch_id = None;
         let mut curves = Vec::new();
@@ -481,4 +487,74 @@ pub(super) fn dependencies(
         }
     }
     Ok(dependencies.into_iter().collect())
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod native_edge_regressions {
+    use super::*;
+
+    #[test]
+    fn distinct_native_names_still_require_captured_input_membership() {
+        let pick = |edge: &str| {
+            json!({"target":{"kind":"native","value":{}},
+            "native":{"codec":"test","value":{"kind":"text","value":edge}},
+            "resolved":[{"kind":"edge","value":edge}]})
+        };
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named",
+            "value":[pick("test:geometry:edge#1"),pick("test:geometry:edge#2")]}});
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(selection.clone()).unwrap();
+        let states = vec![json!({"id":"input", "input_of":"consumer",
+            "edges":["test:geometry:edge#1","test:geometry:edge#2"]})];
+        let rows = BTreeMap::new();
+        let positions = BTreeMap::new();
+        let selections = Selections {
+            sketches: &rows,
+            entities: &rows,
+            positions: &positions,
+            consumer: "consumer",
+            topologies: &states,
+        };
+        let result = selections.read(&selection, "path").unwrap();
+        assert_eq!(
+            result["value"]["edges"],
+            json!(["test:geometry:edge#1", "test:geometry:edge#2"])
+        );
+        let mut foreign = selection.clone();
+        foreign["picks"]["value"][1]["resolved"][0]["value"] = json!("test:geometry:edge#3");
+        assert!(selections
+            .read(&foreign, "path")
+            .unwrap_err()
+            .contains("not in its historical input"));
+        let mut unread = selection.clone();
+        unread["picks"]["value"] = json!([{"target":{"kind":"native","value":{}}}]);
+        assert!(selections
+            .read(&unread, "path")
+            .unwrap_err()
+            .contains("native selection"));
+        let absent = Selections {
+            sketches: &rows,
+            entities: &rows,
+            positions: &positions,
+            consumer: "consumer",
+            topologies: &[],
+        };
+        assert!(absent
+            .read(&selection, "path")
+            .unwrap_err()
+            .contains("missing"));
+        let ambiguous = vec![states[0].clone(), states[0].clone()];
+        let ambiguous = Selections {
+            sketches: &rows,
+            entities: &rows,
+            positions: &positions,
+            consumer: "consumer",
+            topologies: &ambiguous,
+        };
+        assert!(ambiguous
+            .read(&selection, "path")
+            .unwrap_err()
+            .contains("ambiguous"));
+    }
 }

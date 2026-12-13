@@ -39,6 +39,7 @@ fn pick(value: &Value) -> Option<Value> {
                 // A sampled historical edge does not establish who generated it.
                 // Its identity is resolved only in this captured input state.
                 json!({"target":{"kind":"native","value":{}},
+                    "native":{"codec":"test","value":{"kind":"text","value":edge}},
                     "resolved":[{"kind":"edge","value":edge}]})
             })
             .collect();
@@ -491,6 +492,10 @@ mod tests {
         .unwrap();
         let _: cadmpeg_ir::design::selection::SetSelection =
             serde_json::from_value(selected.clone()).unwrap();
+        assert_ne!(
+            selected["picks"]["value"][0]["native"],
+            selected["picks"]["value"][1]["native"]
+        );
         assert_eq!(
             selected["picks"]["value"][0]["resolved"][0]["value"],
             "synthetic:geometry:edge#1"

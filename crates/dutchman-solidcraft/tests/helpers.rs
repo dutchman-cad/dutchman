@@ -168,7 +168,7 @@ fn used_subshape_binder_reports_missing_source_geometry() {
         .push(common::native(
             0,
             "DatumReference",
-            "PartDesign::SubShapeBinder",
+            "fcstd:PartDesign::SubShapeBinder",
         ));
     let root = wire["design"]["scopes"][0]["roots"][0].clone();
     wire["design"]["containers"]
