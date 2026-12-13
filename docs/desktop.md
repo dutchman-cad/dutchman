@@ -438,7 +438,8 @@ Nothing is sent before **Send**. Send uploads each summary and original source t
 the same cloud report inbox, with per-file sending, sent, too-large, or failure results.
 The same request and attachment limits apply. Too-large files are named in the review;
 use the original file with the private-send card's DM/upload-link route instead.
-There is no automatic summary-only substitution. Logs stay local.
+There is no automatic summary-only substitution. The review explains that uploads go privately
+to us, logs stay on this computer, and the files are never used as public tests.
 
 The batch group headings and private-send entry button follow the app language override
 (`DUTCHMAN_LANGUAGE=de` for German). CI screenshot comparisons cover both languages

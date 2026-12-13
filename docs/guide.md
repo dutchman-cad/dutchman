@@ -1684,5 +1684,5 @@ and results: sent, too large, or failed with a reason. The same 25 MiB request l
 and reserved metadata overhead apply as in the single-file review. Files that cannot
 fit must use their original source with the private-send card's DM/upload-link route;
 the review identifies those files rather than silently sending only their summaries.
-Logs stay local and public test permission stays off. Files without verification or
+Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.

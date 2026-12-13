@@ -5055,7 +5055,7 @@ impl App {
             Text::BatchPerfect,
             &[("count", &perfect.len().to_string())],
         ));
-        ui.label(text(locale, Text::BatchPerfectAction));
+        ui.label(crate::batch_summary::action(locale, perfect.len(), false));
         let mut open = None;
         for row in perfect {
             ui.horizontal(|ui| {
@@ -5075,7 +5075,7 @@ impl App {
         let problems = self.batch_problem_indices();
         let count = problems.len().to_string();
         ui.heading(format(locale, Text::BatchProblems, &[("count", &count)]));
-        ui.label(text(locale, Text::BatchProblemsAction));
+        ui.label(crate::batch_summary::action(locale, problems.len(), true));
         for index in &problems {
             if let Some(row) = self.rows.get(*index) {
                 ui.label(file_name(&row.input));

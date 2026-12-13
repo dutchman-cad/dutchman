@@ -1,6 +1,20 @@
 //! End-of-run classification uses the report contract, never message keywords.
 use serde_json::Value;
 
+/// The action refers to the number of files in its own summary section.
+pub(crate) fn action(locale: crate::i18n::Locale, count: usize, problems: bool) -> &'static str {
+    use crate::i18n::{text, Text};
+    text(
+        locale,
+        match (problems, count == 1) {
+            (false, true) => Text::BatchPerfectActionOne,
+            (false, false) => Text::BatchPerfectAction,
+            (true, true) => Text::BatchProblemsActionOne,
+            (true, false) => Text::BatchProblemsAction,
+        },
+    )
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub(crate) enum Kind {
     Problem,
@@ -101,6 +115,34 @@ pub(crate) fn classify(report: &Value) -> Kind {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn actions_match_each_sections_file_count_in_both_languages() {
+        use crate::i18n::Locale;
+        for (locale, one_open, many_open, one_send, many_send) in [
+            (
+                Locale::En,
+                "Open it in SolidCraft",
+                "Open them in SolidCraft",
+                "Send it so Dutchman can fix it",
+                "Send them so Dutchman can fix them",
+            ),
+            (
+                Locale::De,
+                "In SolidCraft öffnen",
+                "In SolidCraft öffnen",
+                "Senden Sie die Datei, damit Dutchman sie beheben kann",
+                "Senden Sie die Dateien, damit Dutchman sie beheben kann",
+            ),
+        ] {
+            assert_eq!(action(locale, 1, false), one_open);
+            assert_eq!(action(locale, 1, true), one_send);
+            for count in [0, 2, 47] {
+                assert_eq!(action(locale, count, false), many_open);
+                assert_eq!(action(locale, count, true), many_send);
+            }
+        }
+    }
 
     #[test]
     fn loss_levels_apply_to_every_subject_without_message_guessing() {

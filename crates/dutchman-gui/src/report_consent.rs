@@ -740,7 +740,6 @@ impl Batch {
         let t = |text| i18n::text(locale, text);
         ui.heading(t(Text::BatchReviewTitle));
         ui.label(t(Text::BatchConsent));
-        ui.label(t(Text::BatchReviewPrivacy));
         for (index, entry) in self.entries.iter_mut().enumerate() {
             ui.push_id(("batch-review", index), |ui| {
             ui.separator();

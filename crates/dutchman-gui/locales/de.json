@@ -1,7 +1,7 @@
 {
   "batch.consent": {
-    "source": "Review each summary and attached original source file. Nothing is uploaded until Send.",
-    "text": "Prüfen Sie jede Zusammenfassung und die angehängte Originaldatei. Erst mit „Senden“ wird etwas hochgeladen."
+    "source": "Check each summary and file below. Nothing is uploaded until you press Send. Send uploads them privately to us; your logs stay on this computer, and the files are never used as public tests.",
+    "text": "Prüfen Sie jede Zusammenfassung und Datei unten. Erst wenn Sie „Senden“ drücken, wird etwas hochgeladen. „Senden“ lädt sie privat zu uns hoch; Ihre Protokolle bleiben auf diesem Computer, und die Dateien werden nie als öffentliche Tests verwendet."
   },
   "batch.confirm": {
     "source": "Send",
@@ -229,19 +229,15 @@
   },
   "batch.problems_action": {
     "source": "Send them so Dutchman can fix them",
-    "text": "Senden Sie sie, damit Dutchman sie beheben kann"
+    "text": "Senden Sie die Dateien, damit Dutchman sie beheben kann"
   },
   "batch.review_title": {
     "source": "Review private batch upload",
     "text": "Privaten Stapel-Upload prüfen"
   },
-  "batch.review_privacy": {
-    "source": "Send uploads each summary and attached original source file privately to the cloud inbox. Source files contain private geometry. Logs stay local. Public test permission is off.",
-    "text": "Mit „Senden“ werden jede Zusammenfassung und die angehängte Originaldatei privat in den Cloud-Posteingang hochgeladen. Quelldateien enthalten private Geometrie. Protokolle bleiben lokal. Die Erlaubnis für öffentliche Tests ist ausgeschaltet."
-  },
   "batch.attached_source": {
-    "source": "Attached source: {size} compressed; request limit: {limit}",
-    "text": "Angehängte Quelldatei: {size} komprimiert; Anfragelimit: {limit}"
+    "source": "File: {size} (limit {limit})",
+    "text": "Datei: {size} (Limit {limit})"
   },
   "batch.summary": {
     "source": "Summary to send",
@@ -250,5 +246,13 @@
   "batch.unsent": {
     "source": "Ready; nothing sent yet",
     "text": "Bereit; noch nichts gesendet"
+  },
+  "batch.perfect_action_one": {
+    "source": "Open it in SolidCraft",
+    "text": "In SolidCraft öffnen"
+  },
+  "batch.problems_action_one": {
+    "source": "Send it so Dutchman can fix it",
+    "text": "Senden Sie die Datei, damit Dutchman sie beheben kann"
   }
 }

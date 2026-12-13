@@ -9371,7 +9371,17 @@ fn batch_review_screenshots(private_review: bool) {
         harness.get_by_label(perfect).scroll_to_me();
         harness.run_steps(8);
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
-        for label in [perfect, problems, notes, send] {
+        let open_action = if german {
+            "In SolidCraft öffnen"
+        } else {
+            "Open it in SolidCraft"
+        };
+        let problem_action = if german {
+            "Senden Sie die Dateien, damit Dutchman sie beheben kann"
+        } else {
+            "Send them so Dutchman can fix them"
+        };
+        for label in [perfect, problems, notes, send, open_action, problem_action] {
             assert!(
                 window.contains_rect(harness.get_by_label(label).rect()),
                 "{locale}: {label} clipped"
@@ -9428,9 +9438,9 @@ fn batch_review_screenshots(private_review: bool) {
                 ["Send", "Cancel"]
             };
             let consent = if locale == "de-DE" {
-                "Prüfen Sie jede Zusammenfassung und die angehängte Originaldatei. Erst mit „Senden“ wird etwas hochgeladen."
+                "Prüfen Sie jede Zusammenfassung und Datei unten. Erst wenn Sie „Senden“ drücken, wird etwas hochgeladen. „Senden“ lädt sie privat zu uns hoch; Ihre Protokolle bleiben auf diesem Computer, und die Dateien werden nie als öffentliche Tests verwendet."
             } else {
-                "Review each summary and attached original source file. Nothing is uploaded until Send."
+                "Check each summary and file below. Nothing is uploaded until you press Send. Send uploads them privately to us; your logs stay on this computer, and the files are never used as public tests."
             };
             for label in [
                 if german {

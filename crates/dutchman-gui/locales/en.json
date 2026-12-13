@@ -637,7 +637,7 @@
   "batch.notes": "Notes only: {count}",
   "batch.notes_shape": "These notes don't change the shape.",
   "batch.send": "Send privately: {count}",
-  "batch.consent": "Review each summary and attached original source file. Nothing is uploaded until Send.",
+  "batch.consent": "Check each summary and file below. Nothing is uploaded until you press Send. Send uploads them privately to us; your logs stay on this computer, and the files are never used as public tests.",
   "batch.confirm": "Send",
   "batch.cancel": "Cancel",
   "batch.ready": "Sent privately to the cloud inbox",
@@ -654,8 +654,9 @@
   "batch.perfect_action": "Open them in SolidCraft",
   "batch.problems_action": "Send them so Dutchman can fix them",
   "batch.review_title": "Review private batch upload",
-  "batch.review_privacy": "Send uploads each summary and attached original source file privately to the cloud inbox. Source files contain private geometry. Logs stay local. Public test permission is off.",
-  "batch.attached_source": "Attached source: {size} compressed; request limit: {limit}",
+  "batch.attached_source": "File: {size} (limit {limit})",
   "batch.summary": "Summary to send",
-  "batch.unsent": "Ready; nothing sent yet"
+  "batch.unsent": "Ready; nothing sent yet",
+  "batch.perfect_action_one": "Open it in SolidCraft",
+  "batch.problems_action_one": "Send it so Dutchman can fix it"
 }
