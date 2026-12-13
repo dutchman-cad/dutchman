@@ -970,7 +970,9 @@ fn unique_input_edges(ids: &[Value]) -> Result<Vec<&Value>, String> {
             unique.push(id);
         }
         if unique.len() > LIMIT {
-            return Err("its input edge selection exceeds the 256-edge blend safety limit".to_owned());
+            return Err(
+                "its input edge selection exceeds the 256-edge blend safety limit".to_owned(),
+            );
         }
     }
     Ok(unique)

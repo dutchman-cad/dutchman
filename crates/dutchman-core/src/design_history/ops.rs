@@ -1288,7 +1288,9 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
             .collect();
         if let Some(edges) = bounded {
             if edges.len() > 256 {
-                return Err("its input edge selection exceeds the 256-edge blend safety limit".to_owned());
+                return Err(
+                    "its input edge selection exceeds the 256-edge blend safety limit".to_owned(),
+                );
             }
             return Ok(json!({"kind":"faces_edge","value":{"edges":edges}}));
         }
@@ -1328,7 +1330,9 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
             unique_edges.push(edge);
         }
         if unique_edges.len() > 256 {
-            return Err("its input edge selection exceeds the 256-edge blend safety limit".to_owned());
+            return Err(
+                "its input edge selection exceeds the 256-edge blend safety limit".to_owned(),
+            );
         }
     }
     let edges = unique_edges;
@@ -1868,9 +1872,7 @@ mod blend_tests {
     fn blend_selection_limits_count_resolved_identity() {
         let pick = json!({"target":{"kind":"edge","value":"edge"}});
         let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
-        let selection = |picks: Vec<Value>| {
-            json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
-        };
+        let selection = |picks: Vec<Value>| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
         let repeated = selection(vec![pick.clone(); 257]);
         let result = blend_edges(&repeated, "blend", std::slice::from_ref(&state)).unwrap();
         assert_eq!(result["value"]["edges"], json!(["edge"]));
