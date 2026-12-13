@@ -1163,3 +1163,9 @@ as geometry with a named reason; bare picks still need cadmpeg#3611. This proof
 applies to both `origin.faces` and the start and end of a span. It never searches
 the final body for a replacement face. Witnesses with additional constraints are
 not supported yet.
+
+For design-layer picks, the implicit input is the nearest evaluated state before
+the feature in the design's global timeline order, including evaluations stored
+in another stream or scope. An unevaluated intervening feature does not hide that
+state. A pinned `at` anchor uses exactly its stated position; it does not fall back
+to a nearby evaluation. Missing input geometry remains a refusal.

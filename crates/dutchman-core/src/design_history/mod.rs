@@ -321,6 +321,22 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
             }
         })
         .collect();
+    // Blends may pin their picks to a specific historical input position. Keep those
+    // separate from the implicit input so a missing pin cannot use a nearby state.
+    for id in &plan.order.members {
+        let Some(operation) = plan.features.get(id).and_then(|f| f.pointer("/definition/operation")) else { continue; };
+        if !matches!(kind(operation), Some("fillet" | "chamfer")) { continue; }
+        for key in ["sets", "groups"] {
+            for group in payload(operation).get(key).and_then(Value::as_array).into_iter().flatten().take(256) {
+                let Some(at) = group.pointer("/edges/at").filter(|at| kind(at) == Some("pinned")) else { continue; };
+                if let Some(topology) = outputs_index.pinned_input_topology(id, at) {
+                    if !plan.input_topologies.contains(&topology) {
+                        plan.input_topologies.push(topology);
+                    }
+                }
+            }
+        }
+    }
     plan.result_topologies = ir
         .design
         .evaluations
