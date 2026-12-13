@@ -29042,3 +29042,50 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
+
+#[test]
+fn loft_sections_from_sketch_features_keep_the_version_gate() {
+    let model = loft_history(6.0, |definition| {
+        definition["sections"][1] =
+            json!({"kind": "feature", "value": "f3d:model:feature#3"});
+    });
+    for (target, maps) in [("0.18.2", false), ("0.45.0", false), ("0.52.0", true)] {
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .target_version(Some(target.parse().unwrap()))
+                .verification(Verification::Off),
+        );
+        let loft = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|feature| feature["type"] == "loft");
+        assert_eq!(loft.is_some(), maps, "{target}: {report:?}");
+        if let Some(loft) = loft {
+            assert_eq!(loft["sections"].as_array().unwrap().len(), 2);
+            assert_eq!(loft["sections"][1]["profiles"]["type"], "all");
+        }
+    }
+}
+
+#[test]
+fn native_loft_point_remains_blocked_without_a_position() {
+    let model = loft_history(6.0, |definition| {
+        definition["sections"][1] =
+            json!({"kind": "native_point", "value": "synthetic:unresolved-apex"});
+    });
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("unresolved point"),
+        "{report:?}"
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|feature| feature["type"] != "loft"));
+}

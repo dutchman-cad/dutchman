@@ -200,6 +200,11 @@ pub(crate) fn map(
         // boundary; the replay proves that face exists, and which side the sketch faces
         // does not change the lofted shape.
         let reference = super::profile::planar(section);
+        if reference.get("kind").and_then(Value::as_str) == Some("feature")
+            && ctx.target_version < crate::SolidCraftVersion::V0_52_0
+        {
+            return Err("loft sections from sketch features require SolidCraft 0.52 or newer; choose a newer target to keep this feature editable".to_owned());
+        }
         if reference.get("kind").and_then(Value::as_str) == Some("native") {
             return Err("its loft section is a native profile: cadmpeg has not supplied a resolved boundary or point; this profile is not supported yet".to_owned());
         }

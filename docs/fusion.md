@@ -1140,3 +1140,18 @@ missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
+
+### Native loft section operands
+
+| Section | Editable representation or remaining limit |
+| --- | --- |
+| Terminal point | A resolved position or vertex becomes a generated sketch point at either end of a solid loft. Interior points, surface point ends, and unresolved native points remain not supported yet. |
+| Face | A historical input face becomes a boundary sketch after replay proves it. Several faces, holes, and unproved boundaries remain not supported yet. |
+| Body edge loop | Not supported yet as a loft section; an opaque native reference supplies no ordered input boundary. |
+| Sketch profile | Resolved sketch/profile selections use the existing sketch mapping. From SolidCraft 0.52, an explicit reference to an earlier active planar sketch feature can also use its whole profile. Multiple loops remain subject to the loft ambiguity check. |
+
+The new sketch-feature section mapping requires SolidCraft 0.52; older targets retain
+the original geometry with a named reason. The 0.18.2 writer floor and existing checks
+for points, historical faces, rails, split splines, and region selection still apply.
+A native wrapper containing only an identifier cannot be unwrapped into a sketch profile:
+cadmpeg must supply the neutral operand. No identifier spelling is interpreted as geometry.

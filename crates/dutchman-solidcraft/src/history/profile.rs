@@ -62,41 +62,53 @@ pub(super) fn resolve_sketch_features(model: &mut Value, target: crate::SolidCra
         let Some(ordinal) = feature.get("ordinal").and_then(Value::as_u64) else {
             continue;
         };
-        let path = match super::operation_kind(feature) {
-            Some("extrude") => "/definition/value/value/profile",
+        let paths = match super::operation_kind(feature) {
+            Some("extrude") => vec!["/definition/value/value/profile".to_owned()],
             Some("revolve")
                 if super::operation(feature)
                     .pointer("/construction/kind")
                     .and_then(Value::as_str)
                     == Some("resolved") =>
             {
-                "/definition/value/value/construction/value/profile"
+                vec!["/definition/value/value/construction/value/profile".to_owned()]
             }
+            Some("loft") if target >= crate::SolidCraftVersion::V0_52_0 => super::operation(feature)
+                .get("sections")
+                .and_then(Value::as_array)
+                .filter(|sections| sections.len() <= 50)
+                .into_iter()
+                .flatten()
+                .enumerate()
+                .filter(|(_, section)| section.get("kind").and_then(Value::as_str) == Some("profile"))
+                .map(|(index, _)| format!("/definition/value/value/sections/{index}/value"))
+                .collect(),
             _ => continue,
         };
-        let Some(reference) = feature.pointer_mut(path) else {
-            continue;
-        };
-        let reference = if reference.get("kind").and_then(Value::as_str) == Some("planar") {
-            let Some(value) = reference.get_mut("value") else {
+        for path in paths {
+            let Some(reference) = feature.pointer_mut(&path) else {
                 continue;
             };
-            value
-        } else {
-            reference
-        };
-        if reference.get("kind").and_then(Value::as_str) != Some("feature") {
-            continue;
-        }
-        let Some((source_ordinal, sketch)) = reference
-            .get("value")
-            .and_then(Value::as_str)
-            .and_then(|id| sketches.get(id))
-        else {
-            continue;
-        };
-        if *source_ordinal < ordinal && profile_sketches.contains(sketch) {
-            *reference = json!({"kind": "sketch", "value": sketch});
+            let reference = if reference.get("kind").and_then(Value::as_str) == Some("planar") {
+                let Some(value) = reference.get_mut("value") else {
+                    continue;
+                };
+                value
+            } else {
+                reference
+            };
+            if reference.get("kind").and_then(Value::as_str) != Some("feature") {
+                continue;
+            }
+            let Some((source_ordinal, sketch)) = reference
+                .get("value")
+                .and_then(Value::as_str)
+                .and_then(|id| sketches.get(id))
+            else {
+                continue;
+            };
+            if *source_ordinal < ordinal && profile_sketches.contains(sketch) {
+                *reference = json!({"kind": "sketch", "value": sketch});
+            }
         }
     }
 }

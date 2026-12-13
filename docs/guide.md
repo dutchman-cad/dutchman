@@ -1686,3 +1686,7 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+Loft sections referencing earlier active planar sketch features map on SolidCraft 0.52
+or newer, subject to the usual single-loop checks. Opaque native section identifiers
+still need resolved geometry. See [Fusion loft section operands](fusion.md#native-loft-section-operands).
