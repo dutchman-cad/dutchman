@@ -106,7 +106,7 @@ fn onshape_history(document: &mut Value) {
         return;
     };
     for name in HISTORY_ARENAS {
-        if let (Some(rows), false) = (namespace.get(name), model.contains_key(name)) {
+        if let Some(rows) = namespace.get(name) {
             model.insert(name.to_owned(), rows.clone());
         }
     }
@@ -296,6 +296,26 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onshape_rest_history_takes_precedence_over_step_snapshot_rows() {
+        let mut document = serde_json::json!({
+            "model": {"features": [{"id": "step-snapshot"}], "sketches": []},
+            "native": {"onshape": {
+                "features": [{"id": "studio-sketch", "ordinal": 0}],
+                "sketches": [{"id": "studio-profile"}]
+            }}
+        });
+        onshape_history(&mut document);
+        assert_eq!(
+            document["model"]["features"],
+            document["native"]["onshape"]["features"]
+        );
+        assert_eq!(
+            document["model"]["sketches"],
+            document["native"]["onshape"]["sketches"]
+        );
+    }
 
     #[test]
     fn scopes_sort_by_definition_without_reordering_timeline_members() {

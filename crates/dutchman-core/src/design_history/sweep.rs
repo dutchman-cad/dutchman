@@ -43,7 +43,25 @@ pub(super) fn project(
             return Err(format!("sweep {field} are not supported yet"));
         }
     }
-    let row = normalize(operation, &selections)?;
+    // Use the same profile projection as extrude and revolve: a section can name
+    // regions (including trimmed boundaries), not only a whole sketch.
+    let mut normalized = operation.clone();
+    let section = if operation.get("section").and_then(kind) == Some("profile") {
+        let (selected, _) =
+            super::ops::swept_profile(operation.get("section"), feature, plan, _sketches)?;
+        if let Some(map) = normalized.as_object_mut() {
+            map.insert("section".into(), json!({"kind":"generated"}));
+        }
+        Some(json!({"kind":"profile","value":{"kind":"planar","value":selected}}))
+    } else {
+        None
+    };
+    let mut row = normalize(&normalized, &selections)?;
+    if let Some(section) = section {
+        if let Some(shape) = row.get_mut("shape").and_then(Value::as_object_mut) {
+            shape.insert("section".into(), section);
+        }
+    }
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((
         json!({"kind":"sweep","value":row.get("kind").map_or_else(|| row.clone(), |_| { let mut r = row.clone(); if let Some(o) = r.as_object_mut() { o.remove("kind"); } r })}),
@@ -84,14 +102,32 @@ impl Selections<'_> {
         let mut edges = Vec::new();
         for pick in picks {
             let target = pick.get("target").unwrap_or(&Value::Null);
-            if kind(target) != Some("edge") || !pick.as_object().is_some_and(|p| p.len() == 1) {
-                return Err("its path is not whole named edges of the input state".to_owned());
-            }
-            edges.push(
-                payload(target)
-                    .as_str()
-                    .ok_or("its input edge name is missing")?,
-            );
+            let edge =
+                if kind(target) == Some("edge") && pick.as_object().is_some_and(|p| p.len() == 1) {
+                    payload(target)
+                        .as_str()
+                        .ok_or("its input edge name is missing")?
+                } else if kind(target) == Some("entity")
+                    && target.pointer("/value/kind").and_then(Value::as_str) == Some("generated")
+                    && target.pointer("/value/value/kind").and_then(Value::as_str) == Some("edge")
+                    && pick.as_object().is_some_and(|p| p.len() == 2)
+                {
+                    let resolved = pick
+                        .get("resolved")
+                        .and_then(Value::as_array)
+                        .filter(|rows| rows.len() == 1)
+                        .and_then(|rows| rows.first())
+                        .ok_or("its input edge is not uniquely resolved")?;
+                    if kind(resolved) != Some("edge") {
+                        return Err("its input edge is not resolved to an edge".to_owned());
+                    }
+                    payload(resolved)
+                        .as_str()
+                        .ok_or("its input edge name is missing")?
+                } else {
+                    return Err("its path is not whole named edges of the input state".to_owned());
+                };
+            edges.push(edge);
         }
         if self.topologies.len() > MAX_STATES {
             return Err("its input topology exceeds the resolution limit".to_owned());
@@ -136,10 +172,13 @@ impl Selections<'_> {
         }
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("its {what} is not resolved"))?;
-        if picks
-            .iter()
-            .any(|pick| pick.get("target").and_then(kind) == Some("edge"))
-        {
+        if picks.iter().any(|pick| {
+            pick.get("target").and_then(kind) == Some("edge")
+                || pick
+                    .pointer("/target/value/value/kind")
+                    .and_then(Value::as_str)
+                    == Some("edge")
+        }) {
             return self.input_edges(picks);
         }
         let mut sketch_id = None;

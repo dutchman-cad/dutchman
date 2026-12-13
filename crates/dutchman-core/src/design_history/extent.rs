@@ -11,6 +11,7 @@ enum End {
     AtOrigin,
     Amount(f64),
     ThroughAll,
+    Next,
 }
 
 fn end(limit: &Value, binder: &Binder<'_>) -> Result<End, String> {
@@ -18,6 +19,7 @@ fn end(limit: &Value, binder: &Binder<'_>) -> Result<End, String> {
         Some("at_origin") => Ok(End::AtOrigin),
         Some("amount") => Ok(End::Amount(binder.number(payload(limit))?)),
         Some("through_all") => Ok(End::ThroughAll),
+        Some("next") => Ok(End::Next),
         Some(other) => Err(format!("a {other} limit is not projected yet")),
         None => Err("a limit is malformed".to_owned()),
     }
@@ -68,6 +70,8 @@ pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool)
         (End::AtOrigin, End::Amount(length)) if length < 0.0 => one(blind(-length), true),
         (End::Amount(length), End::AtOrigin) if length > 0.0 => one(blind(length), true),
         (End::Amount(length), End::AtOrigin) if length < 0.0 => one(blind(-length), false),
+        (End::AtOrigin, End::Next) => one(json!({"termination":{"kind":"through_next"}}), false),
+        (End::Next, End::AtOrigin) => one(json!({"termination":{"kind":"through_next"}}), true),
         (End::AtOrigin, End::ThroughAll) => one(through_all(), false),
         (End::ThroughAll, End::AtOrigin) => one(through_all(), true),
         // The first side runs along the direction and the second against it.
@@ -300,6 +304,7 @@ pub(super) fn extrude_selected(
             return match end(limit, binder)? {
                 End::Amount(n) if n > 0.0 => Ok(blind(n)),
                 End::ThroughAll => Ok(through_all()),
+                End::Next => Ok(json!({"termination":{"kind":"through_next"}})),
                 _ => Err("this object span end is not supported yet".into()),
             };
         }
@@ -404,6 +409,24 @@ mod tests {
             assert_eq!(
                 extrude(&span, &binder).unwrap(),
                 (json!({"kind": "one_sided", "side": through_all()}), against)
+            );
+        }
+    }
+
+    #[test]
+    fn first_face_limits_keep_the_sweep_direction() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for (start, end, reversed) in [
+            (json!({"kind":"at_origin"}), json!({"kind":"next"}), false),
+            (json!({"kind":"next"}), json!({"kind":"at_origin"}), true),
+        ] {
+            assert_eq!(
+                extrude(&json!({"kind":"between","start":start,"end":end}), &binder).unwrap(),
+                (
+                    json!({"kind":"one_sided","side":{"termination":{"kind":"through_next"}}}),
+                    reversed
+                )
             );
         }
     }
