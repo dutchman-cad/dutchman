@@ -584,3 +584,9 @@ native text picks containing the complete synthetic operand (state, face IDs and
 fallback names). An empty native placeholder cannot exercise historical-face
 metadata recovery. The regression checks the projected operand before slicing and
 retains all original sketch-ownership and face-fallback assertions.
+
+Cross-stream blend state fixtures name their producing feature as a typed
+feature-result target, retaining the same resolved historical edge. Native
+selection locators have a separate schema and are not interchangeable with
+arbitrary codec/text objects. Validation assertions remain strict and put their
+diagnostic rules before the large entity census in CI failure output.

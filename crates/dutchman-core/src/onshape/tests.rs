@@ -926,7 +926,11 @@ fn compressed_hole_locations_keep_only_the_selected_sketch_point() {
         None,
     );
     let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
-    assert!(validation.is_ok(), "{validation:#?}");
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
     let mut report = Report::default();
     crate::design_history::project(&ir, &mut report).unwrap();
     let mut wire = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
@@ -1810,7 +1814,11 @@ fn variable_fillet_design(suppress_variable: bool, suppress_fillet: bool) -> (Va
     }]);
     let ir = crate::ir_wire::from_value(wire).unwrap();
     let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
-    assert!(validation.is_ok(), "{validation:#?}");
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
     let mut report = Report::default();
     let (_, projection) = crate::design_history::project(&ir, &mut report).unwrap();
     assert_eq!(projection.unprojected, 0, "{:?}", report.losses());
@@ -2539,7 +2547,11 @@ fn assert_sketch_information_refusal(bytes: &[u8], reason: &str) {
     let typed = crate::ir_wire::from_value(serde_json::to_value(&model.ir).unwrap()).unwrap();
     assert_eq!(typed.geometry, model.ir.geometry);
     let validation = cadmpeg_ir::validate_neutral(&typed).unwrap();
-    assert!(validation.is_ok(), "{validation:#?}");
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
 }
 
 #[test]

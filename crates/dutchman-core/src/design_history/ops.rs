@@ -318,6 +318,30 @@ pub(super) fn required_op(output: &Value) -> Result<&'static str, String> {
 /// A mapper that cuts every input body may omit an explicit target list only
 /// after proving that the list names exactly the complete input-body set.
 pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> Result<(), String> {
+    // A repeated historical member cannot prove a complete unique target set.
+    // Diagnose that state before typed pick decoding obscures it with a different
+    // selection-schema error. Ambiguous states still use the normal checks below.
+    let mut inputs = plan
+        .input_topologies
+        .iter()
+        .filter(|state| text(state, "input_of") == Some(feature));
+    if let (Some(input), None) = (inputs.next(), inputs.next()) {
+        if let Some(bodies) = input
+            .get("bodies")
+            .and_then(Value::as_array)
+            .filter(|bodies| bodies.len() <= 10_000)
+        {
+            let mut seen = std::collections::BTreeSet::new();
+            if bodies
+                .iter()
+                .filter_map(Value::as_str)
+                .any(|id| !seen.insert(id))
+            {
+                return Err("its input body set repeats an identity; selecting only some input bodies is not supported yet".into());
+            }
+        }
+    }
+
     let mut selection = targets.clone();
     if let Some(fields) = selection.as_object_mut() {
         if fields.get("kind").and_then(Value::as_str) == Some("selected") {

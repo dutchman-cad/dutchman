@@ -2574,7 +2574,7 @@ fn blends_without_evaluations_keep_their_witness_carriers() {
     let ir = design_only(
         vec![
             feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
-            feature(2, "Round", native("synthetic")),
+            feature(2, "Round", native("test:synthetic")),
         ],
         vec![square_sketch(1, 2)],
         None,
@@ -2624,7 +2624,7 @@ fn blends_without_evaluations_keep_their_witness_carriers() {
 #[test]
 fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
     let ir = design_only(
-        vec![feature(1, "Synthetic blend", native("synthetic"))],
+        vec![feature(1, "Synthetic blend", native("test:synthetic"))],
         vec![],
         None,
     );
@@ -2858,7 +2858,11 @@ fn synthetic_history_scope_has_a_real_product_definition() {
         .iter()
         .any(|definition| definition.id.as_str() == SCOPE));
     let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
-    assert!(validation.is_ok(), "{validation:#?}");
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
 }
 
 /// A schema-checked synthetic planar carrier for focused region resolver tests.
@@ -2870,4 +2874,38 @@ pub(crate) fn typed_region_carrier(sketch: &str, id: &str, kind: &str, value: Va
             "roles":[],"native_options":{},"source_settings":{}}))
     .unwrap();
     serde_json::to_value(entity).unwrap()
+}
+
+/// Put validation rules before the potentially very large arena census in CI output.
+pub(crate) fn validation_failure_summary(report: &impl std::fmt::Debug) -> String {
+    let full = format!("{report:#?}");
+    let Some(field) = full.find("entity_counts:") else {
+        return full;
+    };
+    let Some(start) = full
+        .get(field..)
+        .and_then(|text| text.find('{'))
+        .map(|offset| field + offset)
+    else {
+        return full;
+    };
+    let mut depth = 0usize;
+    for (offset, character) in full.get(start..).unwrap_or_default().char_indices() {
+        if character == '{' {
+            depth = depth.saturating_add(1);
+        }
+        if character == '}' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                let end = start + offset + character.len_utf8();
+                let details = full
+                    .get(end..)
+                    .unwrap_or_default()
+                    .trim_start_matches(|c: char| c == ',' || c.is_whitespace());
+                let census = full.get(field..end).unwrap_or_default();
+                return format!("Validation diagnostics: {details}\nEntity census: {census}");
+            }
+        }
+    }
+    full
 }

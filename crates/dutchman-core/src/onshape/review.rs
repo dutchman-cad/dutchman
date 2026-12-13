@@ -131,11 +131,19 @@ pub(super) fn wire(result: &ResultModel) -> Value {
 }
 pub(super) fn validate(result: ResultModel) {
     let validation = cadmpeg_ir::validate_neutral(&result.model.ir).unwrap();
-    assert!(validation.is_ok(), "{validation:#?}");
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
     if let Some(fidelity) = result.model.fidelity {
         let validation =
             cadmpeg_ir::validate_neutral_with_source_fidelity(&result.model.ir, &fidelity).unwrap();
-        assert!(validation.is_ok(), "{validation:#?}");
+        assert!(
+            validation.is_ok(),
+            "{}",
+            crate::design_history::tests::validation_failure_summary(&validation)
+        );
     }
 }
 pub(crate) fn parameter<'a>(feature: &'a mut Value, name: &str) -> &'a mut Value {
@@ -426,7 +434,11 @@ pub(super) fn assert_typed_native_fallback(result: &ResultModel, ordinal: usize)
     assert_eq!(typed.design, result.ir().design);
     assert_eq!(typed.geometry, result.ir().geometry);
     let validation = cadmpeg_ir::validate_neutral(&typed).unwrap();
-    assert!(validation.is_ok(), "{validation:#?}");
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
     let (projected, _) =
         crate::design_history::project(&typed, &mut crate::Report::default()).unwrap();
     let feature = projected["features"]
@@ -569,7 +581,11 @@ pub(super) fn projected_parameter_design(
         parameters,
     );
     let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
-    assert!(validation.is_ok(), "{validation:#?}");
+    assert!(
+        validation.is_ok(),
+        "{}",
+        crate::design_history::tests::validation_failure_summary(&validation)
+    );
     let mut report = crate::Report::default();
     crate::design_history::project(&ir, &mut report).unwrap();
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
@@ -737,7 +753,11 @@ fn unresolved_variables_refuse_sketch_dimension_values_and_leave_inactive_values
             );
         }
         let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
-        assert!(validation.is_ok(), "{validation:#?}");
+        assert!(
+            validation.is_ok(),
+            "{}",
+            crate::design_history::tests::validation_failure_summary(&validation)
+        );
     }
 }
 
@@ -862,7 +882,11 @@ fn next_face_extents_refuse_recesses_and_uncovered_interiors() {
             .iter()
             .any(|l| l.code.as_deref() == Some(crate::design_history::CODE_FEATURE)));
         let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
-        assert!(validation.is_ok(), "{validation:#?}");
+        assert!(
+            validation.is_ok(),
+            "{}",
+            crate::design_history::tests::validation_failure_summary(&validation)
+        );
     }
 }
 
