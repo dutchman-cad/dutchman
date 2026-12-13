@@ -25,7 +25,14 @@ pub(crate) fn component_files(input: &Path, model: &crate::Model) -> Vec<PathBuf
         })
     {
         let stem = stored.rsplit(['/', '\\']).next().unwrap_or_default();
-        // The codec opens a stored name by its stem, trying these suffixes in turn.
+        // Design-layer references may already carry the part's extension.
+        if Path::new(stem).extension().is_some() {
+            if let Ok(path) = beside.locate(None, stem) {
+                found.insert(PathBuf::from(path));
+                continue;
+            }
+        }
+        // Older references name only the stem; try the codec's suffixes.
         for extension in ["AD_PRT", "AD_ASM", "ad_prt", "ad_asm"] {
             if let Ok(path) = beside.locate(None, &format!("{stem}.{extension}")) {
                 found.insert(PathBuf::from(path));
