@@ -62,7 +62,56 @@ pub(super) fn project(
             shape.insert("section".into(), section);
         }
     }
-    let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
+    let mut dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
+    // Normalizing a generated edge pick to its resolved historical edge must
+    // not discard the sketch producer explicitly named by the source pick.
+    for pick in operation
+        .pointer("/path/picks/value")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        if pick.pointer("/target/kind").and_then(Value::as_str) != Some("entity")
+            || pick.pointer("/target/value/kind").and_then(Value::as_str) != Some("generated")
+            || pick
+                .pointer("/target/value/value/kind")
+                .and_then(Value::as_str)
+                != Some("edge")
+        {
+            continue;
+        }
+        let Some(owner) = pick
+            .pointer("/target/value/value/feature")
+            .and_then(Value::as_str)
+        else {
+            continue;
+        };
+        if plan
+            .positions
+            .get(owner)
+            .zip(plan.positions.get(feature))
+            .is_none_or(|(producer, consumer)| producer >= consumer)
+        {
+            return Err("its input edge producer is not available at input".into());
+        }
+        if let Some(sketch) = plan
+            .features
+            .get(owner)
+            .filter(|feature| {
+                feature
+                    .pointer("/definition/operation/kind")
+                    .and_then(Value::as_str)
+                    == Some("sketch")
+            })
+            .and_then(|feature| feature.pointer("/definition/operation/value"))
+            .and_then(Value::as_str)
+        {
+            _sketches.build(sketch)?;
+            dependencies.push(owner.to_owned());
+        }
+    }
+    dependencies.sort();
+    dependencies.dedup();
     Ok((
         json!({"kind":"sweep","value":row.get("kind").map_or_else(|| row.clone(), |_| { let mut r = row.clone(); if let Some(o) = r.as_object_mut() { o.remove("kind"); } r })}),
         dependencies,

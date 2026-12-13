@@ -816,6 +816,15 @@ fn decode_native(
     // The history the mappers read comes from the design layer; say what it holds.
     crate::design_history::project(&ir, report);
 
+    let source_step = (format == Format::Step)
+        .then(|| String::from_utf8(bytes.to_vec()).ok())
+        .flatten();
+    #[cfg(feature = "onshape")]
+    let source_step = source_step.or_else(|| {
+        (format == Format::OnshapeBundle)
+            .then(|| retained_onshape_step(&ir))
+            .flatten()
+    });
     let model = Model {
         ir,
         fidelity: Some(fidelity),
@@ -824,9 +833,7 @@ fn decode_native(
             .file_name()
             .map(|name| name.to_string_lossy().into_owned()),
         assembly: None,
-        source_step: (format == Format::Step)
-            .then(|| String::from_utf8(bytes.to_vec()).ok())
-            .flatten(),
+        source_step,
         configuration_geometry,
         merge_bodies: false,
         openscad: None,
@@ -836,6 +843,50 @@ fn decode_native(
     }
     checked?;
     Ok(model)
+}
+
+/// The root Part Studio's exact export, already retained by the codec as a typed
+/// source asset. No bundle members or native records are read here. References
+/// live below `references/`; an ambiguous root export is never guessed.
+#[cfg(feature = "onshape")]
+fn retained_onshape_step(ir: &cadmpeg_ir::CadIr) -> Option<String> {
+    use base64::Engine;
+    const MAX_BYTES: usize = 512 << 20;
+    if ir.model.assets.len() > 10_000 {
+        return None;
+    }
+    let mut retained = None;
+    for asset in &ir.model.assets {
+        let row = serde_json::to_value(asset).ok()?;
+        let Some(name) = row.get("name").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if !name.starts_with("partstudios/") || !name.ends_with("/export.step") {
+            continue;
+        }
+        if retained.is_some()
+            || row
+                .pointer("/content/kind")
+                .and_then(serde_json::Value::as_str)
+                != Some("embedded")
+        {
+            return None;
+        }
+        let data = row
+            .pointer("/content/data")
+            .and_then(serde_json::Value::as_str)?;
+        if data.len() > MAX_BYTES.div_ceil(3).checked_mul(4)? {
+            return None;
+        }
+        let bytes = base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .ok()?;
+        if bytes.len() > MAX_BYTES {
+            return None;
+        }
+        retained = Some(String::from_utf8(bytes).ok()?);
+    }
+    retained
 }
 
 /// The refusal of a writer that cannot keep mesh bodies, for a design whose only bodies are

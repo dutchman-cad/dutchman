@@ -349,6 +349,13 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
         plan.feature(id, &sketches, &binder, &mut out, report);
     }
     // Output identity is optional: never use it to select timeline members.
+    let historical_bodies: BTreeSet<&str> = plan
+        .input_topologies
+        .iter()
+        .filter_map(|state| state.get("bodies").and_then(Value::as_array))
+        .flatten()
+        .filter_map(Value::as_str)
+        .collect();
     let mut bound = BTreeSet::new();
     for row in &mut out.features {
         if let Some(id) = row.get("id").and_then(Value::as_str) {
@@ -362,8 +369,14 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
                     .and_then(Value::as_str)
                     != Some("transform_bodies")
                 {
-                    outputs
-                        .retain(|id| ir.geometry.bodies.iter().any(|body| body.id.as_str() == id));
+                    let sketch = row
+                        .pointer("/definition/value/kind")
+                        .and_then(Value::as_str)
+                        == Some("sketch");
+                    outputs.retain(|id| {
+                        ir.geometry.bodies.iter().any(|body| body.id.as_str() == id)
+                            || (sketch && historical_bodies.contains(id.as_str()))
+                    });
                 }
             }
             if !outputs.is_empty() {

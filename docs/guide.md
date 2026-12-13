@@ -92,10 +92,17 @@ the report says its ordered selections and evaluation states are not mapped yet.
 Typed design sketches retain NURBS curves, selected sketch curves used by revolves,
 and sketch-line axis references. Grouped extrusion-limit face identities reach the
 mapper together, so unsupported multiple-face targets keep their specific reason.
+A sweep's captured wire can resolve to its earlier sketch when the edge picks name
+that sketch as their producer and every selected edge matches an entire sketch curve.
+An unrelated coincident sketch is not used as a substitute.
 Drafts without output identities select their target from face ownership in their
 captured input state; ambiguous ownership still stops history.
 Unresolved revolve operands and unsupported revolve ends keep specific refusal reasons.
 See [the port audit](cadir-v11.md) for the pinned reader contract.
+
+When the Onshape codec retains a single root Part Studio STEP export as an embedded
+source asset, conversion keeps that exact export as the geometry reference. Captured
+Derived-studio exports are not substituted for the root export.
 
 Local Onshape bundles (`.onshape-bundle`) convert through the same command:
 `dutchman convert bracket.onshape-bundle bracket.sc`. The reader works offline on

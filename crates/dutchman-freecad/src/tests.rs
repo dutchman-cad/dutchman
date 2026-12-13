@@ -221,6 +221,56 @@ fn freecad_refusals_stop_the_prefix_and_keep_later_sketches() {
         .unwrap()
         .extend([tapered, sketch]);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut design = serde_json::to_value(&model.ir).unwrap();
+    // The reference sketch owns its own design record; it is not another
+    // carrier for the profile the first pad already consumed.
+    let original = design["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "synthetic:test:feature#1")
+        .unwrap()["definition"]["operation"]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let later = "synthetic:test:sketch#later";
+    let mut sketch = design["design"]["sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == original)
+        .unwrap()
+        .clone();
+    sketch["id"] = json!(later);
+    sketch["owner"] = json!("synthetic:test:feature#4");
+    sketch["name"] = json!("Later sketch");
+    let entities: Vec<_> = design["design"]["sketch_entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["sketch"] == original)
+        .map(|row| {
+            let mut entity = row.clone();
+            entity["id"] = json!(format!("{}/later", row["id"].as_str().unwrap()));
+            entity["sketch"] = json!(later);
+            entity
+        })
+        .collect();
+    design["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "synthetic:test:feature#4")
+        .unwrap()["definition"]["operation"]["value"] = json!(later);
+    design["design"]["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .push(sketch);
+    design["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .extend(entities);
+    model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
     let (script, report) = written(&model, FreeCadWriter::new());
     let features = &report.outcome().unwrap().features;
     assert_eq!(features[1].status, FeatureStatus::Mapped);
@@ -252,20 +302,81 @@ fn import_only_does_not_keep_a_partial_prefix() {
 #[test]
 fn shared_mapping_failure_keeps_later_sketches_but_no_later_solids() {
     let mut model = model("partial");
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let mut sketch = wire["model"]["features"][0].clone();
-    sketch["id"] = json!("synthetic:test:feature#4");
-    sketch["ordinal"] = json!(3);
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    // A later sketch is a separate design record with its own owner and
+    // entities. Reusing the first sketch's id makes two features claim it.
+    let mut sketch_feature = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "synthetic:test:feature#1")
+        .unwrap()
+        .clone();
+    let sketch_id = sketch_feature["definition"]["operation"]["value"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let later_sketch = "synthetic:test:sketch#later";
+    sketch_feature["id"] = json!("synthetic:test:feature#4");
+    sketch_feature["name"] = json!("Later sketch");
+    sketch_feature["definition"]["operation"]["value"] = json!(later_sketch);
+    let mut sketch = wire["design"]["sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == sketch_id)
+        .unwrap()
+        .clone();
+    sketch["id"] = json!(later_sketch);
+    sketch["owner"] = json!("synthetic:test:feature#4");
     sketch["name"] = json!("Later sketch");
-    let mut pad = wire["model"]["features"][1].clone();
+    let entities: Vec<_> = wire["design"]["sketch_entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["sketch"] == sketch_id)
+        .map(|row| {
+            let mut entity = row.clone();
+            entity["id"] = json!(format!("{}/later", row["id"].as_str().unwrap()));
+            entity["sketch"] = json!(later_sketch);
+            entity
+        })
+        .collect();
+    let mut pad = wire["design"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "synthetic:test:feature#2")
+        .unwrap()
+        .clone();
     pad["id"] = json!("synthetic:test:feature#5");
-    pad["ordinal"] = json!(4);
     pad["name"] = json!("Later pad");
-    wire["model"]["features"]
+    wire["design"]["features"]
         .as_array_mut()
         .unwrap()
-        .extend([sketch, pad]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        .extend([sketch_feature, pad]);
+    wire["design"]["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .push(sketch);
+    wire["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .extend(entities);
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap()["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .extend([
+            json!({"kind":"feature","value":"synthetic:test:feature#4"}),
+            json!({"kind":"feature","value":"synthetic:test:feature#5"}),
+        ]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (script, report) = written(&model, FreeCadWriter::new());
     let features = &report.outcome().unwrap().features;
     assert_eq!(features[1].status, FeatureStatus::Mapped);

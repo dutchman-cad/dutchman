@@ -130,7 +130,10 @@ pub(super) fn project(
                 .ok_or("the source operation kind is not stated")?;
             Ok((json!({"kind":"native","value":{"kind":source_kind,"parameters":{}}}), Vec::new()))
         }
-        Some("native") => Err("the source states only its own kind".to_owned()),
+        Some("native") => Err(format!(
+            "{} is not mapped yet: the source states only its own kind",
+            text(payload(operation), "kind").unwrap_or("this feature")
+        )),
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
     }

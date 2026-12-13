@@ -505,3 +505,10 @@ parameters, timelines and evaluations are synthetic and built in the tests.
 Alibre assembly fixtures in `alibre-asm-cc0/` are copied from cadmpeg’s public
 `corpus/alibre`; dimensions, authorship, and SHA-256 hashes are recorded in that
 directory’s README, carried by Dutchman commit 631d9775 (PR #1569).
+
+The unused coordinate-frame regression in `dutchman-solidcraft/tests/helpers.rs`
+builds typed design records in code over `cadmpeg_ir::examples::unit_cube()` at the
+workspace pin: a 10 mm square pad and an independent resolved frame. The FreeCAD
+prefix regressions in `dutchman-freecad/src/tests.rs` give copied reference sketches
+their own design identities, owners and entities; their topology is the same generated
+example cube. These inputs contain no third-party design data.

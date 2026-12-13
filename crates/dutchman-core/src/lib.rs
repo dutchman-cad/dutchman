@@ -102,7 +102,7 @@ pub struct Model {
     pub source_file: Option<String>,
     /// For an assembly: its parts, read from their own files, and where each is placed.
     pub assembly: Option<Assembly>,
-    /// The input file's text when it is a STEP file whose geometry is used unchanged: writers
+    /// The unchanged STEP input, or a Part Studio export retained as a source asset by the codec: writers
     /// hand it on as it is instead of restating the decoded model as STEP.
     pub source_step: Option<String>,
     /// Whether a writer puts the part's solids in one body. A circuit board's overlay is one
