@@ -106,3 +106,9 @@ Hole-location regression coverage decodes a compressed sketch-entity query and
 uses that decoded identity as an explicit typed point selection. It checks that
 only the chosen point enters the hole profile while the unused point remains
 in the sketch, together with the sketch dependency and bore diameter.
+
+Explicit hole targets use the same complete-input-body proof as extrusion
+Booleans. A target list can be omitted from the projected row only when it names
+exactly every body in a unique input state for that feature. Subsets, repeated
+identities and missing, ambiguous or unrelated input states remain refused.
+Empty/default hole target operands retain their previous behavior.

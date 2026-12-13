@@ -20,6 +20,7 @@ type Projection = Result<(Value, Vec<String>), String>;
 /// The operand keys of a hole that the projection reads or ignores by design.
 const HOLE_KEYS: &[&str] = &[
     "positions",
+    "targets",
     "start",
     "direction",
     "shape",
@@ -42,14 +43,13 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
-    refuse_stated(
-        operation,
-        HOLE_KEYS,
-        &[
-            ("targets", "the bodies it cuts"),
-            ("series", "a series of stages"),
-        ],
-    )?;
+    refuse_stated(operation, HOLE_KEYS, &[("series", "a series of stages")])?;
+    if let Some(targets) = operation
+        .get("targets")
+        .filter(|targets| super::ops::stated(targets))
+    {
+        super::ops::all_input_bodies(targets, feature, plan)?;
+    }
     let mut row = Map::new();
     let mut dependencies = Vec::new();
     let direction = direction(operation.get("direction"))?;

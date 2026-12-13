@@ -478,3 +478,70 @@ fn a_native_recess_keeps_the_hole_with_an_unresolved_entry_form() {
         "unresolved"
     );
 }
+
+#[test]
+fn explicit_hole_targets_require_the_complete_unique_input_body_set() {
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            feature(2, "Hole", hole(bore(4.0), |_| {})),
+        ],
+        vec![square_sketch(1, 1), hole_sketch()],
+        None,
+    );
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let targets = |bodies: &[&str]| {
+        json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":bodies.iter().map(|body| json!({
+            "target":{"kind":"feature_result","value":feature_id(1)},
+            "resolved":[{"kind":"body","value":body}]})).collect::<Vec<_>>()}})
+    };
+    let body = "test:geometry:body#block";
+    let other = "test:geometry:body#other";
+    let check = |selected: Value, states: Vec<Value>| {
+        let mut plan = super::Plan::new(&design).unwrap();
+        plan.input_topologies = states;
+        let mut operation = hole(bore(4.0), |_| {});
+        operation["value"]["targets"] = selected;
+        super::project(
+            &operation["value"],
+            &feature_id(2),
+            &plan,
+            &super::Sketches::new(&design),
+            &super::Binder::new(&design),
+        )
+    };
+    let state = |bodies: Value| {
+        json!({"id":"test:design:input-topology#hole",
+        "input_of":feature_id(2),"bodies":bodies})
+    };
+    for absent in [Value::Null, json!([]), json!({}), json!("")] {
+        assert_eq!(check(absent, vec![]).unwrap().0["kind"], "hole");
+    }
+    let before = state(json!([body]));
+    let (projected, _) = check(targets(&[body]), vec![before.clone()]).unwrap();
+    assert_eq!(projected["kind"], "hole");
+    assert_eq!(projected["value"]["shape"]["diameter"], 4.0);
+    assert!(check(targets(&[body]), vec![])
+        .unwrap_err()
+        .contains("missing"));
+    assert!(check(targets(&[body]), vec![before.clone(), before])
+        .unwrap_err()
+        .contains("ambiguous"));
+    assert!(check(targets(&[body]), vec![state(json!([body, other]))])
+        .unwrap_err()
+        .contains("some input bodies"));
+    assert!(check(targets(&[body, body]), vec![state(json!([body]))])
+        .unwrap_err()
+        .contains("repeats"));
+    assert!(
+        check(targets(&[body, other]), vec![state(json!([body, body]))])
+            .unwrap_err()
+            .contains("some input bodies")
+    );
+    let mut wrong_feature = state(json!([body]));
+    wrong_feature["input_of"] = json!(feature_id(1));
+    assert!(check(targets(&[body]), vec![wrong_feature])
+        .unwrap_err()
+        .contains("missing"));
+}

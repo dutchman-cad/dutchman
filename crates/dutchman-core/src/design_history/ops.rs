@@ -288,6 +288,46 @@ pub(super) fn required_op(output: &Value) -> Result<&'static str, String> {
     Ok(operation_of(output)?.unwrap_or("unresolved"))
 }
 
+/// A mapper that cuts every input body may omit an explicit target list only
+/// after proving that the list names exactly the complete input-body set.
+pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> Result<(), String> {
+    let mut selection = targets.clone();
+    if let Some(fields) = selection.as_object_mut() {
+        if fields.get("kind").and_then(Value::as_str) == Some("selected") {
+            fields.remove("kind");
+        }
+    }
+    let selected = super::body::selection(Some(&selection))?;
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+    let state = states
+        .next()
+        .ok_or("its Boolean input topology is missing")?;
+    if states.next().is_some() {
+        return Err("its Boolean input topology is ambiguous".into());
+    }
+    let held = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .ok_or("its Boolean input bodies are missing")?;
+    // The mapper applies to every input body. This is equivalent only when
+    // the explicit selection names exactly that set, never a subset.
+    if held.len() != selected.len()
+        || !selected
+            .iter()
+            .all(|id| held.iter().any(|body| body.as_str() == Some(id.as_str())))
+        || !held.iter().all(|body| {
+            body.as_str()
+                .is_some_and(|id| selected.iter().any(|s| s == id))
+        })
+    {
+        return Err("a Boolean targeting only some input bodies is not supported yet".into());
+    }
+    Ok(())
+}
+
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
@@ -301,37 +341,11 @@ fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str
             .and_then(Value::as_str)
             == Some("named")
     {
-        let mut selection = boolean.get("targets").cloned().unwrap_or(Value::Null);
-        if let Some(fields) = selection.as_object_mut() {
-            if fields.get("kind").and_then(Value::as_str) == Some("selected") {
-                fields.remove("kind");
-            }
-        }
-        let selected = super::body::selection(Some(&selection))?;
-        let mut states = plan
-            .input_topologies
-            .iter()
-            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
-        let state = states
-            .next()
-            .ok_or("its Boolean input topology is missing")?;
-        if states.next().is_some() {
-            return Err("its Boolean input topology is ambiguous".into());
-        }
-        let held = state
-            .get("bodies")
-            .and_then(Value::as_array)
-            .ok_or("its Boolean input bodies are missing")?;
-        // The mapper applies to every input body. This is equivalent only when
-        // the explicit selection names exactly that set, never a subset.
-        if held.len() != selected.len()
-            || !held.iter().all(|body| {
-                body.as_str()
-                    .is_some_and(|id| selected.iter().any(|s| s == id))
-            })
-        {
-            return Err("a Boolean targeting only some input bodies is not supported yet".into());
-        }
+        all_input_bodies(
+            boolean.get("targets").unwrap_or(&Value::Null),
+            feature,
+            plan,
+        )?;
         let mut unscoped = output.clone();
         if let Some(fields) = unscoped.get_mut("boolean").and_then(Value::as_object_mut) {
             fields.remove("targets");
@@ -391,7 +405,7 @@ fn solid(output: &Value) -> Result<Option<bool>, String> {
 }
 
 /// Whether the design states a value: present, and not null or empty.
-fn stated(value: &Value) -> bool {
+pub(super) fn stated(value: &Value) -> bool {
     match value {
         Value::Null => false,
         Value::String(text) => !text.is_empty(),
