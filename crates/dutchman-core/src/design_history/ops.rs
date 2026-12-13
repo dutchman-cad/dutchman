@@ -879,6 +879,30 @@ fn revolve(
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
 }
 
+/// Every blend container uses the same corner semantics, including controls, sets,
+/// sections and legacy groups. Validate before admitting the field through its gate.
+fn refuse_blend_stated(
+    kind: &str,
+    operation: &Value,
+    known: &[&str],
+    named: &[(&str, &str)],
+) -> Result<(), String> {
+    if let Some(style) = operation.get("corner_style").filter(|v| !v.is_null()) {
+        // SolidCraft's ordinary fillet already uses rolling-ball corners.
+        // Keep other corner treatments explicit rather than silently dropping them.
+        match (kind, super::json::kind(style)) {
+            ("fillet", Some("rolling_ball")) => {}
+            ("fillet", Some("setback")) => {
+                return Err("setback fillet corners are not supported yet".into());
+            }
+            _ => return Err("its corner style is not supported yet".into()),
+        }
+    }
+    let mut known = known.to_vec();
+    known.push("corner_style");
+    refuse_stated(operation, &known, named)
+}
+
 /// Preserve resolved blend groups; never infer historical picks from the final body.
 fn blend(
     kind: &str,
@@ -895,21 +919,11 @@ fn blend(
             return Err("its tangent propagation is not a resolved complete edge list yet".into());
         }
     }
-    if let Some(style) = operation.get("corner_style").filter(|v| !v.is_null()) {
-        // SolidCraft's ordinary fillet already uses rolling-ball corners.
-        // Keep other corner treatments explicit rather than silently dropping them.
-        match (kind, super::json::kind(style)) {
-            ("fillet", Some("rolling_ball")) => {}
-            ("fillet", Some("setback")) => {
-                return Err("setback fillet corners are not supported yet".into());
-            }
-            _ => return Err("its corner style is not supported yet".into()),
-        }
-    }
     // Current cadmpeg writes typed sets; normalize only the operands this reader
     // can represent, then use the same topology and dimension checks below.
     if let Some(sets) = operation.get("sets").and_then(Value::as_array) {
-        refuse_stated(
+        refuse_blend_stated(
+            kind,
             operation,
             &[
                 "sets",
@@ -921,7 +935,7 @@ fn blend(
             &[],
         )?;
         if let Some(controls) = operation.get("controls") {
-            refuse_stated(controls, &["corners", "limits", "transitions"], &[])?;
+            refuse_blend_stated(kind, controls, &["corners", "limits", "transitions"], &[])?;
             for field in ["corners", "limits", "transitions"] {
                 if controls
                     .get(field)
@@ -938,7 +952,7 @@ fn blend(
             let mut row =
                 json!({"edges": set.get("edges").ok_or("its input edges are not given")?});
             let size = if kind == "fillet" {
-                refuse_stated(set, &["kind", "edges", "section", "hold"], &[])?;
+                refuse_blend_stated(kind, set, &["kind", "edges", "section", "hold"], &[])?;
                 if super::json::kind(set) != Some("edges") {
                     return Err("face blends are not supported yet".into());
                 }
@@ -950,7 +964,7 @@ fn blend(
                     return Err("held blends are not supported yet".into());
                 }
                 let section = set.get("section").ok_or("its blend section is missing")?;
-                refuse_stated(section, &["size", "weight", "profile"], &[])?;
+                refuse_blend_stated(kind, section, &["size", "weight", "profile"], &[])?;
                 if section
                     .get("profile")
                     .is_some_and(|v| super::json::kind(v) != Some("circular"))
@@ -964,7 +978,7 @@ fn blend(
                 }
                 section.get("size").ok_or("its blend size is missing")?
             } else {
-                refuse_stated(set, &["edges", "size", "flip", "reference"], &[])?;
+                refuse_blend_stated(kind, set, &["edges", "size", "flip", "reference"], &[])?;
                 if set.get("reference").is_some() {
                     return Err("its chamfer reference face is not supported yet".into());
                 }
@@ -1016,7 +1030,8 @@ fn blend(
         }
         return blend(kind, &normalized, feature, topologies, binder);
     }
-    refuse_stated(
+    refuse_blend_stated(
+        kind,
         operation,
         &[
             "groups",
@@ -1034,7 +1049,8 @@ fn blend(
         .ok_or("its edge groups are missing or exceed the blend limit")?;
     let mut rows = Vec::new();
     for group in groups {
-        refuse_stated(
+        refuse_blend_stated(
+            kind,
             group,
             &["edges", "radius", "spec", "tangency_weight"],
             &[("setbacks", "vertex setbacks, which are not supported yet")],
@@ -1044,6 +1060,8 @@ fn blend(
             .as_object()
             .ok_or("its edge group is malformed")?
             .clone();
+        // The accepted corner default is already represented by SolidCraft's fillet.
+        row.remove("corner_style");
         row.insert("edges".to_owned(), blend_edges(edges, feature, topologies)?);
         let key = if kind == "fillet" { "radius" } else { "spec" };
         let dimension = group
@@ -1575,6 +1593,22 @@ mod blend_tests {
             .unwrap();
             assert_eq!(mapped, row);
         }
+        for location in ["/controls", "/sets/0", "/sets/0/section"] {
+            let mut nested = operation.clone();
+            nested.as_object_mut().unwrap().remove("corner_style");
+            nested.pointer_mut(location).unwrap()["corner_style"] = json!({"kind":"rolling_ball"});
+            let (mapped, _) = blend(
+                "fillet", &nested, "blend", std::slice::from_ref(&state),
+                &Binder::new(&Value::Null),
+            ).unwrap();
+            assert_eq!(mapped, row);
+        }
+        legacy["groups"][0]["corner_style"] = json!({"kind":"rolling_ball"});
+        let (mapped, _) = blend(
+            "fillet", &legacy, "blend", std::slice::from_ref(&state),
+            &Binder::new(&Value::Null),
+        ).unwrap();
+        assert_eq!(mapped, row);
         for (style, reason) in [
             (
                 json!({"kind":"setback"}),

@@ -853,7 +853,8 @@ feature budget covers region discovery (including `sketch.inspect`), mapping, an
 evaluations; late results keep the refusal.
 
 Fillets with an explicit rolling-ball corner style map like fillets with no corner style,
-for both legacy blend groups and typed blend sets.
+for both legacy blend groups and typed blend sets, including corner styles stated
+on blend controls, individual sets, or fillet sections.
 Setback and native corner styles remain refused with a named reason.
 
 Closed circular input edges can become editable fillets and equal-setback chamfers when

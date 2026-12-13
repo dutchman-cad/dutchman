@@ -279,14 +279,19 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
-    let mut design = serde_json::to_value(&ir.design).ok()?;
+    let design = serde_json::to_value(&ir.design).ok()?;
+    project_design(ir, &design, report)
+}
+
+/// Project the serialized design through the same timeline and operation gates.
+fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
     if without_design_history(ir) {
-        return project_without_history(&design, report);
+        return project_without_history(design, report);
     }
     if ir.design.features.is_empty() {
         return None;
     }
-    let mut plan = match Plan::new(&design) {
+    let mut plan = match Plan::new(design) {
         Ok(plan) => plan,
         Err(reason) => {
             report.push_coded(
@@ -341,6 +346,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body.id})).collect::<Vec<_>>()}))
     }).collect();
+    let mut design = design.clone();
     // Attached sketches may pick a linked plane rather than carry a second
     // copy of its solved frame. Give the sketch reader the same proven plane.
     if let Some(features) = design.get_mut("features").and_then(Value::as_array_mut) {
