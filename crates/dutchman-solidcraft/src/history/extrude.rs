@@ -15,6 +15,9 @@ pub(super) const SHAPE_RESULT: &str = "_shape_result";
 /// A face on an imported base needs a result proof as well as an input-face proof.
 pub(super) const BASE_FACE_RESULT: &str = "_base_face_result";
 
+/// Internal marker consumed into the mapping report, never written to SolidCraft.
+pub(super) const AXIAL_NOTE: &str = "_axial_end_note";
+
 /// A work plane or point end after earlier geometry, until the start height turns it into a
 /// blind distance. Never written.
 const PLANE_END: &str = "_plane_end";
@@ -120,6 +123,59 @@ pub(crate) fn map(
     }
     let mut reduced_definition = definition.clone();
     let mut reduced = false;
+    let mut axial_reduced = false;
+    if !surface
+        && !face_profile
+        && thin.is_none()
+        && definition.pointer("/extent/kind").and_then(Value::as_str) == Some("one_sided")
+        // A split two-sided source must not use its whole result for one helper side.
+        && super::operation(feature).pointer("/extent/kind").and_then(Value::as_str)
+            != Some("two_sided")
+        && number(definition.pointer("/extent/side/draft")).is_none_or(|v| v == 0.0)
+        && definition
+            .get("inner_wire_taper")
+            .is_none_or(Value::is_null)
+        && matches!(
+            definition.pointer("/start/kind").and_then(Value::as_str),
+            None | Some("profile_plane" | "offset_profile_plane")
+        )
+        && crate::VersionGate::WorkPlaneExtent.supported(ctx.target_version)
+    {
+        let termination = definition.pointer("/extent/side/termination");
+        if let Some(termination) = termination.filter(|t| {
+            t.get("kind").and_then(Value::as_str) == Some("to_face")
+                && number(t.get("offset")).is_none_or(|v| v == 0.0)
+        }) {
+            if let Some(value) = termination
+                .get("face")
+                .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
+                .and_then(|s| s.get("value"))
+            {
+                let end = super::cap::End {
+                    origin: sketch.origin,
+                    normal: sketch.normal,
+                    x: sketch.x_dir,
+                    y: sketch.y_dir,
+                    height: start_offset(definition.get("start"))?.unwrap_or(0.0),
+                    travel: if forward { 1.0 } else { -1.0 },
+                };
+                if let Some(point) =
+                    super::face_profile::axial_end_plane(feature, value, ctx, reference, &end)
+                {
+                    if let Some(t) = reduced_definition.pointer_mut("/extent/side/termination") {
+                        let [x, y, z] = point;
+                        let [nx, ny, nz] = sketch.normal;
+                        *t = json!({"kind":"to_plane", "plane":{
+                            "origin":{"x":x, "y":y, "z":z},
+                            "normal":{"x":nx, "y":ny, "z":nz}
+                        }});
+                        reduced = true;
+                        axial_reduced = true;
+                    }
+                }
+            }
+        }
+    }
     let through_next = definition
         .pointer("/extent/side/termination/kind")
         .and_then(Value::as_str)
@@ -503,6 +559,11 @@ pub(crate) fn map(
         if let Some(fields) = out.as_object_mut() {
             fields.remove("profiles");
             fields.insert("curves".to_owned(), json!(curves));
+        }
+    }
+    if axial_reduced {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert(AXIAL_NOTE.to_owned(), Value::Bool(true));
         }
     }
     if reduced {

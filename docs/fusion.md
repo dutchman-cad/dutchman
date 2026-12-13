@@ -18,7 +18,10 @@ not interpret native selection identifiers.
 Sketch names follow their timeline sketch features.
 Extrudes ending on a historical whole cylindrical face require SolidCraft 0.51.2
 or newer and a unique replay match of the carrier, area, and boundary. Curved
-starts remain not supported yet.
+starts remain not supported yet. An axial end can use a blind distance only when its
+own stored result cap identifies exactly one rim plane, with matching profile area;
+the earlier cylinder and the resulting geometry still require replay proofs. No
+near-rim or far-rim convention is assumed (see docs/history.md).
 Independent F3Z member decodes state their own document root, so minimum-reproduction
 checks validate each member as a complete document.
 

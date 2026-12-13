@@ -1917,6 +1917,11 @@ fn map_into(
                 if let Some(id) = feature.get("id").and_then(Value::as_str) {
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
+                let axial_note = mapped
+                    .as_object_mut()
+                    .and_then(|f| f.remove(extrude::AXIAL_NOTE))
+                    .and_then(|v| v.as_bool())
+                    == Some(true);
                 let empty_reason = empty_sketch_reason(&mapped).map(|fallback| {
                     let sketch_id = operation(feature)
                         .pointer("/sketch/sketch")
@@ -1941,7 +1946,11 @@ fn map_into(
                     );
                 }
                 history.features.push(mapped);
-                let mut kept = outcome(FeatureStatus::Mapped, empty_reason);
+                let note = axial_note.then(|| "Axial cylinder end written as a blind distance from its matching stored result cap; input carrier and source result require replay verification".to_owned());
+                if let Some(note) = &note {
+                    report.push(Severity::Info, describe(feature), note);
+                }
+                let mut kept = outcome(FeatureStatus::Mapped, empty_reason.or(note));
                 kept.output.ids = history
                     .features
                     .iter()

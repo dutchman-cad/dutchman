@@ -732,8 +732,16 @@ faces, unresolved trims, planar faces with holes and other surface kinds retain
 a named unsupported reason. SolidCraft 0.52 starts at a level on a curved starting
 face rather than following its surface. Straight polygon selections retain their
 existing picks.
-An extrusion parallel to its terminal cylinder axis has no unique intersection depth; it
-retains the original geometry with `history/terminal-cylinder-axis`.
+An extrusion parallel to its terminal cylinder axis has no unique surface-intersection
+depth. A one-sided, undrafted historical to-face end with no terminal offset can instead
+use a blind distance when the feature's own stored body has exactly one fresh planar cap
+matching the selected profile area and one of the cylinder's two rim planes. Either rim
+can supply the distance; Dutchman does not assume the near or far rim. The report notes
+the reduction. The complete cylinder boundary must still match uniquely in the replay
+before the extrude, and the reduced feature must pass a source-result replay check.
+Input-state ownership alone does not establish that the face existed before the feature.
+A missing, later, ambiguous, or unmatched cap keeps `history/terminal-cylinder-axis`
+and the original geometry.
 Older targets preserve the original geometry with a named version reason.
 
 A planar face profile is matched to a rebuilt face by its outline, not by how its

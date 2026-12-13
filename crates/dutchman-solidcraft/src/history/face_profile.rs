@@ -1328,6 +1328,44 @@ pub(super) fn cylinder_end(
     Ok(point)
 }
 
+/// Reduce only an axial end whose own stored cap identifies one rim plane.
+/// The ordinary complete-boundary replay proof is retained: input-state ownership
+/// alone does not prove that a face existed before the feature (or its chronology).
+pub(super) fn axial_end_plane(
+    feature: &Value,
+    value: &Value,
+    ctx: &mut Context,
+    profile: Option<&Value>,
+    end: &super::cap::End,
+) -> Option<V3> {
+    let faces = boundaries(feature, value, ctx).ok()?;
+    let [face] = faces.as_slice() else {
+        return None;
+    };
+    let cylinder = cylinder_carrier(face, false).ok()?;
+    // Exactly two complete rims; partial bands and extra trims stay refused.
+    if cylinder.curved.len() != 2
+        || !cylinder.curved.iter().all(|c| c.3)
+        || norm(cross(cylinder.axis, end.normal)) > 1e-9
+    {
+        return None;
+    }
+    let heights: Vec<f64> = cylinder
+        .curved
+        .iter()
+        .map(|c| dot(sub(c.0, end.origin), end.normal))
+        .collect();
+    let [a, b] = heights.as_slice() else {
+        return None;
+    };
+    let height = super::cap::stored_axial_cap(feature, ctx, profile, end, [*a, *b])?;
+    let (center, _, start, _) = *cylinder.curved.first()?;
+    // This point only identifies the carrier for the prior-state replay; it is
+    // never emitted as a To Object end or used to infer the extrusion depth.
+    cylinder_end(feature, value, ctx, unit(sub(start, center))?).ok()?;
+    Some(add(end.origin, scale(end.normal, height)))
+}
+
 /// The one whole cylinder `value` selects: a point on its axis, the axis direction, its radius
 /// and the extent of the face along the axis from that point. Part of a cylinder (arcs only,
 /// with no whole circle around it) is refused, as is any other surface.
@@ -2692,6 +2730,88 @@ mod tests {
         assert!(cylinder_end(&feature, &value, &mut ctx, [1.0, 0.0, 0.0])
             .unwrap_err()
             .contains("0.51.2"));
+    }
+
+    #[test]
+    fn axial_end_uses_only_the_matching_own_result_cap_near_far_or_neither() {
+        // Public synthetic cube geometry; no native or member-file measurements.
+        let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+        let wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
+        let topology = wire.get("geometry").unwrap_or(&wire["model"]).clone();
+        let feature = json!({"id":"extrude"});
+        let selection = json!({"state":"input", "faces":["wall"]});
+        let profile = json!({"kind":"sketch", "value":"sketch"});
+        let end = super::super::cap::End {
+            origin: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+            x: [1.0, 0.0, 0.0],
+            y: [0.0, 1.0, 0.0],
+            height: 0.0,
+            travel: 1.0,
+        };
+        for (rims, expected) in [
+            ([10.0, 20.0], Some(10.0)),
+            ([2.0, 10.0], Some(10.0)),
+            ([2.0, 3.0], None),
+        ] {
+            let rows: Vec<Value> = rims
+                .into_iter()
+                .enumerate()
+                .map(|(i, z)| {
+                    json!({
+                        "edge":format!("rim{i}"), "faces":["wall"],
+                        "start":{"x":5.0,"y":0.0,"z":z},
+                        "end":{"x":5.0,"y":0.0,"z":z},
+                        "interior":{"x":-5.0,"y":0.0,"z":z},
+                        "tangent":{"x":0.0,"y":1.0,"z":0.0}
+                    })
+                })
+                .collect();
+            let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
+            let entities: Vec<Value> = (0..4)
+                .map(|i| {
+                    json!({
+                        "id":format!("line{i}"), "sketch":"sketch", "construction":false,
+                        "geometry":{"kind":"line", "start":{"u":corners[i][0],"v":corners[i][1]},
+                            "end":{"u":corners[(i+1)%4][0],"v":corners[(i+1)%4][1]}}
+                    })
+                })
+                .collect();
+            let mut model = json!({
+                "sketches":[{"id":"sketch", "profiles":[[
+                    {"entity":"line0","reversed":false}, {"entity":"line1","reversed":false},
+                    {"entity":"line2","reversed":false}, {"entity":"line3","reversed":false}]]}],
+                "sketch_entities":entities,
+                "feature_input_topologies":[{"id":"input","input_of":"extrude",
+                    "faces":["wall"],"edge_geometry":rows}],
+                "history_bodies":[{"produced_by":"extrude","topology":topology}]
+            });
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.63.0".parse().unwrap();
+            let result = axial_end_plane(&feature, &selection, &mut ctx, Some(&profile), &end);
+            assert_eq!(result.map(|p| p[2]), expected);
+            assert_eq!(ctx.terminal_faces.len(), usize::from(expected.is_some()));
+            if expected.is_none() {
+                assert!(
+                    cylinder_end(&feature, &selection, &mut ctx, [0.0, 0.0, 1.0])
+                        .unwrap_err()
+                        .contains("along its terminal cylinder axis")
+                );
+            }
+            let mut old = Context::testing(&model);
+            old.target_version = "0.18.2".parse().unwrap();
+            assert!(
+                axial_end_plane(&feature, &selection, &mut old, Some(&profile), &end).is_none()
+            );
+            // A result captured at a later feature cannot determine this end.
+            model["history_bodies"][0]["produced_by"] = json!("later");
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = "0.63.0".parse().unwrap();
+            assert!(
+                axial_end_plane(&feature, &selection, &mut ctx, Some(&profile), &end).is_none()
+            );
+            assert!(ctx.terminal_faces.is_empty());
+        }
     }
 
     #[test]
