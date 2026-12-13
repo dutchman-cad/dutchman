@@ -550,3 +550,8 @@ The attachment-frame regression in `onshape/tests.rs` authors its plane, support
 and rectangular sketch in code. It tests the retained source frame adapter and
 then typed design projection, preserving translated placement and native fallback
 for absent, contradictory and off-plane source frames.
+
+The baseline plane-and-selected-region regression in `onshape/tests.rs` now
+constructs its sketch and extrusion through typed design records. Each rectangular
+side is selected as a full-span fragment so the check retains a four-edge trimmed
+boundary, the resolved XY plane and a synthetic 5 mm extrusion depth.

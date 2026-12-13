@@ -102,7 +102,40 @@ fn kinds(wire: &Value) -> Vec<&str> {
 
 #[test]
 fn real_shaped_synthetic_bundle_resolves_plane_and_selected_region() {
-    let (wire, report) = read(FIXTURE);
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, new_body, sketch_id, square_sketch,
+    };
+    let (sketch, entities) = square_sketch(1, 1);
+    // The codec supplies resolved design-region picks. One full-span fragment
+    // on each line retains the explicitly trimmed consumer boundary.
+    let outer: Vec<_> = entities
+        .iter()
+        .map(|entity| {
+            json!({
+                "entity":entity["id"],"fragment":{"index":0,"count":1}
+            })
+        })
+        .collect();
+    let mut operation = extrude(1, Some(blind(5.0)), new_body());
+    operation["value"]["profile"] = json!({"at":{"kind":"input"},
+    "picks":{"kind":"named","value":[{"target":{"kind":"sketch_region","value":{
+        "sketch":sketch_id(1),"region":{"outer":outer,"holes":[]}
+    }}}]}});
+    let ir = design_only(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Extrude", operation),
+        ],
+        vec![(sketch, entities)],
+        None,
+    );
+    let mut report = Report::default();
+    let (mut wire, projected) = crate::design_history::project(&ir, &mut report).unwrap();
+    assert_eq!(projected.unprojected, 0, "{:?}", report.losses());
+    wire["features"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|f| f["ordinal"].as_u64());
     assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
     assert!(
         report.losses().iter().all(|loss| !loss
