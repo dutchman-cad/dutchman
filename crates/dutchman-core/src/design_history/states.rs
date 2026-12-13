@@ -272,7 +272,7 @@ impl ProjectionState {
         mut writer: impl std::io::Write,
     ) -> Result<(), serde_json::Error> {
         serde_json::to_writer(&mut writer, self)?;
-        serde_json::to_writer(writer, self.sampled.get())
+        serde_json::to_writer(writer, &self.sampled.get().and_then(Option::as_ref))
     }
 }
 
