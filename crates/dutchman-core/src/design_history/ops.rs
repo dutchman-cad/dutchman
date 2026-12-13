@@ -764,6 +764,17 @@ fn blend(
     topologies: &[Value],
     binder: &Binder<'_>,
 ) -> Projection {
+    if let Some(style) = operation.get("corner_style").filter(|v| !v.is_null()) {
+        // SolidCraft's ordinary fillet already uses rolling-ball corners.
+        // Keep other corner treatments explicit rather than silently dropping them.
+        match (kind, super::json::kind(style)) {
+            ("fillet", Some("rolling_ball")) => {}
+            ("fillet", Some("setback")) => {
+                return Err("setback fillet corners are not supported yet".into());
+            }
+            _ => return Err("its corner style is not supported yet".into()),
+        }
+    }
     // Current cadmpeg writes typed sets; normalize only the operands this reader
     // can represent, then use the same topology and dimension checks below.
     if let Some(sets) = operation.get("sets").and_then(Value::as_array) {
@@ -778,17 +789,6 @@ fn blend(
             ],
             &[],
         )?;
-        if let Some(style) = operation.get("corner_style").filter(|v| !v.is_null()) {
-            // SolidCraft's ordinary fillet already uses rolling-ball corners.
-            // Keep other corner treatments explicit rather than silently dropping them.
-            match (kind, super::json::kind(style)) {
-                ("fillet", Some("rolling_ball")) => {}
-                ("fillet", Some("setback")) => {
-                    return Err("setback fillet corners are not supported yet".into());
-                }
-                _ => return Err("its corner style is not supported yet".into()),
-            }
-        }
         if let Some(controls) = operation.get("controls") {
             refuse_stated(controls, &["corners", "limits", "transitions"], &[])?;
             for field in ["corners", "limits", "transitions"] {
@@ -889,6 +889,7 @@ fn blend(
         operation,
         &[
             "groups",
+            "corner_style",
             "flip_direction",
             "native_options",
             "source_settings",
@@ -1269,6 +1270,23 @@ mod blend_tests {
             let (mapped, _) = blend(
                 "fillet",
                 &operation,
+                "blend",
+                std::slice::from_ref(&state),
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
+            assert_eq!(mapped, row);
+        }
+        // Legacy groups have a separate stated-field gate from typed sets.
+        let mut legacy = json!({"groups":[{
+            "edges":operation["sets"][0]["edges"],
+            "radius":{"kind":"constant","radius":{"kind":"literal","value":2.0}}
+        }]});
+        for style in [Value::Null, json!({"kind":"rolling_ball"})] {
+            legacy["corner_style"] = style;
+            let (mapped, _) = blend(
+                "fillet",
+                &legacy,
                 "blend",
                 std::slice::from_ref(&state),
                 &Binder::new(&Value::Null),
