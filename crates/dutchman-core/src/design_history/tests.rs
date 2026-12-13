@@ -2082,7 +2082,7 @@ fn independent_groups_keep_structural_nodes_beside_the_body_timeline() {
 fn a_refused_datum_keeps_its_helper_dependencies() {
     let ir = block(Some(blind(3.0)));
     let mut design = serde_json::to_value(&ir.design).unwrap();
-    let point = datum(1, "Point", "point", construction(xyz([0.0; 3])));
+    let point = datum(1, "Point", "points", construction(xyz([0.0; 3])));
     // The frame is deliberately unresolved. Its explicit prerequisite still
     // matters to helper classification even though no frame can be emitted.
     let frame = datum(
@@ -2313,4 +2313,47 @@ fn opaque_fusion_with_later_input_stays_a_blocker() {
     let plan = super::Plan::new(&design).unwrap();
     let feature = &plan.features[&feature_id(1)];
     assert!(!plan.skippable_opaque(feature, &feature["definition"]["operation"], &feature_id(1)));
+}
+
+#[test]
+fn origin_neutral_one_sided_taper_reaches_the_writer() {
+    for neutral in ["origin", "start"] {
+        let mut extrusion = extrude(1, Some(blind(3.0)), new_body());
+        extrusion["value"]["draft"] = json!({"end":{"kind":"literal","value":0.1},
+            "neutral":neutral,"holes":{"kind":"with_region"}});
+        let ir = design_only(
+            vec![
+                feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                feature(2, "Tapered pad", extrusion),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+        let pad = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(2))
+            .unwrap();
+        if neutral == "origin" {
+            assert_eq!(
+                operation(pad).get("kind").and_then(Value::as_str),
+                Some("extrude")
+            );
+            assert_eq!(
+                pad.pointer("/definition/value/value/extent/side/draft"),
+                Some(&json!(0.1))
+            );
+        } else {
+            assert_eq!(
+                operation(pad).get("kind").and_then(Value::as_str),
+                Some("native")
+            );
+            assert!(operation(pad)["value"]["projection_reason"]
+                .as_str()
+                .unwrap()
+                .contains("neutral plane"));
+        }
+    }
 }

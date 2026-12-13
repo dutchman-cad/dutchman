@@ -141,3 +141,10 @@ editable.
 A linked plane datum uses its resolved plane or an earlier resolved source datum.
 A captured plane witness is used only with a current preceding evaluation. Its link
 remains a dependency; broken links and unresolved placements still stop history.
+
+An input edge whose producer is not stated can still name one resolved edge of a
+captured input state. It must pass the same input-membership and writer replay
+proofs as a generated pick; a producer identity is not invented for it.
+One-sided extrusion taper is projected when the source explicitly places its
+neutral plane at the origin, tapers holes with the region, and states the forward
+blind span and end angle. Other taper constructions keep a named refusal.

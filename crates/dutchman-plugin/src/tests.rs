@@ -515,10 +515,26 @@ fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
         }
     }
     let (_, report) = convert_bundle("custom.onshape-bundle", CUSTOM);
-    assert!(
-        report.to_string().contains("onshape/history.not-supported"),
-        "{report:#}"
-    );
+    // Pin the design reader's refusal, not the removed REST reader's code.
+    let mut source_report = dutchman_core::Report::default();
+    let source = dutchman_core::read_bytes(
+        dutchman_core::Format::OnshapeBundle,
+        Path::new("custom.onshape-bundle"),
+        CUSTOM,
+        &mut source_report,
+    )
+    .unwrap();
+    let features = serde_json::to_value(&source.ir.design.features).unwrap();
+    assert!(features.as_array().unwrap().iter().any(|feature| feature
+        .pointer("/definition/operation/kind")
+        .and_then(serde_json::Value::as_str)
+        == Some("native")));
+    let code = "onshape/history.design-operation-native";
+    assert!(source_report
+        .losses()
+        .iter()
+        .any(|loss| loss.code.as_deref() == Some(code)));
+    assert!(report.to_string().contains(code), "{report:#}");
 }
 
 #[test]

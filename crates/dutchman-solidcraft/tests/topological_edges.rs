@@ -54,9 +54,10 @@ fn model(wire: &Value) -> Model {
         else {
             continue;
         };
-        for pick in picks {
-            if let Some(producer) = pick.pointer_mut("/target/value/value/feature") {
-                *producer = owner.clone();
+        for (index, pick) in picks.iter_mut().enumerate() {
+            if pick.pointer("/resolved/0/kind") == Some(&json!("edge")) {
+                pick["target"] = json!({"kind":"entity","value":{"kind":"generated","value":{
+                    "kind":"edge","feature":owner,"index":index}}});
             }
         }
     }

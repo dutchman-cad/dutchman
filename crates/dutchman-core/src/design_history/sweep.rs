@@ -151,31 +151,33 @@ impl Selections<'_> {
         let mut edges = Vec::new();
         for pick in picks {
             let target = pick.get("target").unwrap_or(&Value::Null);
-            let edge =
-                if kind(target) == Some("edge") && pick.as_object().is_some_and(|p| p.len() == 1) {
-                    payload(target)
-                        .as_str()
-                        .ok_or("its input edge name is missing")?
-                } else if kind(target) == Some("entity")
+            let edge = if kind(target) == Some("edge")
+                && pick.as_object().is_some_and(|p| p.len() == 1)
+            {
+                payload(target)
+                    .as_str()
+                    .ok_or("its input edge name is missing")?
+            } else if (kind(target) == Some("native")
+                || (kind(target) == Some("entity")
                     && target.pointer("/value/kind").and_then(Value::as_str) == Some("generated")
-                    && target.pointer("/value/value/kind").and_then(Value::as_str) == Some("edge")
-                    && pick.as_object().is_some_and(|p| p.len() == 2)
-                {
-                    let resolved = pick
-                        .get("resolved")
-                        .and_then(Value::as_array)
-                        .filter(|rows| rows.len() == 1)
-                        .and_then(|rows| rows.first())
-                        .ok_or("its input edge is not uniquely resolved")?;
-                    if kind(resolved) != Some("edge") {
-                        return Err("its input edge is not resolved to an edge".to_owned());
-                    }
-                    payload(resolved)
-                        .as_str()
-                        .ok_or("its input edge name is missing")?
-                } else {
-                    return Err("its path is not whole named edges of the input state".to_owned());
-                };
+                    && target.pointer("/value/value/kind").and_then(Value::as_str) == Some("edge")))
+                && pick.as_object().is_some_and(|p| p.len() == 2)
+            {
+                let resolved = pick
+                    .get("resolved")
+                    .and_then(Value::as_array)
+                    .filter(|rows| rows.len() == 1)
+                    .and_then(|rows| rows.first())
+                    .ok_or("its input edge is not uniquely resolved")?;
+                if kind(resolved) != Some("edge") {
+                    return Err("its input edge is not resolved to an edge".to_owned());
+                }
+                payload(resolved)
+                    .as_str()
+                    .ok_or("its input edge name is missing")?
+            } else {
+                return Err("its path is not whole named edges of the input state".to_owned());
+            };
             edges.push(edge);
         }
         if self.topologies.len() > MAX_STATES {
@@ -222,7 +224,9 @@ impl Selections<'_> {
         .filter(|p| !p.is_empty())
         .ok_or_else(|| format!("its {what} is not resolved"))?;
         if picks.iter().any(|pick| {
-            pick.get("target").and_then(kind) == Some("edge")
+            (pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+                && pick.pointer("/resolved/0/kind").and_then(Value::as_str) == Some("edge"))
+                || pick.get("target").and_then(kind) == Some("edge")
                 || pick
                     .pointer("/target/value/value/kind")
                     .and_then(Value::as_str)

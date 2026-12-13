@@ -55,3 +55,36 @@ fn projects_source_operands_and_refuses_unknown_options() {
         json!({"at":{"kind":"input"},"picks":{"kind":"unresolved"}});
     assert!(operand(&doc).is_err());
 }
+
+#[test]
+fn native_edge_picks_require_unique_members_of_the_captured_input() {
+    let sketches = BTreeMap::new();
+    let entities = BTreeMap::new();
+    let positions = BTreeMap::new();
+    let states = vec![
+        json!({"id":"test:design:evaluation#input","input_of":"sweep",
+        "edges":["test:brep:edge#rail"]}),
+    ];
+    let reader = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: "sweep",
+        topologies: &states,
+    };
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"resolved":[{"kind":"edge","value":"test:brep:edge#rail"}]
+    }]}});
+    let _: cadmpeg_ir::design::selection::SetSelection =
+        serde_json::from_value(selection.clone()).unwrap();
+    let path = reader.read(&selection, "path").unwrap();
+    assert_eq!(path["kind"], "historical_edges");
+    assert_eq!(path["value"]["edges"], json!(["test:brep:edge#rail"]));
+    selection["picks"]["value"][0]["resolved"][0]["value"] = json!("test:brep:edge#other");
+    assert!(reader
+        .read(&selection, "path")
+        .unwrap_err()
+        .contains("not in its historical input topology"));
+    selection["picks"]["value"][0]["resolved"] = json!([]);
+    assert!(reader.read(&selection, "path").is_err());
+}

@@ -73,8 +73,8 @@ fn helper_pad(with_point: bool) -> dutchman_core::Model {
             0,
             "Point",
             json!({"kind":"datum","value":{
-            "element":{"kind":"point","value":{"inputs":[],"after":[],"resolved_in":{},
-                "resolved":common::xyz([0.0;3])}},"native_options":{},"source_settings":{}}}),
+            "element":{"kind":"points","value":[{"inputs":[],"after":[],"resolved_in":{},
+                "resolved":common::xyz([0.0;3])}]},"native_options":{},"source_settings":{}}}),
         );
         wire["design"]["features"]
             .as_array_mut()

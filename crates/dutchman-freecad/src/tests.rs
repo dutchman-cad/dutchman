@@ -222,6 +222,16 @@ fn freecad_refusals_stop_the_prefix_and_keep_later_sketches() {
         .extend([tapered, sketch]);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     let mut design = serde_json::to_value(&model.ir).unwrap();
+    // State the taper in the typed operation; the former view adapter does not
+    // carry the nested extent-side draft field into design history.
+    design["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "synthetic:test:feature#3")
+        .unwrap()["definition"]["operation"]["value"]["draft"] = json!({
+            "end":{"kind":"literal","value":0.1},"neutral":"origin","holes":{"kind":"with_region"}});
+
     // The reference sketch owns its own design record; it is not another
     // carrier for the profile the first pad already consumed.
     let original = design["design"]["features"]

@@ -450,6 +450,7 @@ pub(super) const EXTRUDE_KEYS: &[&str] = &[
     "direction",
     "origin",
     "span",
+    "draft",
     "output",
     "native_options",
     "source_settings",
@@ -605,7 +606,6 @@ fn extrude(
         EXTRUDE_KEYS,
         &[
             ("loops", "a loop nesting"),
-            ("draft", "a draft"),
             ("fit", "a profile fit"),
             ("outside", "an outside setting"),
             ("sheet_cut", "a sheet cut"),
@@ -694,6 +694,42 @@ fn extrude(
                 );
             };
             reversed = Some(!state);
+        }
+    }
+    if let Some(draft) = operation.get("draft") {
+        let _: cadmpeg_ir::design::ops::swept::ExtrudeDraft = serde_json::from_value(draft.clone())
+            .map_err(|error| format!("its taper is not completely readable: {error}"))?;
+        if draft.get("neutral").and_then(Value::as_str) != Some("origin")
+            || draft.pointer("/holes/kind").and_then(Value::as_str) != Some("with_region")
+            || draft.get("start").is_some()
+            || row
+                .get("extent")
+                .and_then(|extent| extent.get("kind"))
+                .and_then(Value::as_str)
+                != Some("one_sided")
+            || operation
+                .pointer("/span/start/kind")
+                .and_then(Value::as_str)
+                != Some("at_origin")
+            || operation.pointer("/span/end/kind").and_then(Value::as_str) != Some("amount")
+        {
+            return Err(
+                "this taper's neutral plane, inner loops or span is not supported yet".into(),
+            );
+        }
+        let end = operation
+            .pointer("/span/end/value")
+            .ok_or("its tapered span is not resolved")?;
+        if binder.number(end)? <= 0.0 {
+            return Err("a taper against the profile normal is not supported yet".into());
+        }
+        let angle = binder.number(draft.get("end").ok_or("its taper angle is not resolved")?)?;
+        if let Some(side) = row
+            .get_mut("extent")
+            .and_then(|extent| extent.get_mut("side"))
+            .and_then(Value::as_object_mut)
+        {
+            side.insert("draft".into(), json!(angle));
         }
     }
     match reversed {

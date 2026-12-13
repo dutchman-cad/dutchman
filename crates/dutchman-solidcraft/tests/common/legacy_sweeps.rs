@@ -35,11 +35,11 @@ fn pick(value: &Value) -> Option<Value> {
         let edges = value.pointer("/value/edges")?.as_array()?;
         let picks: Vec<_> = edges
             .iter()
-            .enumerate()
-            .map(|(index, edge)| {
-                json!({"target":{"kind":"entity","value":{"kind":"generated","value":{
-                "kind":"edge","feature":super::super::feature_id(1),"index":index}}},
-                "resolved":[{"kind":"edge","value":edge}]})
+            .map(|edge| {
+                // A sampled historical edge does not establish who generated it.
+                // Its identity is resolved only in this captured input state.
+                json!({"target":{"kind":"native","value":{}},
+                    "resolved":[{"kind":"edge","value":edge}]})
             })
             .collect();
         return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
