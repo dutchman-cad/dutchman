@@ -382,6 +382,16 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
             .and_then(|rows| rows.iter().find(|row| row["produced_by"] == feature["id"]));
         let outputs = feature["outputs"].as_array().cloned().unwrap_or_default();
         if outputs.is_empty() && history.is_none() {
+            // An explicit fixture edit clearing a producer must clear its old
+            // checkpoints too. Otherwise the next projection resurrects its body.
+            if feature["outputs"].as_array().is_some_and(Vec::is_empty) {
+                evaluations.retain(|evaluation| {
+                    evaluation["of"] != json!({"kind":"tool","value":feature["id"]})
+                        && evaluation["of"]
+                            != json!({"kind":"state","value":{
+                            "kind":"after","value":{"kind":"feature","value":feature["id"]}}})
+                });
+            }
             continue;
         }
         let container = wire["design"]["containers"].as_array().and_then(|rows| {
@@ -487,6 +497,22 @@ mod tests {
             picks[0]["target"]["value"]["region"]["holes"][0][0]["entity"],
             "test:design:entity#2"
         );
+    }
+
+    #[test]
+    fn clearing_outputs_removes_only_that_producers_checkpoints() {
+        let id = super::super::feature_id(1);
+        let other = super::super::feature_id(2);
+        let source = json!({"model":{"features":[{"id":id,"outputs":[]}]}});
+        let mut wire = json!({"design":{"evaluations":[
+            {"id":"test:design:evaluation#1","of":{"kind":"tool","value":id}},
+            {"id":"test:design:evaluation#2","of":{"kind":"state","value":{
+                "kind":"after","value":{"kind":"feature","value":id}}}},
+            {"id":"test:design:evaluation#3","of":{"kind":"tool","value":other}}
+        ]}});
+        stored_outputs(&source, &mut wire);
+        assert_eq!(wire["design"]["evaluations"].as_array().unwrap().len(), 1);
+        assert_eq!(wire["design"]["evaluations"][0]["of"]["value"], other);
     }
 
     #[test]

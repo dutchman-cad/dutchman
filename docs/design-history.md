@@ -141,3 +141,9 @@ editable.
 A linked plane datum uses its resolved plane or an earlier resolved source datum.
 A captured plane witness is used only with a current preceding evaluation. Its link
 remains a dependency; broken links and unresolved placements still stop history.
+
+Sketches whose owners are outside the timeline remain reference geometry. They
+retain their entities without gaining an editable timeline feature. Synthetic
+snapshot-only inputs use an unordered group rather than inventing a recipe.
+When a synthetic producer explicitly clears its outputs, its previous tool and
+after-feature checkpoints must also be removed; unrelated checkpoints remain.

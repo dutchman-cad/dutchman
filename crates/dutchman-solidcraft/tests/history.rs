@@ -22952,36 +22952,38 @@ fn a_design_extent_the_design_leaves_unstated_is_refused_not_guessed() {
 }
 
 #[test]
-fn projection_leaves_a_document_with_model_history_alone() {
-    let mut model = cube_with_history(10.0, first_profile(), None);
-    let before = dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"].clone();
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["design"] = serde_json::to_value(
-        design_cube(
-            vec![design_feature(
-                9,
-                "Ignored",
-                design_extrude(
-                    1,
-                    design_span(json!({"kind": "at_origin"}), design_amount(3.0)),
-                    json!({"kind": "new_body"}),
-                ),
-            )],
-            &[(1, 9)],
-            None,
-        )
-        .ir,
-    )
-    .unwrap()["design"]
-        .clone();
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    let mut report = Report::default();
-    dutchman_core::design_history::project(&model.ir, &mut report);
-    assert_eq!(
-        dutchman_core::ir_wire::to_value(&model.ir).unwrap()["model"].clone(),
-        before
+fn projection_leaves_the_source_design_alone() {
+    let model = design_cube(
+        vec![design_feature(
+            9,
+            "Block",
+            design_extrude(
+                1,
+                design_span(json!({"kind": "at_origin"}), design_amount(3.0)),
+                json!({"kind": "new_body"}),
+            ),
+        )],
+        &[(1, 9)],
+        None,
     );
-    assert!(report.losses().is_empty());
+    let before = serde_json::to_value(&model.ir).unwrap();
+    let mut first_report = Report::default();
+    let first = dutchman_core::design_history::project(&model.ir, &mut first_report).unwrap();
+    let mut second_report = Report::default();
+    let second = dutchman_core::design_history::project(&model.ir, &mut second_report).unwrap();
+    assert_eq!(first, second);
+    assert_eq!(first_report.losses(), second_report.losses());
+    assert_eq!(serde_json::to_value(&model.ir).unwrap(), before);
+    let extrude = first.0["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["definition"]["value"]["kind"] == "extrude")
+        .unwrap();
+    assert_eq!(
+        extrude["definition"]["value"]["value"]["extent"]["side"]["termination"]["length"],
+        3.0
+    );
 }
 
 #[test]

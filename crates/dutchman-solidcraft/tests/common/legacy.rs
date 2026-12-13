@@ -438,6 +438,10 @@ fn to_design(wire: &mut Value) {
         return;
     };
     let mut features = model.remove("features");
+    let snapshot_only = features
+        .as_ref()
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty);
     // Reference sketches need owning design features even in an assembly with no
     // body history. Preserve the product's stated ownership when creating them.
     let definitions = model
@@ -476,17 +480,6 @@ fn to_design(wire: &mut Value) {
                 }
                 continue;
             }
-            // A retained but unused sketch is not an extra history feature. Assembly
-            // reference sketches explicitly owned by a product still need a carrier.
-            if has_history
-                && !definitions.iter().any(|owner| {
-                    owner["sketches"]
-                        .as_array()
-                        .is_some_and(|ids| ids.contains(&json!(id)))
-                })
-            {
-                continue;
-            }
             // Existing synthetic reference features must follow edits to product ownership too.
             let mut carrier = json!({"id": format!("synthetic:reference:feature#{index}"),
                 "ordinal": rows.len(), "name": sketch["name"],
@@ -498,6 +491,11 @@ fn to_design(wire: &mut Value) {
                     .is_some_and(|ids| ids.contains(&json!(id)))
             }) {
                 carrier["product_definition"] = owner["id"].clone();
+            }
+            // A retained reference has an owner in design, but no timeline row.
+            // Product-owned assembly carriers retain their existing timeline semantics.
+            if has_history && carrier.get("product_definition").is_none() {
+                carrier["reference_only"] = json!(true);
             }
             rows.push(carrier);
             keep_features = false;
@@ -614,6 +612,9 @@ fn to_design(wire: &mut Value) {
         // all rows into the first scope makes component sketches look like root sketches.
         let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         for row in &rows {
+            if row["reference_only"] == true {
+                continue;
+            }
             let owner = row["product_definition"].as_str().unwrap_or(&scope);
             groups
                 .entry(owner.to_owned())
@@ -640,10 +641,15 @@ fn to_design(wire: &mut Value) {
                 .and_then(|row| row.pointer("/value/rollback"))
                 .cloned()
                 .unwrap_or_else(|| json!({"kind":"end"}));
-            containers.push(
-                json!({"kind": "ordered", "value": {"id": container, "kind": "timeline",
-                "members": members, "folders": [], "rollback": rollback}}),
-            );
+            if snapshot_only {
+                containers.push(json!({"kind":"unordered","value":{"id":container,
+                    "kind":"group","members":members}}));
+            } else {
+                containers.push(
+                    json!({"kind": "ordered", "value": {"id": container, "kind": "timeline",
+                    "members": members, "folders": [], "rollback": rollback}}),
+                );
+            }
         }
         // Keep the default scope first: callers add legacy joints to its timeline.
         scopes.sort_by_key(|row| row["definition"] != scope);

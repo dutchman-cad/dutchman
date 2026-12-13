@@ -376,6 +376,31 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
     for id in &plan.order.members {
         plan.feature(id, &sketches, &binder, &mut out, report);
     }
+    // Sketches outside the timeline remain reference geometry. Their owning
+    // feature supplies identity, not an invented position in editable history.
+    for record in json::rows(&design, "sketches") {
+        let Some(id) = text(record, "id") else {
+            continue;
+        };
+        if out.sketches.iter().any(|row| text(row, "id") == Some(id)) {
+            continue;
+        }
+        let owner = text(record, "owner");
+        if owner.is_some_and(|id| plan.positions.contains_key(id)) {
+            continue;
+        }
+        match sketches.build(id) {
+            Ok((row, entities, _)) => {
+                out.sketches.push(row);
+                out.entities.extend(entities);
+            }
+            Err(reason) => report.push(
+                Severity::Degraded,
+                text(record, "name").unwrap_or(id),
+                format!("reference sketch not supported yet: {reason}"),
+            ),
+        }
+    }
     // Output identity is optional: never use it to select timeline members.
     let historical_bodies: BTreeSet<&str> = plan
         .input_topologies

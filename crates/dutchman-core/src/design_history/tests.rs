@@ -2314,3 +2314,41 @@ fn opaque_fusion_with_later_input_stays_a_blocker() {
     let feature = &plan.features[&feature_id(1)];
     assert!(!plan.skippable_opaque(feature, &feature["definition"]["operation"], &feature_id(1)));
 }
+
+#[test]
+fn sketches_outside_the_timeline_remain_references_without_extra_features() {
+    let ir = design_only(
+        vec![
+            feature(1, "Base", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Block", extrude(1, Some(blind(10.0)), new_body())),
+            feature(
+                3,
+                "Reference",
+                json!({"kind":"sketch","value":sketch_id(3)}),
+            ),
+        ],
+        vec![square_sketch(1, 1), square_sketch(3, 3)],
+        None,
+    );
+    let mut wire = serde_json::to_value(&ir).unwrap();
+    wire["design"]["containers"][0]["value"]["members"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|member| member["value"] != feature_id(3));
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let (rows, projected) = super::project(&ir, &mut Report::default()).unwrap();
+    assert_eq!(projected.features, 2);
+    assert_eq!(projected.sketches, 2);
+    assert_eq!(projected.unprojected, 0);
+    assert_eq!(rows["sketch_entities"].as_array().unwrap().len(), 8);
+    assert!(rows["sketches"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|s| s["id"] == sketch_id(3)));
+    assert!(rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|f| f["id"] != feature_id(3)));
+}
