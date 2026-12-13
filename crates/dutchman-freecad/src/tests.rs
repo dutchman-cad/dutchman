@@ -177,7 +177,7 @@ fn partial_history_keeps_pad_and_sketch_beside_the_final_step() {
         .reason
         .as_ref()
         .unwrap()
-        .contains("not mapped"));
+        .contains("the source states only its own kind"));
     assert!(report
         .losses()
         .iter()

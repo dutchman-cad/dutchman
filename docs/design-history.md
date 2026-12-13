@@ -269,6 +269,36 @@ loops follow the outer loop is refused by name.
 
 A feature result can name a body without its shape. Later features can still target that body.
 
+
+Source STEP pcurve warnings remain visible when a finite endpoint/locus witness
+cannot establish global model-space curve equivalence and direction. Core maps
+cadmpeg warnings to Degraded; it does not upgrade such a witness to a global proof
+or silently discard the warning when STEP geometry accompanies native history.
+
+Flange selection first checks whether every selected edge belongs to the historical
+input body, then checks whether that input carries edge geometry. A foreign edge
+therefore keeps its specific refusal even when the input geometry is incomplete.
+
+A sweep whose selected region fails boundary reconstruction remains unprojected
+with that boundary's specific refusal reason. Recording an unresolved region does
+not establish a successfully projected editable sweep.
+Synthetic generated-edge fixtures replace native-only identity annotations when
+they state a sketch producer; resolved input identities and replay checks remain.
+Corner Join and typed sheet-rule positive regressions target SolidCraft 0.53.0
+explicitly, with separate refusal checks for 0.52.0. The writer's release gates
+and default target are unchanged.
+
+The STEP reader's `step/topology.pcurve-global-fidelity-unproved` warning stays
+Degraded: finite endpoint and locus witnesses do not prove global model-space
+point-set equality or direction. It originates in STEP decoding, before writer
+projection; retaining a recipe cannot discharge that proof. Tests of a separate
+recipe may allow this exact diagnostic while preserving their geometry, history
+and other loss checks. A missing fillet row still fails its recipe assertion.
+
+Native-operation refusals name the feature through the enclosing diagnostic;
+they need not repeat the raw codec kind. A failed sketch replay with no editable
+history that can open refuses output, rather than reporting a successful design
+with differing geometry. Generated-face blend gates remain at 0.53.0.
 Typed design combine features preserve join, cut, and intersection as editable
 Booleans when each target and tool body identity belongs to one earlier stored
 feature result. This includes native picks with an explicit resolved body identity;

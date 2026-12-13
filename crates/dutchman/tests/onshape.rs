@@ -3290,6 +3290,7 @@ fn snapshot_with(mut fields: Value) -> Response {
     for (key, value) in [
         ("entities", json!([])),
         ("variables", json!({})),
+        ("createdBy", json!({})),
         ("sketchPlanes", json!({})),
     ] {
         if fields.get(key).is_none() {

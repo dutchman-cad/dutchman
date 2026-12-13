@@ -6989,12 +6989,27 @@ fn an_inventor_shaped_extrude_needs_confirmation_for_several_profiles() {
             ("import".to_owned(), true)
         ]
     );
-    // The same sketch with its loop listed twice, as two profiles.
+    // Two distinct design loops make a real ambiguous native pick. Repeating
+    // a legacy profile index does not state a second region in the design layer.
     let mut model = cube_with_history(10.0, inventor_profile, Some(extent));
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let profiles = wire["model"]["sketches"][0]["profiles"].clone();
-    wire["model"]["sketches"][0]["profiles"] = json!([profiles[0], profiles[0]]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let points = [[20.0, 0.0], [30.0, 0.0], [30.0, 10.0], [20.0, 10.0]];
+    let entities = wire
+        .pointer_mut("/design/sketch_entities")
+        .unwrap()
+        .as_array_mut()
+        .unwrap();
+    for i in 0..4 {
+        let a = points[i];
+        let b = points[(i + 1) % 4];
+        entities.push(
+            json!({"id":format!("test:design:sketch-entity#alternative-{i}"),"sketch":SKETCH,
+            "construction":false,"roles":[],"native_options":{},"source_settings":{},
+            "definition":{"kind":"free","value":{"kind":"line","value":{
+                "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}}),
+        );
+    }
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (document, report) = convert(&model, &writer);
     assert_reference_sketches(&document, 1);
     assert_eq!(
@@ -22723,7 +22738,16 @@ fn a_cut_before_any_feature_builds_a_body_is_refused_when_mapping() {
 /// names the feature the history is rolled back before.
 fn design_cube(features: Vec<Value>, sketches: &[(u32, u32)], rollback: Option<u32>) -> Model {
     let ir = cadmpeg_ir::examples::unit_cube().unwrap();
-    let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
+    // Serialize the typed IR without adding the retired model-history view. Sending
+    // this timeline through that view's adapter can replace it with stale rows.
+    let mut wire = serde_json::to_value(&ir).unwrap();
+    wire.pointer_mut("/model/product_definitions")
+        .unwrap()
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "se:design:product-definition#1",
+            "storage": {"kind": "embedded"}, "bom_properties": {},
+            "bodies": [], "occurrences": [], "instance_bodies": []}));
     let id = |n: u32| format!("se:design:feature#{n}");
     let sketch = |n: u32| format!("se:design:sketch#{n}");
     let members: Vec<Value> = features
@@ -22757,17 +22781,27 @@ fn design_cube(features: Vec<Value>, sketches: &[(u32, u32)], rollback: Option<u
         || json!({"kind": "end"}),
         |n| json!({"kind": "before", "value": {"kind": "feature", "value": id(n)}}),
     );
-    let design = &mut wire["design"];
-    design["scopes"] = json!([{"definition": "se:design:product-definition#1",
-        "roots": ["se:design:container#1"], "active_arrangements": [], "occurrences": {},
-        "current": [], "unproduced": []}]);
-    design["containers"] = json!([{"kind": "ordered", "value": {"id": "se:design:container#1",
-        "kind": "timeline", "members": members, "folders": [], "rollback": rollback}}]);
-    design["features"] = Value::Array(features);
-    design["sketches"] = Value::Array(rows);
-    design["sketch_entities"] = Value::Array(entities);
+    // The scope names a declared product definition; the example's final cube
+    // remains in its original product rather than becoming a historical state.
+    let design = wire.get_mut("design").unwrap().as_object_mut().unwrap();
+    design.insert(
+        "scopes".to_owned(),
+        json!([{"definition": "se:design:product-definition#1",
+            "roots": ["se:design:container#1"], "active_arrangements": [], "occurrences": {},
+            "current": [], "unproduced": []}]),
+    );
+    design.insert(
+        "containers".to_owned(),
+        json!([{"kind": "ordered", "value": {"id": "se:design:container#1",
+            "kind": "timeline", "members": members, "folders": [], "rollback": rollback}}]),
+    );
+    design.insert("features".to_owned(), Value::Array(features));
+    design.insert("sketches".to_owned(), Value::Array(rows));
+    design.insert("sketch_entities".to_owned(), Value::Array(entities));
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        // This recipe edits typed design records, not the projected model view.
+        // The legacy adapter would interpret the cube's stale view as an edit.
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         fidelity: None,
         name: "cube".to_owned(),
         source_file: Some("cube.par".to_owned()),
@@ -23112,7 +23146,7 @@ fn dividing_line() -> Model {
         json!({"kind": "at_origin"}),
         design_amount(10.0),
     ));
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
     wire["design"]["sketch_entities"]
         .as_array_mut()
         .unwrap()
@@ -23122,7 +23156,7 @@ fn dividing_line() -> Model {
                 "start": {"u": 0.0, "v": 5.0}, "end": {"u": 10.0, "v": 5.0}}}},
             "roles": [], "native_options": {}, "source_settings": {}}),
         );
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
 

@@ -194,7 +194,13 @@ mod tests {
     }
 
     fn newest() -> SolidCraftVersion {
-        SolidCraftVersion::default()
+        SolidCraftVersion::V0_53_0
+    }
+
+    #[test]
+    fn a_complete_seam_still_refuses_an_older_target() {
+        let error = map(&seam(), SolidCraftVersion::V0_52_0, true).unwrap_err();
+        assert!(error.contains("no Corner Join"), "{error}");
     }
 
     #[test]

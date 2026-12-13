@@ -479,8 +479,12 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                 .features
                 .get(id)
                 .and_then(|f| f.pointer("/definition/operation"))
-                .filter(|op| op["kind"] == "stored" && ops::is_imported_solid(&op["value"]))
-                .and_then(|op| op["value"]["bodies"].as_array())
+                .filter(|op| {
+                    op.get("kind").and_then(Value::as_str) == Some("stored")
+                        && op.get("value").is_some_and(ops::is_imported_solid)
+                })
+                .and_then(|op| op.pointer("/value/bodies"))
+                .and_then(Value::as_array)
                 .map(|bodies| {
                     bodies
                         .iter()

@@ -529,7 +529,7 @@ fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
         }
     }
     let (_, report) = convert_bundle("custom.onshape-bundle", CUSTOM);
-    // Pin the design reader's refusal, not the removed REST reader's code.
+    // The reader retains the typed native operation; projection reports its gap.
     let mut source_report = dutchman_core::Report::default();
     let source = dutchman_core::read_bytes(
         dutchman_core::Format::OnshapeBundle,
@@ -543,7 +543,7 @@ fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
         .pointer("/definition/operation/kind")
         .and_then(serde_json::Value::as_str)
         == Some("native")));
-    let code = "onshape/history.design-operation-native";
+    let code = dutchman_core::design_history::CODE_FEATURE;
     assert!(source_report
         .losses()
         .iter()

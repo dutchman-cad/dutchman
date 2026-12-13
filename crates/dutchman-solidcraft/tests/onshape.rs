@@ -676,6 +676,17 @@ fn typed_parameter_plate(kind: ParameterPlate) -> (Model, Report) {
         second["unit"] = first["unit"].clone();
     }
     if fallback {
+        for parameter in [&mut first, &mut second] {
+            parameter
+                .get_mut("source_settings")
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(
+                    "dutchman:retain_without_sketches".to_owned(),
+                    json!({"kind":"bool","value":{"kind":"literal","value":true}}),
+                );
+        }
         // A complete typed sketch whose attachment has not been resolved cannot map.
         wire["design"]["sketches"][0]["plane"]
             .as_object_mut()
@@ -1102,7 +1113,7 @@ fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
         ),
         (
             json!({"bodies": [], "timeline": [{"name": "Sketch", "error": "unsolved"}]}),
-            "differs",
+            "refused",
         ),
     ] {
         #[derive(Debug)]
@@ -1123,7 +1134,17 @@ fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
         }
         let (model, mut report) = sketch_only_model();
         let writer = SolidCraftWriter::new().evaluator(Arc::new(Fixed(eval)));
-        writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+        let written = writer.write(&model, &mut Vec::new(), &mut report);
+        if expected == "refused" {
+            let error = written.unwrap_err().to_string();
+            assert!(error.contains("unsolved"), "{error}");
+            assert!(
+                error.contains("no editable history remains that can open"),
+                "{error}"
+            );
+            continue;
+        }
+        written.unwrap();
         let check = &report.outcome().unwrap().check;
         match expected {
             "verified" => assert_eq!(check, &Check::Verified),

@@ -488,18 +488,18 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     if members.is_empty() {
         return Err("its flange input topology has no edges".into());
     }
+    if !edges
+        .iter()
+        .all(|e| members.iter().any(|m| m.as_str() == Some(e)))
+    {
+        return Err("its selected flange edges do not belong to its input body".into());
+    }
     if state
         .get("edge_geometry")
         .and_then(Value::as_array)
         .is_some_and(Vec::is_empty)
     {
         return Err("its flange input topology has no edge geometry".into());
-    }
-    if !edges
-        .iter()
-        .all(|e| members.iter().any(|m| m.as_str() == Some(e)))
-    {
-        return Err("its selected flange edge does not belong to its input body".into());
     }
     let state_id = state
         .get("id")
