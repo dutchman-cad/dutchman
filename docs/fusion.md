@@ -1122,3 +1122,9 @@ missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
+
+Rigid-group member placements come from cadmpeg's `Occurrence.transform`; the design-layer
+`RigidGroup` records membership and has no separate member-pose field. The reader update to
+cadmpeg `24ce960f2aa236eb4e3b079af46f1801fd7ff66c` retains rigid-group state and restored
+insert carriers. This does not by itself establish agreement with an independent pose reference;
+placement goldens remain unchanged.
