@@ -181,3 +181,7 @@ fixture checks the same driving dimension through typed design records.
 To exercise omission of an unsupported reference sketch, use a resolved design-layer
 curve the target cannot carry, such as a cubic rational spline with unequal weights.
 An unsolved native form states no curve and cannot stand in for an unsupported curve.
+
+Synthetic repeated line-length dimensions use one design-layer length relation per curve,
+each referencing the same source parameter. They do not substitute solved numbers or
+replace driving dimensions with equal-length relations.

@@ -14116,6 +14116,41 @@ fn additional_sketch_relations_keep_their_intent_and_cube_volume() {
 }
 
 #[test]
+fn repeated_line_lengths_keep_each_parameter_binding() {
+    let model = sketch_relation_history(json!({"kind":"repeated_length",
+        "entities":["f3d:model:sketch-entity#1","f3d:model:sketch-entity#2"],
+        "parameter":"f3d:model:parameter#2"}));
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{report:?}"
+    );
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("constraints not carried")),
+        "{report:?}"
+    );
+    let constraints = document["features"][0]["sketch"]["constraints"]
+        .as_array()
+        .unwrap();
+    assert_eq!(constraints.len(), 2, "{constraints:?}");
+    for constraint in constraints {
+        assert_eq!(constraint["type"], "length");
+        assert_eq!(constraint["param"], "side");
+        assert_eq!(constraint["value"], 10.0);
+    }
+    assert_ne!(constraints[0]["l"], constraints[1]["l"]);
+    if let Some(cli) = solidcraft() {
+        assert_eq!(volumes(&cli, &written(&model).0), [1000.0]);
+    }
+}
+
+#[test]
 fn fixed_curves_hold_the_radius_and_ellipse_radius_dimensions_use_the_minor_radius() {
     for key in [5, 7] {
         let model = sketch_relation_history(

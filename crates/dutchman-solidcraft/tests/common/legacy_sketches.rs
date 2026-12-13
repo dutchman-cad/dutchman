@@ -283,13 +283,14 @@ fn axis_angle(row: &Value, index: usize) -> Option<(Value, Vec<Value>)> {
 }
 
 // A legacy aggregate dimension binds every member to the same source parameter.
-// Design radial constraints each name one curve; expand without copying a solved
+// Design length and radial constraints each name their curves; expand without copying a solved
 // number or replacing the source parameter with an inferred equality.
 fn constraints(row: &Value) -> Vec<Value> {
     let definition = &row["definition"];
     let measure = match definition["kind"].as_str() {
         Some("repeated_radius") => "radius",
         Some("repeated_diameter") => "diameter",
+        Some("repeated_length") => "distance",
         _ => return vec![constraint(row)],
     };
     definition["entities"]
@@ -300,8 +301,11 @@ fn constraints(row: &Value) -> Vec<Value> {
         .map(|(index, entity)| {
             let mut member = row.clone();
             member["id"] = json!(format!("{}-member-{index}", row["id"].as_str().unwrap()));
-            member["definition"] = json!({"kind":measure,"entity":entity,
-                "parameter":definition["parameter"]});
+            member["definition"] = if measure == "distance" {
+                json!({"kind":measure,"entities":[entity],"parameter":definition["parameter"]})
+            } else {
+                json!({"kind":measure,"entity":entity,"parameter":definition["parameter"]})
+            };
             constraint(&member)
         })
         .collect()
@@ -504,6 +508,32 @@ mod tests {
         let _: cadmpeg_ir::design::evaluation::StateDelta =
             serde_json::from_value(wire["design"]["evaluations"][0]["content"]["delta"].clone())
                 .unwrap();
+    }
+
+    #[test]
+    fn repeated_lengths_bind_every_curve_to_the_same_parameter() {
+        let translated = constraints(
+            &json!({"id":"test:design:constraint#1", "sketch":"test:design:sketch#1",
+            "active":false, "definition":{"kind":"repeated_length",
+            "entities":["test:design:entity#1","test:design:entity#2"], "parameter":"test:design:parameter#1"}}),
+        );
+        assert_eq!(translated.len(), 2);
+        assert_ne!(translated[0]["id"], translated[1]["id"]);
+        for (i, row) in translated.iter().enumerate() {
+            let _: cadmpeg_ir::design::ops::sketch::SketchConstraint<
+                cadmpeg_ir::design::ops::sketch::Planar,
+            > = serde_json::from_value(row.clone()).unwrap();
+            assert_eq!(row["relation"]["kind"], "length");
+            assert_eq!(
+                row["relation"]["value"]["of"],
+                json!([format!("test:design:entity#{}", i + 1)])
+            );
+            assert_eq!(
+                row["relation"]["value"]["value"],
+                json!({"kind":"parameter","value":"test:design:parameter#1"})
+            );
+            assert_eq!(row["active"], json!({"kind":"literal","value":false}));
+        }
     }
 
     #[test]
