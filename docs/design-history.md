@@ -274,3 +274,15 @@ they state a sketch producer; resolved input identities and replay checks remain
 Corner Join and typed sheet-rule positive regressions target SolidCraft 0.53.0
 explicitly, with separate refusal checks for 0.52.0. The writer's release gates
 and default target are unchanged.
+
+The STEP reader's `step/topology.pcurve-global-fidelity-unproved` warning stays
+Degraded: finite endpoint and locus witnesses do not prove global model-space
+point-set equality or direction. It originates in STEP decoding, before writer
+projection; retaining a recipe cannot discharge that proof. Tests of a separate
+recipe may allow this exact diagnostic while preserving their geometry, history
+and other loss checks. A missing fillet row still fails its recipe assertion.
+
+Native-operation refusals name the feature through the enclosing diagnostic;
+they need not repeat the raw codec kind. A failed sketch replay with no editable
+history that can open refuses output, rather than reporting a successful design
+with differing geometry. Generated-face blend gates remain at 0.53.0.

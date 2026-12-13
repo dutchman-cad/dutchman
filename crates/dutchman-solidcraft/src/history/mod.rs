@@ -5579,7 +5579,7 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Component Insert 1\": test:insert_component is not mapped yet: the source states only its own kind"
+            "feature \"Component Insert 1\": the source states only its own kind"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses[0], FeatureStatus::NotNeeded);
@@ -5624,7 +5624,7 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"CopyPaste 1\": test:component_transfer is not mapped yet: the source states only its own kind"
+            "feature \"CopyPaste 1\": the source states only its own kind"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses[0], FeatureStatus::NotNeeded);
@@ -5673,7 +5673,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err,
-            "feature \"Earlier\": test:Mystery is not mapped yet: the source states only its own kind"
+            "feature \"Earlier\": the source states only its own kind"
         );
     }
 
@@ -5693,11 +5693,11 @@ mod tests {
             &mut Report::default(),
             crate::SolidCraftVersion::default(),
         );
-        // This synthetic native row has no proven no-op transition. Its refusal
-        // preserves both the display name and the source kind.
+        // This synthetic native row has no proven no-op transition. The
+        // plain-language refusal names the feature once, without a codec tag.
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Reference\": test:Canvas is not mapped yet: the source states only its own kind"
+            "feature \"Reference\": the source states only its own kind"
         );
         assert_eq!(
             mapping.features.get(1).map(|f| f.status),
@@ -5763,7 +5763,7 @@ mod tests {
     #[test]
     fn inventor_flat_patterns_stop_the_history() {
         // Without a proven no-op transition, this synthetic native flat-pattern
-        // row stops history and retains its source kind in the refusal.
+        // row stops history and names the feature in its plain-language refusal.
         let model = with(
             cube(),
             vec![
@@ -5780,7 +5780,7 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Flat Pattern\": test:FlatPattern is not mapped yet: the source states only its own kind"
+            "feature \"Flat Pattern\": the source states only its own kind"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses.get(1), Some(&FeatureStatus::Blocked));
@@ -5805,7 +5805,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err,
-            "feature \"Flat Pattern 2\": test:FlatPatternSomethingElse is not mapped yet: the source states only its own kind"
+            "feature \"Flat Pattern 2\": the source states only its own kind"
         );
     }
 

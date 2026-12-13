@@ -1102,7 +1102,7 @@ fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
         ),
         (
             json!({"bodies": [], "timeline": [{"name": "Sketch", "error": "unsolved"}]}),
-            "differs",
+            "refused",
         ),
     ] {
         #[derive(Debug)]
@@ -1123,7 +1123,17 @@ fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
         }
         let (model, mut report) = sketch_only_model();
         let writer = SolidCraftWriter::new().evaluator(Arc::new(Fixed(eval)));
-        writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+        let written = writer.write(&model, &mut Vec::new(), &mut report);
+        if expected == "refused" {
+            let error = written.unwrap_err().to_string();
+            assert!(error.contains("unsolved"), "{error}");
+            assert!(
+                error.contains("no editable history remains that can open"),
+                "{error}"
+            );
+            continue;
+        }
+        written.unwrap();
         let check = &report.outcome().unwrap().check;
         match expected {
             "verified" => assert_eq!(check, &Check::Verified),

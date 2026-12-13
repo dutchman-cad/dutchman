@@ -5436,7 +5436,7 @@ mod tests {
         let mut ctx = Context::testing(&model);
         ctx.target_version = "0.18.2".parse().unwrap();
         let reason = super::named_edges(&json!({"value":{"edges":[]}}), &ctx).unwrap_err();
-        assert!(reason.contains("need SolidCraft 0.46.0 or newer"));
+        assert!(reason.contains("need SolidCraft 0.53.0 or newer"), "{reason}");
     }
 
     #[test]
