@@ -1768,3 +1768,7 @@ users rename them. These assembly helpers do not stop independent part feature h
 A full circle in a 3D sketch keeps its source reference direction. Unread native curves
 remain named omissions alongside the solved curves; a sweep that selects an omitted curve
 stops at that curve. An explicitly empty base feature does not change earlier bodies.
+
+Selected sketch boundaries keep their winding and hole selections. Curves belonging only
+to unused loops remain construction geometry. A loft section that takes several separate
+loops is refused rather than choosing one of them.

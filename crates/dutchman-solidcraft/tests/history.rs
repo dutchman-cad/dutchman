@@ -152,8 +152,12 @@ fn loft_section(section: Value) -> Value {
 }
 
 fn loft_history(top: f64, change: impl FnOnce(&mut Value)) -> Model {
-    let base = cube_with_history(10.0, first_profile(), None);
-    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    cube_model(&loft_wire_with_history(top, change))
+}
+
+// Install every section boundary before translating the synthetic design once.
+fn loft_wire_with_history(top: f64, change: impl FnOnce(&mut Value)) -> Value {
+    let mut wire = cube_wire_with_history(10.0, first_profile(), None);
     let model = &mut wire["model"];
     let mut sketches = model["sketches"].as_array().unwrap().clone();
     let (a, b) = (5.0 - top / 2.0, 5.0 + top / 2.0);
@@ -212,10 +216,7 @@ fn loft_history(top: f64, change: impl FnOnce(&mut Value)) -> Model {
             .cloned()
             .collect(),
     );
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        ..base
-    }
+    wire
 }
 
 const PATH: &str = "f3d:model:sketch#3";
@@ -1238,13 +1239,12 @@ fn generated_loft_apex_names_do_not_shadow_source_features() {
 /// Two separate square regions in one sketch form the feet of an arch; a third
 /// square, halfway across and 10 mm above them, forms its middle section.
 fn shared_sketch_loft() -> Model {
-    let model = loft_history(10.0, |definition| {
+    let mut wire = loft_wire_with_history(10.0, |definition| {
         definition["sections"].as_array_mut().unwrap().push(json!({
             "kind": "sketch_regions", "value": {"sketch": SKETCH,
             "regions": [{"kind": "loops", "outer": 1, "holes": []}]},
         }));
     });
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let m = &mut wire["model"];
     m["sketches"][0]["profiles"]
         .as_array_mut()
@@ -1266,10 +1266,7 @@ fn shared_sketch_loft() -> Model {
         "normal": {"x": 1.0, "y": 0.0, "z": 0.0},
         "u_axis": {"x": 0.0, "y": 1.0, "z": 0.0},
     });
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        ..model
-    }
+    cube_model(&wire)
 }
 
 #[test]
@@ -5577,8 +5574,7 @@ fn crossed_profile_history(region: bool) -> Model {
     } else {
         first_profile()
     };
-    let mut model = cube_with_history(10.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(10.0, profile, None);
     let m = &mut wire["model"];
     let member = |key: u32, reversed: bool| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": reversed});
     m["sketches"][0]["profiles"] = json!([
@@ -5607,8 +5603,7 @@ fn crossed_profile_history(region: bool) -> Model {
         line(9, [30.0, 10.0], [20.0, 10.0]),
         line(10, [20.0, 10.0], [20.0, 0.0]),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]
@@ -6232,8 +6227,7 @@ fn tangent_hole_history() -> Model {
     "regions": [{"kind": "trimmed", "outer_boundary": [
         line_use(5), line_use(6), circle_use, line_use(8), line_use(9), line_use(10)
     ], "hole_boundaries": []}]}});
-    let mut model = cube_with_history(2.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(2.0, profile, None);
     wire["model"]["sketch_entities"]
         .as_array_mut()
         .unwrap()
@@ -6245,8 +6239,7 @@ fn tangent_hole_history() -> Model {
             line(9, [40.0, 20.0], [20.0, 20.0]),
             line(10, [20.0, 20.0], [20.0, 0.0]),
         ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 fn pinched_region_writer(version: dutchman_solidcraft::SolidCraftVersion) -> SolidCraftWriter {
@@ -6408,8 +6401,7 @@ fn unused_loop_history(tab: bool) -> Model {
     };
     let profile =
         json!({"kind": "sketch_regions", "value": {"sketch": SKETCH, "regions": [region]}});
-    let mut model = cube_with_history(10.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(10.0, profile, None);
     let id =
         |key: u32| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false});
     let (entities, loops) = if tab {
@@ -6437,8 +6429,7 @@ fn unused_loop_history(tab: bool) -> Model {
         .as_array_mut()
         .unwrap()
         .extend(loops);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]
@@ -6529,8 +6520,7 @@ fn solidcraft_replays_loops_that_share_part_of_an_edge() {
 fn crossing_holes_history() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
         "regions": [{"kind": "loops", "outer": 0, "holes": [1, 2]}]}});
-    let mut model = cube_with_history(10.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(10.0, profile, None);
     let id =
         |key: u32| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false});
     let source = &mut wire["model"];
@@ -6545,8 +6535,7 @@ fn crossing_holes_history() -> Model {
         .as_array_mut()
         .unwrap()
         .extend([json!([id(11)]), json!([id(12), id(13), id(14), id(15)])]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]

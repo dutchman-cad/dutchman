@@ -50,7 +50,10 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                     } else {
                         profile
                     };
-                    if profile["kind"] != "sketch_profiles" {
+                    if !matches!(
+                        profile["kind"].as_str(),
+                        Some("sketch_profiles" | "sketch_regions")
+                    ) {
                         continue;
                     }
                     let sketch = &profile["value"]["sketch"];
@@ -60,11 +63,15 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                     else {
                         continue;
                     };
-                    let picks: Option<Vec<Value>> = profile["value"]["profiles"].as_array().and_then(|indices| indices.iter().map(|i| {
+                    let picks = if profile["kind"] == "sketch_regions" {
+                        region_picks(profile, &entities, row)
+                    } else {
+                        profile["value"]["profiles"].as_array().and_then(|indices| indices.iter().map(|i| {
                         let boundary = row["profiles"].get(usize::try_from(i.as_u64()?).ok()?)?.as_array()?;
-                        let outer: Vec<_> = boundary.iter().map(|e| json!({"entity":e["entity"]})).collect();
+                        let outer: Vec<_> = boundary.iter().map(|e| json!({"entity":e["entity"],"reversed":e["reversed"].as_bool().unwrap_or(false)})).collect();
                         Some(json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":{"outer":outer,"holes":[]}}}}))
-                    }).collect());
+                    }).collect::<Option<Vec<Value>>>())
+                    };
                     if let Some(picks) = picks {
                         section["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
                     }
@@ -152,7 +159,7 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                     let outer: Vec<Value> = boundary
                         .into_iter()
                         .flatten()
-                        .map(|edge| json!({"entity": edge["entity"]}))
+                        .map(|edge| json!({"entity": edge["entity"],"reversed":edge["reversed"].as_bool().unwrap_or(false)}))
                         .collect();
                     Some(
                         json!({"target": {"kind": "sketch_region", "value": {"sketch": sketch,
@@ -230,7 +237,7 @@ fn region_picks(
         } else if r["kind"] == "loops" {
             let ring = |index: &Value| -> Option<Value> {
                 let edges = sketch_row["profiles"].get(usize::try_from(index.as_u64()?).ok()?)?.as_array()?;
-                Some(json!(edges.iter().map(|e| json!({"entity":e["entity"]})).collect::<Vec<_>>()))
+                Some(json!(edges.iter().map(|e| json!({"entity":e["entity"],"reversed":e["reversed"].as_bool().unwrap_or(false)})).collect::<Vec<_>>()))
             };
             let outer = ring(r.get("outer")?)?;
             let holes: Option<Vec<_>> = r.get("holes")?.as_array()?.iter().map(ring).collect();
@@ -483,6 +490,43 @@ mod feature_profile_regressions {
         assert_eq!(
             op["value"]["profile"]["picks"]["value"][0]["target"],
             json!({"kind":"sketch","value":"test:design:sketch#1"})
+        );
+    }
+}
+
+#[cfg(test)]
+mod loft_region_regressions {
+    use super::*;
+
+    #[test]
+    fn loft_regions_keep_the_selected_loop_and_its_winding() {
+        let source = json!({"model":{
+            "features":[{"id":"test:design:feature#1","definition":{"value":{
+                "kind":"loft","value":{"sections":[{"kind":"profile","value":{
+                    "kind":"planar","value":{"kind":"sketch_regions","value":{
+                        "sketch":"test:design:sketch#1","regions":[{"kind":"loops","outer":1,"holes":[]}]}}
+                }}]}}}}],
+            "sketches":[{"id":"test:design:sketch#1","profiles":[
+                [{"entity":"test:design:sketch-entity#1","reversed":false}],
+                [{"entity":"test:design:sketch-entity#2","reversed":true}]
+            ]}]
+        }});
+        let mut wire = json!({"design":{"sketch_entities":[],"features":[{
+            "id":"test:design:feature#1","definition":{"operation":{"kind":"loft",
+                "value":{"sections":[{"form":{"kind":"profile"}}]}}}
+        }]}});
+        translate(&source, &mut wire);
+        let selection = &wire["design"]["features"][0]["definition"]["operation"]["value"]
+            ["sections"][0]["form"];
+        // The loft form's enum tag wraps the ordered selection's fields.
+        let mut picks = selection.clone();
+        picks.as_object_mut().unwrap().remove("kind");
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(picks).unwrap();
+        let outer = &selection["picks"]["value"][0]["target"]["value"]["region"]["outer"];
+        assert_eq!(
+            outer,
+            &json!([{"entity":"test:design:sketch-entity#2","reversed":true}])
         );
     }
 }
