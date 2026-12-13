@@ -7193,7 +7193,7 @@ fn as_is_footer_screenshots() {
             harness.set_size(egui::vec2(1280.0, 800.0));
             harness.state_mut().preview_solidcraft(Some("0.50.0"));
             harness.state_mut().set_out_dir(docs.join("Converted"));
-            let mut report = developer_notes_report();
+            let report = developer_notes_report();
 
             let stem = file.trim_end_matches(".ipt");
             harness
