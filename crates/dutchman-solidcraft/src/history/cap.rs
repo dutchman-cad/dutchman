@@ -58,8 +58,12 @@ pub(super) fn check_coincident(
         return Ok(false);
     };
     if std::env::var_os("DUTCHMAN_REGION_CARRIERS").is_some() {
-        eprintln!("COINCIDENT_CAP swept={swept} cap={cap} tolerance={}",
-            crate::tolerances::CAP_AREA.0.max(crate::tolerances::CAP_AREA.1 * cap));
+        eprintln!(
+            "COINCIDENT_CAP swept={swept} cap={cap} tolerance={}",
+            crate::tolerances::CAP_AREA
+                .0
+                .max(crate::tolerances::CAP_AREA.1 * cap)
+        );
     }
     compare_area(swept, cap)
 }

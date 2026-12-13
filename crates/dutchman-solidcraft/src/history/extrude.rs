@@ -467,7 +467,9 @@ pub(crate) fn map(
             .pointer("/source_properties/projected_from")
             .and_then(Value::as_str)
             == Some("design")
-            && reference.and_then(|r| r.get("kind")).and_then(Value::as_str)
+            && reference
+                .and_then(|r| r.get("kind"))
+                .and_then(Value::as_str)
                 == Some("sketch_regions")
             && profiles.get("type").and_then(Value::as_str) == Some("points")
             && !surface
@@ -486,7 +488,9 @@ pub(crate) fn map(
                         .map_err(|reason| format!("{refusal}: {reason}"))?
                         .map(|records| serde_json::to_value(records.as_ref()))
                         .transpose()
-                        .map_err(|_| format!("{refusal}: its stored output faces cannot be represented"))?
+                        .map_err(|_| {
+                            format!("{refusal}: its stored output faces cannot be represented")
+                        })?
                 } else {
                     None
                 };

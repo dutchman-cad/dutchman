@@ -29594,30 +29594,40 @@ fn collinear_fragments_use_only_their_own_stored_state_faces() {
     }
 }
 
-
 #[test]
 fn collinear_fragment_region_with_a_hole_does_not_require_separate_end_faces() {
     let model = collinear_fragment_design(&[(5., 14.)], 2, 5.);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["design"]["sketch_entities"].as_array_mut().unwrap().push(json!({
+    wire["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
         "id":"se:design:sketch-entity#hole", "sketch":"se:design:sketch#1",
         "definition":{"kind":"free","value":{"kind":"circle","value":{
             "center":{"u":5.,"v":5.},"radius":2.}}},
         "roles":[],"native_options":{},"source_settings":{}}));
-    wire["design"]["features"][0]["definition"]["operation"]["value"]
-        ["profile"]["picks"]["value"][0]["target"]["value"]["region"]["holes"] =
+    wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"]["picks"]
+        ["value"][0]["target"]["value"]["region"]["holes"] =
         json!([[{"entity":"se:design:sketch-entity#hole"}]]);
     let (_, report) = projected(Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     });
-    let outcome = report.outcome().unwrap().features.iter()
-        .find(|row| row.kind == "extrude").unwrap();
-    assert_eq!(outcome.status, dutchman_core::FeatureStatus::Mapped,
-        "{}", history_line(&report));
+    let outcome = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|row| row.kind == "extrude")
+        .unwrap();
+    assert_eq!(
+        outcome.status,
+        dutchman_core::FeatureStatus::Mapped,
+        "{}",
+        history_line(&report)
+    );
     assert!(outcome.profile_unverified);
 }
-
 
 #[test]
 fn collinear_fragment_source_regions_also_prove_join_and_cut_profiles() {
@@ -29625,25 +29635,53 @@ fn collinear_fragment_source_regions_also_prove_join_and_cut_profiles() {
         let source = collinear_fragment_design(&[(5., 14.)], 2, 5.);
         let source_wire = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
         let mut operation = source_wire["design"]["features"][0]["definition"]["operation"].clone();
-        operation["value"]["output"]["boolean"] =
-            json!({"kind":"apply","op":{"kind":boolean}});
-        let model = design_cube(vec![
-            design_feature(1, "Base", design_extrude(2,
-                design_span(json!({"kind":"at_origin"}), design_amount(10.)),
-                json!({"kind":"new_body"}))),
-            design_feature(2, "Selected region", operation),
-        ], &[(2, 1), (1, 2)], None);
+        operation["value"]["output"]["boolean"] = json!({"kind":"apply","op":{"kind":boolean}});
+        let model = design_cube(
+            vec![
+                design_feature(
+                    1,
+                    "Base",
+                    design_extrude(
+                        2,
+                        design_span(json!({"kind":"at_origin"}), design_amount(10.)),
+                        json!({"kind":"new_body"}),
+                    ),
+                ),
+                design_feature(2, "Selected region", operation),
+            ],
+            &[(2, 1), (1, 2)],
+            None,
+        );
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-        let extra = source_wire["design"]["sketch_entities"].as_array().unwrap().iter()
-            .find(|entity| entity["id"] == "se:design:sketch-entity#extra0").unwrap().clone();
-        wire["design"]["sketch_entities"].as_array_mut().unwrap().push(extra);
+        let extra = source_wire["design"]["sketch_entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entity| entity["id"] == "se:design:sketch-entity#extra0")
+            .unwrap()
+            .clone();
+        wire["design"]["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(extra);
         let (_, report) = projected(Model {
-            ir: common::legacy::from_str(&wire.to_string()).unwrap(), ..model
+            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ..model
         });
-        let outcome = report.outcome().unwrap().features.iter()
-            .filter(|row| row.kind == "extrude").nth(1).unwrap();
-        assert_eq!(outcome.status, dutchman_core::FeatureStatus::Mapped,
-            "{boolean}: {}", history_line(&report));
+        let outcome = report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .filter(|row| row.kind == "extrude")
+            .nth(1)
+            .unwrap();
+        assert_eq!(
+            outcome.status,
+            dutchman_core::FeatureStatus::Mapped,
+            "{boolean}: {}",
+            history_line(&report)
+        );
         assert!(outcome.profile_unverified);
     }
 }
