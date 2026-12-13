@@ -199,9 +199,17 @@ pub(super) fn map(
             continue;
         };
         if inferred_profile && candidates.len() == 1 && trial.ctx.profile_exact {
-            let mapped = trial.admit(ctx, history, report, Measure {
-                against: InferredAgainst::OriginalShape, deviation: None,
-            }, 1, 1);
+            let mapped = trial.admit(
+                ctx,
+                history,
+                report,
+                Measure {
+                    against: InferredAgainst::OriginalShape,
+                    deviation: None,
+                },
+                1,
+                1,
+            );
             report.push_coded(Severity::Degraded, describe(feature),
                 "history/profile-region-inferred",
                 "Dutchman inferred the profile region; its straight boundary matches the stored end cap within tolerance");
@@ -531,13 +539,23 @@ fn measured(
         }
     }
     if exact.len() > 1 {
-        return Some(Err("its inferred profile is ambiguous: several candidate regions match the stored end cap".to_owned()));
+        return Some(Err(
+            "its inferred profile is ambiguous: several candidate regions match the stored end cap"
+                .to_owned(),
+        ));
     }
     if let Some(trial) = exact.pop() {
-        let mapped = trial.admit(ctx, history, report, Measure {
-            against: InferredAgainst::OriginalShape,
-            deviation: None,
-        }, features.len(), 1);
+        let mapped = trial.admit(
+            ctx,
+            history,
+            report,
+            Measure {
+                against: InferredAgainst::OriginalShape,
+                deviation: None,
+            },
+            features.len(),
+            1,
+        );
         report.push_coded(Severity::Degraded, describe(feature),
             "history/profile-region-inferred",
             "Dutchman inferred the profile region; its straight boundary matches the stored end cap within tolerance");

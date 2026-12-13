@@ -29053,18 +29053,32 @@ fn an_inferred_region_can_be_confirmed_by_its_exact_stored_cap_boundary() {
     // Two disjoint regions; the square alone matches the stored cube cap.
     wire["model"]["sketch_entities"][4]["geometry"]["center"] = json!({"u": 25.0, "v": 5.0});
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    let (_, report) = convert(&model, &SolidCraftWriter::new().verification(Verification::Off));
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
     let feature = &report.outcome().unwrap().features[1];
-    assert_eq!(feature.status, dutchman_core::FeatureStatus::Mapped, "{report:?}");
+    assert_eq!(
+        feature.status,
+        dutchman_core::FeatureStatus::Mapped,
+        "{report:?}"
+    );
     assert!(!feature.profile_unverified);
-    assert!(report.losses().iter().any(|loss|
-        loss.detail.contains("straight boundary matches the stored end cap")));
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .contains("straight boundary matches the stored end cap")));
     // With no cap at the sweep end, the same selection remains unconfirmed.
     let mut missing = cube_with_circle_profile(5.0, opaque, 2.0);
     let mut wire = dutchman_core::ir_wire::to_value(&missing.ir).unwrap();
     wire["model"]["sketch_entities"][4]["geometry"]["center"] = json!({"u": 25.0, "v": 5.0});
     missing.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
-    let (_, report) = convert(&missing, &SolidCraftWriter::new().verification(Verification::Off));
-    assert_eq!(report.outcome().unwrap().features[1].status,
-        dutchman_core::FeatureStatus::Blocked, "{report:?}");
+    let (_, report) = convert(
+        &missing,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(
+        report.outcome().unwrap().features[1].status,
+        dutchman_core::FeatureStatus::Blocked,
+        "{report:?}"
+    );
 }
