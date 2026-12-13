@@ -457,7 +457,10 @@ mod clean_tests {
             let error = map(&binder, &Context::testing(&wire), &mut Report::default())
                 .err()
                 .unwrap();
-            assert!(error.contains("a binder used by a later feature is not mapped yet"), "{error}");
+            assert!(
+                error.contains("a binder used by a later feature is not mapped yet"),
+                "{error}"
+            );
             let unused = json!({"features":[binder.clone()]});
             assert!(map(&binder, &Context::testing(&unused), &mut Report::default()).is_ok());
         }
@@ -466,5 +469,4 @@ mod clean_tests {
             assert!(!is_helper(&other), "{kind}");
         }
     }
-
 }

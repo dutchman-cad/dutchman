@@ -344,7 +344,9 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
     let native = serde_json::to_value(&source.ir.design.features).unwrap();
     assert!(native.as_array().unwrap().iter().any(|feature| {
         feature.get("name").and_then(Value::as_str) == Some("Custom shape")
-            && feature.pointer("/definition/operation/kind").and_then(Value::as_str)
+            && feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
                 == Some("native")
     }));
     let loss = report
