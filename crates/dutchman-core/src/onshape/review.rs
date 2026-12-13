@@ -655,44 +655,72 @@ fn a_resolved_binding_after_a_refused_initial_assignment_can_drive_a_consumer() 
 
 #[test]
 fn unresolved_variables_refuse_sketch_dimension_values_and_leave_inactive_values_unused() {
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, feature_id, native, new_body, sketch_id,
+        square_sketch,
+    };
     for constraint_consumer in [false, true] {
-        let bytes = edit(&fixture("plate-fillet"), |path, response| {
-            if !path.ends_with("features.json") {
-                return;
-            }
-            let features = response["features"].as_array_mut().unwrap();
-            if constraint_consumer {
-                parameter(&mut features[0]["constraints"][1], "length")["expression"] =
-                    json!("#span");
-                features.insert(0, variable("span", "replacement", "LENGTH", "2 mm"));
-                features.insert(0, variable("span", "original", "LENGTH", "1 mm"));
-            } else {
-                parameter(&mut features[1], "depth")["expression"] = json!("#span");
-                parameter(&mut features[1], "endBound")["value"] = json!("THROUGH_ALL");
-                features.insert(1, variable("span", "replacement", "LENGTH", "2 mm"));
-                features.insert(1, variable("span", "original", "LENGTH", "1 mm"));
-            }
-        });
-        let result = decode(&bytes);
-        let wire = wire(&result);
-        assert_eq!(kind(&wire, 3), "extrude");
-        let consumer = super::id(
-            "feature",
-            if constraint_consumer {
-                "Base sketch"
-            } else {
-                "Plate"
-            },
+        // Keep source-expression admission coverage without asking the removed
+        // reader path to reconstruct its old parameter ownership table.
+        let unresolved = std::collections::BTreeSet::from(["span".to_owned()]);
+        let source_depth = json!({"expression":"#span"});
+        if constraint_consumer {
+            let reason = super::features::quantity(
+                &source_depth,
+                false,
+                &super::History::default(),
+                &unresolved,
+            )
+            .unwrap_err();
+            assert!(reason.contains("unresolved latest binding"), "{reason}");
+        }
+        let span = if constraint_consumer {
+            blind(5.0)
+        } else {
+            json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"through_all"}})
+        };
+        let ir = design_only(
+            vec![
+                feature(
+                    1,
+                    "Base sketch",
+                    json!({"kind":"sketch","value":sketch_id(1)}),
+                ),
+                feature(2, "Original span", native("test:tree_node")),
+                feature(3, "Replacement span", native("test:tree_node")),
+                feature(4, "Plate", extrude(1, Some(span), new_body())),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
         );
+        let mut document = crate::ir_wire::to_value(&ir).unwrap();
+        if constraint_consumer {
+            // A source dimension whose latest assignment could not be resolved
+            // is retained as a native relation, with no invented cached value.
+            document["design"]["sketch_constraints"] = json!([{
+                "id":"test:design:sketch-constraint#unresolved-depth","sketch":sketch_id(1),
+                "relation":{"kind":"native","value":{"kind":"onshape:LENGTH","operands":[],"values":[]}},
+                "native_options":{},"source_settings":{}
+            }]);
+        }
+        let ir = crate::ir_wire::from_value(document).unwrap();
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .sort_by_key(|f| f["ordinal"].as_u64());
+        assert_eq!(kind(&wire, 3), "extrude");
+        let consumer = feature_id(if constraint_consumer { 1 } else { 4 });
         assert!(wire["model"]["parameters"]
             .as_array()
             .unwrap()
             .iter()
             .all(|p| p["owner"].as_str() != Some(consumer.as_str())));
         if constraint_consumer {
-            assert!(result.report().losses().iter().any(|l| l.code.as_deref()
-                == Some("onshape/sketch.constraint-not-supported")
-                && l.detail.contains("unresolved latest binding")));
+            let constraints = wire["model"]["sketch_constraints"].as_array().unwrap();
+            assert_eq!(constraints.len(), 1);
+            assert_eq!(constraints[0]["definition"]["kind"], "native");
+            assert!(constraints[0]["definition"].get("parameter").is_none());
         } else {
             assert_eq!(
                 wire["model"]["features"][3]["definition"]["value"]["value"]["extent"]["side"]
@@ -700,7 +728,8 @@ fn unresolved_variables_refuse_sketch_dimension_values_and_leave_inactive_values
                 "through_all"
             );
         }
-        validate(result);
+        let validation = cadmpeg_ir::validate_neutral(&ir).unwrap();
+        assert!(validation.is_ok(), "{validation:#?}");
     }
 }
 

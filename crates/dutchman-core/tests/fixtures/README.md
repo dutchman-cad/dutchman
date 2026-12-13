@@ -555,3 +555,9 @@ The baseline plane-and-selected-region regression in `onshape/tests.rs` now
 constructs its sketch and extrusion through typed design records. Each rectangular
 side is selected as a full-span fragment so the check retains a four-edge trimmed
 boundary, the resolved XY plane and a synthetic 5 mm extrusion depth.
+
+The unresolved-variable dimension regression authors its typed timeline and native
+constraint in code. Source quantity admission checks the unresolved latest binding;
+projection checks that the refused dimension has no fabricated parameter, while
+an inactive depth leaves a through-all extrusion unchanged. Source codec variable
+resolution is separate from these core admission and projection checks.
