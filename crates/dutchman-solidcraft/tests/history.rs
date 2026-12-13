@@ -35,6 +35,25 @@ fn line(key: u32, a: [f64; 2], b: [f64; 2]) -> Value {
 /// The example cube with a history: a 10 mm square on XY, extruded by `length` with
 /// `extent` (`None`: one-sided blind) from `profile`.
 fn cube_with_history(length: f64, profile: Value, extent: Option<Value>) -> Model {
+    cube_model(&cube_wire_with_history(length, profile, extent))
+}
+
+fn cube_model(wire: &Value) -> Model {
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        fidelity: None,
+        name: "cube".to_owned(),
+        source_file: Some("cube.f3d".to_owned()),
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+        assembly: None,
+    }
+}
+
+/// The wire of `cube_with_history`, before it is read into a model, for tests that edit its rows.
+fn cube_wire_with_history(length: f64, profile: Value, extent: Option<Value>) -> Value {
     let ir = cadmpeg_ir::examples::unit_cube().unwrap();
     let mut wire = dutchman_core::ir_wire::to_value(&ir).unwrap();
     wire["geometry"]["bodies"][0]["color"] = json!({"r": 0.8, "g": 0.2, "b": 0.1, "a": 1.0});
@@ -112,17 +131,7 @@ fn cube_with_history(length: f64, profile: Value, extent: Option<Value>) -> Mode
         {"id": "f3d:model:parameter#1", "owner": "f3d:model:feature#2", "name": "d1", "expression": format!("{length} mm"), "value": {"kind": "length", "value": length}, "ordinal": 0, "dependencies": [], "properties": {}},
         {"id": "f3d:model:parameter#2", "owner": "f3d:model:feature#1", "ordinal": 1, "name": "side", "expression": "10 mm", "value": {"kind": "length", "value": 10.0}, "dependencies": [], "properties": {}},
     ]);
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        fidelity: None,
-        name: "cube".to_owned(),
-        source_file: Some("cube.f3d".to_owned()),
-        source_step: None,
-        configuration_geometry: Default::default(),
-        merge_bodies: false,
-        openscad: None,
-        assembly: None,
-    }
+    wire
 }
 
 const TOP: &str = "f3d:model:sketch#2";
@@ -143,8 +152,12 @@ fn loft_section(section: Value) -> Value {
 }
 
 fn loft_history(top: f64, change: impl FnOnce(&mut Value)) -> Model {
-    let base = cube_with_history(10.0, first_profile(), None);
-    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    cube_model(&loft_wire_with_history(top, change))
+}
+
+// Install every section boundary before translating the synthetic design once.
+fn loft_wire_with_history(top: f64, change: impl FnOnce(&mut Value)) -> Value {
+    let mut wire = cube_wire_with_history(10.0, first_profile(), None);
     let model = &mut wire["model"];
     let mut sketches = model["sketches"].as_array().unwrap().clone();
     let (a, b) = (5.0 - top / 2.0, 5.0 + top / 2.0);
@@ -203,10 +216,7 @@ fn loft_history(top: f64, change: impl FnOnce(&mut Value)) -> Model {
             .cloned()
             .collect(),
     );
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        ..base
-    }
+    wire
 }
 
 const PATH: &str = "f3d:model:sketch#3";
@@ -762,7 +772,7 @@ fn guide_rails_cannot_be_combined_with_sweep_options() {
             &SolidCraftWriter::new().verification(Verification::Off),
         );
         assert!(history_line(&report).contains(
-            "sweeps combining a guide rail with orientation, twist or scale are not mapped yet"
+            "sweeps combining a guide rail with orientation, twist, or scale are not mapped yet"
         ));
     }
 }
@@ -1229,13 +1239,12 @@ fn generated_loft_apex_names_do_not_shadow_source_features() {
 /// Two separate square regions in one sketch form the feet of an arch; a third
 /// square, halfway across and 10 mm above them, forms its middle section.
 fn shared_sketch_loft() -> Model {
-    let model = loft_history(10.0, |definition| {
+    let mut wire = loft_wire_with_history(10.0, |definition| {
         definition["sections"].as_array_mut().unwrap().push(json!({
             "kind": "sketch_regions", "value": {"sketch": SKETCH,
             "regions": [{"kind": "loops", "outer": 1, "holes": []}]},
         }));
     });
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let m = &mut wire["model"];
     m["sketches"][0]["profiles"]
         .as_array_mut()
@@ -1257,10 +1266,7 @@ fn shared_sketch_loft() -> Model {
         "normal": {"x": 1.0, "y": 0.0, "z": 0.0},
         "u_axis": {"x": 0.0, "y": 1.0, "z": 0.0},
     });
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        ..model
-    }
+    cube_model(&wire)
 }
 
 #[test]
@@ -2075,7 +2081,7 @@ fn a_native_feature_named_as_built_still_stops_history() {
     assert_eq!(features[1].status, dutchman_core::FeatureStatus::Blocked);
     assert_eq!(
         features[1].reason.as_deref(),
-        Some("native is not mapped yet")
+        Some("the source states only its own kind")
     );
     assert_eq!(features[2].status, dutchman_core::FeatureStatus::NotNeeded);
     assert_eq!(features[3].status, dutchman_core::FeatureStatus::Blocked);
@@ -2555,7 +2561,7 @@ fn a_measured_difference_keeps_the_source_base_before_the_failed_edit() {
             }}
         }),
     );
-    let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+    let nests = based_cube_changed_later_fixture(true).1;
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#0");
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -5568,8 +5574,7 @@ fn crossed_profile_history(region: bool) -> Model {
     } else {
         first_profile()
     };
-    let mut model = cube_with_history(10.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(10.0, profile, None);
     let m = &mut wire["model"];
     let member = |key: u32, reversed: bool| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": reversed});
     m["sketches"][0]["profiles"] = json!([
@@ -5598,8 +5603,7 @@ fn crossed_profile_history(region: bool) -> Model {
         line(9, [30.0, 10.0], [20.0, 10.0]),
         line(10, [20.0, 10.0], [20.0, 0.0]),
     ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]
@@ -6223,8 +6227,7 @@ fn tangent_hole_history() -> Model {
     "regions": [{"kind": "trimmed", "outer_boundary": [
         line_use(5), line_use(6), circle_use, line_use(8), line_use(9), line_use(10)
     ], "hole_boundaries": []}]}});
-    let mut model = cube_with_history(2.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(2.0, profile, None);
     wire["model"]["sketch_entities"]
         .as_array_mut()
         .unwrap()
@@ -6236,8 +6239,7 @@ fn tangent_hole_history() -> Model {
             line(9, [40.0, 20.0], [20.0, 20.0]),
             line(10, [20.0, 20.0], [20.0, 0.0]),
         ]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 fn pinched_region_writer(version: dutchman_solidcraft::SolidCraftVersion) -> SolidCraftWriter {
@@ -6399,8 +6401,7 @@ fn unused_loop_history(tab: bool) -> Model {
     };
     let profile =
         json!({"kind": "sketch_regions", "value": {"sketch": SKETCH, "regions": [region]}});
-    let mut model = cube_with_history(10.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(10.0, profile, None);
     let id =
         |key: u32| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false});
     let (entities, loops) = if tab {
@@ -6428,8 +6429,7 @@ fn unused_loop_history(tab: bool) -> Model {
         .as_array_mut()
         .unwrap()
         .extend(loops);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]
@@ -6520,8 +6520,7 @@ fn solidcraft_replays_loops_that_share_part_of_an_edge() {
 fn crossing_holes_history() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
         "regions": [{"kind": "loops", "outer": 0, "holes": [1, 2]}]}});
-    let mut model = cube_with_history(10.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(10.0, profile, None);
     let id =
         |key: u32| json!({"entity": format!("f3d:model:sketch-entity#{key}"), "reversed": false});
     let source = &mut wire["model"];
@@ -6536,8 +6535,7 @@ fn crossing_holes_history() -> Model {
         .as_array_mut()
         .unwrap()
         .extend([json!([id(11)]), json!([id(12), id(13), id(14), id(15)])]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]
@@ -7946,7 +7944,11 @@ fn path_patterns_use_mapped_sketch_curves_and_arc_length_spacing() {
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
         );
-        assert!(history_line(&report).starts_with("4 of 4 features rebuilt"));
+        assert!(
+            history_line(&report).starts_with("4 of 4 features rebuilt"),
+            "{}",
+            history_line(&report)
+        );
         let pattern = &document["features"][3]["pattern"];
         assert_eq!(pattern["type"], "path");
         assert_eq!(pattern["path_sketch"], document["features"][1]["id"]);
@@ -8557,10 +8559,14 @@ fn spline_annulus() -> Model {
         .as_array_mut()
         .unwrap()
         .push(circle(2, [0.0, 0.0], 25.0));
-    wire["model"]["sketches"][0]["profiles"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!([{"entity": "f3d:model:sketch-entity#2", "reversed": false}]));
+    // State both boundaries explicitly: the first translation had no circle yet,
+    // so its unresolved second profile cannot supply a loop arena on readback.
+    wire["model"]["sketches"][0]["profiles"] = json!([
+        [{"entity":"f3d:model:sketch-entity#1","reversed":false}],
+        [{"entity":"f3d:model:sketch-entity#2","reversed":false}]
+    ]);
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = json!({"kind":"planar","value":{"kind":"sketch_profiles","value":{
+            "sketch":SKETCH,"profiles":[0,1]}}});
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
@@ -9586,6 +9592,10 @@ fn pasted_copies_are_imported_where_the_paste_stands_in_the_timeline() {
 /// The based cube with a later shell of its body, which changes it, and, when `nested`, the
 /// base feature's own body as the source keeps it: a history body with a nest of its own.
 fn based_cube_changed_later(nested: bool) -> Model {
+    based_cube_changed_later_fixture(nested).0
+}
+
+fn based_cube_changed_later_fixture(nested: bool) -> (Model, Value) {
     let mut model = based_cube();
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let body = wire["geometry"]["bodies"][0]["id"].clone();
@@ -9615,7 +9625,7 @@ fn based_cube_changed_later(nested: bool) -> Model {
         }]);
     }
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    (model, wire)
 }
 
 #[test]
@@ -9675,6 +9685,55 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
         .is_some_and(|reason| reason.contains("stored only as the design ends")));
 }
 
+/// Changing the final cube's location must not change the imported historical cube.
+#[test]
+fn a_base_feature_import_uses_stored_topology_instead_of_final_topology() {
+    fn translate_origins(value: &mut Value) {
+        match value {
+            Value::Object(fields) => {
+                for (key, child) in fields {
+                    if key == "origin" || key == "position" {
+                        if let Some(x) = child.get_mut("x") {
+                            *x = json!(x.as_f64().unwrap() + 100.0);
+                        }
+                    } else {
+                        translate_origins(child);
+                    }
+                }
+            }
+            Value::Array(rows) => rows.iter_mut().for_each(translate_origins),
+            _ => {}
+        }
+    }
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let model = based_cube_changed_later(true);
+    let coordinates = |model: &Model| {
+        let (document, _) = convert(model, &writer);
+        assert_eq!(document["features"][0]["type"], "import");
+        let (bytes, _) = written_with(model, &writer);
+        let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut step = String::new();
+        archive
+            .by_name(document["features"][0]["step_blob"].as_str().unwrap())
+            .unwrap()
+            .read_to_string(&mut step)
+            .unwrap();
+        step.lines()
+            .filter(|line| line.contains("CARTESIAN_POINT"))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let original = coordinates(&model);
+    assert!(!original.is_empty());
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    translate_origins(&mut wire["geometry"]);
+    let moved = Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    };
+    assert_eq!(coordinates(&moved), original);
+}
+
 /// A missing recipe with only synthetic cube topology, optionally retained at its producer.
 fn fallback_cube(stored: bool, later: bool, op: &str) -> Model {
     let mut model = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
@@ -9688,7 +9747,7 @@ fn fallback_cube(stored: bool, later: bool, op: &str) -> Model {
             .retain(|f| f["ordinal"].as_u64() < Some(2));
     }
     if stored {
-        let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+        let nests = based_cube_changed_later_fixture(true).1;
         wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
         wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
     }
@@ -9898,7 +9957,7 @@ fn an_ordinary_loft_refusal_keeps_its_reason_with_a_stored_result() {
         .find(|row| row["definition"]["value"]["kind"] == "loft")
         .unwrap()["id"]
         .clone();
-    let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+    let nests = based_cube_changed_later_fixture(true).1;
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = producer;
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -9920,7 +9979,7 @@ fn an_ordinary_loft_refusal_keeps_its_reason_with_a_stored_result() {
 fn measured_inference_precedes_an_eligible_stored_result() {
     let mut model = unresolved_square_selection(&[]);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+    let nests = based_cube_changed_later_fixture(true).1;
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = wire["model"]["features"][1]["id"].clone();
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -11015,7 +11074,6 @@ fn attached_plate_on(near: f64, radius: f64, extra: bool, attached: usize) -> Mo
 }
 
 #[test]
-#[ignore = "cadmpeg's design layer does not state an attached plate and its bend yet"]
 fn an_attached_plate_and_its_bend_become_one_edge_flange() {
     let (document, report) = convert(
         &attached_plate(3.0, 2.0, false),
@@ -11042,7 +11100,6 @@ fn an_attached_plate_and_its_bend_become_one_edge_flange() {
 }
 
 #[test]
-#[ignore = "cadmpeg's design layer does not state an attached plate and its bend yet"]
 fn a_plate_attached_along_two_edges_is_one_flange_on_both() {
     let (document, report) = convert(
         &attached_plate_on(3.0, 2.0, false, 2),
@@ -11091,7 +11148,6 @@ fn a_plate_starting_at_the_outer_face_is_the_same_edge_flange() {
 }
 
 #[test]
-#[ignore = "cadmpeg's design layer does not state an attached plate and its bend yet"]
 fn an_attached_plate_that_is_not_a_plain_edge_flange_is_refused() {
     for (model, reason) in [
         (attached_plate(3.0, 2.0, true), "not one rectangle"),
@@ -11675,7 +11731,7 @@ fn parameters_alone() -> Model {
         ],
     });
     Model {
-        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ir: common::design_fixture(wire),
         fidelity: None,
         name: "Parameters".to_owned(),
         source_file: Some("Parameters.f3d".to_owned()),
@@ -12560,7 +12616,7 @@ fn curved_end_with_stored_result(op: &str, symmetric: bool) -> Model {
         ended["definition"]["value"]["value"]["extent"]["kind"] = json!("symmetric");
     }
     features.push(later);
-    let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+    let nests = based_cube_changed_later_fixture(true).1;
     wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
     wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#3");
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -14813,6 +14869,10 @@ fn split_history_cli() -> Option<PathBuf> {
 /// history body consumed by the Split with a nest of its own. `kept`: whether the source
 /// keeps that history body.
 fn split_of_a_consumed_cube(kept: bool) -> Model {
+    split_of_a_consumed_cube_fixture(kept).0
+}
+
+fn split_of_a_consumed_cube_fixture(kept: bool) -> (Model, Value) {
     let base = split_cube(0.0, false, None);
     let middle = cube_right(&base) - 5.0;
     let mut wire = dutchman_core::ir_wire::to_value(&split_cube(middle, false, None).ir).unwrap();
@@ -14843,10 +14903,13 @@ fn split_of_a_consumed_cube(kept: bool) -> Model {
             "topology": topology,
         }]);
     }
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        ..base
-    }
+    (
+        Model {
+            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ..base
+        },
+        wire,
+    )
 }
 
 #[test]
@@ -14889,8 +14952,11 @@ fn a_split_of_a_body_that_exists_only_earlier_imports_it_first() {
 /// The consumed cube made by a Base Feature: one history body, produced by the Base Feature and
 /// consumed by the Split, which works on the body the Base Feature's import already named.
 fn split_of_a_based_cube() -> Model {
-    let model = split_of_a_consumed_cube(true);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    split_of_a_based_cube_fixture().0
+}
+
+fn split_of_a_based_cube_fixture() -> (Model, Value) {
+    let (model, mut wire) = split_of_a_consumed_cube_fixture(true);
     wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#1");
     wire["model"]["features"].as_array_mut().unwrap().insert(
         0,
@@ -14899,18 +14965,20 @@ fn split_of_a_based_cube() -> Model {
             "definition": {"kind": "operation", "value": {"kind": "base_feature", "value": {"bodies": {"kind": "unresolved"}}}},
             "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}),
     );
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        ..model
-    }
+    (
+        Model {
+            ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+            ..model
+        },
+        wire,
+    )
 }
 
 /// The same, but the Split's target is native: the source does not resolve which body it
 /// splits, and the history body it consumed says so instead.
 #[test]
 fn a_split_with_a_native_target_splits_the_body_it_consumed() {
-    let model = split_of_a_based_cube();
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let (model, mut wire) = split_of_a_based_cube_fixture();
     let split = wire["model"]["features"]
         .as_array_mut()
         .unwrap()
@@ -14952,8 +15020,7 @@ fn a_split_of_a_base_features_body_does_not_import_it_twice() {
 /// history already names (the Base Feature's final body): the Split works on that body.
 #[test]
 fn a_consumed_body_without_a_producer_reuses_the_body_it_is_a_state_of() {
-    let consumed = split_of_a_consumed_cube(true);
-    let nests = dutchman_core::ir_wire::to_value(&consumed.ir).unwrap();
+    let (_, nests) = split_of_a_consumed_cube_fixture(true);
     let middle = cube_right(&split_cube(0.0, false, None)) - 5.0;
     let model = split_cube(middle, false, None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -15029,8 +15096,7 @@ impl dutchman_solidcraft::SolidCraftEvaluator for HalfAfterSplit {
 /// the checkpoint must not compare the import helper (a whole body) with the stored half.
 #[test]
 fn a_split_checkpoint_is_not_taken_at_the_import_helper_before_it() {
-    let model = split_of_a_consumed_cube(true);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let (model, mut wire) = split_of_a_consumed_cube_fixture(true);
     let split = feature_row(&mut wire, "f3d:model:feature#4");
     split["source_properties"] = json!({"body_centers": "1:2.5,5,5", "body_centers_exact": "1"});
     let model = Model {
@@ -15052,8 +15118,7 @@ fn a_split_checkpoint_is_not_taken_at_the_import_helper_before_it() {
 
 #[test]
 fn a_split_reuses_a_base_import_selected_by_the_final_body_identity() {
-    let model = split_of_a_based_cube();
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let (model, mut wire) = split_of_a_based_cube_fixture();
     wire["model"]["features"][0]["definition"]["value"]["value"]["bodies"] = json!({"kind": "resolved", "value": {"bodies": ["synthetic:cube:body#0"], "native": "synthetic selection"}});
     let model = Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
@@ -15072,8 +15137,7 @@ fn a_split_reuses_a_base_import_selected_by_the_final_body_identity() {
 
 #[test]
 fn a_split_with_several_consumed_history_bodies_is_refused_by_name() {
-    let model = split_of_a_consumed_cube(true);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let (model, mut wire) = split_of_a_consumed_cube_fixture(true);
     let mut other = wire["model"]["history_bodies"][0].clone();
     other["id"] = json!("synthetic:history-body:other#h1");
     wire["model"]["history_bodies"]
@@ -15547,7 +15611,7 @@ fn unsupported_modify_options_explain_what_stops_history() {
     for family in ["thread", "detailed_thread"] {
         cases.push((
             json!({"kind": "unresolved", "value": {"family": family}}),
-            "threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces and whether it is cosmetic or modeled are unknown",
+            "threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown",
         ));
     }
     cases.push((
@@ -19519,7 +19583,7 @@ fn face_extrudes_on_imported_history_bases_require_matching_results() {
                 "bodies": [body], "native": "synthetic:base#1"
             }}}
         }});
-        let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+        let nests = based_cube_changed_later_fixture(true).1;
         wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
         wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -19962,7 +20026,7 @@ fn offset_faces_count_live_bodies_instead_of_source_aliases() {
         }});
         // The historical base import binds both the final source ID and its
         // historical ID to the same written body name through the real mapper.
-        let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+        let nests = based_cube_changed_later_fixture(true).1;
         wire["model"]["history_bodies"] = nests["model"]["history_bodies"].clone();
         wire["model"]["history_bodies"][0]["produced_by"] = json!("f3d:model:feature#2");
         if second_body {
@@ -20578,22 +20642,38 @@ fn sketch_entity_distances_keep_expressions_driving_geometry() {
 /// `cube_with_history` with the extrude's own parameter `d1` (an AlongDistance, as the source
 /// kind names it) reading a user parameter `Height`.
 fn cube_with_height_parameter(sign: f64) -> Model {
-    let mut model = cube_with_history(10.0, first_profile(), None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    height_parameter_model(sign, false)
+}
+
+/// The extrude's blind distance as a dimension: a literal, or bound to `d1` (negated when
+/// `d1` holds a negative value, as the design states a signed binding).
+fn bound_distance_extent(bound: bool, negated: bool) -> Option<Value> {
+    bound.then(|| {
+        let kind = if negated { "negated" } else { "parameter" };
+        json!({"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 10.0,
+            "length_parameter": {"kind": kind, "value": "f3d:model:parameter#1"}}}})
+    })
+}
+
+fn height_parameter_model(sign: f64, bound: bool) -> Model {
+    let mut wire = cube_wire_with_history(
+        10.0,
+        first_profile(),
+        bound_distance_extent(bound, sign < 0.0),
+    );
     let parameters = wire["model"]["parameters"].as_array_mut().unwrap();
     parameters[0]["expression"] = json!("Height");
     parameters[0]["value"]["value"] = json!(sign * 10.0);
     parameters[0]["dependencies"] = json!(["f3d:model:parameter#3"]);
     parameters[0]["properties"] = json!({"source_kind": "AlongDistance"});
     parameters.push(json!({"id": "f3d:model:parameter#3", "name": "Height", "expression": "10 mm", "value": {"kind": "length", "value": 10.0}, "ordinal": 0, "dependencies": [], "properties": {}}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]
 fn an_extrude_distance_follows_the_parameter_that_sets_it() {
     for sign in [1.0, -1.0] {
-        let model = cube_with_height_parameter(sign);
+        let model = height_parameter_model(sign, true);
         let (document, _) = convert(
             &model,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -20614,23 +20694,20 @@ fn an_extrude_distance_follows_the_parameter_that_sets_it() {
 /// The extrude's distance as an Inventor file states it: a document parameter `d1` of the
 /// form `Height / 2 ul` that no feature owns, bound to the extrude by the feature's
 /// `source_properties`, with the user parameter `Height` (20 mm) behind it.
-fn cube_with_bound_distance_parameter() -> Model {
-    let mut model = cube_with_history(10.0, first_profile(), None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+fn cube_with_bound_distance_parameter(bound: bool) -> Model {
+    let mut wire =
+        cube_wire_with_history(10.0, first_profile(), bound_distance_extent(bound, false));
     let parameters = wire["model"]["parameters"].as_array_mut().unwrap();
     parameters[0].as_object_mut().unwrap().remove("owner");
     parameters[0]["expression"] = json!("(Height) / (2 ul)");
     parameters[0]["dependencies"] = json!(["f3d:model:parameter#3"]);
     parameters.push(json!({"id": "f3d:model:parameter#3", "name": "Height", "expression": "20 mm", "value": {"kind": "length", "value": 20.0}, "ordinal": 0, "dependencies": [], "properties": {}}));
-    wire["model"]["features"][1]["source_properties"] =
-        json!({"extent_distance_parameter": "f3d:model:parameter#1"});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]
 fn an_inventor_extrude_distance_keeps_its_expression_and_follows_the_user_parameter() {
-    let model = cube_with_bound_distance_parameter();
+    let model = cube_with_bound_distance_parameter(true);
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -20649,7 +20726,7 @@ fn an_inventor_extrude_distance_keeps_its_expression_and_follows_the_user_parame
 
 #[test]
 fn an_inventor_extrude_distance_keeps_its_value_when_the_bound_parameter_differs() {
-    let mut model = cube_with_bound_distance_parameter();
+    let mut model = cube_with_bound_distance_parameter(false);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     wire["model"]["parameters"][0]["value"]["value"] = json!(7.0);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -20947,16 +21024,14 @@ fn an_inventor_part_keeps_its_parameter_expressions() {
         );
     }
     // The extrude distance is bound to d5 when the decoder records which parameter sets it
-    // (cadmpeg's `extent_distance_parameter`); before that it is the plain 30 mm.
+    // (the projection's `bound_parameter`); before that it is the plain 30 mm.
     let wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let decoder_binds_distance = wire["model"]["features"]
         .as_array()
         .is_some_and(|features| {
-            features.iter().any(|f| {
-                f["source_properties"]
-                    .get("extent_distance_parameter")
-                    .is_some()
-            })
+            features
+                .iter()
+                .any(|f| f["source_properties"].get("bound_parameter").is_some())
         });
     let extrude = document["features"]
         .as_array()
@@ -20994,6 +21069,18 @@ fn a_partial_revolve_angle_follows_the_parameter_that_sets_it() {
         {"id": "f3d:model:parameter#2", "name": "Turn", "expression": "90 deg", "value": {"kind": "angle", "value": std::f64::consts::FRAC_PI_2}, "ordinal": 0, "dependencies": [], "properties": {}},
     ]);
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    // The switch records the operand's parameter identity in the design operation;
+    // matching an owned parameter's evaluated value alone does not state a binding.
+    let mut design = serde_json::to_value(&model.ir).unwrap();
+    let revolve = design["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["id"] == "f3d:model:feature#2")
+        .unwrap();
+    revolve["definition"]["operation"]["value"]["span"]["end"]["value"] =
+        json!({"kind":"parameter","value":"f3d:model:parameter#1"});
+    model.ir = dutchman_core::ir_wire::from_value(design).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -21855,11 +21942,10 @@ fn unresolved_square_selection(selected: &[u32]) -> Model {
         .collect();
     let profile = json!({"kind": "sketch_selection", "value": {"sketch": SKETCH,
         "selections": if ids.is_empty() {vec!["synthetic:native:selection#one".to_owned()]} else {ids}}});
-    let mut model = cube_with_history(10.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["sketches"][0]["profiles"] = json!([]);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    // The native design selection has no resolved region. Reading the projected
+    // view back through the fixture adapter would reconstruct a loop arena and
+    // replace that absence with evidence the source never supplied.
+    cube_with_history(10.0, profile, None)
 }
 
 #[test]
@@ -22524,7 +22610,18 @@ fn a_design_history_stops_at_a_first_feature_that_is_not_projected() {
     let (document, report) = projected(design_cube(vec![native, block], &[(1, 2)], None));
     let history = history_line(&report);
     assert!(history.contains("Vendor step"), "{history}");
-    assert!(history.contains("not mapped yet"), "{history}");
+    let blocked = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Vendor step"))
+        .unwrap();
+    assert_eq!(blocked.status, dutchman_core::FeatureStatus::Blocked);
+    assert_eq!(
+        blocked.reason.as_deref(),
+        Some("the source states only its own kind")
+    );
     assert!(
         report
             .losses()
@@ -22613,11 +22710,15 @@ fn a_design_extent_the_design_leaves_unstated_is_refused_not_guessed() {
         .remove("span");
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (_, report) = projected(model);
-    assert!(
-        history_line(&report).contains("native is not mapped yet"),
-        "{}",
-        history_line(&report)
-    );
+    let blocked = report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .find(|feature| feature.name.as_deref() == Some("Block"))
+        .unwrap();
+    assert_eq!(blocked.status, dutchman_core::FeatureStatus::Blocked);
+    assert_eq!(blocked.reason.as_deref(), Some("it states no extent"));
 }
 
 #[test]
@@ -23194,6 +23295,7 @@ struct MeasuringEvaluator {
     missing_measurement: Option<(&'static str, &'static str)>,
     missing_only_second: bool,
     concentric: bool,
+    wrong_measurement: Option<(&'static str, f64)>,
 }
 
 impl MeasuringEvaluator {
@@ -23240,6 +23342,13 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
             Some(None) => vec![Self::body(0.0), Self::body(20.0)],
         };
         let mut result = json!({"bodies": bodies, "timeline": [], "total": {"faces": 6}});
+        if label == "history" {
+            if let Some((field, value)) = self.wrong_measurement {
+                for body in result["bodies"].as_array_mut().unwrap() {
+                    body[field] = json!(value);
+                }
+            }
+        }
         if let Some((_, field)) = self.missing_measurement.filter(|(side, _)| {
             *side == label
                 && (!self.missing_only_second || Self::swept(design) == Some(Some(false)))
@@ -23301,6 +23410,36 @@ impl dutchman_solidcraft::SolidCraftEvaluator for MeasuringEvaluator {
                 })
             })
             .collect()
+    }
+}
+
+// The second square is measured last and sits elsewhere; the reason must still name the
+// failure of the first, whose position matches. A synthetic evaluator isolates reporting from kernel replay. These are deliberately
+// wrong regions: richer diagnostics must never admit them.
+#[test]
+fn refused_profile_regions_report_the_failed_measurement() {
+    for (field, value, word) in [
+        ("volume_mm3", 2000.0, "volume"),
+        ("area_mm2", 1200.0, "area"),
+    ] {
+        let host = std::sync::Arc::new(MeasuringEvaluator {
+            wrong_measurement: Some((field, value)),
+            ..MeasuringEvaluator::default()
+        });
+        let (_, report) = convert(
+            &two_square_selection(),
+            &SolidCraftWriter::new().evaluator(host),
+        );
+        let extrude = &report.outcome().unwrap().features[1];
+        assert_eq!(
+            extrude.status,
+            dutchman_core::FeatureStatus::Blocked,
+            "{report:?}"
+        );
+        assert!(extrude.inferred.is_none());
+        let reason = extrude.reason.as_deref().unwrap();
+        assert!(reason.contains(word), "{reason}");
+        assert!(reason.contains("closest candidate"), "{reason}");
     }
 }
 
@@ -28703,7 +28842,7 @@ fn drilled_cube(points: &[[f64; 2]], direction: [f64; 3]) -> Model {
         "shape": {"construction": {"kind": "form", "value": {"kind": {"kind": "simple"}}}, "diameter": 3.0},
         "extent": {"kind": "through_all"}}}}, "source_properties": {}, "source_content": []}));
     Model {
-        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..base
     }
 }
@@ -28794,5 +28933,209 @@ fn editing_a_neighbour_preserves_a_typed_feature_definition() {
             .find(|row| row["id"] == feature["id"])
             .unwrap();
         assert_eq!(preserved["definition"], feature["definition"]);
+    }
+}
+
+/// The example cube history with a join extrude after the cube, a second one after that, and a
+/// timeline container whose rollback bar sits before `bar` (`None`: at the end).
+/// `suppress` names the features the source suppresses. Joining 10 mm square extrudes of
+/// length 20 would make the final body twice the cube, so a replay that builds past the bar
+/// differs from the source's stored cube.
+fn rolled_back_history(bar: Option<&str>, suppress: &[&str]) -> Model {
+    let base = cube_with_history(10.0, first_profile(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let boss = |key: u32, name: &str, ordinal: u32| {
+        json!({"id": format!("f3d:model:feature#{key}"), "ordinal": ordinal, "name": name,
+            "suppressed": suppress.contains(&name), "dependencies": ["f3d:model:feature#2"],
+            "outputs": ["synthetic:cube:body#0"],
+            "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {
+                "profile": {"kind": "planar", "value": first_profile()},
+                "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"},
+                "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 20.0}}},
+                "op": "join"}}},
+            "source_properties": {}, "source_content": []})
+    };
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    features.push(boss(3, "Boss A", 2));
+    features.push(boss(4, "Boss B", 3));
+    let member = |key: u32| json!({"kind": "feature", "value": format!("f3d:model:feature#{key}")});
+    let rollback = match bar {
+        Some(name) => {
+            let key = match name {
+                "Boss A" => 3,
+                _ => 4,
+            };
+            json!({"kind": "before", "value": member(key)})
+        }
+        None => json!({"kind": "end"}),
+    };
+    // Set the bar on the actual design timeline after installing the new features.
+    // Replacing its identity in the model-view fixture leaves the scope root dangling.
+    let ir = common::legacy::from_value(wire).unwrap();
+    let mut wire = serde_json::to_value(ir).unwrap();
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    let timeline = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap();
+    timeline["value"]["rollback"] = rollback;
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..base
+    }
+}
+
+fn timeline_names(document: &Value) -> Vec<String> {
+    document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|feature| feature["name"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_rollback_bar_becomes_the_timeline_marker_and_the_later_features_stay_live() {
+    let (document, report) = convert(
+        &rolled_back_history(Some("Boss A"), &[]),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    // Base sketch and Block lie before the bar.
+    assert_eq!(document["marker"], 2, "{document}");
+    assert_eq!(
+        timeline_names(&document)[..4],
+        ["Base sketch", "Block", "Boss A", "Boss B"]
+    );
+    for feature in &document["features"].as_array().unwrap()[..4] {
+        assert_eq!(feature["suppressed"], false, "{feature}");
+    }
+    assert!(
+        history_line(&report).contains("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+}
+
+#[test]
+fn a_source_without_a_rollback_writes_no_marker() {
+    let (document, _) = convert(
+        &rolled_back_history(None, &[]),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(document.get("marker").is_none(), "{document}");
+    assert!(timeline_names(&document).contains(&"Boss B".to_owned()));
+    let plain = convert(
+        &cube_with_history(10.0, first_profile(), None),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(plain.0.get("marker").is_none());
+}
+
+#[test]
+fn a_suppressed_feature_and_the_rollback_bar_are_distinct_states() {
+    // Boss A is suppressed in the source (left out); the bar sits before Boss B.
+    let (document, report) = convert(
+        &rolled_back_history(Some("Boss B"), &["Boss A"]),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let names = timeline_names(&document);
+    assert!(!names.iter().any(|name| name == "Boss A"), "{names:?}");
+    // The suppressed feature takes no row; the bar is after the sketch and Block.
+    assert_eq!(document["marker"], 2, "{document}");
+    let after = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["name"] == "Boss B")
+        .unwrap();
+    assert_eq!(after["suppressed"], false);
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("suppressed in the source")));
+}
+
+#[test]
+fn the_body_at_the_marker_is_the_one_the_replay_is_checked_against() {
+    let Some(cli) = solidcraft() else { return };
+    let model = rolled_back_history(Some("Boss A"), &[]);
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
+    );
+    // The stored cube is the state at the bar; building Boss A and B would double it.
+    assert_eq!(document["marker"], 2, "{document}");
+    assert!(
+        history_line(&report).contains("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let volume = volumes(&cli, &written(&model).0);
+    assert_eq!(volume.len(), 1);
+    assert!((volume[0] - 1000.0).abs() / 1000.0 < dutchman_solidcraft::VOLUME_TOLERANCE);
+}
+
+#[test]
+fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
+    for circles in [false, true] {
+        let mut model = cube_with_history(2.0, whole_sketch(), None);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let (entities, rings) = if circles {
+            (
+                vec![circle(1, [0.0, 0.0], 4.0), circle(2, [4.0, 0.0], 4.0)],
+                vec![vec![1], vec![2]],
+            )
+        } else {
+            (
+                vec![
+                    line(1, [0.0, 0.0], [4.0, 0.0]),
+                    line(2, [4.0, 0.0], [4.0, 4.0]),
+                    line(3, [4.0, 4.0], [0.0, 4.0]),
+                    line(4, [0.0, 4.0], [0.0, 0.0]),
+                    line(5, [4.0, 0.0], [8.0, 0.0]),
+                    line(6, [8.0, 0.0], [8.0, 4.0]),
+                    line(7, [8.0, 4.0], [4.0, 4.0]),
+                ],
+                vec![vec![1, 2, 3, 4], vec![5, 6, 7, 2]],
+            )
+        };
+        let regions: Vec<Value> =
+            rings
+                .iter()
+                .enumerate()
+                .map(|(i, ring)| {
+                    let boundary: Vec<Value> = ring.iter().map(|key| json!({
+                "entity":format!("f3d:model:sketch-entity#{key}"),
+                "parameter_range":[0.0, if circles {std::f64::consts::TAU} else {1.0}],
+                "reversed": !circles && i == 1 && *key == 2
+            })).collect();
+                    json!({"kind":"trimmed","outer_boundary":boundary,"hole_boundaries":[]})
+                })
+                .collect();
+        wire["model"]["sketch_entities"] = json!(entities);
+        wire["model"]["sketch_constraints"] = json!([]);
+        wire["model"]["features"][1]["outputs"] = json!([]);
+        wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = json!({
+            "kind":"planar","value":{"kind":"sketch_regions","value":{
+                "sketch":SKETCH,"regions":regions}}});
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{report:?}"
+        );
+        let extrude = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "extrude")
+            .unwrap();
+        assert_eq!(extrude["profiles"]["type"], "points");
+        assert_eq!(extrude["profiles"]["points"].as_array().unwrap().len(), 2);
     }
 }

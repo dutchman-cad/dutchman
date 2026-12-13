@@ -9,7 +9,7 @@ part's ACIS binary body in `SAB_DATA` and is written as geometry in the output d
 geometry. cadmpeg attempts to read and project that model into its design layer;
 it reports a history-stream loss when the model cannot be read or projected.
 Where cadmpeg projects it, Dutchman writes the features it can map as editable history:
-the origin point, axes and principal planes, and extrusions, including one whose depth is
+the origin point, axes, and principal planes and extrusions, including one whose depth is
 driven by a parameter (the parameter's name is kept on the feature as a source property).
 The history stops at the first feature it can't map, and the rest of the part comes across
 as geometry, with a loss for each feature that stopped it. When no history rows are written
@@ -18,5 +18,19 @@ because the model can't be read at all, the report names this output loss as
 converted geometry can be edited in SolidCraft.
 
 If the file cannot be read or has no usable ACIS body, export STEP from Alibre
-Design and convert that export instead. Alibre assemblies (`.AD_ASM`) are not
-supported yet.
+Design and convert that export instead.
+
+## Assemblies
+
+Dutchman converts `.AD_ASM` assemblies. cadmpeg reads the assembly and the component
+files it places, so keep the part files (`.AD_PRT`, and sub-assemblies `.AD_ASM`) in the
+same folder as the assembly, with the names Alibre saved them under. A file name that
+differs only in letter case is found. The converted design holds each component placed
+where the assembly places it, the grounded component, the assembly's constraints as joints,
+and its configurations as design configurations.
+
+A component file that is not beside the assembly is not read. The component stays placed
+as an empty reference, and the report names it with
+`alibre/assembly.member-unavailable` and the reason. The parts' own feature history is
+still not written, as for a part; the report names it with `alibre/history.not-supported`.
+A diagnostic bundle for an assembly includes the component files beside it.

@@ -288,7 +288,7 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
     for target in [
         "0.29.0", "0.30.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0", "0.45.0", "0.46.0",
         "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.53.0", "0.54.0", "0.55.0", "0.56.0",
-        "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0",
+        "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0",
     ] {
         let mut report = Report::default();
         let mut bytes = Vec::new();
@@ -3273,6 +3273,12 @@ fn bound_components_with_wire(stored: bool) -> Model {
             .as_array_mut()
             .unwrap()
             .push(json!(body));
+        // Stored operations carry their body list in the design definition. Editing
+        // projected outputs alone leaves the original stored operands unchanged.
+        wire["design"]["features"][0]["definition"]["operation"]["value"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!(body));
     }
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model.assembly = dutchman_core::local_assembly(&model).unwrap();
@@ -3307,7 +3313,14 @@ fn saved_wire_edges_keep_the_solid_appearance_in_each_placement() {
             .filter(|feature| feature["type"] == "import" && feature["suppressed"] == false)
             .collect();
         assert_eq!(imports.len(), 1);
-        assert!(imports[0].get("body_names").is_none());
+        // The design-layer path may state the import name explicitly. Either
+        // representation must name only the solid, never the saved edge.
+        if let Some(names) = imports[0].get("body_names") {
+            assert_eq!(
+                names,
+                &json!([if stored { "Stored solid" } else { "Block" }])
+            );
+        }
         let name = doc["appearances"]["bodies"]
             .as_object()
             .unwrap()
@@ -3340,10 +3353,12 @@ fn saved_wire_edges_keep_the_solid_bodys_original_name() {
             .iter()
             .find(|feature| feature["type"] == "import" && feature["suppressed"] == false)
             .unwrap();
-        // These are the names of the STEP products used before wire-edge
-        // correspondence was available, rather than the solid's CADIR "Body".
-        assert!(import.get("body_names").is_none());
+        // Preserve the original STEP product name whether correspondence is
+        // implicit or stated explicitly by the design-layer import.
         let expected = if stored { "Stored solid" } else { "Block" };
+        if let Some(names) = import.get("body_names") {
+            assert_eq!(names, &json!([expected]));
+        }
         assert!(doc["appearances"]["bodies"].get(expected).is_some());
         let mut archive = ZipArchive::new(Cursor::new(&bytes)).unwrap();
         let mut step = String::new();
@@ -3401,6 +3416,10 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
                 .as_array_mut()
                 .unwrap()
                 .push(json!(body));
+            wire["design"]["features"][0]["definition"]["operation"]["value"]["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!(body));
         }
         wire["model"]["appearance_bindings"].as_array_mut().unwrap().push(json!({"id": "synthetic:test:binding#unresolved-solid", "target": {"entity": {"kind":"body","value":body}}, "appearance": "synthetic:test:appearance#blue", "channels": {}}));
         model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
@@ -3429,8 +3448,10 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
         let notes: Vec<_> = report
             .losses()
             .iter()
-            .filter(|l| l.subject == "appearance" || l.subject.ends_with(": appearance"))
+            .filter(|l| l.code.as_deref() == Some("dutchman/appearance.unwritable-body"))
             .collect();
+        // cadmpeg also reports STEP appearance reductions. Count Dutchman's
+        // diagnosis of the unwritable sibling, not the encoder's internals.
         assert_eq!(notes.len(), 1, "{:?}", report.losses());
         assert_eq!(
             notes[0].code.as_deref(),
@@ -3449,7 +3470,9 @@ fn an_unwritable_sibling_keeps_the_written_bodys_appearance() {
             .unwrap()
             .iter()
             .filter(|feature| feature["type"] == "import" && feature["suppressed"] == false)
-            .all(|feature| feature.get("body_names").is_none()));
+            .all(|feature| feature.get("body_names").is_none_or(|names| {
+                names == &json!([if stored { "Stored solid" } else { "Block" }])
+            })));
         if let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) {
             assert_eq!(evaluate(&cli, &bytes).len(), 2);
         }

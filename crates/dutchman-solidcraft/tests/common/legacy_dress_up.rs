@@ -36,6 +36,10 @@ pub(super) fn selection(value: &Value, kind: &str) -> Option<Value> {
     ) {
         return Some(json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}));
     }
+    if kind == "edge" && value.get("kind")?.as_str()? == "generated" {
+        let rows: Option<Vec<_>> = value.pointer("/value/edges")?.as_array()?.iter().map(|edge| Some(json!({"target":{"kind":"native","value":{}},"native":{"codec":"synthetic","value":{"kind":"text","value":edge.get("local_id")?}}}))).collect();
+        return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":rows?}}));
+    }
     if kind == "body" && value.get("kind")?.as_str()? == "generated" {
         let bodies = value.pointer("/value/bodies")?.as_array()?;
         let producer = bodies.first()?.get("feature")?;
@@ -68,7 +72,22 @@ pub(super) fn selection(value: &Value, kind: &str) -> Option<Value> {
         name if name == plural => value.get("value")?.as_array()?,
         _ => return None,
     };
-    Some(picks(ids, kind))
+    let mut selected = picks(ids, kind);
+    if kind == "body" && value["kind"] == "historical" {
+        for pick in selected["picks"]["value"].as_array_mut()? {
+            pick["target"] = json!({"kind":"feature_result","value":super::super::feature_id(1)});
+        }
+    }
+    Some(selected)
+}
+
+// A final-body face pick does not claim membership of the feature's input.
+fn faces(value: &Value) -> Option<Value> {
+    let mut selected = selection(value, "face")?;
+    if value.get("kind")?.as_str()? == "faces" {
+        selected["at"] = json!({"kind":"current"});
+    }
+    Some(selected)
 }
 
 pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
@@ -94,11 +113,23 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
                     "distance_angle" => {
                         json!({"kind":"distance_angle","value":{"distance":lit(dimension.get("distance")?.clone()),"angle":lit(dimension.get("angle")?.clone())}})
                     }
+                    "asymmetric" => {
+                        json!({"kind":"offsets","value":{"first":lit(dimension.get("offset_one")?.clone()),"second":lit(dimension.get("offset_two")?.clone())}})
+                    }
                     "variable" => {
                         let points: Option<Vec<_>> = dimension.get("points")?.as_array()?.iter().map(|point| Some(json!({"at":{"kind":"parameter","value":{"along":{"kind":"chain"},"fraction":lit(point.get("parameter")?.clone())}},"value":lit(point.get("radius")?.clone())}))).collect();
                         json!({"kind":"variable","value":{"points":points?}})
                     }
                     _ => return None,
+                };
+                // Dimension-refusal fixtures need a typed selection even when no edge
+                // identity is available in the current design selection vocabulary.
+                let edges = if kind == "fillet"
+                    && matches!(dimension.get("kind")?.as_str()?, "variable" | "asymmetric")
+                {
+                    json!({"at":{"kind":"input"},"picks":{"kind":"unread"}})
+                } else {
+                    edges
                 };
                 let mut set = if kind == "fillet" {
                     json!({"kind":"edges","edges":edges,"section":{"size":size},"hold":[null,null]})
@@ -115,7 +146,7 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
             json!({"sets":sets,"controls":{"corners":[],"limits":[],"transitions":[]}})
         }
         "draft" => {
-            let plane = selection(value.pointer("/anchor/plane")?, "face")?;
+            let plane = faces(value.pointer("/anchor/plane")?)?;
             let outward = value.get("outward")?.as_bool()?;
             let angle = value.get("angle")?.as_f64()?.abs();
             let neutral = json!({"inputs":[{"reference":{"kind":"picks","value":plane}}],"after":[],"resolved_in":{}});
@@ -128,13 +159,13 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
             } else {
                 "one"
             };
-            json!({"sets":[{"faces":selection(value.get("faces")?,"face")?,"angle":{"kind":angle_kind,"value":lit(json!(angle))}}],"neutral":neutral,"pull":pull})
+            json!({"sets":[{"faces":faces(value.get("faces")?)?,"angle":{"kind":angle_kind,"value":lit(json!(angle))}}],"neutral":neutral,"pull":pull})
         }
         "shell" => {
-            json!({"removed":selection(value.get("removed_faces")?,"face")?,"faces":[],"thickness":{"kind":"one_side","value":{"value":lit(value.get("thickness")?.clone()),"side":{"kind":if value.get("outward")?.as_bool()? {"outside"} else {"inside"}}}}})
+            json!({"removed":faces(value.get("removed_faces")?)?,"faces":[],"thickness":{"kind":"one_side","value":{"value":lit(value.get("thickness")?.clone()),"side":{"kind":if value.get("outward")?.as_bool()? {"outside"} else {"inside"}}}}})
         }
         "move_face" if value.pointer("/motion/kind")?.as_str()? == "offset" => {
-            json!({"sets":[{"faces":selection(value.get("faces")?,"face")?,"distance":lit(value.pointer("/motion/distance")?.clone())}],"result":{"kind":"move"}})
+            json!({"sets":[{"faces":faces(value.get("faces")?)?,"distance":lit(value.pointer("/motion/distance")?.clone())}],"result":{"kind":"move"}})
         }
         "pattern" => {
             let seeds = value.get("seeds")?.as_array()?;
@@ -238,6 +269,14 @@ fn layout(value: &Value) -> Option<Value> {
             let path = match value.get("path") {
                 Some(path) if path["kind"] == "sketch" => {
                     super::profile(path.get("value")?.as_str()?)
+                }
+                Some(path) if path["kind"] == "sketch_curves" => {
+                    let picks: Vec<_> = path["value"]["curves"]
+                        .as_array()?
+                        .iter()
+                        .map(|id| json!({"target":{"kind":"sketch_entity","value":id}}))
+                        .collect();
+                    json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}})
                 }
                 Some(_) => json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}),
                 None => json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[]}}),

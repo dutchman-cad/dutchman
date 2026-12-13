@@ -1060,13 +1060,12 @@ mod map_tests {
                 false,
             )];
             let features = if feature_reference {
-                let mut feature = crate::testing::feature(
+                let feature = crate::testing::feature(
                     1,
                     0,
                     "Plane",
                     json!({"kind": "datum_principal_plane", "value": {"plane": "top"}}),
                 );
-                feature["source_properties"] = json!({"expression": "unbounded / 2"});
                 json!([feature])
             } else {
                 parameters.push(parameter(
@@ -1078,7 +1077,15 @@ mod map_tests {
                 ));
                 json!([])
             };
-            let model = with(cube(), features, json!(parameters));
+            let mut model = with(cube(), features, json!(parameters));
+            if feature_reference {
+                // State the reference in the design layer: `with` intentionally drops
+                // legacy source properties when constructing its native feature.
+                let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+                wire["design"]["features"][0]["definition"]["operation"]["value"]
+                    ["native_options"] = json!({"test:reference": {"kind": "integer", "value": {"kind": "parameter", "value": "f3d:model:parameter#1"}}});
+                model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+            }
             let (params, _) = map(&model, &mut Report::default());
             assert!(params.iter().any(|p| p["name"] == "unbounded"));
             let doc = crate::document::parameters_design(&model, &params);

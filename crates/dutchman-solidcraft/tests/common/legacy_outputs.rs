@@ -27,6 +27,34 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
         .and_then(Value::as_array)
         .cloned()
         .unwrap_or_default();
+    // Explicit fixture outputs are producer bindings even when a later input
+    // snapshot replaces their checkpoint. Carry that fact in the design name table.
+    let mut names = wire["design"]["names"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    names.retain(|entry| {
+        !features.iter().any(|feature| {
+            entry.pointer("/1/name/value/feature") == feature.get("id")
+                && entry.pointer("/1/name/value/kind").and_then(Value::as_str) == Some("body")
+        })
+    });
+    for feature in &features {
+        for (index, body) in feature["outputs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let entity = json!({"kind":"body","value":body});
+            names.retain(|entry| entry[0] != entity);
+            names.push(json!([entity, {"name":{"kind":"generated","value":{
+                "kind":"body","feature":feature["id"],"role":{"kind":"body"},"index":index
+            }}}]));
+        }
+    }
+    names.sort_by_key(|entry| entry[0]["value"].as_str().unwrap_or_default().to_owned());
+    wire["design"]["names"] = json!(names);
     let containers = wire["design"]["containers"]
         .as_array()
         .cloned()
@@ -59,7 +87,9 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
     evaluations.retain(|e| {
         let generated = e["id"].as_str().unwrap_or_default();
         if generated.starts_with("test:legacy-output-") {
-            return false;
+            // A captured historical tool is a complete retained B-rep, independent
+            // of the sampled input checkpoint a fixture may replace.
+            return e["of"]["kind"] == "tool" && e.get("native_ref").is_none();
         }
         // A fixture may deliberately remove an output binding. Refresh only the
         // adapter-owned output cache; independently captured input states survive.
@@ -98,11 +128,36 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             if let Some(bodies) = declared {
                 outputs = bodies.clone();
             }
+            let generated: Vec<_> = legacy
+                .pointer("/model/feature_result_topologies")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|r| r["output_of"] == feature["id"])
+                .flat_map(|r| r["members"].as_array().into_iter().flatten())
+                .filter(|m| m["kind"] == "body")
+                .map(|m| m["id"].clone())
+                .collect();
+            if outputs.is_empty() {
+                outputs = generated;
+            }
             if outputs.is_empty() && declared.is_none() {
                 continue;
             }
             for output in outputs.iter().filter_map(Value::as_str) {
                 held.insert(output.to_owned());
+            }
+            // A checkpoint with one body and one declared output identifies the
+            // survivor of a join; the earlier held tools are no longer in the state.
+            if outputs.len() == 1
+                && feature
+                    .pointer("/source_properties/body_centers")
+                    .and_then(Value::as_str)
+                    .is_some_and(|text| {
+                        text.split(';').filter(|entry| !entry.is_empty()).count() == 1
+                    })
+            {
+                held.retain(|id| outputs.iter().any(|body| body.as_str() == Some(id)));
             }
             let position = json!({"kind":"state","value":{"kind":"after","value":member}});
             // Explicit captured states are authoritative, including negative fixtures.
@@ -142,6 +197,19 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
                         .iter()
                         .filter(|r| r["id"].as_str().is_some_and(|id| selected.contains(id)))
                         .collect::<Vec<_>>());
+                }
+            }
+            for body in &held {
+                if !records["bodies"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r["id"] == *body)
+                {
+                    records["bodies"]
+                        .as_array_mut()
+                        .unwrap()
+                        .push(json!({"id":body,"kind":"solid"}));
                 }
             }
             capture_checkpoint(feature, &mut records);
@@ -185,14 +253,90 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
                 if transition == Some("changed") {
                     translate_records(&mut tool["content"]["delta"]["records"], [0.0, 0.0, 1.0]);
                 }
-                evaluations.push(tool);
+                if !evaluations
+                    .iter()
+                    .any(|e| e["scope"] == tool["scope"] && e["of"] == tool["of"])
+                {
+                    evaluations.push(tool);
+                }
             }
-            if captured.is_none() {
+            let mut binding_names = Vec::new();
+            for (index, body) in outputs.iter().enumerate() {
+                binding_names.push(
+                    json!([{"kind":"body","value":body}, {"name":{"kind":"generated","value":{
+                        "kind":"body","feature":feature["id"],"role":{"kind":"body"},"index":index
+                    }}}]),
+                );
+            }
+            binding_names
+                .sort_by_key(|entry| entry[0]["value"].as_str().unwrap_or_default().to_owned());
+            if let Some(captured) = evaluations
+                .iter_mut()
+                .find(|e| e["scope"] == scope["definition"] && e["of"] == position)
+            {
+                captured["content"]["delta"]["names"] = json!(binding_names);
+            } else {
+                evaluation["content"]["delta"]["names"] = json!(binding_names);
                 evaluations.push(evaluation);
             }
         }
     }
-    wire["design"]["evaluations"] = json!(evaluations);
+    // Identity-only result fixtures state the producer's tool result, independently
+    // of the full model checkpoint after that feature.
+    for (index, result) in legacy
+        .pointer("/model/feature_result_topologies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+    {
+        let mut records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        records["bodies"] = json!(result["members"].as_array().into_iter().flatten()
+            .filter(|member| member["kind"] == "body")
+            .map(|member| {
+                let id = member["id"].as_str().unwrap();
+                json!({"id":if id.contains('#') { id.to_owned() } else { format!("test:historical:body#{id}") },"kind":"solid"})
+            }).collect::<Vec<_>>());
+        let Some(scope) = scopes.first() else {
+            continue;
+        };
+        let owners: serde_json::Map<String, Value> = records["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|body| {
+                (
+                    body["id"].as_str().unwrap().to_owned(),
+                    scope["definition"].clone(),
+                )
+            })
+            .collect();
+        let tool_of = json!({"kind":"tool","value":result["output_of"]});
+        let declared: BTreeSet<_> = records["bodies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|body| body["id"].as_str())
+            .collect();
+        if evaluations.iter().any(|e| {
+            e["of"] == tool_of && {
+                let held: BTreeSet<_> = e["content"]["delta"]["records"]["bodies"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|body| body["id"].as_str())
+                    .collect();
+                held == declared
+            }
+        }) {
+            continue;
+        }
+        evaluations.retain(|e| e["of"] != tool_of);
+        evaluations.push(json!({"id":format!("test:legacy-result:evaluation#{index}"),"scope":scope["definition"],"status":"current",
+            "of":{"kind":"tool","value":result["output_of"]},
+            "content":{"base":{"kind":"empty"},"delta":{"records":records,"removed":[],"names":[],"owners":owners,"members":{},"instance_bodies":[],"poses":[]}}}));
+    }
+    super::store_evaluations(wire, evaluations);
 }
 
 /// The old synthetic checkpoint shorthand names box centres rather than storing
@@ -329,5 +473,73 @@ mod tests {
             wire["design"]["evaluations"][0]["content"]["delta"]["records"]["bodies"],
             json!([])
         );
+    }
+}
+
+/// Input snapshots replace a checkpoint's geometry, but retain its declared output names.
+pub(super) fn bind_names(wire: &mut Value, legacy: &Value) {
+    let features = legacy["model"]["features"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for evaluation in wire["design"]["evaluations"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        let Some(feature) = features
+            .iter()
+            .find(|feature| evaluation.pointer("/of/value/value/value") == feature.get("id"))
+        else {
+            continue;
+        };
+        // The fixture's centre inventory describes the whole checkpoint, even
+        // when its sampled input view contains only the operated body. Carry
+        // the other declared bodies as identities, without inventing topology.
+        let count = feature
+            .pointer("/source_properties/body_centers")
+            .and_then(Value::as_str)
+            .map(|text| text.split(';').filter(|entry| !entry.is_empty()).count());
+        let geometry = legacy["geometry"]["bodies"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if count == Some(geometry.len()) {
+            let scope = evaluation["scope"].clone();
+            for body in geometry {
+                let held = evaluation["content"]["delta"]["records"]["bodies"]
+                    .as_array_mut()
+                    .unwrap();
+                if !held.iter().any(|known| known["id"] == body["id"]) {
+                    held.push(json!({"id":body["id"],"kind":body["kind"]}));
+                }
+                evaluation["content"]["delta"]["owners"][body["id"].as_str().unwrap()] =
+                    scope.clone();
+            }
+            evaluation["content"]["delta"]["records"]["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .sort_by_key(|body| body["id"].as_str().unwrap().to_owned());
+        }
+        let mut names = evaluation["content"]["delta"]["names"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for (index, body) in feature["outputs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let entity = json!({"kind":"body","value":body});
+            names.retain(|entry| entry[0] != entity);
+            names.push(json!([entity, {"name":{"kind":"generated","value":{
+                "kind":"body","feature":feature["id"],"role":{"kind":"body"},"index":index
+            }}}]));
+        }
+        names.sort_by_key(|entry| {
+            serde_json::from_value::<cadmpeg_ir::design::refs::EntityRef>(entry[0].clone()).unwrap()
+        });
+        evaluation["content"]["delta"]["names"] = json!(names);
     }
 }

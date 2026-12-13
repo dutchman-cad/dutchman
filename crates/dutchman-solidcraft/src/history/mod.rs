@@ -13,6 +13,7 @@ mod blocks;
 mod cap;
 mod chain;
 mod constraints;
+mod corner_join;
 mod crossing;
 mod datum;
 mod delete_face;
@@ -126,6 +127,11 @@ pub(crate) struct History {
     /// What each source row can do to the body's extent, by row, to tell whether the features
     /// after a stop can still make a retained prefix bigger ([`History::unreachable_prefix`]).
     pub(crate) growth: Vec<Growth>,
+    /// The source's rollback position: how many of `features` lie before the rollback bar.
+    /// The features after it are real history that stays unsuppressed and live, just past
+    /// the bar, so the document's timeline marker is written there and the body the source
+    /// stores is the body at the marker. `None` when the source rolls back nothing.
+    pub(crate) marker: Option<usize>,
 }
 
 /// What a source feature can do to the extent of the bodies before it.
@@ -565,10 +571,12 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
     if matches.next().is_some() {
         return;
     }
-    let Ok(state) = ir.resolved_evaluation_state(&evaluation.id, &limits) else {
+    let Some(records) = ctx
+        .states()
+        .and_then(|states| states.records(evaluation.id.as_str()))
+    else {
         return;
     };
-    let records = state.records();
     if [
         records.bodies.len(),
         records.regions.len(),
@@ -622,13 +630,25 @@ fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verif
 }
 
 impl History {
+    /// The timeline marker to write: the rollback position when features of the history lie
+    /// past it, `None` when the marker would sit at the end.
+    pub(crate) fn timeline_marker(&self) -> Option<usize> {
+        self.marker.filter(|marker| *marker < self.features.len())
+    }
+
+    /// The features the source's current body is built from: those before the rollback bar.
+    pub(crate) fn live_features(&self) -> &[Value] {
+        let end = self.timeline_marker().unwrap_or(self.features.len());
+        self.features.get(..end).unwrap_or(&self.features)
+    }
+
     /// What the source features after this history's last body-building feature can do to its
     /// extent, when none of them can build beyond it: `Some(true)` when they only remove
     /// material, `Some(false)` when some round edges. `None` when a later feature may build,
     /// when nothing builds a body in this history, or when no feature follows.
     pub(crate) fn unreachable_prefix(&self) -> Option<bool> {
         let last = self
-            .features
+            .live_features()
             .iter()
             .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
             .filter_map(|feature| self.sources.get(&feature.get("id")?.as_u64()?))
@@ -645,7 +665,7 @@ impl History {
     /// feature that isn't a sketch says. An earlier feature's count can't speak for a later one.
     pub(crate) fn stored_bodies_at_end(&self) -> Option<&[crate::verify::StoredBody]> {
         let last = self
-            .features
+            .live_features()
             .iter()
             .rev()
             .find(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))?;
@@ -720,7 +740,7 @@ pub(crate) fn imported_restated(
         .map_err(|err| dutchman_core::Error::Encode(format!("cannot map appearances: {err}")))?;
     let mut ctx = Context::new(wire.get("model").unwrap_or(&Value::Null))
         .with_geometry(wire.get("geometry").unwrap_or(&Value::Null));
-    ctx.source = Some(model);
+    ctx.set_source(model);
     let ids: Vec<_> = model
         .ir
         .geometry
@@ -1109,6 +1129,8 @@ type ChildIndex<'a> = OnceCell<HashMap<&'a str, Vec<&'a Value>>>;
 struct Context<'a> {
     /// Source for guarded STEP restatement of stored feature bodies.
     source: Option<&'a Model>,
+    source_parameters: std::rc::Rc<OnceCell<Vec<crate::source_params::DesignParameter>>>,
+    states: Option<std::rc::Rc<dutchman_core::design_history::states::StateIndex<'a>>>,
     /// The CADIR `model` object.
     model: &'a Value,
     /// Current topology, separate from the model records on CADIR v11.
@@ -1136,6 +1158,7 @@ struct Context<'a> {
     looks: BTreeMap<String, Value>,
     /// The timeline name each mapped source feature took, by CADIR feature id.
     feature_names: BTreeMap<String, String>,
+    feature_ids: BTreeMap<String, u64>,
     /// Source ids of bends written with their attached plate.
     consumed_bends: std::collections::BTreeSet<String>,
     /// All features making a composite pattern's instance set, including its seeds.
@@ -1196,6 +1219,18 @@ struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
+    fn set_source(&mut self, source: &'a Model) {
+        self.source = Some(source);
+        self.source_parameters = Default::default();
+        self.states = Some(std::rc::Rc::new(
+            dutchman_core::design_history::states::StateIndex::new(&source.ir),
+        ));
+    }
+
+    fn states(&self) -> Option<&dutchman_core::design_history::states::StateIndex<'a>> {
+        self.states.as_deref()
+    }
+
     #[cfg(test)]
     fn testing(model: &'a Value) -> Self {
         Self::new(model).with_geometry(model)
@@ -1204,6 +1239,8 @@ impl<'a> Context<'a> {
     fn new(model: &'a Value) -> Self {
         Context {
             source: None,
+            source_parameters: Default::default(),
+            states: None,
             model,
             geometry: &Value::Null,
             design: &Value::Null,
@@ -1226,6 +1263,7 @@ impl<'a> Context<'a> {
             spatial: BTreeMap::new(),
             looks: BTreeMap::new(),
             feature_names: BTreeMap::new(),
+            feature_ids: BTreeMap::new(),
             consumed_bends: std::collections::BTreeSet::new(),
             pattern_features: BTreeMap::new(),
             pattern_replay_required: false,
@@ -1333,8 +1371,7 @@ impl<'a> Context<'a> {
             return None;
         }
         let producer = feature.get("id")?.as_str()?;
-        let source = self.source?;
-        let made = dutchman_core::design_history::states::made_by(&source.ir, producer);
+        let made = self.states()?.made_by(producer);
         let mut bodies = made
             .iter()
             .filter(|body| body.id == id || body.state_of.as_deref() == Some(id));
@@ -1342,7 +1379,7 @@ impl<'a> Context<'a> {
         if bodies.next().is_some() {
             return None;
         }
-        let records = dutchman_core::design_history::states::topology(&source.ir, nest)?;
+        let records = self.states()?.topology(nest)?;
         let body = records
             .bodies
             .iter()
@@ -1393,22 +1430,41 @@ impl<'a> Context<'a> {
         })
     }
 
-    /// The SolidCraft name of the parameter the source feature names under the
-    /// `source_properties` key `key`, when that parameter holds `magnitude` (mm or radians)
-    /// as its own value. The name is inside `abs()` when the source signs it.
-    fn bound_parameter(&self, feature: &Value, key: &str, magnitude: f64) -> Option<String> {
-        let id = feature.pointer("/source_properties")?.get(key)?.as_str()?;
-        let row = self.row("parameters", id)?;
-        let value = row.pointer("/value/value")?.as_f64()?;
-        if (value.abs() - magnitude).abs() > 1e-6 * magnitude.max(1.0) {
-            return None;
+    /// The SolidCraft name of the parameter the projected feature binds (its source property
+    /// `bound_parameter`, the parameters' source names joined by `, `) that holds `magnitude`
+    /// (mm or radians) as its own value. The name is inside `abs()` when the source signs it.
+    /// `None` when no bound parameter, or several, hold that value.
+    fn bound_parameter(&self, feature: &Value, magnitude: f64) -> Option<String> {
+        let names = feature
+            .pointer("/source_properties/bound_parameter")?
+            .as_str()?;
+        let mut found = None;
+        let parameters = crate::source_params::of(self.source?);
+        for name in names.split(", ") {
+            for row in &parameters {
+                if row.name != name {
+                    continue;
+                }
+                let value = match row.value.as_ref()? {
+                    crate::source_params::ParameterValue::Length(value)
+                    | crate::source_params::ParameterValue::Angle(value) => value.get(),
+                    _ => continue,
+                };
+                if (value.abs() - magnitude).abs() > 1e-6 * magnitude.max(1.0) {
+                    continue;
+                }
+                let name = self.params.get(row.id.as_str())?;
+                let expression = if value < 0.0 {
+                    format!("abs({name})")
+                } else {
+                    name.clone()
+                };
+                if found.replace(expression).is_some() {
+                    return None;
+                }
+            }
         }
-        let name = self.params.get(id)?;
-        Some(if value < 0.0 {
-            format!("abs({name})")
-        } else {
-            name.clone()
-        })
+        found
     }
 
     fn id(&mut self) -> u64 {
@@ -1425,7 +1481,10 @@ impl<'a> Context<'a> {
     /// A source parameter of `name` as a length in mm, when the source gives it one.
     fn source_length(&self, name: &str) -> Option<f64> {
         let model = self.source?;
-        for parameter in &crate::source_params::of(model) {
+        for parameter in self
+            .source_parameters
+            .get_or_init(|| crate::source_params::of(model))
+        {
             if parameter.name == name {
                 return match parameter.value.as_ref() {
                     Some(crate::source_params::ParameterValue::Length(length)) => {
@@ -1877,6 +1936,49 @@ fn hidden_bodies(ctx: &Context) -> Vec<String> {
 /// Why a history held only in a CADIR v11 design layer is not rebuilt.
 pub(crate) const DESIGN_ONLY_UNMAPPED: &str = "CADIR v11 design-only history is not mapped: the design layer's history was not projected into model history (the design-history entries of the report say why)";
 
+/// The position, among `features` in timeline order, of the first feature the source's
+/// rollback bar leaves out, from the design's ordered timeline container. `None` when no
+/// timeline is rolled back, or the bar sits at the end or at a member that is no row of
+/// `features`.
+fn rollback_position(ctx: &Context, features: &[&Value]) -> Option<usize> {
+    let containers = ctx.design.get("containers")?.as_array()?;
+    let ordered = |container: &Value| -> Option<Value> {
+        (container.get("kind")?.as_str()? == "ordered").then(|| container.get("value").cloned())?
+    };
+    let ordered: Vec<Value> = containers.iter().filter_map(ordered).collect();
+    fn by_id<'a>(ordered: &'a [Value], id: &str) -> Option<&'a Value> {
+        ordered
+            .iter()
+            .find(|container| container.get("id").and_then(Value::as_str) == Some(id))
+    }
+    // The first feature a member stands for: itself, or the first one inside a container.
+    fn first_feature(member: &Value, ordered: &[Value], depth: u8) -> Option<String> {
+        let value = member.get("value")?.as_str()?;
+        match member.get("kind")?.as_str()? {
+            "feature" => Some(value.to_owned()),
+            "container" if depth < 16 => by_id(ordered, value)?
+                .get("members")?
+                .as_array()?
+                .iter()
+                .find_map(|member| first_feature(member, ordered, depth + 1)),
+            _ => None,
+        }
+    }
+    ordered
+        .iter()
+        .filter(|container| container.get("kind").and_then(Value::as_str) == Some("timeline"))
+        .find_map(|container| {
+            let rollback = container.get("rollback")?;
+            if rollback.get("kind")?.as_str()? != "before" {
+                return None;
+            }
+            let id = first_feature(rollback.get("value")?, &ordered, 0)?;
+            features
+                .iter()
+                .position(|feature| feature.get("id").and_then(Value::as_str) == Some(id.as_str()))
+        })
+}
+
 #[allow(clippy::too_many_arguments)]
 fn map_into(
     model: &Model,
@@ -1916,7 +2018,7 @@ fn map_into(
         Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
     // Base imports use their explicit tool output; face-selection proofs continue
     // to read the original sampled input rows in `wire`.
-    ctx.source = Some(base_source.as_ref().unwrap_or(model));
+    ctx.set_source(base_source.as_ref().unwrap_or(model));
     ctx.design = document.get("design").unwrap_or(&Value::Null);
     ctx.target_version = target_version;
     ctx.confirming_consumed_bodies = confirming_consumed_bodies;
@@ -1946,7 +2048,11 @@ fn map_into(
 
     let mut history = History::default();
     let mut blocked: Option<String> = None;
-    let last_builder = features.iter().rposition(|feature| {
+    let rollback = rollback_position(&ctx, &features);
+    // What the source's body holds is built by the features before the rollback bar; the ones
+    // after it are mapped as history but never count as the last builder.
+    let live = rollback.unwrap_or(features.len());
+    let last_builder = features.iter().take(live).rposition(|feature| {
         let kind = kind(feature);
         feature.get("suppressed").and_then(Value::as_bool) != Some(true)
             && !unchanged_geometry(feature)
@@ -1985,10 +2091,24 @@ fn map_into(
         .collect();
     let mut unresolved_sketches = false;
     let timeline = progress.map(|p| p.features(features.len() as u64));
-    let growth: Vec<Growth> = features.iter().map(|feature| growth_of(feature)).collect();
+    let growth: Vec<Growth> = features
+        .iter()
+        .enumerate()
+        .map(|(position, feature)| {
+            if position < live {
+                growth_of(feature)
+            } else {
+                // Past the bar: it builds nothing in the body the source stores.
+                Growth::Inert
+            }
+        })
+        .collect();
     for (position, feature) in features.into_iter().enumerate() {
         if let Some(timeline) = &timeline {
             timeline.at(position as u64 + 1, name(feature));
+        }
+        if rollback == Some(position) {
+            history.marker = Some(history.features.len());
         }
         if deadline.is_some_and(|deadline| dutchman_core::time::Instant::now() >= deadline) {
             return Err("planning time budget reached".to_owned());
@@ -2253,6 +2373,9 @@ fn map_into(
                     fields.insert("name".to_owned(), Value::String(name.clone()));
                 }
                 if let Some(id) = feature.get("id").and_then(Value::as_str) {
+                    if let Some(output) = mapped.get("id").and_then(Value::as_u64) {
+                        ctx.feature_ids.insert(id.to_owned(), output);
+                    }
                     ctx.feature_names.insert(id.to_owned(), name);
                 }
                 let empty_reason = empty_sketch_reason(&mapped).map(|fallback| {
@@ -2301,6 +2424,7 @@ fn map_into(
                         outcome: out.len().saturating_sub(1),
                         subject: describe(feature),
                         edges: Vec::new(),
+                        named_edges: Vec::new(),
                         angle_chamfer: false,
                         curvature: false,
                         square_faces: false,
@@ -2547,14 +2671,14 @@ fn map_into(
 /// no feature history carries (an assembly's): every planar sketch that maps, with the
 /// parameters their dimensions use, and how many sketches did not map.
 pub(crate) fn sketches(model: &Model, report: &mut Report) -> (History, usize) {
-    sketches_where(model, &OnceCell::new(), report, &|_| true)
+    sketches_where(model, &SketchWire::new(), report, &|_| true)
 }
 
 /// [`sketches`] for the sketches whose ids `wanted` accepts; the count left out is of those.
-/// `wire` is shared between calls on the same model.
+/// `cache` is shared between calls on the same model.
 pub(crate) fn sketches_where(
     model: &Model,
-    wire: &SketchWire,
+    cache: &SketchWire,
     report: &mut Report,
     wanted: &dyn Fn(&str) -> bool,
 ) -> (History, usize) {
@@ -2574,17 +2698,22 @@ pub(crate) fn sketches_where(
     }
     // Reference sketches read only the neutral arenas in `wire::SKETCH_ARENAS`. Keep those
     // expanded once, without expanding native records or the rest of the model.
-    let Some(wire) = wire
+    let Some(wire) = cache
+        .wire
         .get_or_init(|| wire::only_arenas(&model.ir, wire::SKETCH_ARENAS).ok())
         .as_ref()
     else {
         return (kept, count);
     };
-    let mut param_notes = Report::default();
-    let (params, param_names) = params::map(model, &mut param_notes);
+    // The design's parameters do not depend on which sketches are wanted: map them once.
+    let (params, param_names, param_notes) = cache.params.get_or_init(|| {
+        let mut notes = Report::default();
+        let (params, names) = params::map(model, &mut notes);
+        (params, names, notes)
+    });
     let mut ctx = Context::new(wire);
     ctx.reading_only = Some(wire::SKETCH_ARENAS);
-    ctx.params = param_names;
+    ctx.params = param_names.clone();
     let mut left_out = 0;
     for sketch in ctx.arena("sketches") {
         if !sketch.get("id").and_then(Value::as_str).is_some_and(wanted) {
@@ -2608,7 +2737,7 @@ pub(crate) fn sketches_where(
             Err(_) => left_out += 1,
         }
     }
-    kept.params = params;
+    kept.params = params.clone();
     params::unsigned_dimensions(&mut kept, &ctx);
     let used = kept
         .features
@@ -2644,9 +2773,30 @@ pub(crate) fn sketches_where(
     (kept, left_out)
 }
 
-/// The arenas the reference sketches read, in the wire form of the model. Built the first
-/// time it is asked for, so a conversion that maps several groups of sketches builds it once.
-pub(crate) type SketchWire = OnceCell<Option<Value>>;
+/// The arenas the reference sketches read, in the wire form of the model, and the design's
+/// parameters as SolidCraft states them with their notes. Each is built the first time it is
+/// asked for, so a conversion that maps several groups of sketches builds them once.
+#[derive(Default)]
+pub(crate) struct SketchWire {
+    wire: OnceCell<Option<Value>>,
+    params: OnceCell<(Vec<Value>, BTreeMap<String, String>, Report)>,
+}
+
+impl SketchWire {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    #[cfg(test)]
+    fn set(&self, wire: Option<Value>) -> Result<(), Option<Value>> {
+        self.wire.set(wire)
+    }
+
+    #[cfg(test)]
+    fn get(&self) -> Option<&Option<Value>> {
+        self.wire.get()
+    }
+}
 
 /// What SolidCraft rebuilt before each blend, as [`crate::verify::replay_edges`] reports it.
 pub(crate) type Replayed = Result<Vec<Result<crate::verify::Replay, String>>, String>;
@@ -4287,7 +4437,7 @@ fn map_feature(
             // The decoder found the thread but admitted none of its record layouts, so the
             // design carries no designation, nominal size, pitch, faces or modeled flag:
             // nothing says whether it is a cosmetic annotation or a modeled groove.
-            Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces and whether it is cosmetic or modeled are unknown".to_owned())
+            Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".to_owned())
         }
         Some("cosmetic_thread") => thread::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("pattern")
@@ -4311,6 +4461,7 @@ fn map_feature(
         Some("move_body") => move_body::map(feature, definition, ctx, preceding).map(Mapped::Feature),
         Some("delete_face") => delete_face::map(feature, definition, ctx).map(Mapped::Feature),
         Some("hole") => hole::map(feature, definition, ctx, report).map(Mapped::Feature),
+        Some("sheet_metal") => sheet::typed(feature, definition, ctx, preceding),
         Some("sheet_metal_base_flange") => {
             sheet::base_flange(feature, definition, ctx).map(Mapped::Feature)
         }
@@ -5381,6 +5532,32 @@ mod tests {
     }
 
     #[test]
+    fn fusion_component_markers_are_not_needed_and_positions_emit_no_feature() {
+        let model = with(
+            cube(),
+            vec![
+                datum(1),
+                design::native(2, "Component marker", "f3d:NewComponent"),
+                design::native(3, "Captured position", "f3d:Position"),
+                datum(4),
+            ],
+            Vec::new(),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(
+            mapping.result.unwrap_err(),
+            "no feature in the history builds geometry"
+        );
+        let statuses: Vec<_> = mapping.features.iter().map(|f| f.status).collect();
+        assert_eq!(statuses, [FeatureStatus::NotNeeded; 3]);
+        assert_eq!(mapping.features[1].kind, "insert_component");
+    }
+
+    #[test]
     fn component_copies_and_moves_in_the_timeline_stop_the_history() {
         let copy = design::native(2, "CopyPaste 1", "component_transfer");
         let moved = design::native(3, "CutPaste 1", "component_transfer");
@@ -5623,7 +5800,7 @@ mod tests {
         source.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let model = &wire["model"];
         let mut ctx = Context::new(model).with_geometry(&wire["geometry"]);
-        ctx.source = Some(&source);
+        ctx.set_source(&source);
         let outputs: Value = serde_json::from_str(
             &outputs
                 .to_string()

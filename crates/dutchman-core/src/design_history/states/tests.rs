@@ -148,3 +148,55 @@ fn final_outputs_bind_only_bodies_first_appearing_after_the_feature() {
         .iter()
         .any(|loss| loss.code.as_deref() == Some(crate::design_history::CODE_UNBOUND_PARTS)));
 }
+
+#[test]
+fn indexed_outputs_match_stored_state_bindings() {
+    let base = history(|_, _| Vec::new());
+    let geometry = serde_json::to_value(&base.geometry).unwrap();
+    let ir = history(|_, nothing| vec![state(1, 1, &geometry), state(2, 2, nothing)]);
+    let index = super::OutputIndex::new(&ir);
+    for id in [feature_id(1), feature_id(2), feature_id(99)] {
+        assert_eq!(
+            index.final_outputs(&ir, &id),
+            super::final_outputs(&ir, &id)
+        );
+    }
+}
+
+#[test]
+fn indexed_output_positions_scale_without_changing_order() {
+    let ir = design_only(
+        (1..=2_000)
+            .map(|n| feature(n, "Base", extrude(1, Some(blind(5.0)), new_body())))
+            .collect(),
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let index = super::OutputIndex::new(&ir);
+    assert_eq!(index.places.len(), 2_000);
+    // Check every position against the previous feature, without quadratic reference scans.
+    for n in 2..=2_000 {
+        let previous = index.places.get(&feature_id(n - 1)).unwrap();
+        let current = index.places.get(&feature_id(n)).unwrap();
+        assert_eq!(current.before, previous.after);
+        assert!(index.final_outputs(&ir, &feature_id(n)).is_empty());
+        assert!(index.named_outputs(&feature_id(n)).is_empty());
+    }
+}
+
+#[test]
+fn feature_and_body_reads_share_one_resolution_per_evaluation() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let index = super::StateIndex::new(&ir);
+    let made = index.made_by(&feature_id(1));
+    assert_eq!(made, made_by(&ir, &feature_id(1)));
+    assert_eq!(
+        index.consumed_by(&feature_id(2)),
+        consumed_by(&ir, &feature_id(2))
+    );
+    assert_eq!(index.topology(&made[0]), topology(&ir, &made[0]));
+    let first = index.records("test:design:evaluation#1").unwrap();
+    let second = index.records("test:design:evaluation#1").unwrap();
+    assert!(std::rc::Rc::ptr_eq(&first, &second));
+    assert_eq!(index.resolved.borrow().len(), 2);
+}

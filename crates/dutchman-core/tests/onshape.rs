@@ -16,14 +16,11 @@ fn fixture(name: &str) -> Vec<u8> {
     .unwrap()
 }
 
+/// The in-tree REST reader alone: the tests below pin what it states, which the fallback keeps.
 fn read(bytes: &[u8]) -> Result<(Model, Report), dutchman_core::Error> {
     let mut report = Report::default();
-    let model = read_bytes(
-        Format::OnshapeBundle,
-        Path::new("test.onshape-bundle"),
-        bytes,
-        &mut report,
-    )?;
+    let model =
+        dutchman_core::read_onshape_in_tree(Path::new("test.onshape-bundle"), bytes, &mut report)?;
     Ok((model, report))
 }
 
@@ -55,6 +52,24 @@ fn arena(model: &Model, name: &str) -> Vec<Value> {
         .as_array()
         .cloned()
         .unwrap_or_default()
+}
+
+#[test]
+fn rest_history_replaces_the_step_members_snapshot_design() {
+    let (model, _) = read(&fixture("plate-fillet")).unwrap();
+    assert!(model.ir.design.features.is_empty());
+    assert!(model.ir.design.containers.is_empty());
+    assert!(!model.ir.geometry.bodies.is_empty());
+    assert!(model.source_step.is_some());
+    let mut features = arena(&model, "features");
+    features.sort_by_key(|row| row["ordinal"].as_u64());
+    assert_eq!(
+        features
+            .iter()
+            .map(|row| row["definition"]["value"]["kind"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["sketch", "extrude", "fillet"]
+    );
 }
 
 fn timeline(model: &Model) -> Value {

@@ -268,7 +268,7 @@ pub(crate) fn map(
             .and_then(Value::as_str)
             == Some("total");
         if let Some(expression) = first.and_then(|length| {
-            ctx.bound_parameter(feature, "extent_distance_parameter", length)
+            ctx.bound_parameter(feature, length)
                 .or_else(|| ctx.owned_parameter(feature, kind, length))
                 .or_else(|| {
                     (symmetric && total_parameter)
@@ -1181,7 +1181,7 @@ fn new_body_names(feature: &Value, ctx: &mut Context) -> Option<Vec<String>> {
         }
         if !ctx.confirming_consumed_bodies {
             let producer = feature.get("id")?.as_str()?;
-            let made = dutchman_core::design_history::states::made_by(&ctx.source?.ir, producer);
+            let made = ctx.states()?.made_by(producer);
             if made.len() != 1 {
                 return None;
             }

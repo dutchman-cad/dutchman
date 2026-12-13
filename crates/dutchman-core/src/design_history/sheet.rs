@@ -16,7 +16,7 @@ pub(super) fn project(
     let row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
         flange(sheet, feature, plan)?
     } else {
-        operation(sheet, sketches, binder)?
+        operation(sheet, feature, sketches, binder, plan)?
     };
     let mut dependencies = Vec::new();
     if let Some(sketch) = row
@@ -33,13 +33,61 @@ pub(super) fn project(
 }
 
 // Rules are operands, not opaque native settings. Keep unknown settings visible.
-fn rule(data: &Value, row: &mut Value) -> Result<(), String> {
+fn rule(data: &Value, row: &mut Value, plan: &Plan) -> Result<(), String> {
     let Some(rule) = data.get("rule").filter(|v| !v.is_null()) else {
         return Ok(());
     };
-    if !rule.is_object() {
-        return Err("its sheet-metal rule is not resolved yet".into());
-    }
+    let resolved;
+    let rule = if rule.is_object() {
+        rule
+    } else {
+        let id = rule
+            .as_str()
+            .ok_or("its sheet-metal rule is not resolved yet")?;
+        let rules = plan
+            .design
+            .get("sheet_metal_rules")
+            .and_then(Value::as_array)
+            .filter(|rows| rows.len() <= 100_000)
+            .ok_or("its sheet-metal rule is not resolved yet")?;
+        let mut matches = rules.iter().filter(|rule| text(rule, "id") == Some(id));
+        let rule = matches
+            .next()
+            .ok_or("its sheet-metal rule is not resolved yet")?;
+        if matches.next().is_some() {
+            return Err("its sheet-metal rule identity is ambiguous".into());
+        }
+        super::ops::refuse_stated(
+            rule,
+            &[
+                "id",
+                "scope",
+                "name",
+                "thickness",
+                "bend",
+                "allowance",
+                "native_ref",
+            ],
+            &[
+                ("native_options", "native options"),
+                ("source_settings", "source settings"),
+            ],
+        )?;
+        let bend = rule
+            .get("bend")
+            .ok_or("its sheet-metal rule bend is missing")?;
+        super::ops::refuse_stated(bend, &["radius", "radius_side"], &[])?;
+        if bend.get("radius").is_some() && text(bend, "radius_side") != Some("inside") {
+            return Err("its sheet-metal rule radius side is not supported yet".into());
+        }
+        let allowance = rule.get("allowance").filter(|v| !v.is_null());
+        if allowance.is_some_and(|v| kind(v) != Some("k_factor")) {
+            return Err("its sheet-metal rule allowance is not supported yet".into());
+        }
+        resolved = json!({"thickness":rule.get("thickness"), "bend_radius":bend.get("radius"),
+        "k_factor":allowance.map(payload)});
+        &resolved
+    };
     super::ops::refuse_stated(rule, &["thickness", "bend_radius", "k_factor"], &[])
         .map_err(|why| format!("its sheet-metal rule: {why}"))?;
     for (source, target) in [
@@ -74,7 +122,13 @@ fn rule(data: &Value, row: &mut Value) -> Result<(), String> {
     Ok(())
 }
 
-fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Result<Value, String> {
+fn operation(
+    sheet: &Value,
+    feature: &str,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+    plan: &Plan,
+) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
         if sheet
@@ -88,6 +142,18 @@ fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Res
     let operation = sheet.get("kind").ok_or("a sheet-metal kind is missing")?;
     let data = payload(operation);
     match kind(operation) {
+        Some("hem") => {
+            let reason = if data.get("side").is_none() { "a hem with unresolved fold direction is not supported yet" } else {
+                match kind(data.get("form").unwrap_or(&Value::Null)) {
+                    Some("rolled") => "a rolled hem is not supported yet",
+                    Some("teardrop") => "a teardrop hem is not supported yet",
+                    Some("native") if data.pointer("/form/value").and_then(Value::as_str) == Some("gap_length") => "an unresolved flat-or-open hem is not supported yet",
+                    Some("native") if data.pointer("/form/value").and_then(Value::as_str).is_some_and(|v| matches!(v, "flat developed length" | "open developed length")) => "a hem specified by developed length is not supported yet; SolidCraft requires length to the outer face",
+                    _ => "this hem form is not supported yet",
+                }
+            };
+            Err(reason.into())
+        }
         Some("wall") => {
             super::ops::refuse_stated(data, &["profile", "thickness", "side", "rule"], &[])?;
             let profile = profile(data.get("profile").ok_or("its profile is missing")?)?;
@@ -101,11 +167,11 @@ fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Res
                 };
                 if let Some(fields) = row.as_object_mut() { fields.insert("side".into(), json!(side)); }
             }
-            rule(data, &mut row)?;
+            rule(data, &mut row, plan)?;
             Ok(json!({"kind":"sheet_metal_base_flange", "value":row}))
         }
         Some("contour_flange") => {
-            super::ops::refuse_stated(data, &["profile", "extent", "thickness", "bend", "rule"], &[])?;
+            super::ops::refuse_stated(data, &["profile", "extent", "thickness", "bend", "rule"], &[("vertex_bends", "vertex bends")])?;
             let thickness = data.get("thickness").ok_or("its contour thickness is missing")?;
             if kind(thickness) != Some("one_side") {
                 return Err("its contour thickness is not on one side".into());
@@ -150,14 +216,45 @@ fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Res
                 "direction":super::json::xyz(direction),"extent":extent,"thickness":thickness,"inside_radius":radius,"side":side
             });
             let mut operands = json!({"thickness":thickness,"bend_radius":radius});
-            rule(data, &mut operands)?;
+            rule(data, &mut operands, plan)?;
             if let (Some(factor), Some(fields)) = (operands.get("neutral_factor"), construction.as_object_mut()) { fields.insert("neutral_factor".into(), factor.clone()); }
             Ok(json!({"kind":"sheet_metal_contour_flange","value":{"construction":construction}}))
         }
+        Some("attached_plate") => {
+            super::ops::refuse_stated(data, &["profile", "thickness", "side", "attachment"], &[])?;
+            let profile = profile(data.get("profile").ok_or("its attached-plate profile is missing")?)?;
+            let side = match text(data, "side") {
+                Some("along") => "forward", Some("against") => "reverse", Some("symmetric") => "symmetric",
+                _ => return Err("its attached-plate thickness side is missing or not supported yet".into()),
+            };
+            let attachment = attachment(data, feature, plan)?;
+            Ok(json!({"kind":"sheet_metal_attached_plate","value":{
+                "profile":profile,"thickness":number(data.get("thickness").ok_or("its attached-plate thickness is missing")?)?,
+                "side":side,"attachment":attachment}}))
+        }
+        Some("bend") | Some("attached_bend") => {
+            super::ops::refuse_stated(data, &["plate", "attachment", "inside_radius", "relief", "transition"], &[])?;
+            let plate = text(data, "plate").ok_or("its attached bend plate reference is missing")?;
+            let attachment = attachment(data, feature, plan)?;
+            let mut row = json!({"plate":plate,"attachment":attachment,
+                "inside_radius":number(data.get("inside_radius").ok_or("its attached bend inside_radius is missing")?)?});
+            for key in ["relief", "transition"] {
+                if let Some(value) = data.get(key) {
+                    let mut value = value.clone();
+                    let allowed: &[&str] = if key == "relief" { &["form", "width", "depth", "minimum_remnant", "seam_gap"] } else { &["form", "radius"] };
+                    super::ops::refuse_stated(&value, allowed, &[])?;
+                    if let Some(fields) = value.as_object_mut() {
+                        for (name, operand) in fields.iter_mut() {
+                            if name != "form" { *operand = json!(number(operand)?); }
+                        }
+                    }
+                    if let Some(fields) = row.as_object_mut() { fields.insert(key.into(), value); }
+                }
+            }
+            Ok(json!({"kind":"sheet_metal_bend","value":row}))
+        }
+        Some("unchanged_corner") => Err("its unchanged corner's preceding bend correspondence is not supported yet in the design layer".into()),
         Some("flange") => Err("its edge flange needs complete historical input edge geometry".into()),
-        // The old attached-plate bend is not the neutral line-bend operation.
-        // Refuse this feature until their operand correspondence exists.
-        Some("bend") => Err("its legacy attached plate, attachment, relief, and transition correspondence is not supported yet".into()),
         Some("flat_pattern") => {
             super::ops::refuse_stated(data, &[], &[])?;
             Ok(json!({"kind":"native", "value":{"kind":"FlatPattern","parameters":{}}}))
@@ -165,6 +262,19 @@ fn operation(sheet: &Value, sketches: &Sketches<'_>, binder: &Binder<'_>) -> Res
         Some(other) => Err(format!("sheet-metal {other} operands are not supported yet")),
         None => Err("a sheet-metal kind is missing".into()),
     }
+}
+
+// Use the same complete named selection and input-state membership proof as a flange.
+fn attachment(data: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
+    let edges = data
+        .get("attachment")
+        .ok_or("its attached sheet attachment selection is missing")?;
+    let sheet = json!({"kind":{"kind":"flange","value":{"edges":edges,"bend":{"radius_side":"inside"}}},
+        "native_options":{},"source_settings":{}});
+    let row = flange(&sheet, feature, plan)?;
+    row.pointer("/value/edges")
+        .cloned()
+        .ok_or_else(|| "its attachment edges are missing".into())
 }
 
 fn profile(value: &Value) -> Result<Value, String> {
@@ -220,8 +330,10 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
         &[],
     )?;
     let selection = data.get("edges").ok_or("its flange edges are missing")?;
-    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
+        return Err("its edge selection needs this feature's input edge geometry".into());
+    }
+    if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
         || selection.get("native").is_some()
     {
         return Err("its flange edges need a complete named input selection".into());
@@ -334,7 +446,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
         row.insert("bend_radius".into(), json!(number(radius)?));
     }
     let mut row = Value::Object(row);
-    rule(data, &mut row)?;
+    rule(data, &mut row, plan)?;
     Ok(json!({"kind":"sheet_metal_edge_flange","value":row}))
 }
 
