@@ -293,7 +293,7 @@ analytic surfaces from those planes.
 Imported base bodies use the same SolidCraft Import writer as other base features.
 A stored body at the Imported feature's timeline position takes precedence. Without
 one, final geometry is eligible only for the first solid feature, with later
-operations proven to add independent new bodies and their body identities known.
+operations proven to add independent new bodies without touching the import.
 A later cut or other change requires an earlier body snapshot; the diagnostic
 names the missing payload or ordinal state rather than reporting only a native kind.
 
@@ -306,3 +306,20 @@ by `of` (a tool result or the state after a feature), with topology in
 `content.delta.records` (and its referenced base). Final topology is in
 `geometry.bodies`. Body names in `design.names` can identify later independent
 outputs; they do not prove an earlier shape.
+
+The Imported final-body fallback accepts either a surviving body identity in the
+design names/evaluated history, or exactly one remaining final body after every
+other final body is uniquely attributed to an independent creator. Later native
+Imported steps can be independent creators too. Unknown operations, ambiguous
+attribution, and references to the imported feature, body, faces, edges, or other
+topology entities keep the fallback refused. Later owned sketches are checked as
+well as operation operands.
+
+For diagnosis on a build machine, `lanejob/m.sh <part> ...` prints a counts-only
+Imported probe alongside each conversion summary. `proof` is `ordinal_state`,
+`surviving_body_identity`, `final_count_and_creator_attribution`, or `not_proven`.
+The selected bodies include face/shell counts and edge-use closedness:
+`edge_uses_paired`, `unpaired_edge_uses`, or `unknown` when loop information is
+insufficient. Paired edge uses describe the supplied topology; they do not prove
+that SolidCraft will sew it into a solid. Empty-shell replay still keeps the
+honest geometry fallback.

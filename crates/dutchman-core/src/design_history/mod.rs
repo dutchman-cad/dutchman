@@ -40,7 +40,7 @@ mod extent;
 mod helix;
 pub mod hidden;
 mod hole;
-mod imported;
+pub mod imported;
 mod json;
 mod loft;
 mod ops;

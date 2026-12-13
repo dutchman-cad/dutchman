@@ -3038,4 +3038,86 @@ fn solidworks_imported_final_body_survives_later_independent_body() {
             .len(),
         1
     );
+    assert_eq!(
+        row.pointer("/value/bodies/value/native").unwrap(),
+        "final_count_and_creator_attribution"
+    );
+}
+
+/// A generated body name proves survival without needing names for all later
+/// independent extrusions. A fillet's edge pick still prevents that fallback.
+#[test]
+fn solidworks_imported_identity_proof_checks_later_edge_picks() {
+    use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+    use cadmpeg_ir::design::refs::EntityRef;
+    let mut ir = design_only(
+        vec![
+            feature(1, "Imported", native("sldprt:Imported")),
+            feature(2, "Separate", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        vec![],
+        None,
+    );
+    let mut separate = ir.geometry.bodies.first().unwrap().clone();
+    separate.id = "test:body#separate".into();
+    ir.geometry.bodies.push(separate);
+    let body = ir.geometry.bodies.first().unwrap().id.clone();
+    let mut entries = ir.design.names.entries().clone();
+    entries.insert(
+        EntityRef::Body(body),
+        NameEntry {
+            name: Some(TopoName::Generated {
+                kind: NameKind::Body,
+                feature: feature_id(1).into(),
+                role: Some(GenerationRole::Body),
+                generator: None,
+                index: None,
+            }),
+            native: None,
+        },
+    );
+    ir.design.names = entries.into();
+    let design = serde_json::to_value(&ir.design).unwrap();
+    let mut plan = super::Plan::new(&design).unwrap();
+    let states = super::states::StateIndex::new(&ir);
+    super::imported::prepare(&mut plan, &ir, &states);
+    assert_eq!(
+        plan.imported[&feature_id(1)]
+            .as_ref()
+            .unwrap()
+            .pointer("/value/bodies/value/native")
+            .unwrap(),
+        "surviving_body_identity"
+    );
+    assert_eq!(
+        super::imported::probe(&ir)[0]["proof"],
+        "surviving_body_identity"
+    );
+    let probe = super::imported::probe(&ir);
+    assert_eq!(
+        probe[0]["bodies"][0]["faces"].as_u64().unwrap(),
+        ir.geometry.faces.len() as u64
+    );
+    assert!(probe[0]["bodies"][0]["closedness"].as_str().is_some());
+    let mut changed = design.clone();
+    changed["features"][1]["definition"]["operation"] = json!({"kind":"fillet","value":{
+        "groups":[{"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"entity","value":{"kind":"generated","value":{
+                "kind":"edge","feature":feature_id(1)}}}
+        }]}},"radius":{"kind":"constant","radius":lit(json!(1.0))}}]}});
+    let mut plan = super::Plan::new(&changed).unwrap();
+    super::imported::prepare(&mut plan, &ir, &states);
+    assert!(plan.imported[&feature_id(1)].is_err());
+
+    // Even a new-body operation cannot borrow an edge from the imported body.
+    let edge = ir.geometry.edges.first().unwrap().id.as_str();
+    let mut picked = design;
+    picked["features"][1]["definition"]["operation"]["value"]["reference"] =
+        json!({"kind":"edge","value":edge});
+    let mut plan = super::Plan::new(&picked).unwrap();
+    super::imported::prepare(&mut plan, &ir, &states);
+    assert!(plan.imported[&feature_id(1)]
+        .as_ref()
+        .unwrap_err()
+        .contains("targets or picks"));
 }
