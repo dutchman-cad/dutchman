@@ -1317,16 +1317,24 @@ mod blend_tests {
             nested.as_object_mut().unwrap().remove("corner_style");
             nested.pointer_mut(location).unwrap()["corner_style"] = json!({"kind":"rolling_ball"});
             let (mapped, _) = blend(
-                "fillet", &nested, "blend", std::slice::from_ref(&state),
+                "fillet",
+                &nested,
+                "blend",
+                std::slice::from_ref(&state),
                 &Binder::new(&Value::Null),
-            ).unwrap();
+            )
+            .unwrap();
             assert_eq!(mapped, row);
         }
         legacy["groups"][0]["corner_style"] = json!({"kind":"rolling_ball"});
         let (mapped, _) = blend(
-            "fillet", &legacy, "blend", std::slice::from_ref(&state),
+            "fillet",
+            &legacy,
+            "blend",
+            std::slice::from_ref(&state),
             &Binder::new(&Value::Null),
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(mapped, row);
         for (style, reason) in [
             (
