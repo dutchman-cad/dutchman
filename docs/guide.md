@@ -1561,7 +1561,13 @@ Historical blend edges may match a complete, non-overlapping chain of straight r
 edges on one body, including source edges split across rebuilt faces. Fillets,
 equal-distance chamfers and distance-and-angle chamfers at proven right-angle corners
 can use these partitions. Open circular arcs may also match by both ends, measured
-circular carrier and analytic length when display midpoint samples differ. Open circular fillet and chamfer input edges can also be proven against a complete
+circular carrier and analytic length when display midpoint samples differ. When a historical blend pick is far from every rebuilt edge, its refusal identifies
+the one-based source feature row at the rebuilt checkpoint and the nearest-edge
+distance in millimeters. Check that feature and its predecessors: the checkpoint
+identifies where the difference was observed, not which earlier operation caused it.
+This pick-to-edge distance is not a maximum distance between the two bodies.
+
+Open circular fillet and chamfer input edges can also be proven against a complete
 partition of measured rebuilt circular arcs on one body. Every piece must have the
 same circular carrier, cover the source span without gaps or overlaps, and supply
 an unambiguous interior pick. Missing carrier measurements, repeated picks and

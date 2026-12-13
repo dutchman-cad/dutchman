@@ -2545,3 +2545,9 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+A historical blend refusal for a distant input pick identifies the one-based row in
+`history.features` at the rebuilt checkpoint, when that row is known. Its distance
+is from the input pick to the nearest rebuilt edge, not a whole-body distance or
+proof that this checkpoint's feature caused the divergence. Check its predecessors
+as well. This clarifies reason text without adding report fields.

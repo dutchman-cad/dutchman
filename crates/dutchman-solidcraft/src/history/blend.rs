@@ -1271,6 +1271,19 @@ pub(crate) struct Selection {
 
 /// Match open edges against the rebuilt history and closed circles within their source body.
 /// Unequal chamfer face order is settled separately by `cuts`.
+/// Attach the source timeline checkpoint, not a guessed root cause. The measured
+/// distance is from an input pick to a rebuilt edge, not a whole-body deviation.
+pub(super) fn at_rebuilt_feature(reason: String, feature: Option<usize>) -> String {
+    let Some(feature) = feature else {
+        return reason;
+    };
+    let suffix = "so the body SolidCraft rebuilds before it differs from the source there";
+    if reason.ends_with(suffix) {
+        return format!("{}so the body rebuilt through source feature {feature} differs from the source there; check this feature and its predecessors", reason.trim_end_matches(suffix));
+    }
+    reason
+}
+
 pub(crate) fn prove(
     pending: &Pending,
     bodies: &ReplayedBodies,
@@ -2894,6 +2907,21 @@ mod tests {
                 }
             })
             .collect()
+    }
+
+    #[test]
+    fn divergence_names_the_rebuilt_checkpoint_without_blaming_its_origin() {
+        let reason = format!("{}; the nearest rebuilt edge is 0.8 mm away, so the body SolidCraft rebuilds before it differs from the source there", super::INPUT_NONE);
+        let annotated = super::at_rebuilt_feature(reason.clone(), Some(3));
+        assert!(annotated.contains("0.8 mm away"));
+        assert!(annotated.contains("rebuilt through source feature 3"));
+        assert!(annotated.contains("predecessors"));
+        assert_eq!(super::at_rebuilt_feature(reason.clone(), None), reason);
+        let ambiguous = super::INPUT_MANY.to_owned();
+        assert_eq!(
+            super::at_rebuilt_feature(ambiguous.clone(), Some(3)),
+            ambiguous
+        );
     }
 
     #[test]

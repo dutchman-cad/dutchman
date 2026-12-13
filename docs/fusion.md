@@ -645,6 +645,12 @@ finite volume, area, complete bounds, and derived placement; unavailable compari
 measurements keep the refusal. The earlier two-reading comparison stays permissive. A final shape that later differs from the source cuts the timeline
 before the first measured feature, so it never keeps fewer features than without measuring.
 
+When a historical blend pick is far from every rebuilt edge, its refusal identifies
+the one-based source feature row at the rebuilt checkpoint and the nearest-edge
+distance in millimeters. Check that feature and its predecessors: the checkpoint
+identifies where the difference was observed, not which earlier operation caused it.
+This pick-to-edge distance is not a maximum distance between the two bodies.
+
 Open circular fillet and chamfer input edges can also be proven against a complete
 partition of measured rebuilt circular arcs on one body. Every piece must have the
 same circular carrier, cover the source span without gaps or overlaps, and supply
