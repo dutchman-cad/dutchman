@@ -33,6 +33,9 @@ pub(super) fn project(
     {
         return Err(reason.to_owned());
     }
+    if let Some(result) = plan.imported.get(feature) {
+        return result.clone().map(|row| (row, Vec::new()));
+    }
     match kind(operation) {
         Some("sweep") => super::sweep::project(payload(operation), feature, plan, sketches, binder),
         Some("loft") => super::loft::project(payload(operation), feature, plan, sketches, binder),

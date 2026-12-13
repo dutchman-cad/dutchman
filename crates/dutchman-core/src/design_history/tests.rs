@@ -2931,3 +2931,111 @@ pub(crate) fn validation_failure_summary(report: &impl std::fmt::Debug) -> Strin
     }
     full
 }
+
+#[test]
+fn solidworks_imported_uses_ordinal_state_or_safe_final_body() {
+    let imported = || {
+        feature(
+            1,
+            "Imported",
+            json!({"kind":"native","value":{"kind":"sldprt:Imported","parameters":{}}}),
+        )
+    };
+    for ir in [
+        design_only(vec![imported()], vec![], None),
+        with_final_cube(design_only(vec![imported()], vec![], None)),
+    ] {
+        let mut plan = super::Plan::new(&serde_json::to_value(&ir.design).unwrap()).unwrap();
+        super::imported::prepare(&mut plan, &ir, &super::states::StateIndex::new(&ir));
+        assert_eq!(
+            plan.imported[&feature_id(1)].as_ref().unwrap()["kind"],
+            "base_feature"
+        );
+    }
+}
+
+#[test]
+fn solidworks_imported_refuses_a_changed_final_body() {
+    let ir = design_only(
+        vec![
+            feature(
+                1,
+                "Imported",
+                json!({"kind":"native","value":{"kind":"sldprt:Imported","parameters":{}}}),
+            ),
+            feature(2, "Cut", extrude(1, Some(blind(2.0)), cut())),
+        ],
+        vec![],
+        None,
+    );
+    let mut plan = super::Plan::new(&serde_json::to_value(&ir.design).unwrap()).unwrap();
+    super::imported::prepare(&mut plan, &ir, &super::states::StateIndex::new(&ir));
+    let reason = plan.imported[&feature_id(1)].as_ref().unwrap_err();
+    assert!(reason.contains("no feature body payload or unique body state"));
+    assert!(!reason.contains("states only its own kind"));
+}
+
+#[test]
+fn solidworks_imported_payload_uses_existing_stored_solid_projection() {
+    let mut ir = design_only(vec![], vec![], None);
+    let body = ir.geometry.bodies.first().unwrap().id.as_str().to_owned();
+    ir = design_only(
+        vec![feature(
+            1,
+            "Imported",
+            json!({"kind":"stored","value":{
+                "bodies":[body], "tessellations":[], "origin":{"kind":"imported"},
+                "native_options":{}, "source_settings":{}
+            }}),
+        )],
+        vec![],
+        None,
+    );
+    assert!(project(&mut ir, &mut Report::default()).is_some());
+}
+
+#[test]
+fn solidworks_imported_final_body_survives_later_independent_body() {
+    use cadmpeg_ir::design::names::{GenerationRole, NameEntry, NameKind, TopoName};
+    use cadmpeg_ir::design::refs::EntityRef;
+    let mut ir = design_only(
+        vec![
+            feature(
+                1,
+                "Imported",
+                json!({"kind":"native","value":{"kind":"sldprt:Imported","parameters":{}}}),
+            ),
+            feature(2, "Separate", extrude(1, Some(blind(2.0)), new_body())),
+        ],
+        vec![],
+        None,
+    );
+    let mut second = ir.geometry.bodies.first().unwrap().clone();
+    second.id = "test:body#second".into();
+    let mut entries = ir.design.names.entries().clone();
+    entries.insert(
+        EntityRef::Body(second.id.clone()),
+        NameEntry {
+            name: Some(TopoName::Generated {
+                kind: NameKind::Body,
+                feature: feature_id(2).into(),
+                role: Some(GenerationRole::Body),
+                generator: None,
+                index: None,
+            }),
+            native: None,
+        },
+    );
+    ir.design.names = entries.into();
+    ir.geometry.bodies.push(second);
+    let mut plan = super::Plan::new(&serde_json::to_value(&ir.design).unwrap()).unwrap();
+    super::imported::prepare(&mut plan, &ir, &super::states::StateIndex::new(&ir));
+    let row = plan.imported[&feature_id(1)].as_ref().unwrap();
+    assert_eq!(
+        row["value"]["bodies"]["value"]["bodies"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

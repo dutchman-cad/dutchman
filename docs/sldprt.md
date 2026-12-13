@@ -289,3 +289,20 @@ curved faces against the source. Exact curved boundaries are not guaranteed. Thi
 is not proof that a surface was tessellated: planar faces can already be present in the
 stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
 analytic surfaces from those planes.
+
+Imported base bodies use the same SolidCraft Import writer as other base features.
+A stored body at the Imported feature's timeline position takes precedence. Without
+one, final geometry is eligible only for the first solid feature, with later
+operations proven to add independent new bodies and their body identities known.
+A later cut or other change requires an earlier body snapshot; the diagnostic
+names the missing payload or ordinal state rather than reporting only a native kind.
+
+In the serialized typed design, explicit imported body references are at
+`design.features[].definition.operation.value.bodies` for a `stored` operation
+with `value.origin.kind = imported` or `snapshot`. Native Imported records instead
+carry their kind at `design.features[].definition.operation.value.kind`; this
+alone supplies no body. Ordinal snapshots are in `design.evaluations[]`, selected
+by `of` (a tool result or the state after a feature), with topology in
+`content.delta.records` (and its referenced base). Final topology is in
+`geometry.bodies`. Body names in `design.names` can identify later independent
+outputs; they do not prove an earlier shape.
