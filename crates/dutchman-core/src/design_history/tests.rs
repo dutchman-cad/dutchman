@@ -350,12 +350,11 @@ fn a_revolve_keeps_its_picked_region_with_a_later_feature() {
             entity
         }));
     }
-    let boundary =
-        |n: u32| {
-            json!((0..4).map(|k|
-        json!({"entity":format!("test:design:sketch-entity#{n}{k}"), "reversed":false})
-    ).collect::<Vec<_>>())
-        };
+    let boundary = |n: u32| {
+        json!((0..4)
+            .map(|k| json!({"entity":format!("test:design:sketch-entity#{n}{k}")}))
+            .collect::<Vec<_>>())
+    };
     let mut turn = revolve(1, blind(std::f64::consts::TAU));
     turn["value"]["profile"] = json!({"at":{"kind":"input"},
         "picks":{"kind":"named","value":[{"target":{"kind":"sketch_region",

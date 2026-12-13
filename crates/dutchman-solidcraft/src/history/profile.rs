@@ -227,10 +227,9 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                 .ok_or("its sketch has no profiles")?;
             let entities = sketch_entities(ctx, sketch);
             if count == 0 && only_line_region(&entities) {
-                // Design history can keep solved curves without a legacy loop
-                // table. A complete single-region proof states the same choice
-                // as the one-profile case; ambiguous candidates still need checks.
-                json!({"type":"all"})
+                // A recovered boundary is still an inferred source selection.
+                // Let infer::map confirm it against the feature's source body.
+                return Err("its native profile region needs a source body check".into());
             } else if count == 1 {
                 // Other curves of the sketch can divide its one stored loop into several
                 // regions, and the source picked one of them: cutting the whole sketch would

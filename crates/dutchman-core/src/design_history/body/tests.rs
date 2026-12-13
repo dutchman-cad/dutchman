@@ -155,3 +155,21 @@ fn native_face_picks_keep_the_named_refusal() {
         "a native face reference is not supported yet"
     );
 }
+
+#[test]
+fn accepted_combine_operands_do_not_require_stored_result_resolution() {
+    let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+    let plan = Plan::new(&d).unwrap();
+    let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"body","value":"test:model:body#1"}]}]}});
+    let (row, dependencies) = combine_selection(Some(&selection), "consumer", &plan).unwrap();
+    assert_eq!(row, json!({"kind":"bodies","value":["test:model:body#1"]}));
+    assert!(dependencies.is_empty());
+    let native = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}}}]}});
+    assert_eq!(
+        combine_selection(Some(&native), "consumer", &plan).unwrap_err(),
+        "a native body reference is not supported yet"
+    );
+}

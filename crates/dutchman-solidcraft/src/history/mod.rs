@@ -3946,14 +3946,32 @@ fn prove_captured_transitions(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
     }
     let limits = cadmpeg_core::decode::ResourceLimits::default();
     for feature in features {
-        if operation_kind(feature) != Some("extrude")
-            || operation(feature).get("op").and_then(Value::as_str) != Some("cut")
-        {
-            continue;
-        }
         let Some(id) = feature.get("id").and_then(Value::as_str) else {
             continue;
         };
+        // An unsupported profile projects as a native row. Read only the typed
+        // operation family and Boolean here so that a proved unchanged cut can
+        // still be omitted; all cache and shape checks below remain required.
+        let source_cut = ir
+            .design
+            .features
+            .iter()
+            .find(|source| source.id.as_str() == id)
+            .and_then(|source| serde_json::to_value(&source.definition.operation).ok())
+            .is_some_and(|operation| {
+                operation.get("kind").and_then(Value::as_str) == Some("extrude")
+                    && operation
+                        .pointer("/value/output/boolean/kind")
+                        .and_then(Value::as_str)
+                        == Some("apply")
+                    && operation
+                        .pointer("/value/output/boolean/op/kind")
+                        .and_then(Value::as_str)
+                        == Some("cut")
+            });
+        if !source_cut {
+            continue;
+        }
         let mut tools = ir.design.evaluations.iter().filter(|evaluation| {
             serde_json::to_value(&evaluation.of)
                 .is_ok_and(|of| of == json!({"kind":"tool","value":id}))

@@ -1844,5 +1844,7 @@ points whose coincidence already holds in the solved geometry. Unresolved operan
 unsupported contact specifications still receive a refusal.
 
 A native profile pick can keep a sketch with no legacy loop table when all its solid
-curves prove exactly one simple closed line region. Several regions or incomplete
+curves prove exactly one simple closed line region and the source body check confirms
+that inferred selection. A closed boundary alone does not confirm a native pick.
+Several regions or incomplete
 geometry still require the existing source-body confirmation.

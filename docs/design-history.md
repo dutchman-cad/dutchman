@@ -299,8 +299,9 @@ Native-operation refusals name the feature through the enclosing diagnostic;
 they need not repeat the raw codec kind. A failed sketch replay with no editable
 history that can open refuses output, rather than reporting a successful design
 with differing geometry. Generated-face blend gates remain at 0.53.0.
-Typed design combine features preserve join, cut, and intersection as editable
-Booleans when each target and tool body identity belongs to one earlier stored
-feature result. This includes native picks with an explicit resolved body identity;
-native expressions are not interpreted. Missing, ambiguous, and forward body
-references stay refused with the final geometry retained. Tool retention is preserved.
+Typed design combines retain their existing body and pinned-producer selection
+paths, including tool naming, retention, and target-version checks. A previously
+refused native pick can additionally resolve through its explicit neutral body
+identity when exactly one earlier stored feature result holds that identity.
+Missing, ambiguous, and forward identities remain refused; native expressions
+are not interpreted. This fallback preserves join, cut, intersection, and tool retention.

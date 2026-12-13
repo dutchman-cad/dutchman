@@ -294,6 +294,13 @@ pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
     named(value, "body")
 }
 fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
+    named_with_resolved_native(value, expected, false)
+}
+fn named_with_resolved_native(
+    value: Option<&Value>,
+    expected: &str,
+    allow_native: bool,
+) -> Result<Vec<String>, String> {
     let value = value.ok_or("its body selection is missing")?;
     if value.as_object().is_none_or(|fields| {
         fields
@@ -355,7 +362,7 @@ fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
     for pick in picks {
         super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
         let target = pick.get("target").ok_or("its body target is missing")?;
-        if kind(target) == Some("native") {
+        if kind(target) == Some("native") && !(allow_native && pick.get("resolved").is_some()) {
             return Err(format!(
                 "a native {expected} reference is not supported yet"
             ));
@@ -669,38 +676,20 @@ fn combine_selection(
     let refusal = "a named combine body has no unique earlier stored result";
     let value = value.ok_or(refusal)?;
     if value.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
-        return super::pattern::generated_seeds(value, feature, plan);
+        return super::pattern::generated_seeds(value, feature, plan)
+            .map(|(selection, _)| (selection, Vec::new()));
     }
-    let mut selection = value.clone();
-    // Native targets remain opaque. Only the design reader's explicit resolved
-    // body identity can replace one; no native bytes or expressions are read here.
-    if let Some(picks) = selection
-        .pointer_mut("/picks/value")
-        .and_then(Value::as_array_mut)
-    {
-        if picks.len() > 10_000 {
-            return Err(refusal.into());
-        }
-        for pick in picks {
-            if pick.pointer("/target/kind").and_then(Value::as_str) == Some("native") {
-                let resolved = pick
-                    .get("resolved")
-                    .and_then(Value::as_array)
-                    .ok_or(refusal)?;
-                let [body] = resolved.as_slice() else {
-                    return Err(refusal.into());
-                };
-                if kind(body) != Some("body") {
-                    return Err(refusal.into());
-                }
-                let body = body.clone();
-                if let Some(fields) = pick.as_object_mut() {
-                    fields.insert("target".into(), body);
-                }
-            }
-        }
+    // Preserve every operand accepted before named-body support was added.
+    // In particular, final IDs and pinned producer selections keep their original
+    // tool naming, retention and version gates in the SolidCraft mapper.
+    match selection(Some(value)) {
+        Ok(bodies) => return Ok((json!({"kind":"bodies","value":bodies}), Vec::new())),
+        Err(reason) if reason == "a native body reference is not supported yet" => {}
+        Err(reason) => return Err(reason),
     }
-    let bodies = self::selection(Some(&selection))?;
+    // Read the neutral resolved identities without replacing a native target with
+    // a topology reference (topology references are not typed selection targets).
+    let bodies = named_with_resolved_native(Some(value), "body", true)?;
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();
     let mut dependencies = Vec::new();

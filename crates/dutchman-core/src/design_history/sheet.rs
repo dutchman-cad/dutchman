@@ -492,7 +492,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
         .iter()
         .all(|e| members.iter().any(|m| m.as_str() == Some(e)))
     {
-        return Err("its selected flange edges do not belong to its input body".into());
+        return Err("its selected flange edge does not belong to its input body".into());
     }
     if state
         .get("edge_geometry")
