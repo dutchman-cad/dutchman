@@ -8570,10 +8570,14 @@ fn spline_annulus() -> Model {
         .as_array_mut()
         .unwrap()
         .push(circle(2, [0.0, 0.0], 25.0));
-    wire["model"]["sketches"][0]["profiles"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!([{"entity": "f3d:model:sketch-entity#2", "reversed": false}]));
+    // State both boundaries explicitly: the first translation had no circle yet,
+    // so its unresolved second profile cannot supply a loop arena on readback.
+    wire["model"]["sketches"][0]["profiles"] = json!([
+        [{"entity":"f3d:model:sketch-entity#1","reversed":false}],
+        [{"entity":"f3d:model:sketch-entity#2","reversed":false}]
+    ]);
+    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = json!({"kind":"planar","value":{"kind":"sketch_profiles","value":{
+            "sketch":SKETCH,"profiles":[0,1]}}});
     model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
     model
 }
@@ -28962,12 +28966,20 @@ fn rolled_back_history(bar: Option<&str>, suppress: &[&str]) -> Model {
         }
         None => json!({"kind": "end"}),
     };
-    wire["design"]["containers"] = json!([{"kind": "ordered", "value": {
-        "id": "f3d:design:container#1", "kind": "timeline",
-        "members": [member(1), member(2), member(3), member(4)],
-        "folders": [], "rollback": rollback}}]);
+    // Set the bar on the actual design timeline after installing the new features.
+    // Replacing its identity in the model-view fixture leaves the scope root dangling.
+    let ir = common::legacy::from_value(wire).unwrap();
+    let mut wire = serde_json::to_value(ir).unwrap();
+    let root = wire["design"]["scopes"][0]["roots"][0].clone();
+    let timeline = wire["design"]["containers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|row| row["value"]["id"] == root)
+        .unwrap();
+    timeline["value"]["rollback"] = rollback;
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..base
     }
 }

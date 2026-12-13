@@ -1892,3 +1892,37 @@ fn native_attached_plates_name_the_missing_design_data() {
         assert_eq!(operation(&rows(&ir)[0])["kind"], "native");
     }
 }
+
+#[test]
+fn native_assembly_helpers_keep_source_identity_after_projection() {
+    for source_kind in [
+        "fusion:JointOrigin",
+        "fusion:As-built",
+        "fusion:As-built Joint",
+    ] {
+        let ir = design_only(
+            vec![feature(1, "Renamed helper", native(source_kind))],
+            Vec::new(),
+            None,
+        );
+        let mut report = Report::default();
+        let (rows, _) = super::project(&ir, &mut report).unwrap();
+        let row = &rows["features"][0];
+        let tag = source_kind.rsplit(':').next().unwrap();
+        assert_eq!(row["definition"]["value"]["value"]["kind"], tag);
+        if tag != "JointOrigin" {
+            assert_eq!(row["source_tag"], tag);
+        }
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(CODE_DECLINED)));
+    }
+    let ir = design_only(
+        vec![feature(1, "As-built Joint", native("fusion:Other"))],
+        Vec::new(),
+        None,
+    );
+    let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+    assert!(rows["features"][0].get("source_tag").is_none());
+}

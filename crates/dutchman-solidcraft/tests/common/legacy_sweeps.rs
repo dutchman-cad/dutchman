@@ -242,7 +242,7 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             let edges = v.pointer("/attachment/value/edges")?.as_array()?;
             let picks: Vec<_> = edges
                 .iter()
-                .map(|edge| json!({"target":{"kind":"edge","value":edge}}))
+                .map(|edge| json!({"target":{"kind":"feature_result","value":super::super::feature_id(2)},"resolved":[{"kind":"edge","value":edge}]}))
                 .collect();
             let mut data = json!({"attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}});
             if kind == "sheet_metal_attached_plate" {

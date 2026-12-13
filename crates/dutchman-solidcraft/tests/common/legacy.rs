@@ -633,9 +633,16 @@ fn to_design(wire: &mut Value) {
                 json!({"definition": owner, "roots": [container], "active_arrangements": [],
                 "occurrences": {}, "current": [], "unproduced": []}),
             );
+            // Fixture edits to features must retain an explicitly stated rollback bar.
+            let rollback = original_design["containers"]
+                .as_array()
+                .and_then(|rows| rows.iter().find(|row| row["value"]["id"] == container))
+                .and_then(|row| row.pointer("/value/rollback"))
+                .cloned()
+                .unwrap_or_else(|| json!({"kind":"end"}));
             containers.push(
                 json!({"kind": "ordered", "value": {"id": container, "kind": "timeline",
-                "members": members, "folders": [], "rollback": {"kind": "end"}}}),
+                "members": members, "folders": [], "rollback": rollback}}),
             );
         }
         // Keep the default scope first: callers add legacy joints to its timeline.

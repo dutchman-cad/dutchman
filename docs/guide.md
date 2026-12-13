@@ -1761,3 +1761,6 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+Design history retains JointOrigin and As-built joint source identities, including when
+users rename them. These assembly helpers do not stop independent part feature history.

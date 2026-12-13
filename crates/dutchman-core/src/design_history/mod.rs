@@ -940,6 +940,17 @@ impl Rows {
             Ok((definition, dependencies)) => {
                 let mut row = self.row(&header);
                 set_dependencies(&mut row, &dependencies);
+                if kind(operation) == Some("native") {
+                    if let Some(tag @ ("As-built" | "As-built Joint")) = operation
+                        .pointer("/value/kind")
+                        .and_then(Value::as_str)
+                        .and_then(|kind| kind.rsplit(':').next())
+                    {
+                        if let Some(fields) = row.as_object_mut() {
+                            fields.insert("source_tag".into(), json!(tag));
+                        }
+                    }
+                }
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
