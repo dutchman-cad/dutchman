@@ -2145,14 +2145,22 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         let mut entities = square(0.0);
-        assert!(super::only_line_region(&entities.iter().collect::<Vec<_>>()));
+        assert!(super::only_line_region(
+            &entities.iter().collect::<Vec<_>>()
+        ));
         entities.extend(square(3.0));
-        assert!(!super::only_line_region(&entities.iter().collect::<Vec<_>>()));
+        assert!(!super::only_line_region(
+            &entities.iter().collect::<Vec<_>>()
+        ));
         let _ = entities.pop();
-        assert!(!super::only_line_region(&entities.iter().collect::<Vec<_>>()));
+        assert!(!super::only_line_region(
+            &entities.iter().collect::<Vec<_>>()
+        ));
         entities.clear();
         entities.push(json!({"id":"opaque","geometry":{"kind":"native"}}));
-        assert!(!super::only_line_region(&entities.iter().collect::<Vec<_>>()));
+        assert!(!super::only_line_region(
+            &entities.iter().collect::<Vec<_>>()
+        ));
     }
 
     #[test]

@@ -7002,10 +7002,12 @@ fn an_inventor_shaped_extrude_needs_confirmation_for_several_profiles() {
     for i in 0..4 {
         let a = points[i];
         let b = points[(i + 1) % 4];
-        entities.push(json!({"id":format!("test:design:sketch-entity#alternative-{i}"),"sketch":SKETCH,
+        entities.push(
+            json!({"id":format!("test:design:sketch-entity#alternative-{i}"),"sketch":SKETCH,
             "construction":false,"roles":[],"native_options":{},"source_settings":{},
             "definition":{"kind":"free","value":{"kind":"line","value":{
-                "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}}));
+                "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}}}}),
+        );
     }
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (document, report) = convert(&model, &writer);
