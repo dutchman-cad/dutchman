@@ -1319,7 +1319,11 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
     let rule = selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule");
-    let picks = if rule { Vec::new() } else { blend_picks(selection)? };
+    let picks = if rule {
+        Vec::new()
+    } else {
+        blend_picks(selection)?
+    };
     let matches_input = |state: &&Value| {
         text(state, "input_of") == Some(feature)
             && if selection.pointer("/at/kind").and_then(Value::as_str) == Some("pinned") {
@@ -1377,7 +1381,9 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
         match blend_picks(selection) {
             Ok(picks) => picks,
             Err(_) => super::tangent_rule::evaluate(selection, state)?
-                .into_iter().map(|id| json!({"target":{"kind":"edge","value":id}})).collect(),
+                .into_iter()
+                .map(|id| json!({"target":{"kind":"edge","value":id}}))
+                .collect(),
         }
     } else {
         picks

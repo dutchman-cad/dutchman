@@ -37,7 +37,11 @@ fn tangent(sample: &Value, start: bool) -> Result<[f64; 3], String> {
         return Err("its connected rule reaches an edge without a stored curve carrier".into());
     }
     let [x, y, z] = sample
-        .get(if start { "start_tangent" } else { "end_tangent" })
+        .get(if start {
+            "start_tangent"
+        } else {
+            "end_tangent"
+        })
         .and_then(vector)
         .ok_or("its connected rule edge has no stored endpoint tangent")?;
     let norm = (x * x + y * y + z * z).sqrt();
@@ -62,9 +66,14 @@ pub(super) fn evaluate(selection: &Value, state: &Value) -> Result<Vec<String>, 
         .ok_or("its connected rule terms are missing or exceed the limit")?;
     for term in terms {
         if term.get("rule") != Some(&serde_json::json!({"kind":"explicit"}))
-            || term.get("propagation") != Some(&serde_json::json!({"kind":"connected","value":{"continuity":{"kind":"g1"}}}))
+            || term.get("propagation")
+                != Some(
+                    &serde_json::json!({"kind":"connected","value":{"continuity":{"kind":"g1"}}}),
+                )
             || term.as_object().is_none_or(|fields| {
-                fields.keys().any(|key| !matches!(key.as_str(), "rule" | "seeds" | "propagation"))
+                fields
+                    .keys()
+                    .any(|key| !matches!(key.as_str(), "rule" | "seeds" | "propagation"))
             })
         {
             return Err(format!(
@@ -146,15 +155,21 @@ pub(super) fn evaluate(selection: &Value, state: &Value) -> Result<Vec<String>, 
             }
         }
         while let Some(id) = queue.pop_front() {
-            let sample = geometry.get(id).ok_or("its connected rule reaches an edge without a stored curve carrier")?;
-            let vertices = ends.get(id).ok_or("its chain edge vertex topology is missing")?;
+            let sample = geometry
+                .get(id)
+                .ok_or("its connected rule reaches an edge without a stored curve carrier")?;
+            let vertices = ends
+                .get(id)
+                .ok_or("its chain edge vertex topology is missing")?;
             for (side, vertex) in vertices.iter().enumerate() {
                 let direction = tangent(sample, side == 0)?;
                 for &(other, start) in adjacent.get(vertex).into_iter().flatten() {
                     if chain.contains(other) {
                         continue;
                     }
-                    let candidate = geometry.get(other).ok_or("its connected rule junction has an edge without a stored curve carrier")?;
+                    let candidate = geometry.get(other).ok_or(
+                        "its connected rule junction has an edge without a stored curve carrier",
+                    )?;
                     if parallel(direction, tangent(candidate, start)?) && chain.insert(other) {
                         if chain.len() > 256 {
                             return Err("its connected rule exceeds the blend edge limit".into());
@@ -204,7 +219,7 @@ mod tests {
         let mut edges = Vec::new();
         let mut vertices = Vec::new();
         let mut geometry = Vec::new();
-        for (i, (a,b)) in tangents.iter().enumerate() {
+        for (i, (a, b)) in tangents.iter().enumerate() {
             let edge = format!("e{i}");
             edges.push(edge.clone());
             vertices.push(json!({"edge":edge,"start":format!("v{i}"),"end":format!("v{}",(i+1)%tangents.len())}));
@@ -230,7 +245,9 @@ mod tests {
                     1 => [0., 1., 0.],
                     _ => [0., 0., 1.],
                 };
-                vertices.push(json!({"edge":id,"start":format!("v{vertex}"),"end":format!("v{}",vertex|bit)}));
+                vertices.push(
+                    json!({"edge":id,"start":format!("v{vertex}"),"end":format!("v{}",vertex|bit)}),
+                );
                 geometry.push(json!({"edge":id,"start_tangent":direction,"end_tangent":direction,"carrier":{"curve":{"kind":"line"}}}));
                 edges.push(id);
             }
@@ -240,38 +257,55 @@ mod tests {
 
     #[test]
     fn rounded_rectangle_expands_to_all_eight_edges_and_applies_exclusions() {
-        let x = [1.,0.,0.]; let y = [0.,1.,0.];
-        let nx = [-1.,0.,0.]; let ny = [0.,-1.,0.];
+        let x = [1., 0., 0.];
+        let y = [0., 1., 0.];
+        let nx = [-1., 0., 0.];
+        let ny = [0., -1., 0.];
         // Four lines joined by four quarter-circle corner carriers.
-        let state = loop_state(&[(x,x),(x,y),(y,y),(y,nx),(nx,nx),(nx,ny),(ny,ny),(ny,x)]);
+        let state = loop_state(&[
+            (x, x),
+            (x, y),
+            (y, y),
+            (y, nx),
+            (nx, nx),
+            (nx, ny),
+            (ny, ny),
+            (ny, x),
+        ]);
         let mut rule = selection();
-        assert_eq!(evaluate(&rule,&state).unwrap().len(),8);
+        assert_eq!(evaluate(&rule, &state).unwrap().len(), 8);
         rule["picks"]["value"]["excluded"] = json!([{"kind":"edge","value":"e2"}]);
-        let edges = evaluate(&rule,&state).unwrap();
-        assert_eq!(edges.len(),7);
+        let edges = evaluate(&rule, &state).unwrap();
+        assert_eq!(edges.len(), 7);
         assert!(!edges.iter().any(|id| id == "e2"));
         let mut missing = state.clone();
-        missing["edge_geometry"][1].as_object_mut().unwrap().remove("carrier");
-        assert!(evaluate(&rule,&missing).unwrap_err().contains("carrier"));
-        assert!(evaluate(&rule,&json!({})).is_err());
+        missing["edge_geometry"][1]
+            .as_object_mut()
+            .unwrap()
+            .remove("carrier");
+        assert!(evaluate(&rule, &missing).unwrap_err().contains("carrier"));
+        assert!(evaluate(&rule, &json!({})).is_err());
     }
 
     #[test]
     fn sharp_box_corners_stop_at_the_seed_edge() {
         let state = box_state();
         assert_eq!(state["edges"].as_array().unwrap().len(), 12);
-        assert_eq!(evaluate(&selection(),&state).unwrap(),vec!["e0"]);
+        assert_eq!(evaluate(&selection(), &state).unwrap(), vec!["e0"]);
         let mut rule = selection();
-        rule["picks"]["value"]["terms"][0]["rule"] = json!({"kind":"native","value":"synthetic:unknown"});
-        assert!(evaluate(&rule,&state).unwrap_err().contains("synthetic:unknown"));
+        rule["picks"]["value"]["terms"][0]["rule"] =
+            json!({"kind":"native","value":"synthetic:unknown"});
+        assert!(evaluate(&rule, &state)
+            .unwrap_err()
+            .contains("synthetic:unknown"));
     }
 
     #[test]
     fn g1_uses_the_blend_direction_tolerance() {
-        assert!(parallel([1.,0.,0.],[-1.,0.,0.]));
+        assert!(parallel([1., 0., 0.], [-1., 0., 0.]));
         let small = ANGLE.sqrt();
         let large = 2.0 * small;
-        assert!(parallel([1.,0.,0.],[small.cos(),small.sin(),0.]));
-        assert!(!parallel([1.,0.,0.],[large.cos(),large.sin(),0.]));
+        assert!(parallel([1., 0., 0.], [small.cos(), small.sin(), 0.]));
+        assert!(!parallel([1., 0., 0.], [large.cos(), large.sin(), 0.]));
     }
 }
