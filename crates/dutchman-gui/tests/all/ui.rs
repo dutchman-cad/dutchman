@@ -9577,7 +9577,7 @@ fn onshape_pacing_screenshots() {
                 .unwrap();
             let mut command = std::process::Command::new(std::env::current_exe().unwrap());
             command
-                .args(["--ignored", "--exact", "onshape_pacing_screenshots"])
+                .args(["--ignored", "--exact", "ui::onshape_pacing_screenshots"])
                 .env("DUTCHMAN_ONSHAPE_SHOT_LANGUAGE", language)
                 .env("DUTCHMAN_LANGUAGE", language)
                 .env("DUTCHMAN_GUI_SCREENSHOTS", &directory)

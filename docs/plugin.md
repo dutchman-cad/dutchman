@@ -296,6 +296,9 @@ and `DUTCHMAN_PLUGIN_COMPONENT`, and fails when either is missing. The picked fo
 only by the desktop dialog, which no command line can answer, so `tests/all/component.rs` covers
 it with its stand-in host: parts read through `folders`, a refusal without the grant, and the
 saved and offered settings. Use a toolchain supported by Wasmtime 50 for them.
+Routing checks run without host features with
+`cargo test -p dutchman-plugin --test all routing::`.
+
 They require an actual component and fail if it is absent:
 
 ```sh

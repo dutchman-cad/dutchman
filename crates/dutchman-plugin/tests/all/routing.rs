@@ -1,9 +1,9 @@
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 // Compile the same admission policy and options as the guest without requiring a
 // component or allowing workspace feature unification to broaden the policy.
-#[path = "../src/options.rs"]
+#[path = "../../src/options.rs"]
 mod options;
-#[path = "../src/supported.rs"]
+#[path = "../../src/supported.rs"]
 mod supported;
 
 use dutchman_core::Format;
@@ -11,7 +11,7 @@ use serde_json::{json, Value};
 use std::{collections::BTreeSet, path::Path};
 
 fn entry() -> Value {
-    let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+    let manifest: Value = serde_json::from_str(include_str!("../../plugin.json")).unwrap();
     manifest["runtime"]["entries"][0].clone()
 }
 

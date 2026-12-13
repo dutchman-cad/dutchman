@@ -136,6 +136,7 @@ fn legacy_topology(id: &str, feature: &str) -> Value {
 
 #[test]
 fn face_motion_rows_and_refusals_match_without_legacy_arenas() {
+    let _integration_test = crate::parallel_test();
     for suppressed in [false, true] {
         for motion in [
             json!({"kind":"offset","distance":2.5}),

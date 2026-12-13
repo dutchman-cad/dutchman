@@ -109,7 +109,8 @@ Development and test profiles disable debug information and strip linker symbols
 local and CI test builds small. To debug a test, override these with
 `CARGO_PROFILE_TEST_DEBUG=2 CARGO_PROFILE_TEST_STRIP=none`. Each crate has one integration
 test target: `cargo test -p dutchman-solidcraft --test all history::` selects the history module.
-Add new integration modules under `tests/all/` and register them in its `main.rs`.
+Plugin routing tests run with default features; its component and SolidCraft host modules require
+`--features host-tests`. Add new integration modules under `tests/all/` and register them in its `main.rs`.
 CLI and SolidCraft integration tests hold `let _integration_test = crate::parallel_test();`
 for the whole test. Watcher and robustness checks use `crate::exclusive_test()` instead,
 so their existing time budgets run without sibling test work. Stress tests that delegate to

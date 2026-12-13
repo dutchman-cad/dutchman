@@ -26,6 +26,7 @@ fn mapped(mut wire: Value) -> (Value, Vec<FeatureOutcome>, Vec<Loss>) {
 }
 #[test]
 fn blend_rows_and_named_refusals_match_legacy_without_legacy_arenas() {
+    let _integration_test = crate::parallel_test();
     let fid = "synthetic:model:feature#1";
     let ir = cadmpeg_ir::examples::unit_cube().unwrap();
     let base = ir_wire::to_value(&ir).unwrap();
