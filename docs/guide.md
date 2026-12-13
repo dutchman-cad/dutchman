@@ -1836,3 +1836,7 @@ missing count; selecting one explicit region keeps its existing behavior.
 An unsupported native feature keeps its plain-language reason under the feature's name,
 without an internal kind-tag prefix. A sweep selected by native records asks for resolved
 sketch curves rather than reporting a missing neutral target.
+
+Resolved point-to-point coincidences from planar design history remain carried, including
+points whose coincidence already holds in the solved geometry. Unresolved operands and
+unsupported contact specifications still receive a refusal.

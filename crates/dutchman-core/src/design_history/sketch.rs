@@ -634,7 +634,7 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
         let definition = match kind(relation)? {
             "coincident" if locus("a").is_some() && locus("b").is_some()
                 && v.get("contact").is_none_or(Value::is_null) =>
-                json!({"kind":"coincident_loci", "first":locus("a")?, "second":locus("b")?}),
+                json!({"kind":"coincident_loci", "loci":[locus("a")?, locus("b")?]}),
             k @ ("horizontal" | "vertical") => json!({"kind": k, "entity": entity("a")?}),
             k @ ("parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" | "curvature") =>
                 json!({"kind": k, "first": entity("a")?, "second": entity("b")?}),
@@ -700,6 +700,19 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
 #[cfg(test)]
 mod curve_tests {
     use super::*;
+    #[test]
+    fn point_coincidences_use_the_writers_locus_list() {
+        let design = json!({"sketch_constraints":[{"id":"c","sketch":"s",
+            "relation":{"kind":"coincident","value":{
+                "a":{"kind":"entity","value":"p"},"b":{"kind":"entity","value":"q"}}}}]});
+        let projected = constraints(&design, &[json!({"id":"s"})]);
+        assert_eq!(
+            projected[0]["definition"],
+            json!({"kind":"coincident_loci","loci":[
+            {"kind":"entity","value":"p"},{"kind":"entity","value":"q"}]})
+        );
+    }
+
     #[test]
     fn unresolved_coincidence_operands_keep_the_native_fallback() {
         for operand in [

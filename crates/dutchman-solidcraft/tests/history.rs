@@ -14093,6 +14093,48 @@ fn sketch_locus(kind: &str, key: u32) -> Value {
 }
 
 #[test]
+fn typed_point_coincidences_are_carried_without_losing_history() {
+    let mut model =
+        sketch_relation_history(json!({"kind":"fixed","entity":"f3d:model:sketch-entity#8"}));
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut point = wire["design"]["sketch_entities"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == "f3d:model:sketch-entity#8")
+        .unwrap()
+        .clone();
+    point["id"] = json!("test:design:sketch-entity#coincident");
+    wire["design"]["sketch_entities"]
+        .as_array_mut()
+        .unwrap()
+        .push(point);
+    wire["design"]["sketch_constraints"][0]["relation"] = json!({"kind":"coincident","value":{
+        "a":{"kind":"entity","value":"f3d:model:sketch-entity#8"},
+        "b":{"kind":"entity","value":"test:design:sketch-entity#coincident"}}});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{report:?}"
+    );
+    assert_eq!(document["features"][0]["type"], "sketch");
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("constraints not carried")),
+        "{report:?}"
+    );
+    if let Some(cli) = solidcraft() {
+        assert_eq!(volumes(&cli, &written(&model).0), [1000.0]);
+    }
+}
+
+#[test]
 fn additional_sketch_relations_keep_their_intent_and_cube_volume() {
     let id = |key| format!("f3d:model:sketch-entity#{key}");
     let parameter = "f3d:model:parameter#2";
