@@ -9,7 +9,7 @@ pub(super) fn install_handler() -> Result<(), String> {
     HANDLER
         .get_or_init(|| {
             ctrlc::set_handler(|| {
-                if let Some(stop) = dutchman::shutdown::graceful_flag() {
+                if let Some(stop) = crate::shutdown::graceful_flag() {
                     stop.store(true, Ordering::Relaxed);
                     return;
                 }
