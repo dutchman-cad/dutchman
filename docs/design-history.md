@@ -90,3 +90,8 @@ against a conflicting numeric default, then projects the resolved millimetre
 value through an owned typed design parameter. It preserves the source expression,
 consumer binding and expected extrusion length; native codec evaluation remains
 a separate decoding responsibility.
+
+Dimensional-quantity regressions retain the source unit/expression admission
+matrix and project its result through typed parameters. Accepted length and
+angle caches drive the expected extrusion or revolution; unread quantities
+have no cache and require a named consumer refusal with an unresolved parameter.

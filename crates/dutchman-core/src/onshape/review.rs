@@ -265,6 +265,42 @@ fn boolean_operands_refuse_invalid_and_repeated_values_and_keep_valid_controls()
     }
 }
 
+// Preserve source-quantity admission checks independently of typed projection.
+fn quantity_design(source: &Value, angle: bool) -> (Value, crate::Report, Option<f64>) {
+    use crate::design_history::tests::{
+        extrude, feature, feature_id, new_body, revolve, sketch_id,
+    };
+    let resolved = super::features::quantity(
+        source,
+        angle,
+        &super::History::default(),
+        &Default::default(),
+    )
+    .ok();
+    let name = if angle { "Angle" } else { "Depth" };
+    let mut parameter = super::tests::design_parameter(1, name, resolved.unwrap_or(0.), angle);
+    parameter["owner"] = json!({"kind":"feature","value":feature_id(2)});
+    if resolved.is_none() {
+        // An unread source quantity has no cache. Never substitute the raw default.
+        parameter.as_object_mut().unwrap().remove("value");
+    }
+    let span = json!({"kind":"between","start":{"kind":"at_origin"},
+        "end":{"kind":"amount","value":{"kind":"parameter","value":"test:design:parameter#1"}}});
+    let operation = if angle {
+        revolve(1, span)
+    } else {
+        extrude(1, Some(span), new_body())
+    };
+    let (wire, report) = projected_parameter_design(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Quantity consumer", operation),
+        ],
+        vec![parameter],
+    );
+    (wire, report, resolved)
+}
+
 #[test]
 fn quantities_require_dimensioned_expressions_or_explicit_units() {
     for (source, expected) in [
@@ -283,15 +319,8 @@ fn quantities_require_dimensioned_expressions_or_explicit_units() {
             Some(6.0),
         ),
     ] {
-        let bytes = edit(&fixture("plate-fillet"), |path, response| {
-            if path.ends_with("features.json") {
-                let target = parameter(&mut response["features"][1], "depth");
-                *target = source.clone();
-                target["parameterId"] = json!("depth");
-            }
-        });
-        let result = decode(&bytes);
-        let wire = wire(&result);
+        let (wire, report, resolved) = quantity_design(&source, false);
+        assert_eq!(resolved, expected, "{source}");
         if let Some(expected) = expected {
             assert_eq!(kind(&wire, 1), "extrude");
             assert_eq!(
@@ -301,9 +330,15 @@ fn quantities_require_dimensioned_expressions_or_explicit_units() {
             );
         } else {
             assert_eq!(kind(&wire, 1), "native");
-            assert!(loss(&result, "onshape/history.not-supported"));
+            assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+                == Some(crate::design_history::CODE_FEATURE)
+                && loss.subject == "Quantity consumer"
+                && loss.detail.contains("Depth")));
+            assert_eq!(
+                wire["model"]["parameters"][0]["value"]["kind"],
+                "unresolved"
+            );
         }
-        validate(result);
     }
     for (units, value, expected) in [
         (json!(null), 1.0, None),
@@ -311,18 +346,9 @@ fn quantities_require_dimensioned_expressions_or_explicit_units() {
         (json!("deg"), 90.0, Some(std::f64::consts::FRAC_PI_2)),
         (json!("rad"), 1.0, Some(1.0)),
     ] {
-        let bytes = edit(&fixture("revolve"), |path, response| {
-            if path.ends_with("features.json") {
-                let feature = &mut response["features"][1];
-                parameter(feature, "revolveType")["value"] = json!("ONE_DIRECTION");
-                feature["parameters"]
-                    .as_array_mut()
-                    .unwrap()
-                    .push(json!({"parameterId":"angle","value":value,"units":units}));
-            }
-        });
-        let result = decode(&bytes);
-        let wire = wire(&result);
+        let source = json!({"value":value,"units":units});
+        let (wire, report, resolved) = quantity_design(&source, true);
+        assert_eq!(resolved, expected, "{source}");
         if let Some(expected) = expected {
             assert_eq!(kind(&wire, 1), "revolve");
             let angle = wire["model"]["features"][1]["definition"]["value"]["value"]
@@ -332,9 +358,15 @@ fn quantities_require_dimensioned_expressions_or_explicit_units() {
             assert!((angle - expected).abs() <= f64::EPSILON);
         } else {
             assert_eq!(kind(&wire, 1), "native");
-            assert!(loss(&result, "onshape/history.not-supported"));
+            assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+                == Some(crate::design_history::CODE_FEATURE)
+                && loss.subject == "Quantity consumer"
+                && loss.detail.contains("Angle")));
+            assert_eq!(
+                wire["model"]["parameters"][0]["value"]["kind"],
+                "unresolved"
+            );
         }
-        validate(result);
     }
 }
 
