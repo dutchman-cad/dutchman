@@ -32,6 +32,7 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let positions = BTreeMap::from([("a", 0), ("b", 1), ("loft", 2)]);
     let projected = Sketches::new(design);
     let selections = Selections {
+        faces: &|_| Err("this document has no input topology".to_owned()),
         projected: &projected,
         sketches: &sketches,
         entities: &entities,

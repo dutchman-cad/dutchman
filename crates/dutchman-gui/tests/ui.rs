@@ -1429,12 +1429,12 @@ fn screenshots() {
         );
         for (found, case, update, width) in [
             (Some("0.50.9"), "current", false, 1120.0),
-            (Some("0.62.0"), "newer", false, 1120.0),
-            (Some("0.62.0"), "newer-update", true, 1120.0),
+            (Some("0.63.0"), "newer", false, 1120.0),
+            (Some("0.63.0"), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
             (Some("0.24.0"), "older-history", false, 1120.0),
             (None, "none-found", false, 1120.0),
-            (Some("0.62.0"), "narrow", true, 760.0),
+            (Some("0.63.0"), "narrow", true, 760.0),
         ] {
             let mut preview = Harness::builder()
                 .with_size(egui::vec2(width, 680.0))
@@ -1902,7 +1902,7 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
         return;
     }
     for (found, expected) in [
-        (Some("0.62.0"), "is newer than this Dutchman knows"),
+        (Some("0.63.0"), "is newer than this Dutchman knows"),
         (Some("0.17.9"), "is too old to open Dutchman's designs"),
         (
             Some("0.24.0"),
@@ -6667,7 +6667,15 @@ fn last_copy(harness: &Harness<'static, App>) -> Option<String> {
 #[test]
 #[ignore = "renders GPU screenshots of the report-flow walk; set DUTCHMAN_REPORT_FLOW_CASES"]
 fn report_flow_case_screenshots() {
-    let cases = PathBuf::from(std::env::var_os("DUTCHMAN_REPORT_FLOW_CASES").unwrap());
+    // This walk replays saved reports rather than converting repository fixtures.
+    // An explicit workflow filter can select it even when the default skip is active.
+    let Some(cases) = std::env::var_os("DUTCHMAN_REPORT_FLOW_CASES") else {
+        eprintln!(
+            "Skipping report_flow_case_screenshots: saved walkthrough fixtures are absent; set DUTCHMAN_REPORT_FLOW_CASES to the cases folder to render this walk."
+        );
+        return;
+    };
+    let cases = PathBuf::from(cases);
     let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
     std::fs::create_dir_all(&dir).unwrap();
     let reports = cases.join("1-full-FHCS (SolidCraft)");

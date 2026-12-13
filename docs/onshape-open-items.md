@@ -18,7 +18,7 @@ Question: Which source fields establish a sketch attachment origin and in-plane 
 
 Known: A plane establishes a normal and a normal offset. A built-in plane establishes a complete sketch frame. A stored complete sketch plane (origin, normal, x) maps after checking it against the referenced planar input face.
 
-Need: The source attachment translation, rotation and sense rules.
+Need: The source attachment translation, rotation, and sense rules.
 
 Conflict: Translated and rotated sketch frames can share one plane.
 
@@ -36,7 +36,7 @@ Need: Exact stored-target intersections for curved target boundaries and nonplan
 
 Conflict: Finite boundary samples can miss a narrow recess or an uncovered interior.
 
-Note: Missing or unsupported target geometry, open boundaries and unproved coverage retain `UP_TO_NEXT` as Native with `history.not-supported`.
+Note: Missing or unsupported target geometry, open boundaries, and unproved coverage retain `UP_TO_NEXT` as Native with `history.not-supported`.
 
 ## ONSHAPE-004 — Thin wall sides and scope
 
@@ -50,13 +50,13 @@ Need: Multiple body scopes and mixed curve directions that cannot share one neut
 
 Conflict: Inside and outside require a closed material boundary.
 
-Note: Missing or contradictory domain, side, thickness, direction or scope facts retain the feature as Native with `extrude.thin-not-supported`.
+Note: Missing or contradictory domain, side, thickness, direction, or scope facts retain the feature as Native with `extrude.thin-not-supported`.
 
 ## ONSHAPE-005 — Omitted hole construction facts
 
-Question: Which source conventions establish an omitted drill-point angle, depth reference, thread hand and thread presentation?
+Question: Which source conventions establish an omitted drill-point angle, depth reference, thread hand, and thread presentation?
 
-Known: Explicit `tipAngle` and Boolean `depthToTip` establish an angled blind bottom. A standard value can carry `hand`, `modeled` and `cosmetic` facts.
+Known: Explicit `tipAngle` and Boolean `depthToTip` establish an angled blind bottom. A standard value can carry `hand`, `modeled`, and `cosmetic` facts.
 
 Need: The omission rules and the source encodings for each hole standard family.
 
