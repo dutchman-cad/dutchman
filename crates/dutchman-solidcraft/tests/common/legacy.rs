@@ -578,7 +578,8 @@ fn to_design(wire: &mut Value) {
             .and_then(Value::as_array)
             .cloned()
             .unwrap_or_default();
-        let ctx = Ctx::new(&rows, &sketches);
+        let mut ctx = Ctx::new(&rows, &sketches);
+        ctx.retain_stated_owners(&original_design, &rows);
         let design_features: Vec<Value> = rows
             .iter()
             .map(|row| {
@@ -779,6 +780,22 @@ impl Ctx {
             }
         }
         Self { owners }
+    }
+
+    // An edited owner may no longer consume its earlier sketch (for example a
+    // captured base replacing an extrude). Its explicit ownership still keeps
+    // that sketch available as reference geometry, without another timeline row.
+    fn retain_stated_owners(&mut self, design: &Value, features: &[Value]) {
+        for sketch in design["sketches"].as_array().into_iter().flatten() {
+            let (Some(id), Some(owner)) = (sketch["id"].as_str(), sketch["owner"].as_str()) else {
+                continue;
+            };
+            if features.iter().any(|feature| feature["id"] == owner) {
+                self.owners
+                    .entry(id.to_owned())
+                    .or_insert_with(|| owner.to_owned());
+            }
+        }
     }
 
     fn sketch(&self, sketch: &Value) -> Option<Value> {
@@ -2180,6 +2197,27 @@ mod sheet_output_tests {
 #[cfg(test)]
 mod unused_sketch_tests {
     use super::*;
+
+    #[test]
+    fn retained_reference_sketch_keeps_its_stated_surviving_owner() {
+        let features = vec![json!({"id":feature_id(1),"definition":{"kind":"operation",
+            "value":{"kind":"stored_geometry","value":{}}}})];
+        let sketches =
+            vec![json!({"id":"test:design:sketch#1", "placement":{"kind":"unresolved"}})];
+        let mut ctx = Ctx::new(&features, &sketches);
+        assert!(ctx.sketch(&sketches[0]).is_none());
+        let design = json!({"sketches":[{"id":"test:design:sketch#1","owner":feature_id(1)}]});
+        ctx.retain_stated_owners(&design, &features);
+        assert_eq!(ctx.sketch(&sketches[0]).unwrap()["owner"], feature_id(1));
+        let mut missing = Ctx::new(&features, &sketches);
+        missing.retain_stated_owners(&design, &[]);
+        assert!(missing.sketch(&sketches[0]).is_none());
+        let mut changed = Ctx {
+            owners: BTreeMap::from([("test:design:sketch#1".to_owned(), "new-owner".to_owned())]),
+        };
+        changed.retain_stated_owners(&design, &features);
+        assert_eq!(changed.owners["test:design:sketch#1"], "new-owner");
+    }
 
     #[test]
     fn unused_sketch_does_not_precede_a_primitive() {

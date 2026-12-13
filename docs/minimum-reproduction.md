@@ -185,3 +185,7 @@ An unsolved native form states no curve and cannot stand in for an unsupported c
 Synthetic repeated line-length dimensions use one design-layer length relation per curve,
 each referencing the same source parameter. They do not substitute solved numbers or
 replace driving dimensions with equal-length relations.
+
+When replacing a synthetic feature recipe with a captured base, keep any retained sketch
+owned by that same surviving feature as reference geometry. Do not create a new timeline
+step or assign a sketch whose owner was removed to an unrelated feature.
