@@ -866,6 +866,7 @@ fn operation(op: &Value) -> Value {
             ))
         }
         "datum_point" => Some(datum("points", value["position"].clone())),
+        "datum_coordinate_system" | "datum_frame" => Some(datum("frame", value["frame"].clone())),
         "datum_principal_plane" => Some(principal(value["plane"].as_str().unwrap_or("top"))),
         "extrude" => extrude(value),
         "revolve" => revolve(value),
@@ -1825,6 +1826,24 @@ fn unused() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn coordinate_system_fixtures_keep_the_resolved_design_frame() {
+        let frame = json!({"origin":{"x":2.0,"y":3.0,"z":4.0},
+            "x_axis":{"x":1.0,"y":0.0,"z":0.0},
+            "y_axis":{"x":0.0,"y":1.0,"z":0.0},
+            "z_axis":{"x":0.0,"y":0.0,"z":1.0}});
+        for kind in ["datum_coordinate_system", "datum_frame"] {
+            let converted = operation(&json!({"kind":kind,"value":{"frame":frame}}));
+            let typed: cadmpeg_ir::design::feature::FeatureOperation =
+                serde_json::from_value(converted.clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(typed).unwrap()["value"]["element"]["value"]["resolved"],
+                frame
+            );
+            assert_eq!(converted["value"]["element"]["kind"], "frame");
+        }
+    }
 
     #[test]
     fn evaluations_are_ordered_and_unique_without_changing_the_kept_state() {
