@@ -349,7 +349,9 @@ pub(crate) fn map(
     let shifted_draft = taper_start(&extent, start_height, slanted_start)?;
     if shifted_draft
         && (definition.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
-            || definition.pointer("/extent/side/termination/kind").and_then(Value::as_str)
+            || definition
+                .pointer("/extent/side/termination/kind")
+                .and_then(Value::as_str)
                 != Some("blind"))
     {
         return Err("extrude draft from a displaced start with a non-blind or multi-sided extent is not supported yet".to_owned());
@@ -469,14 +471,25 @@ pub(crate) fn map(
     }
 
     if shifted_draft {
-        let source = ctx.extra.iter().chain(preceding.iter())
+        let source = ctx
+            .extra
+            .iter()
+            .chain(preceding.iter())
             .find(|row| row.get("id").and_then(Value::as_u64) == Some(sketch_feature))
             .ok_or("the drafted extrude's start profile sketch is missing")?;
         let mut helper = translated_start_profile(source, &sketch, start_height)?;
         let helper_id = ctx.id();
-        let fields = helper.as_object_mut().ok_or("the start profile sketch is missing")?;
+        let fields = helper
+            .as_object_mut()
+            .ok_or("the start profile sketch is missing")?;
         fields.insert("id".to_owned(), json!(helper_id));
-        fields.insert("name".to_owned(), json!(format!("{} start profile", name(feature).unwrap_or("Extrude"))));
+        fields.insert(
+            "name".to_owned(),
+            json!(format!(
+                "{} start profile",
+                name(feature).unwrap_or("Extrude")
+            )),
+        );
         fields.insert(START_PROFILE.to_owned(), json!(true));
         ctx.extra.push(helper);
         sketch_feature = helper_id;
@@ -918,39 +931,65 @@ fn translated_start_profile(
     height: f64,
 ) -> Result<Value, String> {
     if source.get("type").and_then(Value::as_str) != Some("sketch")
-        || source.pointer("/sketch/links").and_then(Value::as_array)
+        || source
+            .pointer("/sketch/links")
+            .and_then(Value::as_array)
             .is_some_and(|links| !links.is_empty())
     {
-        return Err("drafted extrude start profiles with external sketch links are not supported yet".to_owned());
+        return Err(
+            "drafted extrude start profiles with external sketch links are not supported yet"
+                .to_owned(),
+        );
     }
     let mut origin = sketch.origin;
     for (coordinate, normal) in origin.iter_mut().zip(sketch.normal) {
         *coordinate += normal * height;
     }
     if !origin.iter().all(|value| value.is_finite()) {
-        return Err("the drafted extrude's start plane cannot be placed at a finite distance".to_owned());
+        return Err(
+            "the drafted extrude's start plane cannot be placed at a finite distance".to_owned(),
+        );
     }
     let mut copy = source.clone();
-    let fields = copy.as_object_mut().ok_or("the start profile sketch is missing")?;
-    fields.insert("plane".to_owned(), json!({"type":"custom", "plane":{
-        "origin":origin, "x_dir":sketch.x_dir, "y_dir":sketch.y_dir
-    }}));
-    let geometry = fields.get_mut("sketch").and_then(Value::as_object_mut)
+    let fields = copy
+        .as_object_mut()
+        .ok_or("the start profile sketch is missing")?;
+    fields.insert(
+        "plane".to_owned(),
+        json!({"type":"custom", "plane":{
+            "origin":origin, "x_dir":sketch.x_dir, "y_dir":sketch.y_dir
+        }}),
+    );
+    let geometry = fields
+        .get_mut("sketch")
+        .and_then(Value::as_object_mut)
         .ok_or("the start profile geometry is missing")?;
-    let points = geometry.get_mut("points").and_then(Value::as_array_mut)
+    let points = geometry
+        .get_mut("points")
+        .and_then(Value::as_array_mut)
         .ok_or("the start profile points are missing")?;
     for point in points {
-        point.get("pos").and_then(Value::as_array)
-            .filter(|pos| pos.len() == 2 && pos.iter().all(|v| v.as_f64().is_some_and(f64::is_finite)))
+        point
+            .get("pos")
+            .and_then(Value::as_array)
+            .filter(|pos| {
+                pos.len() == 2 && pos.iter().all(|v| v.as_f64().is_some_and(f64::is_finite))
+            })
             .ok_or("the start profile needs finite fixed point coordinates")?;
-        point.as_object_mut().ok_or("a start profile point is missing")?
+        point
+            .as_object_mut()
+            .ok_or("a start profile point is missing")?
             .insert("fixed".to_owned(), json!(true));
     }
-    let curves = geometry.get_mut("curves").and_then(Value::as_array_mut)
+    let curves = geometry
+        .get_mut("curves")
+        .and_then(Value::as_array_mut)
         .ok_or("the start profile curves are missing")?;
     for curve in curves {
         // Fix independent radii/conic shape as well as defining points.
-        curve.as_object_mut().ok_or("a start profile curve is missing")?
+        curve
+            .as_object_mut()
+            .ok_or("a start profile curve is missing")?
             .insert("fixed".to_owned(), json!(true));
     }
     geometry.insert("constraints".to_owned(), json!([]));
@@ -1399,14 +1438,19 @@ mod tests {
             "constraints":[{"type":"diameter", "curve":"c0", "value":"4 mm"}]
         }});
         let copy = translated_start_profile(&source, &sketch, -7.0).unwrap();
-        assert_eq!(copy["plane"]["plane"]["origin"], json!([2.0,3.0,11.0]));
+        assert_eq!(copy["plane"]["plane"]["origin"], json!([2.0, 3.0, 11.0]));
         assert_eq!(copy["sketch"]["curves"][0]["r"], 2.0);
         assert_eq!(copy["sketch"]["curves"][0]["fixed"], true);
-        assert_eq!(copy["sketch"]["points"][0]["pos"], source["sketch"]["points"][0]["pos"]);
+        assert_eq!(
+            copy["sketch"]["points"][0]["pos"],
+            source["sketch"]["points"][0]["pos"]
+        );
         assert_eq!(copy["sketch"]["constraints"], json!([]));
         let mut linked = source;
         linked["sketch"]["links"] = json!([{"id":"external"}]);
-        assert!(translated_start_profile(&linked, &sketch, -7.0).unwrap_err().contains("external sketch links"));
+        assert!(translated_start_profile(&linked, &sketch, -7.0)
+            .unwrap_err()
+            .contains("external sketch links"));
     }
 
     #[test]
