@@ -86,3 +86,8 @@ Retained source-STEP tests use typed model assets to check the decoder/writer
 boundary: preserve root-export bytes exactly, ignore referenced exports, and
 refuse to choose between multiple root exports. These checks do not establish
 that a sketch attachment was decoded or projected correctly.
+
+When a placement or refusal fixture includes an unsupported synthetic feature,
+give it a valid REST feature envelope (type tag, ID, name, suppression state and
+parameters) and an explicit list rollback position. Unsupported construction
+should be the test condition, independently of missing record metadata.

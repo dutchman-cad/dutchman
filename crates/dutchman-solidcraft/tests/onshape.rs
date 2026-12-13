@@ -291,9 +291,10 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
             let mut response: Value = serde_json::from_slice(&data).unwrap();
             response["features"].as_array_mut().unwrap().insert(
                 2,
-                json!({"featureId":"custom", "name":"Custom shape",
-                    "namespace":"synthetic", "featureType":"fixtureCustom", "parameters":[]}),
+                json!({"btType":"BTMFeature-134","featureId":"custom", "name":"Custom shape",
+                    "suppressed":false,"namespace":"synthetic", "featureType":"fixtureCustom", "parameters":[]}),
             );
+            response["rollbackIndex"] = json!(response["features"].as_array().unwrap().len());
             data = serde_json::to_vec(&response).unwrap();
         } else if name.ends_with("bodydetails/index.json") {
             data = serde_json::to_vec(&json!([3])).unwrap();

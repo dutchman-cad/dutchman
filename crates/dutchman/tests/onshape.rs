@@ -2085,11 +2085,13 @@ fn fetched_face_sketch(matrix: Option<Value>) -> (dutchman_core::Model, dutchman
     mock.replies[6].body = step;
     mock.replies[0] = response(
         200,
-        json!({"sourceMicroversion":MID,"features":[
+        json!({"sourceMicroversion":MID,"rollbackIndex":2,"features":[
             {"btType":"BTMSketch-151","featureType":"newSketch","featureId":"sketch","name":"Sketch",
              "parameters":[{"parameterId":"sketchPlane","queries":[{"btType":"BTMIndividualQuery-138","deterministicIds":["support"]}]}],
              "entities":[{"btType":"BTMSketchPoint-158","entityId":"point","x":0.003,"y":0.004}],"constraints":[]},
-            {"featureType":"unsupportedSynthetic","featureId":"unsupported","parameters":[]}
+            {"btType":"BTMFeature-134","featureType":"unsupportedSynthetic",
+             "featureId":"unsupported","name":"Unsupported fixture feature",
+             "suppressed":false,"parameters":[]}
         ]}),
     );
     mock.replies[3] = response(
