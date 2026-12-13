@@ -679,6 +679,7 @@ impl Plan {
                 "historical_face_sketch",
                 "historical_face_profiles",
                 "affected_bodies",
+                "tangent_propagation",
             ] {
                 if let Some(text) = operation
                     .pointer(&format!(

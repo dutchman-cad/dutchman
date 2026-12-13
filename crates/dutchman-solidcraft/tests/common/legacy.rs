@@ -825,6 +825,10 @@ impl Ctx {
         ) {
             out["definition"]["operation"]["value"]["bodies"] = row["outputs"].clone();
         }
+        if let Some(propagation) = row.pointer("/source_properties/tangent_propagation") {
+            out["definition"]["operation"]["value"]["source_settings"]["dutchman:tangent_propagation"] =
+                json!({"kind":"text","value":lit(propagation.clone())});
+        }
         if row["name"].is_null() {
             out.as_object_mut().unwrap().remove("name");
         }

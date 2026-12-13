@@ -806,6 +806,14 @@ fn blend(
     topologies: &[Value],
     binder: &Binder<'_>,
 ) -> Projection {
+    if let Some(propagation) = operation.pointer("/source_settings/dutchman:tangent_propagation") {
+        if !matches!(
+            propagation.pointer("/value/value").and_then(Value::as_str),
+            Some("off" | "resolved")
+        ) {
+            return Err("its tangent propagation is not a resolved complete edge list yet".into());
+        }
+    }
     // Current cadmpeg writes typed sets; normalize only the operands this reader
     // can represent, then use the same topology and dimension checks below.
     if let Some(sets) = operation.get("sets").and_then(Value::as_array) {
@@ -1279,6 +1287,18 @@ fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
 #[cfg(test)]
 mod blend_tests {
     use super::*;
+
+    #[test]
+    fn unknown_or_bound_tangent_propagation_is_not_a_complete_list() {
+        for setting in [
+            json!({"kind":"text","value":{"kind":"literal","value":"on"}}),
+            json!({"kind":"text","value":{"kind":"parameter","value":"p"}}),
+        ] {
+            let operation = json!({"source_settings":{"dutchman:tangent_propagation":setting}});
+            let refusal = blend("fillet", &operation, "f", &[], &Binder::new(&Value::Null)).unwrap_err();
+            assert!(refusal.contains("not a resolved complete edge list"), "{refusal}");
+        }
+    }
 
     #[test]
     fn unread_input_edges_keep_the_chamfer_and_its_dimensions() {

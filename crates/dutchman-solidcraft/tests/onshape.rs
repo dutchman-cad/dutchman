@@ -416,7 +416,7 @@ fn export_step_is_the_reference_and_body_mismatches_preserve_it() {
 fn onshape_blends_blend_only_their_listed_edges() {
     // Onshape lists every edge a fillet blends (its tangent chain resolved, or propagation
     // off), so SolidCraft must not extend the pick along tangent edges of its own.
-    let (source, mut report) = model("plate-fillet");
+    let (source, mut report) = typed_listed_fillet();
     let host = Arc::new(Measurements {
         step: source.source_step.clone().unwrap(),
         calls: Mutex::default(),
@@ -437,7 +437,7 @@ fn onshape_blends_blend_only_their_listed_edges() {
         .unwrap();
     assert_eq!(fillet["tangent_chain"], json!(false), "{fillet}");
     // Before SolidCraft 0.40 every blend follows tangent chains: the fillet is a named loss.
-    let (source, mut report) = model("plate-fillet");
+    let (source, mut report) = typed_listed_fillet();
     let mut output = Vec::new();
     SolidCraftWriter::new()
         .target_version(Some(SolidCraftVersion::V0_30_0))
@@ -704,6 +704,40 @@ fn typed_parameter_plate(kind: ParameterPlate) -> (Model, Report) {
         }]);
     }
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    (model, report)
+}
+
+/// A complete source edge list and captured input samples for listed-only blending.
+fn typed_listed_fillet() -> (Model, Report) {
+    let (mut model, report) = typed_plate(|_| {});
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let edge = "synthetic:input:edge#upright";
+    let state = "synthetic:input:evaluation#fillet";
+    wire["model"]["features"].as_array_mut().unwrap().push(json!({
+        "id":common::feature_id(3),"ordinal":2,"name":"Corner round","suppressed":false,
+        "definition":{"kind":"operation","value":{"kind":"fillet","value":{
+            "groups":[{"edges":{"kind":"historical","value":{"state":state,"edges":[edge]}},
+                "radius":{"kind":"constant","radius":1.0}}]
+        }}},"source_properties":{"tangent_propagation":"off"},"outputs":[]
+    }));
+    wire["model"]["feature_input_topologies"] = json!([{
+        "id":state,"input_of":common::feature_id(3),"bodies":[wire["geometry"]["bodies"][0]["id"]],
+        "edges":[edge],"faces":["synthetic:input:face#front","synthetic:input:face#left"],
+        "edge_geometry":[{"edge":edge,"interior":{"x":0.0,"y":0.0,"z":1.0},
+            "start":{"x":0.0,"y":0.0,"z":0.0},"end":{"x":0.0,"y":0.0,"z":2.0},
+            "tangent":{"x":0.0,"y":0.0,"z":1.0},"supports":[],
+            "faces":["synthetic:input:face#front","synthetic:input:face#left"]}],
+        "face_geometry":[],"face_owners":[],"vertices":[],"body_writers":[]
+    }]);
+    model.ir = common::legacy::from_value(wire).unwrap();
+    let projected = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let feature = projected["model"]["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|feature| feature["id"] == common::feature_id(3))
+        .unwrap();
+    assert_eq!(feature["source_properties"]["tangent_propagation"], "off");
     (model, report)
 }
 

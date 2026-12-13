@@ -752,3 +752,8 @@ When a decoded producer has both a captured state-transition output and a
 separate captured tool body, history keeps both as result evidence. Repeated
 body identities keep the state-transition witness once. A captured tool does
 not replace the proof required for a later Boolean selection.
+
+A decoded blend that explicitly supplies its complete edge list retains that
+provenance through design projection. SolidCraft must blend only those edges;
+targets older than 0.40 keep the source geometry with a named refusal. Unresolved
+propagation settings do not establish a complete edge list.
