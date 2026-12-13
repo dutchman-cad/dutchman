@@ -168,12 +168,24 @@ impl<'a> Sketches<'a> {
                     return Err("sketch block expansion exceeds 100000 entities".into());
                 }
                 rows.extend(expanded);
-            } else if entity.pointer("/definition/value/form/kind").and_then(Value::as_str) == Some("instanced") {
+            } else if entity
+                .pointer("/definition/value/form/kind")
+                .and_then(Value::as_str)
+                == Some("instanced")
+            {
                 // The instance expansion emits these members using their existing IDs.
-                let instance = entity.pointer("/definition/value/form/value/instance").and_then(Value::as_str);
-                if !self.entities.get(sketch).into_iter().flatten().any(|candidate| {
-                    text(candidate, "id") == instance && blocks::is_instance(candidate)
-                }) {
+                let instance = entity
+                    .pointer("/definition/value/form/value/instance")
+                    .and_then(Value::as_str);
+                if !self
+                    .entities
+                    .get(sketch)
+                    .into_iter()
+                    .flatten()
+                    .any(|candidate| {
+                        text(candidate, "id") == instance && blocks::is_instance(candidate)
+                    })
+                {
                     return Err("an instanced sketch member has no block instance; expansion is not supported yet".into());
                 }
                 continue;
@@ -182,7 +194,11 @@ impl<'a> Sketches<'a> {
             }
         }
         let mut ids = std::collections::BTreeSet::new();
-        if rows.iter().filter_map(|r| text(r,"id")).any(|id| !ids.insert(id)) {
+        if rows
+            .iter()
+            .filter_map(|r| text(r, "id"))
+            .any(|id| !ids.insert(id))
+        {
             return Err("block expansion produces repeated entity identities; expansion is not supported yet".into());
         }
         loci::bindings(
@@ -190,7 +206,13 @@ impl<'a> Sketches<'a> {
             &mut rows,
         );
         let mut row = json!({"id": sketch, "placement": self.placement(record), "profiles": self.boundaries(sketch)});
-        if self.entities.get(sketch).into_iter().flatten().any(|e| blocks::is_instance(e)) {
+        if self
+            .entities
+            .get(sketch)
+            .into_iter()
+            .flatten()
+            .any(|e| blocks::is_instance(e))
+        {
             if let Some(object) = row.as_object_mut() {
                 object.insert("block_expansion_note".into(), json!("Block instances were expanded into editable sketch entities; SolidCraft stores the expanded entities without a reusable block."));
             }
@@ -451,9 +473,13 @@ impl Sketches<'_> {
             if blocks::is_instance(entity) {
                 let (expanded, _) = blocks::expand(self, self.design, entity, sketch, 0)?;
                 for row in expanded {
-                    if row.get("construction").and_then(Value::as_bool) == Some(true) { continue; }
-                    if let (Some(id),Some(g)) = (text(&row,"id"), row.get("geometry")) {
-                        if kind(g) != Some("point") { curves.insert(id.to_owned(),g.clone()); }
+                    if row.get("construction").and_then(Value::as_bool) == Some(true) {
+                        continue;
+                    }
+                    if let (Some(id), Some(g)) = (text(&row, "id"), row.get("geometry")) {
+                        if kind(g) != Some("point") {
+                            curves.insert(id.to_owned(), g.clone());
+                        }
                     }
                 }
                 continue;
@@ -743,8 +769,16 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
     let mut result = constraints_base(design, sketches);
     let index = Sketches::new(design);
     for sketch in sketches {
-        let Some(id) = text(sketch, "id") else { continue };
-        for entity in index.entities.get(id).into_iter().flatten().filter(|e| blocks::is_instance(e)) {
+        let Some(id) = text(sketch, "id") else {
+            continue;
+        };
+        for entity in index
+            .entities
+            .get(id)
+            .into_iter()
+            .flatten()
+            .filter(|e| blocks::is_instance(e))
+        {
             if let Ok((_, constraints)) = blocks::expand(&index, design, entity, id, 0) {
                 result.extend(constraints);
             }

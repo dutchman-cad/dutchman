@@ -1124,7 +1124,10 @@ impl Rows {
             Ok((operation, sketch, entities, unstated)) => {
                 set_operation(&mut row, operation);
                 if let Some(note) = sketch.get("block_expansion_note") {
-                    if let Some(properties) = row.get_mut("source_properties").and_then(Value::as_object_mut) {
+                    if let Some(properties) = row
+                        .get_mut("source_properties")
+                        .and_then(Value::as_object_mut)
+                    {
                         properties.insert("block_expansion_note".into(), note.clone());
                     }
                 }

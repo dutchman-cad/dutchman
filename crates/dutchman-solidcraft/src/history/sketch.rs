@@ -109,7 +109,12 @@ pub(crate) fn map(
         .find(|row| row.get("id").and_then(Value::as_str) == Some(sketch_id))
         .ok_or("the sketch it binds is missing")?;
     if let Some(note) = sketch.get("block_expansion_note").and_then(Value::as_str) {
-        report.push_coded(Severity::Info, name(feature).unwrap_or("Sketch"), "history/sketch-block-expanded", note);
+        report.push_coded(
+            Severity::Info,
+            name(feature).unwrap_or("Sketch"),
+            "history/sketch-block-expanded",
+            note,
+        );
     }
     let (plane, frame) = plane(sketch)?;
     let (plane, frame) = at_projected_origin(plane, frame, ctx);
