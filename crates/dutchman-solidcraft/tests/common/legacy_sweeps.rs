@@ -239,12 +239,8 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             );
         }
         "sheet_metal_attached_plate" | "sheet_metal_bend" => {
-            let edges = v.pointer("/attachment/value/edges")?.as_array()?;
-            let picks: Vec<_> = edges
-                .iter()
-                .map(|edge| json!({"target":{"kind":"edge","value":edge}}))
-                .collect();
-            let mut data = json!({"attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}});
+            let attachment = super::dress_up::selection(v.get("attachment")?, "edge")?;
+            let mut data = json!({"attachment": attachment});
             if kind == "sheet_metal_attached_plate" {
                 data["profile"] = pick(v.get("profile")?)?;
                 data["thickness"] = lit(v.get("thickness")?.clone());
@@ -361,7 +357,13 @@ fn sheet_rules(design: &mut Value) {
             continue;
         };
         let id = format!("test:design:sheet-metal-rule#{}", rules.len() + 1);
-        rules.push(json!({"id":id,"scope":scope,"thickness":data.pointer("/thickness/value/value").or_else(|| data.pointer("/thickness/value")),
+        let thickness =
+            if data.pointer("/thickness/kind").and_then(Value::as_str) == Some("one_side") {
+                data.pointer("/thickness/value/value")
+            } else {
+                data.pointer("/thickness/value")
+            };
+        rules.push(json!({"id":id,"scope":scope,"thickness":thickness,
             "bend":data["bend"],"allowance":{"kind":"k_factor","value":rule["k_factor"]},
             "native_options":{},"source_settings":{}}));
         data["rule"] = json!(id);
@@ -506,27 +508,29 @@ mod tests {
 
     #[test]
     fn contour_rules_keep_the_source_neutral_factor() {
-        let row = operation(
+        for side in ["right", "centered"] {
+            let row = operation(
             "sheet_metal_contour_flange",
             &json!({"construction":{
                 "profile":{"kind":"sketch_entities","value":{"sketch":"synthetic:sweep:sketch#1","entities":["synthetic:sweep:sketch-entity#1"]}},
                 "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},
-                "side":"right","thickness":2.0,"inside_radius":2.0,"neutral_factor":0.4
+                "side":side,"thickness":2.0,"inside_radius":2.0,"neutral_factor":0.4
             }}),
         )
         .unwrap();
-        assert_eq!(
-            row["value"]["kind"]["value"]["rule"]["k_factor"],
-            lit(json!(0.4))
-        );
-        let mut design = json!({"scopes":[{"definition":"test:design:product-definition#1"}],
+            assert_eq!(
+                row["value"]["kind"]["value"]["rule"]["k_factor"],
+                lit(json!(0.4))
+            );
+            let mut design = json!({"scopes":[{"definition":"test:design:product-definition#1"}],
             "features":[{"definition":{"operation":row}}]});
-        sheet_rules(&mut design);
-        let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetalRule =
-            serde_json::from_value(design["sheet_metal_rules"][0].clone()).unwrap();
-        let _: cadmpeg_ir::design::feature::FeatureOperation =
-            serde_json::from_value(design["features"][0]["definition"]["operation"].clone())
-                .unwrap();
+            sheet_rules(&mut design);
+            let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetalRule =
+                serde_json::from_value(design["sheet_metal_rules"][0].clone()).unwrap();
+            let _: cadmpeg_ir::design::feature::FeatureOperation =
+                serde_json::from_value(design["features"][0]["definition"]["operation"].clone())
+                    .unwrap();
+        }
     }
 
     #[test]
@@ -545,6 +549,26 @@ mod tests {
         assert_eq!(
             row["value"]["kind"]["value"]["edges"]["picks"]["value"][0]["resolved"][0]["value"],
             "test:geometry:edge#1"
+        );
+    }
+
+    #[test]
+    fn attached_plate_picks_keep_the_historical_edge_identity() {
+        let edge = "test:sheet:historical-edge#front";
+        let row = operation(
+            "sheet_metal_attached_plate",
+            &json!({
+                "profile":{"kind":"sketch","value":"test:design:sketch#1"},
+                "thickness":1.0,"side":"forward",
+                "attachment":{"kind":"historical","value":{"edges":[edge]}}
+            }),
+        )
+        .unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(
+            row["value"]["kind"]["value"]["attachment"]["picks"]["value"][0]["resolved"][0],
+            json!({"kind":"edge","value":edge})
         );
     }
 

@@ -50,7 +50,10 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                     } else {
                         profile
                     };
-                    if profile["kind"] != "sketch_profiles" {
+                    if !matches!(
+                        profile["kind"].as_str(),
+                        Some("sketch_profiles" | "sketch_regions")
+                    ) {
                         continue;
                     }
                     let sketch = &profile["value"]["sketch"];
@@ -60,11 +63,15 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                     else {
                         continue;
                     };
-                    let picks: Option<Vec<Value>> = profile["value"]["profiles"].as_array().and_then(|indices| indices.iter().map(|i| {
+                    let picks: Option<Vec<Value>> = if profile["kind"] == "sketch_regions" {
+                        region_picks(profile, &entities, row)
+                    } else {
+                        profile["value"]["profiles"].as_array().and_then(|indices| indices.iter().map(|i| {
                         let boundary = row["profiles"].get(usize::try_from(i.as_u64()?).ok()?)?.as_array()?;
                         let outer: Vec<_> = boundary.iter().map(|e| json!({"entity":e["entity"]})).collect();
                         Some(json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":{"outer":outer,"holes":[]}}}}))
-                    }).collect());
+                    }).collect())
+                    };
                     if let Some(picks) = picks {
                         section["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
                     }

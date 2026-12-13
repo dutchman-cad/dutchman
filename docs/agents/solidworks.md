@@ -92,3 +92,9 @@ Typed attached plates and their joining bends project to the existing edge-flang
 mapper, preserving the explicit `plate` reference and named input-edge selections.
 The mapper still requires a rectangular plate and a proven base edge; unsupported
 profiles retain geometry with a named reason. Unchanged corners remain unsupported.
+
+When constructing synthetic lofts, declare every section's sketch geometry before
+projecting the fixture. Translate explicit regions into design boundary picks;
+a whole-sketch pick does not preserve a selected region. Historical attached-plate
+edges use resolved entity picks. Sheet rules keep typed thickness operands even
+for centered thickness, and face-pattern seeds carry their selection directly.

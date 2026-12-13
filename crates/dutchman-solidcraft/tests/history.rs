@@ -152,6 +152,15 @@ fn loft_section(section: Value) -> Value {
 }
 
 fn loft_history(top: f64, change: impl FnOnce(&mut Value)) -> Model {
+    let (wire, base) = loft_history_wire(top, change);
+    Model {
+        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ..base
+    }
+}
+
+// Let compound fixtures finish declaring section geometry before projecting it.
+fn loft_history_wire(top: f64, change: impl FnOnce(&mut Value)) -> (Value, Model) {
     let base = cube_with_history(10.0, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     let model = &mut wire["model"];
@@ -212,10 +221,7 @@ fn loft_history(top: f64, change: impl FnOnce(&mut Value)) -> Model {
             .cloned()
             .collect(),
     );
-    Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        ..base
-    }
+    (wire, base)
 }
 
 const PATH: &str = "f3d:model:sketch#3";
@@ -1238,13 +1244,12 @@ fn generated_loft_apex_names_do_not_shadow_source_features() {
 /// Two separate square regions in one sketch form the feet of an arch; a third
 /// square, halfway across and 10 mm above them, forms its middle section.
 fn shared_sketch_loft() -> Model {
-    let model = loft_history(10.0, |definition| {
+    let (mut wire, model) = loft_history_wire(10.0, |definition| {
         definition["sections"].as_array_mut().unwrap().push(json!({
             "kind": "sketch_regions", "value": {"sketch": SKETCH,
             "regions": [{"kind": "loops", "outer": 1, "holes": []}]},
         }));
     });
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
     let m = &mut wire["model"];
     m["sketches"][0]["profiles"]
         .as_array_mut()
