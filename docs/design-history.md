@@ -153,3 +153,8 @@ An appearance target without a written body name is called unwritable only when
 an individual bounded STEP restatement proves that it yields no importable solid
 or surface. This also covers siblings omitted before import naming is performed;
 other restatement failures do not establish that classification.
+
+The FreeCAD preflight regression uses the public CC0 P01a sketch-and-pad fixture.
+It requires full editable history both from the direct writer planner and through
+preflight. A failure prints the forecast's planner detail, or the direct planner's
+decode and planning reports, to distinguish missing reader data from planning loss.
