@@ -578,3 +578,9 @@ Region resolver unit fixtures in `design_history/sketch.rs` and
 cadmpeg typed planar sketch entities. Whole-loop, hole and consumer selections
 therefore have real carriers; the resolved-interval unit case checks that its
 partial carriers remain trimmed rather than becoming whole sketch profiles.
+
+The repeated-sketch assembly recipe preserves historical-face selections as typed
+native text picks containing the complete synthetic operand (state, face IDs and
+fallback names). An empty native placeholder cannot exercise historical-face
+metadata recovery. The regression checks the projected operand before slicing and
+retains all original sketch-ownership and face-fallback assertions.

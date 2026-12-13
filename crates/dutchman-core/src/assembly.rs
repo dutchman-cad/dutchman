@@ -6342,6 +6342,11 @@ mod tests {
                 })
                 .collect(),
             "sketch" => vec![json!({"target":{"kind":"sketch", "value":sketch}})],
+            // Preserve the complete saved operand, including its historical
+            // state and fallback names, as the typed projection expects it.
+            "historical_faces" => vec![json!({"target":{"kind":"native","value":{
+                "codec":"synthetic","value":{"kind":"text","value":selection.to_string()}
+            }}})],
             _ => vec![json!({"target":{"kind":"native", "value":{}}})],
         };
         let mut operation = crate::design_history::tests::extrude(
@@ -6546,6 +6551,18 @@ mod tests {
     fn historical_face_metadata_carries_the_sketch_and_preserves_the_face_fallback() {
         let selection = json!({"kind": "historical_faces", "value": {"state": "synthetic:model:state#input", "faces": ["synthetic:model:face#top"], "native": ["synthetic cap"]}});
         let mut model = repeated_sketch_part([100.0, 10.0], selection.clone());
+        let projected = crate::ir_wire::to_value(&model.ir).unwrap();
+        let extrude = projected
+            .pointer("/model/features")
+            .and_then(Value::as_array)
+            .unwrap()
+            .iter()
+            .find(|row| row.get("id") == Some(&json!("synthetic:model:feature#extrude")))
+            .unwrap();
+        assert_eq!(
+            extrude.pointer("/definition/value/value/profile/value"),
+            Some(&selection)
+        );
         let baseline = local_assembly(&model).unwrap().unwrap();
         let baseline_part = baseline
             .parts
