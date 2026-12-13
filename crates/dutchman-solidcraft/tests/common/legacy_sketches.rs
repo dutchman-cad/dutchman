@@ -1,6 +1,9 @@
 //! Planar relations and boundary-based profile picks from synthetic model rows.
 use serde_json::{json, Value};
 
+#[path = "legacy_loci.rs"]
+mod loci;
+
 fn operand(id: &Value) -> Value {
     json!({"kind": "entity", "value": id})
 }
@@ -12,7 +15,11 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
         .and_then(Value::as_array)
     {
         let mut translated = Vec::new();
-        for (index, row) in rows.iter().enumerate() {
+        for (index, original) in rows.iter().enumerate() {
+            let Some(row) = loci::prepare(original, wire) else {
+                continue;
+            };
+            let row = &row;
             if let Some((axis, relations)) = axis_angle(row, index) {
                 let entities = wire["design"]["sketch_entities"].as_array_mut().unwrap();
                 entities.retain(|entity| entity["id"] != axis["id"]);
@@ -369,6 +376,12 @@ fn constraint(row: &Value) -> Value {
         "equal" => (
             kind,
             json!({"members": [operand(&d["first"]), operand(&d["second"])]}),
+        ),
+        "coincident_loci" => ("coincident", json!({"a":d["loci"][0],"b":d["loci"][1]})),
+        "tangent_loci" => (
+            "tangent",
+            json!({"a":operand(&d["first_curve"]),
+            "b":operand(&d["second_curve"]),"contact":{"kind":"ends","value":[d["first"]["value"],d["second"]["value"]]}}),
         ),
         "fixed" => (kind, json!({"of": operand(&d["entity"])})),
         "distance" => (

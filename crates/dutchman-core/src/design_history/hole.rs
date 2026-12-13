@@ -69,6 +69,28 @@ pub(super) fn project(
                 .ok_or("its placed positions are empty or exceed the location limit")?;
             let mut rows = Vec::new();
             for placement in placements {
+                let sketch_inputs = placement
+                    .get("inputs")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|input| input.pointer("/reference/value/picks/value"))
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .any(|pick| {
+                        matches!(
+                            pick.pointer("/target/kind").and_then(Value::as_str),
+                            Some(
+                                "sketch"
+                                    | "sketch_entity"
+                                    | "spatial_sketch"
+                                    | "spatial_sketch_entity"
+                            )
+                        )
+                    });
+                if sketch_inputs {
+                    return Err("its placements are not its sketch locations: placed positions also constrained to sketch picks are not supported yet".into());
+                }
                 if let Some(axis) = placement_axis(placement)? {
                     if let Some(position) = placement.get("resolved").and_then(vector) {
                         rows.push(json!({"kind":"directed", "position":xyz(position), "direction":axis.1}));

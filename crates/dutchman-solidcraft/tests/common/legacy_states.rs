@@ -186,6 +186,19 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
                 records["coedges"].as_array_mut().unwrap().push(json!({"id":co,"owner_loop":format!("test:input-{index}:loop#{}", face.as_str().unwrap().replace('#', "_")),"edge":sample["edge"],"radial_next":id("coedge",i*100+(j+1)%faces.len()),"sense":"forward","pcurves":[]}));
             }
         }
+        // Membership may be known even when no carrier was sampled. State free
+        // edges explicitly rather than dropping the source's edge inventory.
+        let unsampled_edges: Vec<_> = selected_edges
+            .iter()
+            .filter(|id| !samples.iter().any(|sample| sample["edge"] == **id))
+            .cloned()
+            .collect();
+        for edge in &unsampled_edges {
+            records["edges"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":edge,"carrier":{}}));
+        }
         for face in rows(input, "faces") {
             let name = face.as_str().unwrap();
             let ring = format!("test:input-{index}:loop#{}", name.replace('#', "_"));
@@ -240,6 +253,14 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
             .as_array_mut()
             .unwrap()
             .extend(wires);
+        records["shells"][0]["members"]
+            .as_array_mut()
+            .unwrap()
+            .extend(
+                unsampled_edges
+                    .into_iter()
+                    .map(|edge| json!({"kind":"wire_edge","id":edge})),
+            );
         for arena in records
             .as_object_mut()
             .unwrap()

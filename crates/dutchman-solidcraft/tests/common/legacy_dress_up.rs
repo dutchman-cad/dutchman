@@ -116,6 +116,7 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
                     "asymmetric" => {
                         json!({"kind":"offsets","value":{"first":lit(dimension.get("offset_one")?.clone()),"second":lit(dimension.get("offset_two")?.clone())}})
                     }
+                    "unresolved" => json!({"kind":"native","value":"unresolved radius"}),
                     "variable" => {
                         let points: Option<Vec<_>> = dimension.get("points")?.as_array()?.iter().map(|point| Some(json!({"at":{"kind":"parameter","value":{"along":{"kind":"chain"},"fraction":lit(point.get("parameter")?.clone())}},"value":lit(point.get("radius")?.clone())}))).collect();
                         json!({"kind":"variable","value":{"points":points?}})

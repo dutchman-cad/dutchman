@@ -73,6 +73,7 @@ pub fn from_value(mut wire: Value) -> Result<CadIr, String> {
     restore_closed_profiles(&mut wire);
     states::qualify(&mut wire);
     sweeps::resolve_vertices(&mut wire);
+    sweeps::spatial_profiles(&mut wire);
     let legacy = wire.clone();
     to_design(&mut wire);
     outputs::translate(&mut wire, &legacy);
@@ -704,7 +705,11 @@ fn to_design(wire: &mut Value) {
                 .filter(|dependencies| !dependencies.is_empty())
             {
                 // A solved placement still retains its construction prerequisites.
-                sketch["plane"]["after"] = json!(dependencies);
+                sketch["plane"]["inputs"] = json!(dependencies.iter().map(|id| json!({
+                    "role":{"subject":"whole","relation":{"kind":"native","value":"test:prerequisite"}},
+                    "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                        "picks":{"kind":"named","value":[{"target":{"kind":"feature","value":id}}]}}}
+                })).collect::<Vec<_>>());
             }
         }
         design["sketch_entities"] = Value::Array(
@@ -1221,6 +1226,14 @@ fn swept_profile(value: &Value) -> Option<Value> {
         };
         return body::selection(&json!({"kind":"faces","value":ids}), "face");
     }
+    if value["kind"] == "spatial_sketch_curves" {
+        let picks: Vec<_> = value["value"]["curves"]
+            .as_array()?
+            .iter()
+            .map(|id| json!({"target":{"kind":"spatial_sketch_entity","value":id}}))
+            .collect();
+        return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
+    }
     if value["kind"] == "native" {
         return Some(
             json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
@@ -1267,6 +1280,7 @@ fn extrude(value: &Value) -> Option<Value> {
         "op",
         "solid",
         "feature_input",
+        "inner_wire_taper",
     ];
     if value
         .as_object()?
@@ -1329,10 +1343,16 @@ fn extrude(value: &Value) -> Option<Value> {
         || second.is_some_and(|side| side.get("draft").is_some())
         || independent_unbounded
     {
-        let mut draft = json!({"end":lit(first.get("draft").cloned().unwrap_or(json!(0.0))),
+        let mut draft = json!({"end":lit(json!(-first.get("draft").and_then(Value::as_f64).unwrap_or(0.0))),
             "neutral":"origin","holes":{"kind":"with_region"}});
         if let Some(second) = second {
-            draft["start"] = lit(second.get("draft").cloned().unwrap_or(json!(0.0)));
+            draft["start"] = lit(json!(-second
+                .get("draft")
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0)));
+        }
+        if value["inner_wire_taper"] == "same_as_outer" {
+            draft["holes"] = json!({"kind":"with_outer"});
         }
         operation["value"]["draft"] = draft;
     }
@@ -1599,6 +1619,18 @@ fn hole(value: &Value) -> Option<Value> {
                         "inputs":[],"after":[],"resolved_in":{},
                         "resolved":{"origin":placement["position"],"direction":along}}}}]);
                 points.push(point);
+            }
+            if let Some(sketch) = value
+                .pointer("/profile/value")
+                .filter(|_| value["profile"]["kind"] == "sketch")
+            {
+                for point in &mut points {
+                    point["inputs"].as_array_mut()?.push(json!({
+                        "role":{"subject":"whole","relation":{"kind":"native","value":"test:sketch_locations"}},
+                        "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                            "picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":sketch}}]}}}
+                    }));
+                }
             }
             out.insert(
                 "positions".to_owned(),

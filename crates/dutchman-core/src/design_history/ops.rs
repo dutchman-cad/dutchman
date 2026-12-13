@@ -558,6 +558,9 @@ pub(super) fn swept_profile(
     plan: &Plan,
     sketches: &Sketches<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    if let Some(selected) = plan.spatial_profiles.selection(feature, plan) {
+        return selected;
+    }
     if let Some(producer) = selection.and_then(feature_profile) {
         return Ok((
             json!({"kind":"feature","value":producer}),
@@ -717,10 +720,12 @@ fn extrude(
                     .into(),
             );
         }
-        let end = binder.number(draft.get("end").ok_or("its taper angle is not resolved")?)?;
+        // CADIR's positive draft narrows material; the writer's positive taper
+        // grows it outward. Convert the convention once for each travel side.
+        let end = -binder.number(draft.get("end").ok_or("its taper angle is not resolved")?)?;
         let start = draft
             .get("start")
-            .map(|angle| binder.number(angle))
+            .map(|angle| binder.number(angle).map(|value| -value))
             .transpose()?;
         let extent = row
             .get_mut("extent")
@@ -1040,6 +1045,8 @@ fn blend(
                 Some("distance_angle") => {
                     json!({"kind":"distance_angle","distance":payload(size).get("distance"),"angle":payload(size).get("angle")})
                 }
+                Some("native") if kind == "fillet" => return Err(
+                    "fillets other than constant-radius or chord-length are not supported yet".into()),
                 Some("offsets") => {
                     return Err(
                         "fillets other than constant-radius or chord-length are not supported yet"

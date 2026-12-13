@@ -25167,7 +25167,7 @@ fn variable_fillet_without_radius_origin_keeps_source_geometry() {
             let records = &mut evaluation["content"]["delta"]["records"];
             for edge in records["edges"].as_array_mut().into_iter().flatten() {
                 if !endpoints {
-                    edge["ends"] = json!({});
+                    edge.as_object_mut().unwrap().remove("ends");
                 }
                 if reverse {
                     if let Some(range) = edge

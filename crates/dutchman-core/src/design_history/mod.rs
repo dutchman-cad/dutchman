@@ -50,6 +50,7 @@ pub mod retention;
 mod sheet;
 mod sketch;
 mod spatial;
+mod spatial_profiles;
 pub mod states;
 mod sweep;
 pub(crate) mod timeline;
@@ -469,6 +470,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 /// The history the design states, ahead of any row.
 struct Plan {
     design: Value,
+    spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     datum_inputs: BTreeSet<String>,
     result_topologies: Vec<Value>,
@@ -556,6 +558,7 @@ impl Plan {
             .collect();
         Ok(Self {
             design: design.clone(),
+            spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             datum_inputs: BTreeSet::new(),
             result_topologies: Vec::new(),
@@ -723,7 +726,13 @@ impl Plan {
                 Err,
             );
             match built {
-                Ok((sketch, entities, constraints)) => {
+                Ok((mut sketch, entities, constraints)) => {
+                    if let Some(profiles) = payload(operation)
+                        .as_str()
+                        .and_then(|id| self.spatial_profiles.sketches.get(id))
+                    {
+                        sketch["profiles"] = json!(profiles);
+                    }
                     let mut row = out.row(&header);
                     set_operation(
                         &mut row,

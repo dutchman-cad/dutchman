@@ -166,3 +166,23 @@ also retains its construction prerequisites, so used datum helpers remain visibl
 in history reports. Typed native Inventor class labels of the form
 `inventor:class_<eight hexadecimal digits>` retain the class-specific refusal;
 the feature's display name is not used to infer its construction.
+
+Point roles in the typed sketch retain curve endpoint identities for coincidence,
+signed distance and endpoint tangency. Coincident coordinates alone do not establish
+a tangent contact. A same-sketch projected or included curve retains its copy
+relation when its solved geometry exactly matches the source curve.
+
+A spatial extrusion can select an ordered chain of spatial sketch entities with
+an explicitly stated plane. Projection keeps that frame; it does not infer a plane
+from the curves or include unselected curves. The writer still checks that the
+selected boundary is planar and closed, that its sketch is available earlier, and
+that replay confirms the result against the source body.
+
+The typed draft convention narrows material for a positive angle. Projection
+converts that sign to the writer's outward taper convention on each travel side.
+Inner loops stated to taper with the outer loop remain a named unsupported case.
+Unsupported sweep interpolation and path options, flange widths and height limits,
+and placed holes constrained to sketch picks also retain their specific refusals.
+
+Synthetic cached sketch placements carry prerequisite feature picks in construction
+inputs. Construction post-processing steps are not feature dependencies.

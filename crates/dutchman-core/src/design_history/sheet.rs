@@ -301,6 +301,8 @@ fn operation(
                     "inside_radius",
                     "relief",
                     "transition",
+                    "transition_form",
+                    "transition_radius",
                 ],
                 &[],
             )?;
@@ -309,6 +311,10 @@ fn operation(
             let attachment = attachment(data, feature, plan)?;
             let mut row = json!({"plate":plate,"attachment":attachment,
                 "inside_radius":number(data.get("inside_radius").ok_or("its attached bend inside_radius is missing")?)?});
+            if let Some(form) = data.get("transition_form") {
+                row["transition"] = json!({"form":form,"radius":number(data.get("transition_radius")
+                    .ok_or("its attached bend transition radius is missing")?)?});
+            }
             for key in ["relief", "transition"] {
                 if let Some(value) = data.get(key) {
                     let mut value = value.clone();
@@ -471,11 +477,21 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
         .get("edges")
         .and_then(Value::as_array)
         .ok_or("its flange input names are missing")?;
+    if members.is_empty() {
+        return Err("its flange input topology has no edges".into());
+    }
+    if state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        return Err("its flange input topology has no edge geometry".into());
+    }
     if !edges
         .iter()
         .all(|e| members.iter().any(|m| m.as_str() == Some(e)))
     {
-        return Err("its flange edges do not belong to its input body".into());
+        return Err("its selected flange edge does not belong to its input body".into());
     }
     let state_id = state
         .get("id")
@@ -484,7 +500,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     row.insert("edges".into(), json!({"kind":"historical","value":{"state":state_id,"edges":edges,"native":"design input edges"}}));
     if let Some(height) = data.get("height") {
         if kind(height) != Some("distance") {
-            return Err("its flange height reference is not supported yet".into());
+            return Err("a flange height ending at an object is not supported yet".into());
         }
         row.insert(
             "height".into(),
@@ -496,7 +512,7 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
     }
     if let Some(width) = data.get("width") {
         if kind(width) != Some("full") {
-            return Err("its partial flange width is not supported yet".into());
+            return Err("a flange spanning only part of its edge is not supported yet".into());
         }
         row.insert("width".into(), json!({"kind":"full_edge"}));
     }

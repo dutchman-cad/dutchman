@@ -2406,9 +2406,9 @@ fn origin_neutral_tapers_keep_each_side_and_signed_angle() {
             assert_eq!(operation(pad)["kind"], "extrude");
             let extent = &operation(pad)["value"]["extent"];
             assert_eq!(extent["kind"], extent_kind);
-            assert_eq!(extent[side]["draft"], end);
+            assert_eq!(extent[side]["draft"], -end);
             if let Some(start) = start {
-                assert_eq!(extent["second"]["draft"], start);
+                assert_eq!(extent["second"]["draft"], -start);
             }
         }
     }
