@@ -301,9 +301,14 @@ pub(super) fn map(
         return Some(Err(reason));
     }
     Some(Err(if tried > 0 {
-        if inferred_profile && super::profile_evidence::result(feature,ctx).is_none() {
-            format!("{unconfirmed}: {}",super::profile_evidence::missing_states(feature,ctx))
-        } else { unconfirmed.to_owned() }
+        if inferred_profile && super::profile_evidence::result(feature, ctx).is_none() {
+            format!(
+                "{unconfirmed}: {}",
+                super::profile_evidence::missing_states(feature, ctx)
+            )
+        } else {
+            unconfirmed.to_owned()
+        }
     } else {
         mapping_failure.unwrap_or_else(|| unconfirmed.to_owned())
     }))
@@ -405,7 +410,11 @@ fn source_confirmed(
         history,
         report,
         Measure {
-            against: if using_final { InferredAgainst::OriginalShape } else { InferredAgainst::StoredBodies },
+            against: if using_final {
+                InferredAgainst::OriginalShape
+            } else {
+                InferredAgainst::StoredBodies
+            },
             deviation: None,
         },
         candidates.len(),
@@ -486,9 +495,15 @@ pub(crate) fn probe(model: &dutchman_core::Model, check: &mut Check<'_>) -> Valu
                 row
             })
             .collect();
-        let evaluations = dutchman_core::evaluation_states::around(ctx.design,ctx.arena("features"),feature).ok();
-        let lookup = if evaluations.is_some() { "available" } else { "scope or timeline unavailable or ambiguous" };
-        let states = super::profile_evidence::states(feature,&ctx);
+        let evaluations =
+            dutchman_core::evaluation_states::around(ctx.design, ctx.arena("features"), feature)
+                .ok();
+        let lookup = if evaluations.is_some() {
+            "available"
+        } else {
+            "scope or timeline unavailable or ambiguous"
+        };
+        let states = super::profile_evidence::states(feature, &ctx);
         rows.push(json!({"kind":kind,"candidate_regions":candidates.len(),"candidates":evidence,
             "evaluations":evaluations,"evaluation_lookup":lookup,"input_state":states.input.is_some(),
             "result_state":states.result_kind,"final_unchanged":states.final_unchanged}));

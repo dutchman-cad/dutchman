@@ -25,18 +25,27 @@ pub(crate) struct Evidence {
     pub(crate) planar_end_faces: Option<usize>,
 }
 
-pub(super) fn states(feature: &Value, ctx: &Context) -> dutchman_core::evaluation_states::ProfileStates {
+pub(super) fn states(
+    feature: &Value,
+    ctx: &Context,
+) -> dutchman_core::evaluation_states::ProfileStates {
     dutchman_core::evaluation_states::resolve(ctx.design, ctx.arena("features"), feature)
         .unwrap_or_default()
 }
 
 pub(super) fn result(feature: &Value, ctx: &Context) -> Option<Value> {
-    if let Some(result) = states(feature, ctx).result { return Some(result); }
+    if let Some(result) = states(feature, ctx).result {
+        return Some(result);
+    }
     let id = feature.get("id")?;
-    let mut results = ctx.arena("history_bodies").iter()
+    let mut results = ctx
+        .arena("history_bodies")
+        .iter()
         .filter(|nest| nest.get("produced_by") == Some(id));
     let result = results.next()?;
-    if results.next().is_some() { return None; }
+    if results.next().is_some() {
+        return None;
+    }
     result.get("topology").cloned()
 }
 
@@ -127,28 +136,40 @@ pub(super) fn inspect(feature: &Value, ctx: &Context, volume: Option<f64>) -> Ev
         },
         stored_result: count > 0,
         stored_result_bodies: count,
-        own_evaluation_result: resolved.own_exists || ctx
-            .arena("feature_result_topologies")
-            .iter()
-            .any(|result| result.get("output_of") == feature.get("id")),
+        own_evaluation_result: resolved.own_exists
+            || ctx
+                .arena("feature_result_topologies")
+                .iter()
+                .any(|result| result.get("output_of") == feature.get("id")),
         ..Evidence::default()
     };
     let Some(topology) = result(feature, ctx) else {
         if resolved.own_exists {
             evidence.step = "own evaluation has no usable result bodies";
         } else if resolved.input.is_some() {
-            evidence.step = "own and attributable result evaluations are missing; input state is available";
+            evidence.step =
+                "own and attributable result evaluations are missing; input state is available";
         } else {
-            evidence.step = "input evaluation and own or attributable result evaluation are missing";
+            evidence.step =
+                "input evaluation and own or attributable result evaluation are missing";
         }
         return evidence;
     };
     evidence.stored_result = true;
-    evidence.stored_result_bodies = topology.get("bodies").and_then(Value::as_array).map_or(1, Vec::len);
-    let transformed = topology.get("bodies").and_then(Value::as_array).into_iter().flatten()
-        .chain(topology.get("body")).any(|body| body.get("transform").is_some_and(|v| !v.is_null()));
+    evidence.stored_result_bodies = topology
+        .get("bodies")
+        .and_then(Value::as_array)
+        .map_or(1, Vec::len);
+    let transformed = topology
+        .get("bodies")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .chain(topology.get("body"))
+        .any(|body| body.get("transform").is_some_and(|v| !v.is_null()));
     if transformed {
-        evidence.step = "transformed stored bodies require replay; direct cap proof is not supported yet";
+        evidence.step =
+            "transformed stored bodies require replay; direct cap proof is not supported yet";
         return evidence;
     }
     // A history topology stores one body rather than a bodies arena. The boundary
@@ -592,8 +613,8 @@ mod tests {
 
     #[test]
     fn evaluated_own_and_attributable_later_caps_do_not_need_legacy_history_bodies() {
-        for own in [true,false] {
-            let (mut wire,mut feature) = fixture(std::f64::consts::FRAC_PI_2,true);
+        for own in [true, false] {
+            let (mut wire, mut feature) = fixture(std::f64::consts::FRAC_PI_2, true);
             feature["ordinal"] = json!(1);
             let mut geometry = wire["history_bodies"][0]["topology"].clone();
             geometry["bodies"] = json!([{"id":"body"}]);
@@ -609,22 +630,25 @@ mod tests {
                 "content":{"base":{"kind":"empty"},"delta":{"records":geometry,
                     "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}
             }]});
-            let fit = evidence(&wire,&feature,None);
-            assert!(fit.confirmed,"{}",fit.step);
+            let fit = evidence(&wire, &feature, None);
+            assert!(fit.confirmed, "{}", fit.step);
             assert!(fit.stored_result);
-            assert_eq!(fit.own_evaluation_result,own);
+            assert_eq!(fit.own_evaluation_result, own);
             wire["design"]["evaluations"] = json!([]);
-            let absent = evidence(&wire,&feature,None);
+            let absent = evidence(&wire, &feature, None);
             assert!(!absent.confirmed);
-            assert!(absent.step.contains("input evaluation") && absent.step.contains("result evaluation"));
+            assert!(
+                absent.step.contains("input evaluation")
+                    && absent.step.contains("result evaluation")
+            );
         }
     }
 
     #[test]
     fn missing_input_and_result_states_name_both_missing_witnesses() {
-        let (wire,feature) = fixture(std::f64::consts::TAU,false);
+        let (wire, feature) = fixture(std::f64::consts::TAU, false);
         let ctx = Context::testing(&wire);
-        let reason = missing_states(&feature,&ctx);
+        let reason = missing_states(&feature, &ctx);
         assert!(reason.contains("input evaluation") && reason.contains("result evaluation"));
     }
 
