@@ -1,0 +1,581 @@
+//! Conversion-local reuse of immutable stored-state reads. No cache survives a conversion.
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::io::Write;
+use std::rc::Rc;
+
+use cadmpeg_core::decode::ResourceLimits;
+use cadmpeg_ir::design::edit::state_view::{ResolvedState, StateResolutionError};
+use cadmpeg_ir::design::ids::EvaluationId;
+use cadmpeg_ir::CadIr;
+use sha2::{Digest, Sha256};
+
+use super::Projected;
+use crate::Report;
+
+type Document = [u8; 32];
+type Key = (Document, String, u64);
+type Read = Result<Rc<ResolvedState>, StateResolutionError>;
+type Projection = (Option<(serde_json::Value, Projected)>, Report);
+const MAX_ENTRIES: usize = 8;
+const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_FAILURES: usize = 8192;
+const MAX_KEY_BYTES: usize = 4096;
+const MAX_PROJECTION_BYTES: usize = 128 * 1024 * 1024;
+
+#[derive(Default)]
+struct Cache {
+    states: BTreeMap<Key, (Rc<ResolvedState>, usize)>,
+    order: VecDeque<Key>,
+    failures: BTreeMap<Key, StateResolutionError>,
+    projection: Option<(Document, Projection)>,
+    projection_bytes: usize,
+    body_counts: BTreeMap<Key, usize>,
+    bytes: usize,
+    peak: usize,
+    hits: usize,
+    misses: usize,
+}
+
+impl Cache {
+    fn read(&mut self, key: Key, resolve: impl FnOnce() -> Read) -> Read {
+        self.read_bounded(key, MAX_BYTES, resolve)
+    }
+
+    fn read_bounded(&mut self, key: Key, budget: usize, resolve: impl FnOnce() -> Read) -> Read {
+        if let Some(error) = self.failures.get(&key) {
+            self.hits = self.hits.saturating_add(1);
+            return Err(error.clone());
+        }
+        if let Some((state, _)) = self.states.get(&key) {
+            self.hits = self.hits.saturating_add(1);
+            self.order.retain(|old| old != &key);
+            self.order.push_back(key);
+            return Ok(Rc::clone(state));
+        }
+        self.misses = self.misses.saturating_add(1);
+        let result = resolve();
+        if key.1.len() > MAX_KEY_BYTES {
+            return result;
+        }
+        match &result {
+            Ok(state) => {
+                if self.body_counts.len() < MAX_FAILURES {
+                    let count = state
+                        .records()
+                        .bodies
+                        .iter()
+                        .map(|body| body.id.as_str())
+                        .collect::<BTreeSet<_>>()
+                        .len();
+                    self.body_counts.insert(key.clone(), count);
+                }
+                // Wire bytes are a retention budget, not a claim about allocator RSS.
+                // Oversized snapshots are returned to their caller without retention.
+                let bytes = state_bytes(state);
+                if bytes <= budget {
+                    while self.states.len() >= MAX_ENTRIES
+                        || self.bytes.saturating_add(bytes) > budget
+                    {
+                        let Some(old) = self.order.pop_front() else {
+                            break;
+                        };
+                        if let Some((_, held)) = self.states.remove(&old) {
+                            self.bytes = self.bytes.saturating_sub(held);
+                        }
+                    }
+                    self.bytes = self.bytes.saturating_add(bytes);
+                    self.states.insert(key.clone(), (Rc::clone(state), bytes));
+                    self.order.push_back(key);
+                    self.peak = self.peak.max(self.states.len());
+                }
+            }
+            Err(error)
+                if self.failures.len() < MAX_FAILURES
+                    && error.to_string().len() <= MAX_KEY_BYTES =>
+            {
+                self.failures.insert(key, error.clone());
+            }
+            Err(_) => {}
+        }
+        result
+    }
+}
+
+#[derive(Default)]
+struct ByteCount(usize, usize);
+impl Write for ByteCount {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len() > self.1.saturating_sub(self.0) {
+            return Err(std::io::Error::other("cache retention budget exceeded"));
+        }
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+fn state_bytes(state: &ResolvedState) -> usize {
+    let mut count = ByteCount(0, MAX_BYTES);
+    if serde_json::to_writer(&mut count, state.records()).is_err() {
+        return usize::MAX;
+    }
+    for entry in state.names() {
+        if serde_json::to_writer(&mut count, &entry).is_err() {
+            return usize::MAX;
+        }
+    }
+    for entry in state.owners() {
+        if serde_json::to_writer(&mut count, &entry).is_err() {
+            return usize::MAX;
+        }
+    }
+    for entry in state.members() {
+        if serde_json::to_writer(&mut count, &entry).is_err() {
+            return usize::MAX;
+        }
+    }
+    for entry in state.instance_bodies() {
+        if serde_json::to_writer(&mut count, &entry).is_err() {
+            return usize::MAX;
+        }
+    }
+    for entry in state.poses() {
+        if serde_json::to_writer(&mut count, &entry).is_err() {
+            return usize::MAX;
+        }
+    }
+    count.0
+}
+
+struct Fingerprint(Sha256);
+impl Write for Fingerprint {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.update(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+fn document(ir: &CadIr) -> Option<Document> {
+    // Recomputed at immutable scope boundaries, never per pick. Moving a CadIr
+    // between decode and Model changes its address but not its content key.
+    let mut hash = Fingerprint(Sha256::new());
+    serde_json::to_writer(&mut hash, ir).ok()?;
+    Some(hash.0.finalize().into())
+}
+
+#[derive(Clone)]
+struct Binding {
+    address: usize,
+    document: Document,
+    stage: &'static str,
+}
+#[derive(Default)]
+struct Context {
+    cache: Rc<RefCell<Cache>>,
+    binding: Option<Binding>,
+}
+thread_local! { static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(None) }; }
+
+/// Own a cache for one conversion, restoring any enclosing conversion on drop.
+pub(crate) struct Session(Option<Context>);
+impl Session {
+    pub(crate) fn enter() -> Self {
+        Self(CONTEXT.with(|slot| slot.replace(Some(Context::default()))))
+    }
+}
+impl Drop for Session {
+    fn drop(&mut self) {
+        CONTEXT.with(|slot| {
+            slot.replace(self.0.take());
+        });
+    }
+}
+struct Restore(Option<Binding>);
+impl Drop for Restore {
+    fn drop(&mut self) {
+        CONTEXT.with(|slot| {
+            if let Some(context) = slot.borrow_mut().as_mut() {
+                context.binding = self.0.take();
+            }
+        });
+    }
+}
+
+/// Bind an immutable IR to the current conversion. The borrow spans the callback;
+/// no address-only cache entry escapes it. Mutated/cloned documents are fingerprinted anew.
+#[doc(hidden)]
+pub fn with_document<T>(ir: &CadIr, stage: &'static str, work: impl FnOnce() -> T) -> T {
+    let has_context = CONTEXT.with(|slot| slot.borrow().is_some());
+    let _local = (!has_context).then(Session::enter);
+    let address = std::ptr::from_ref(ir) as usize;
+    let existing = CONTEXT.with(|slot| slot.borrow().as_ref().and_then(|c| c.binding.clone()));
+    let key = existing
+        .as_ref()
+        .filter(|b| b.address == address)
+        .map(|b| b.document)
+        .or_else(|| document(ir));
+    let Some(key) = key else {
+        return work();
+    };
+    let previous = CONTEXT.with(|slot| {
+        slot.borrow_mut().as_mut().and_then(|c| {
+            c.binding.replace(Binding {
+                address,
+                document: key,
+                stage,
+            })
+        })
+    });
+    let _restore = Restore(previous);
+    work()
+}
+
+fn active(ir: &CadIr) -> Option<(Rc<RefCell<Cache>>, Binding)> {
+    let address = std::ptr::from_ref(ir) as usize;
+    CONTEXT.with(|slot| {
+        let slot = slot.borrow();
+        let context = slot.as_ref()?;
+        let binding = context.binding.as_ref()?.clone();
+        (binding.address == address).then(|| (Rc::clone(&context.cache), binding))
+    })
+}
+
+/// Captured by StateIndex, whose immutable IR borrow spans this handle's lifetime.
+/// This also covers writer source views that are not the outer Model's IR address.
+pub(super) struct Handle(Rc<RefCell<Cache>>, Binding);
+pub(super) fn handle(ir: &CadIr) -> Option<Handle> {
+    if let Some((cache, binding)) = active(ir) {
+        return Some(Handle(cache, binding));
+    }
+    let context = CONTEXT.with(|slot| {
+        slot.borrow().as_ref().map(|c| {
+            (
+                Rc::clone(&c.cache),
+                c.binding.as_ref().map_or("map", |b| b.stage),
+            )
+        })
+    })?;
+    Some(Handle(
+        context.0,
+        Binding {
+            address: std::ptr::from_ref(ir) as usize,
+            document: document(ir)?,
+            stage: context.1,
+        },
+    ))
+}
+
+pub(super) fn resolve(ir: &CadIr, id: &EvaluationId, limits: &ResourceLimits) -> Read {
+    resolve_bound(ir, id, limits, None)
+}
+
+pub(super) fn resolve_bound(
+    ir: &CadIr,
+    id: &EvaluationId,
+    limits: &ResourceLimits,
+    handle: Option<&Handle>,
+) -> Read {
+    let binding = handle
+        .map(|h| (Rc::clone(&h.0), h.1.clone()))
+        .or_else(|| active(ir));
+    let stage = binding.as_ref().map_or("map", |(_, b)| b.stage);
+    let doc = binding.as_ref().map(|(_, b)| b.document);
+    let run = || {
+        diagnostic(stage, id.as_str(), doc, "miss", None);
+        ir.resolved_evaluation_state(id, limits).map(Rc::new)
+    };
+    let Some((cache, binding)) = binding else {
+        return run();
+    };
+    let mut cache = cache.borrow_mut();
+    let before = cache.misses;
+    let result = cache.read(
+        (
+            binding.document,
+            id.as_str().to_owned(),
+            limits.max_state_chain_depth,
+        ),
+        run,
+    );
+    diagnostic(
+        stage,
+        id.as_str(),
+        doc,
+        if cache.misses == before {
+            "hit"
+        } else {
+            "retained"
+        },
+        Some(&cache),
+    );
+    result
+}
+
+/// A previously resolved body count remains usable after full topology eviction.
+/// None means uncached; Some(None) is a memoized resolution failure.
+pub(super) fn body_count(
+    ir: &CadIr,
+    id: &EvaluationId,
+    limits: &ResourceLimits,
+    handle: Option<&Handle>,
+) -> Option<Option<usize>> {
+    let (cache, binding) = handle
+        .map(|h| (Rc::clone(&h.0), h.1.clone()))
+        .or_else(|| active(ir))?;
+    let cache = cache.borrow();
+    let key = (
+        binding.document,
+        id.as_str().to_owned(),
+        limits.max_state_chain_depth,
+    );
+    let result = if cache.failures.contains_key(&key) {
+        Some(None)
+    } else {
+        cache.body_counts.get(&key).copied().map(Some)
+    };
+    if result.is_some() {
+        diagnostic(
+            binding.stage,
+            id.as_str(),
+            Some(binding.document),
+            "summary",
+            Some(&cache),
+        );
+    }
+    result
+}
+
+pub(super) fn projection(
+    ir: &CadIr,
+    report: &mut Report,
+    work: impl FnOnce(&mut Report) -> Option<(serde_json::Value, Projected)>,
+) -> Option<(serde_json::Value, Projected)> {
+    let Some((cache, binding)) = active(ir) else {
+        return work(report);
+    };
+    let saved = cache
+        .borrow()
+        .projection
+        .as_ref()
+        .filter(|(doc, _)| doc == &binding.document)
+        .map(|(_, value)| value.clone());
+    if let Some((result, saved_report)) = saved {
+        projection_diagnostic(true, cache.borrow().projection_bytes);
+        report.append(saved_report);
+        return result;
+    }
+    let mut local = Report::default();
+    let result = work(&mut local);
+    let mut size = ByteCount(0, MAX_PROJECTION_BYTES);
+    let fits = serde_json::to_writer(&mut size, &result.as_ref().map(|(rows, _)| rows)).is_ok()
+        && size.0 <= MAX_PROJECTION_BYTES;
+    if fits {
+        let mut cache = cache.borrow_mut();
+        cache.projection = Some((binding.document, (result.clone(), local.clone())));
+        cache.projection_bytes = size.0;
+    }
+    projection_diagnostic(false, cache.borrow().projection_bytes);
+    report.append(local);
+    result
+}
+
+fn projection_diagnostic(hit: bool, bytes: usize) {
+    if std::env::var_os("DUTCHMAN_PROFILE_STATES").is_some() {
+        let event = serde_json::json!({"dutchman_projection_cache":{"hit":hit,"retained_wire_bytes":bytes}});
+        let _ = writeln!(std::io::stderr().lock(), "{event}");
+    }
+}
+
+fn diagnostic(
+    stage: &str,
+    id: &str,
+    document: Option<Document>,
+    outcome: &str,
+    cache: Option<&Cache>,
+) {
+    if std::env::var_os("DUTCHMAN_PROFILE_STATES").is_none() {
+        return;
+    }
+    let event = serde_json::json!({"dutchman_state_resolution": {
+        "stage":stage,"id":id,"document":document,"outcome":outcome,
+        "entries":cache.map_or(0, |c| c.states.len()),
+        "peak_entries":cache.map_or(0, |c| c.peak),
+        "retained_wire_bytes":cache.map_or(0, |c| c.bytes),
+        "summary_entries":cache.map_or(0, |c| c.body_counts.len()),
+        "failure_entries":cache.map_or(0, |c| c.failures.len())
+    }});
+    let _ = writeln!(std::io::stderr().lock(), "{event}");
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::panic)]
+    use super::*;
+    fn fixture() -> (CadIr, EvaluationId) {
+        let mut ir = CadIr::empty();
+        let id: EvaluationId =
+            serde_json::from_value(serde_json::json!("test:evaluation#1")).unwrap();
+        ir.design.evaluations.push(serde_json::from_value(serde_json::json!({
+            "id": id, "scope":"test:definition#1", "status":"current",
+            "of":{"kind":"tool","value":"test:feature#1"},
+            "content":{"base":{"kind":"empty"},"delta":cadmpeg_ir::design::evaluation::StateDelta::default()}
+        })).unwrap());
+        (ir, id)
+    }
+
+    #[test]
+    fn hit_miss_failure_and_limit_keys() {
+        let (ir, id) = fixture();
+        let limits = ResourceLimits::default();
+        let mut cache = Cache::default();
+        let key = (
+            [0; 32],
+            id.as_str().to_owned(),
+            limits.max_state_chain_depth,
+        );
+        let first = cache
+            .read(key.clone(), || {
+                ir.resolved_evaluation_state(&id, &limits).map(Rc::new)
+            })
+            .unwrap();
+        let second = cache
+            .read(key, || panic!("a hit must not resolve"))
+            .unwrap();
+        assert!(Rc::ptr_eq(&first, &second));
+        assert_eq!((cache.hits, cache.misses), (1, 1));
+        let missing: EvaluationId =
+            serde_json::from_value(serde_json::json!("test:missing#1")).unwrap();
+        let key = (
+            [0; 32],
+            missing.as_str().to_owned(),
+            limits.max_state_chain_depth,
+        );
+        let failure = cache
+            .read(key.clone(), || {
+                ir.resolved_evaluation_state(&missing, &limits).map(Rc::new)
+            })
+            .unwrap_err();
+        assert_eq!(
+            cache
+                .read(key, || panic!("failure must be memoized"))
+                .unwrap_err(),
+            failure
+        );
+        assert!(cache
+            .read(([0; 32], id.as_str().to_owned(), 0), || Err(
+                StateResolutionError::ChainDepthExceeded { limit: 0 }
+            ))
+            .is_err());
+        assert_eq!((cache.hits, cache.misses), (2, 3));
+    }
+
+    #[test]
+    fn eviction_bounds_full_states_but_retains_counts() {
+        let (ir, id) = fixture();
+        let limits = ResourceLimits::default();
+        let state = Rc::new(ir.resolved_evaluation_state(&id, &limits).unwrap());
+        let mut cache = Cache::default();
+        for n in 0..32 {
+            cache
+                .read(([0; 32], format!("test:evaluation#{n}"), 1), || {
+                    Ok(Rc::clone(&state))
+                })
+                .unwrap();
+        }
+        assert_eq!(cache.peak, MAX_ENTRIES);
+        assert!(cache.bytes <= MAX_BYTES);
+        let first = ([0; 32], "test:evaluation#0".to_owned(), 1);
+        assert!(!cache.states.contains_key(&first));
+        assert_eq!(cache.body_counts.get(&first), Some(&0));
+    }
+
+    #[test]
+    fn oversized_snapshots_are_returned_without_retention() {
+        let (ir, id) = fixture();
+        let limits = ResourceLimits::default();
+        let state = Rc::new(ir.resolved_evaluation_state(&id, &limits).unwrap());
+        let mut cache = Cache::default();
+        let key = ([0; 32], id.as_str().to_owned(), 1);
+        let result = cache
+            .read_bounded(key.clone(), 0, || Ok(Rc::clone(&state)))
+            .unwrap();
+        assert!(Rc::ptr_eq(&result, &state));
+        assert!(cache.states.is_empty());
+        assert_eq!(cache.bytes, 0);
+        assert_eq!(cache.body_counts.get(&key), Some(&0));
+    }
+
+    #[test]
+    fn immutable_document_moves_share_but_mutations_and_sessions_do_not() {
+        let (mut ir, id) = fixture();
+        let limits = ResourceLimits::default();
+        let first;
+        {
+            let _session = Session::enter();
+            first = with_document(&ir, "decode", || resolve(&ir, &id, &limits).unwrap());
+            let moved = ir.clone();
+            let shared = with_document(&moved, "writer", || resolve(&moved, &id, &limits).unwrap());
+            assert!(Rc::ptr_eq(&first, &shared));
+            ir.design.evaluations.first_mut().unwrap().status =
+                cadmpeg_ir::design::evaluation::EvaluationStatus::Stale;
+            let changed = with_document(&ir, "map", || resolve(&ir, &id, &limits).unwrap());
+            assert!(!Rc::ptr_eq(&first, &changed));
+        }
+        let _session = Session::enter();
+        let fresh = with_document(&ir, "writer", || resolve(&ir, &id, &limits).unwrap());
+        assert!(!Rc::ptr_eq(&first, &fresh));
+    }
+
+    #[test]
+    fn source_view_handles_share_without_rebinding_per_pick() {
+        let (ir, id) = fixture();
+        let source = ir.clone();
+        let _session = Session::enter();
+        let limits = ResourceLimits::default();
+        with_document(&ir, "writer", || {
+            let first = resolve(&ir, &id, &limits).unwrap();
+            let source_handle = handle(&source).unwrap();
+            let second = resolve_bound(&source, &id, &limits, Some(&source_handle)).unwrap();
+            assert!(Rc::ptr_eq(&first, &second));
+            assert_eq!(
+                body_count(&source, &id, &limits, Some(&source_handle)),
+                Some(Some(0))
+            );
+        });
+    }
+
+    #[test]
+    fn projection_cache_replays_rows_and_report_in_order() {
+        let ir = crate::design_history::tests::design_only(
+            vec![crate::design_history::tests::feature(
+                1,
+                "Native",
+                crate::design_history::tests::native("test:native"),
+            )],
+            vec![],
+            None,
+        );
+        let _session = Session::enter();
+        let mut first_report = Report::default();
+        let first = super::super::project(&ir, &mut first_report);
+        let mut second_report = Report::default();
+        let second = super::super::project(&ir, &mut second_report);
+        assert_eq!(first, second);
+        assert_eq!(
+            format!("{:?}", first_report.losses()),
+            format!("{:?}", second_report.losses())
+        );
+        with_document(&ir, "writer", || {
+            let (_, binding) = active(&ir).unwrap();
+            let cached = projection(&ir, &mut Report::default(), |_| {
+                panic!("projection must be reused")
+            });
+            assert_eq!(cached, first);
+            assert_eq!(binding.document, document(&ir).unwrap());
+        });
+    }
+}

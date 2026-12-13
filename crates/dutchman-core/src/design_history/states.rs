@@ -24,11 +24,9 @@ use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
-/// Count actual resolver calls when the profiling worker opts in. The JSON
-/// diagnostic is separate from progress records and does not change reports.
+/// Resolve through the active conversion's bounded immutable-document cache.
 ///
 /// # Errors
-///
 /// Returns cadmpeg's original resolution error without changing limits or semantics.
 #[doc(hidden)]
 pub fn resolved_evaluation_state(
@@ -36,22 +34,10 @@ pub fn resolved_evaluation_state(
     id: &cadmpeg_ir::design::ids::EvaluationId,
     limits: &ResourceLimits,
 ) -> Result<
-    cadmpeg_ir::design::edit::state_view::ResolvedState,
+    Rc<cadmpeg_ir::design::edit::state_view::ResolvedState>,
     cadmpeg_ir::design::edit::state_view::StateResolutionError,
 > {
-    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    if *ENABLED.get_or_init(|| std::env::var_os("DUTCHMAN_PROFILE_STATES").is_some()) {
-        let count = CALLS
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-            .saturating_add(1);
-        use std::io::Write as _;
-        let _ = writeln!(
-            std::io::stderr().lock(),
-            "{{\"dutchman_state_resolution_calls\":{count}}}"
-        );
-    }
-    ir.resolved_evaluation_state(id, limits)
+    super::resolution_cache::resolve(ir, id, limits)
 }
 
 /// A body only a stored state of the history holds.
@@ -249,6 +235,7 @@ impl<'a> Evaluations<'a> {
 /// Failed resolutions are cached too; no cache survives the caller's conversion.
 pub struct StateIndex<'a> {
     ir: &'a CadIr,
+    resolver: Option<super::resolution_cache::Handle>,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
     resolved: RefCell<BTreeMap<String, Option<Rc<StoredState>>>>,
@@ -257,6 +244,7 @@ pub struct StateIndex<'a> {
     final_bodies: BTreeSet<&'a str>,
     final_faces: OnceCell<BodyFaces>,
     resolution_calls: std::cell::Cell<usize>,
+    body_counts: RefCell<BTreeMap<String, Option<usize>>>,
 }
 
 struct StoredState {
@@ -353,6 +341,7 @@ impl<'a> StateIndex<'a> {
         }
         Self {
             ir,
+            resolver: super::resolution_cache::handle(ir),
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
@@ -366,6 +355,7 @@ impl<'a> StateIndex<'a> {
                 .collect(),
             final_faces: OnceCell::new(),
             resolution_calls: std::cell::Cell::new(0),
+            body_counts: RefCell::new(BTreeMap::new()),
         }
     }
 
@@ -387,26 +377,32 @@ impl<'a> StateIndex<'a> {
                     .as_ref()?;
                 self.resolution_calls
                     .set(self.resolution_calls.get().saturating_add(1));
-                let state =
-                    resolved_evaluation_state(self.ir, &evaluation.id, &ResourceLimits::default())
-                        .ok()?;
+                let state = super::resolution_cache::resolve_bound(
+                    self.ir,
+                    &evaluation.id,
+                    &ResourceLimits::default(),
+                    self.resolver.as_ref(),
+                )
+                .ok()?;
                 Some(Rc::new(StoredState {
                     records: Rc::new(state.records().clone()),
                     faces: OnceCell::new(),
                     sampled: OnceCell::new(),
                     name_count: state.names().len(),
-                    names: state
-                        .names()
-                        .iter()
-                        .filter(|_| {
-                            state.records().bodies.len() <= SAMPLED_EDGES
-                                && state.records().faces.len() <= SAMPLED_EDGES
-                                && state.names().len() <= SAMPLED_EDGES
-                        })
-                        .filter_map(|(entity, entry)| {
-                            Some(json!({"entity": entity, "name": entry.name.as_ref()?}))
-                        })
-                        .collect(),
+                    names: if state.records().bodies.len() <= SAMPLED_EDGES
+                        && state.records().faces.len() <= SAMPLED_EDGES
+                        && state.names().len() <= SAMPLED_EDGES
+                    {
+                        state
+                            .names()
+                            .iter()
+                            .filter_map(|(entity, entry)| {
+                                Some(json!({"entity": entity, "name": entry.name.as_ref()?}))
+                            })
+                            .collect()
+                    } else {
+                        Vec::new()
+                    },
                 }))
             })
             .clone()
@@ -516,9 +512,55 @@ impl<'a> StateIndex<'a> {
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;
-        let (_, before, _) = bodies(self, place.scope, &place.before)?;
-        let (_, after, _) = bodies(self, place.scope, &place.after)?;
-        Some((before.len(), after.len()))
+        let count = |position: &Position| {
+            let evaluation = self.evaluations.at(place.scope, position)?;
+            if let Some(count) = super::resolution_cache::body_count(
+                self.ir,
+                &evaluation.id,
+                &ResourceLimits::default(),
+                self.resolver.as_ref(),
+            ) {
+                return count;
+            }
+            if let Some(state) = self.resolved.borrow().get(evaluation.id.as_str()) {
+                return state.as_ref().map(|state| {
+                    state
+                        .records
+                        .bodies
+                        .iter()
+                        .map(|body| body.id.as_str())
+                        .collect::<BTreeSet<_>>()
+                        .len()
+                });
+            }
+            // Counts do not need a StoredState, a topology copy, sampled JSON,
+            // or generated-name JSON. Memoize the compact result even outside a convert.
+            *self
+                .body_counts
+                .borrow_mut()
+                .entry(evaluation.id.as_str().to_owned())
+                .or_insert_with(|| {
+                    self.resolution_calls
+                        .set(self.resolution_calls.get().saturating_add(1));
+                    let state = super::resolution_cache::resolve_bound(
+                        self.ir,
+                        &evaluation.id,
+                        &ResourceLimits::default(),
+                        self.resolver.as_ref(),
+                    )
+                    .ok()?;
+                    Some(
+                        state
+                            .records()
+                            .bodies
+                            .iter()
+                            .map(|body| body.id.as_str())
+                            .collect::<BTreeSet<_>>()
+                            .len(),
+                    )
+                })
+        };
+        Some((count(&place.before)?, count(&place.after)?))
     }
     /// Body inventory for a pattern, including states with several bodies so the
     /// mapper can report the ambiguity rather than falling back to final identities.

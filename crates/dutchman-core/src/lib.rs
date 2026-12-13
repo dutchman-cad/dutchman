@@ -973,6 +973,7 @@ fn convert_impl(
     progress: Option<&Progress<'_>>,
     part: Option<PartSelection>,
 ) -> Result<Report, Error> {
+    let resolution_session = design_history::resolution_cache::Session::enter();
     let mut stage = |stage| {
         on_stage(stage);
         if let Some(progress) = progress {
@@ -1037,7 +1038,10 @@ fn convert_impl(
     // Encode in memory so a failed conversion never leaves a partial file behind.
     let mut bytes = Vec::new();
     stage(Stage::Map);
-    writer.write_with_progress(&model, &mut bytes, &mut report, progress)?;
+    design_history::resolution_cache::with_document(&model.ir, "map", || {
+        writer.write_with_progress(&model, &mut bytes, &mut report, progress)
+    })?;
+    drop(resolution_session);
     stage(Stage::Write);
     let output_name = output.file_name().map(|name| name.to_string_lossy());
     let _writing = progress.map(|p| p.step(StepKind::Writing, output_name.as_deref(), None, None));

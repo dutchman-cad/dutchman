@@ -46,6 +46,8 @@ mod ops;
 mod parameters;
 mod pattern;
 mod primitive;
+#[doc(hidden)]
+pub mod resolution_cache;
 pub mod retention;
 mod sheet;
 mod sketch;
@@ -280,8 +282,12 @@ fn project_without_history(design: &Value, report: &mut Report) -> Option<(Value
 /// Returns the rows and what they hold, or `None` when the design states no history; a history
 /// it declines is named in the report.
 pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
-    let design = serde_json::to_value(&ir.design).ok()?;
-    project_design(ir, &design, report)
+    resolution_cache::with_document(ir, "projection", || {
+        resolution_cache::projection(ir, report, |report| {
+            let design = serde_json::to_value(&ir.design).ok()?;
+            project_design(ir, &design, report)
+        })
+    })
 }
 
 /// Project the serialized design through the same timeline and operation gates.

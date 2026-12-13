@@ -572,3 +572,35 @@ fn empty_output_does_not_resolve_its_predecessor_and_missing_content_is_cached()
         .unwrap()
         .is_none());
 }
+
+#[test]
+fn count_only_reads_cache_counts_and_failures_without_copying_topology() {
+    for missing_base in [false, true] {
+        let mut ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+        if missing_base {
+            ir.design
+                .evaluations
+                .get_mut(1)
+                .unwrap()
+                .content
+                .as_mut()
+                .unwrap()
+                .base = cadmpeg_ir::design::evaluation::StateBase::Evaluation(
+                serde_json::from_value(json!("test:missing:evaluation#1")).unwrap(),
+            );
+        }
+        let index = super::StateIndex::new(&ir);
+        for _ in 0..4 {
+            assert_eq!(
+                index.body_counts(&feature_id(2)),
+                if missing_base { None } else { Some((1, 0)) }
+            );
+        }
+        assert_eq!(index.resolution_calls.get(), 2);
+        assert_eq!(index.body_counts.borrow().len(), 2);
+        assert!(
+            index.resolved.borrow().is_empty(),
+            "counts retain no StoredState topology copies"
+        );
+    }
+}
