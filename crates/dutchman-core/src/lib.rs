@@ -18,6 +18,8 @@ pub mod contents;
 mod decode;
 pub use decode::mesh_only_refusal;
 pub mod design_history;
+#[doc(hidden)]
+pub mod extent_faces;
 #[cfg(feature = "design-port-tests")]
 #[doc(hidden)]
 pub use design_history::design_port;

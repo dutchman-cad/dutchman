@@ -326,8 +326,19 @@ pub(crate) fn map(
     if definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face") {
         let start = definition.get("start").ok_or("its start is malformed")?;
         let slanted = crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version);
-        let (point, tilted) =
-            super::faces::pick(ctx, feature, start.get("face"), sketch.normal, slanted)?;
+        let evaluated = match super::faces::pick(ctx, feature, start.get("face"), sketch.normal, slanted) {
+            Ok(pick) => (pick, false),
+            Err(why) => {
+                let Some((point, normal)) = evaluated_plane(ctx, feature, start.get("face"))? else {
+                    return Err(why);
+                };
+                if dot(normal, sketch.normal).abs() < ALONG_NORMAL {
+                    return Err("a starting input face not parallel to the extrude sketch is not supported yet".into());
+                }
+                ((point, false), true)
+            }
+        };
+        let ((point, tilted), evaluated) = evaluated;
         // A slanted start has no single height: no flat-cap proof applies to its far end.
         slanted_start = tilted;
         start_height = point
@@ -336,8 +347,14 @@ pub(crate) fn map(
             .zip(sketch.normal)
             .map(|((coordinate, origin), normal)| (coordinate - origin) * normal)
             .sum();
-        extent.insert("from".to_owned(), json!(point));
-        if let Some(offset) = number(start.get("offset")) {
+        if evaluated {
+            let offset = number(start.get("offset")).unwrap_or(0.0);
+            start_height += if forward { offset } else { -offset };
+            extent.insert("start_offset".to_owned(), json!(mm(start_height)));
+        } else {
+            extent.insert("from".to_owned(), json!(point));
+        }
+        if let Some(offset) = number(start.get("offset")).filter(|_| !evaluated) {
             let offset = if forward { offset } else { -offset };
             start_height += offset;
             extent.insert("start_offset".to_owned(), json!(mm(offset)));
@@ -906,6 +923,25 @@ fn same_side_span(extent: Option<&Value>, forward: bool) -> Result<Option<(f64, 
     Ok(Some((low, high)))
 }
 
+/// The same bounded evaluation composition used for stored blend inputs.
+fn evaluated_plane(
+    ctx: &Context,
+    feature: &Value,
+    selection: Option<&Value>,
+) -> Result<Option<([f64; 3], [f64; 3])>, String> {
+    let Some(selection) = selection else { return Ok(None) };
+    let surface = dutchman_core::extent_faces::surface(
+        ctx.design, ctx.arena("features"), feature, selection,
+    )?;
+    let Some(surface) = surface else { return Ok(None) };
+    if surface.get("kind").and_then(Value::as_str) != Some("plane") {
+        return Err("a nonplanar evaluated extent face is not supported yet".into());
+    }
+    let point = v3(surface.get("origin")).ok_or("its evaluated extent face origin is missing")?;
+    let normal = v3(surface.get("normal")).and_then(unit).ok_or("its evaluated extent face normal is missing")?;
+    Ok(Some((point, normal)))
+}
+
 /// One side's travel, as far as SolidCraft can follow it.
 #[derive(Clone, Copy)]
 enum Side {
@@ -959,6 +995,20 @@ fn side(
             ) {
                 Ok(point) => point,
                 Err(why) => {
+                    if let Some((point, face_normal)) = evaluated_plane(ctx, feature, selection)? {
+                        if dot(face_normal, normal).abs() < ALONG_NORMAL {
+                            return Err("a terminating input face not parallel to the extrude sketch is not supported yet".into());
+                        }
+                        let offset = number(termination.get("offset")).unwrap_or(0.0);
+                        let mut point = point;
+                        for (coordinate, direction) in point.iter_mut().zip(travel) {
+                            *coordinate += direction * offset;
+                        }
+                        if point.iter().any(|coordinate| !coordinate.is_finite()) {
+                            return Err("its evaluated face offset is too large".into());
+                        }
+                        return Ok(Side::ToPlane(point));
+                    }
                     let historical = selection
                         .filter(|s| s.get("kind").and_then(Value::as_str) == Some("historical"))
                         .and_then(|s| s.get("value"));
@@ -1377,4 +1427,163 @@ mod tests {
         }
         assert!(operation(Some(&json!("unresolved"))).is_err());
     }
+}
+
+#[cfg(test)]
+mod evaluated_extent_tests {
+    use super::*;
+
+    fn case(later: bool) -> (Value, Value, Value) {
+        let feature = json!({"id":"end", "ordinal":2});
+        let selection = json!({"kind":"native", "value":"synthetic face pick"});
+        let model = json!({"features":[{"id":"seed","ordinal":1},feature,{"id":"later","ordinal":3}]});
+        let design = json!({
+            "scopes":[{"definition":"part"}],
+            "features":[{"id":"end","definition":{"operation":{"kind":"extrude","value":{
+                "end":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                    "target":{"kind":"native","value":"synthetic face pick"},
+                    "resolved":[{"kind":"face","value":"input-face"}],
+                    "witness":{"surface":{"kind":"plane","origin":{"x":0,"y":0,"z":6},"normal":{"x":0,"y":0,"z":1}}}
+                }]}}
+            }}}}],
+            "evaluations":[{"id":"snapshot","scope":"part","status":"current",
+                "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":if later {"later"} else {"seed"}}}},
+                "content":{"base":{"kind":"empty"},"delta":{
+                    "records":{"faces":[{"id":"input-face","surface":"input-plane"}],
+                        "surfaces":[{"id":"input-plane","geometry":{"kind":"analytic","value":{"kind":"plane","origin":{"x":0,"y":0,"z":6},"normal":{"x":0,"y":0,"z":1}}}}]},
+                    "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]
+                }}
+            }]
+        });
+        (model, design, selection)
+    }
+
+    #[test]
+    fn to_face_and_to_object_use_the_earlier_evaluated_surface() {
+        let (model, design, selection) = case(false);
+        let feature = &model["features"][1];
+        for kind in ["to_face", "to_shape"] {
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            let key = if kind == "to_shape" { "target" } else { "face" };
+            let mut termination = json!({"kind":kind,"offset":0.0});
+            termination[key] = selection.clone();
+            let extent = json!({"termination":termination});
+            let end = side(feature, Some(&extent), &mut ctx, [0.0,0.0,1.0], [0.0,0.0,1.0]).unwrap();
+            match end {
+                Side::ToPlane(point) => assert_eq!(point, [0.0, 0.0, 6.0]),
+                _ => panic!("the evaluated end must use its plane"),
+            }
+        }
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        assert_eq!(evaluated_plane(&ctx, feature, Some(&selection)).unwrap(), Some(([0.0,0.0,6.0], [0.0,0.0,1.0])));
+    }
+
+    #[test]
+    fn a_face_first_stored_after_the_feature_is_refused() {
+        let (model, design, selection) = case(true);
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        let extent = json!({"termination":{"kind":"to_face","face":selection}});
+        let why = match side(&model["features"][1], Some(&extent), &mut ctx, [0.0,0.0,1.0], [0.0,0.0,1.0]) {
+            Err(why) => why,
+            Ok(_) => panic!("a later face must not become an extent"),
+        };
+        assert_eq!(why, "the face first appears after this feature");
+    }
+
+    #[test]
+    fn a_missing_evaluated_face_keeps_the_native_refusal() {
+        let (model, mut design, selection) = case(false);
+        design["evaluations"] = json!([]);
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        let extent = json!({"termination":{"kind":"to_face","face":selection}});
+        let result = side(&model["features"][1], Some(&extent), &mut ctx, [0.0,0.0,1.0], [0.0,0.0,1.0]);
+        assert!(result.err().unwrap().contains("a native face reference is not supported yet"));
+    }
+    #[test]
+    fn latest_input_snapshot_cannot_resurrect_an_old_face() {
+        let (mut model, mut design, selection) = case(false);
+        model["features"].as_array_mut().unwrap().push(json!({"id":"remove","ordinal":1}));
+        let mut evaluation = design["evaluations"][0].clone();
+        evaluation["id"] = json!("removed");
+        evaluation["of"]["value"] = json!({"kind":"before","value":{"kind":"feature","value":"end"}});
+        evaluation["content"]["delta"]["records"] = json!({});
+        design["evaluations"].as_array_mut().unwrap().push(evaluation);
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        assert_eq!(evaluated_plane(&ctx, &model["features"][1], Some(&selection)).unwrap_err(),
+            "its selected face is absent from the latest input evaluation");
+    }
+
+    #[test]
+    fn evaluated_surface_uses_composed_record_versions() {
+        let (model, mut design, selection) = case(false);
+        let mut evaluation = design["evaluations"][0].clone();
+        evaluation["id"] = json!("updated");
+        evaluation["of"]["value"] = json!({"kind":"before","value":{"kind":"feature","value":"end"}});
+        evaluation["content"]["base"] = json!({"kind":"evaluation","value":"snapshot"});
+        evaluation["content"]["delta"]["records"]["surfaces"][0]["geometry"]["value"]["origin"]["z"] = json!(8);
+        evaluation["content"]["delta"]["records"].as_object_mut().unwrap().remove("faces");
+        design["evaluations"].as_array_mut().unwrap().push(evaluation);
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        assert_eq!(evaluated_plane(&ctx, &model["features"][1], Some(&selection)).unwrap().unwrap().0, [0.0,0.0,8.0]);
+    }
+
+    #[test]
+    fn a_different_native_operand_cannot_supply_the_extent_face() {
+        let (model, design, mut selection) = case(false);
+        selection["value"] = json!("different synthetic pick");
+        let mut ctx = Context::testing(&model);
+        ctx.design = &design;
+        assert!(evaluated_plane(&ctx, &model["features"][1], Some(&selection)).unwrap().is_none());
+    }
+
+    #[test]
+    fn evaluated_starts_and_ends_write_offsets_and_distances() {
+        let (mut model, design, selection) = case(false);
+        model["sketch_entities"] = json!([{
+            "id":"profile-circle", "sketch":"profile", "construction":false,
+            "geometry":{"kind":"circle","value":{"center":{"u":0.0,"v":0.0},"radius":4.0}}
+        }]);
+        for from in [false, true] {
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.sketches.insert("profile".into(), super::super::sketch::Mapped {
+                feature: 1,
+                normal: [0.0, 0.0, 1.0],
+                origin: [0.0; 3],
+                x_dir: [1.0, 0.0, 0.0],
+                y_dir: [0.0, 1.0, 0.0],
+                points: Vec::new(),
+                point_displacement: 0.0,
+                shapes: Default::default(),
+            });
+            let mut definition = json!({
+                "profile":{"kind":"planar","value":{"kind":"sketch","value":"profile"}},
+                "direction":{"kind":"profile_normal"},
+                "start":{"kind":"profile_plane"},
+                "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":2.0}}},
+                "op":"new_body"
+            });
+            if from {
+                definition["start"] = json!({"kind":"from_face","face":selection,"offset":0.5});
+            } else {
+                definition["extent"]["side"]["termination"] = json!({"kind":"to_face","face":selection,"offset":0.5});
+            }
+            let mapped = map(&model["features"][1], &definition, &mut ctx, &[]).unwrap();
+            if from {
+                assert_eq!(mapped["extent"]["start_offset"], "6.5 mm");
+                assert_eq!(mapped["extent"]["distance"], "2 mm");
+                assert!(mapped["extent"].get("from").is_none());
+            } else {
+                assert_eq!(mapped["extent"]["distance"], "6.5 mm");
+                assert!(mapped["extent"].get("to").is_none());
+            }
+        }
+    }
+
 }

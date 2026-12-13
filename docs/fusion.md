@@ -1147,3 +1147,14 @@ one JSON line per argument: mode, mapped and blocked feature counts, and the fir
 blocked feature's kind and reason. Quoted strings and numbers in that reason are
 replaced. Full reports, conversion output, and build logs remain private under
 `.lane/`; review even the shortened output before sharing it.
+
+Planar extrusion starts and ends can also use a resolved face that exists only in
+an earlier evaluation. Dutchman binds the exact extent pick to the latest stored
+input evaluation, composing its geometry with the same bounded resolver used for
+blend inputs. The face need not survive into the final model. A parallel planar
+end becomes a distance to that plane; a parallel planar start becomes a start
+offset. Other evaluated surfaces remain not supported yet by this fallback;
+existing final-face and historical curved-face paths retain their checks.
+A face stored only later is refused with “the face first appears after this
+feature”. A face removed from the latest input is not recovered from an older
+snapshot. `lanejob/m2.sh` remains available for local member-file measurements.

@@ -1,7 +1,8 @@
-//! Experimental scope transaction for stored evaluation states. No converter calls it.
+//! Bounded stored-evaluation composition shared by input-state readers.
 //!
 //! The pinned IR has no public bounded state composition API. Keep this adapter
 //! local until that API is available; never infer a body's producer from its ID.
+//! The legacy extent-face fallback shares this resolver with scoped blend inputs.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -71,7 +72,7 @@ pub(crate) fn read(
 
 type PositionKey = (String, Option<String>, String);
 
-struct Forest<'a> {
+pub(crate) struct Forest<'a> {
     evaluations: BTreeMap<&'a str, &'a Value>,
     positions: BTreeMap<PositionKey, &'a str>,
     remaining: usize,
@@ -88,7 +89,7 @@ fn key(value: &Value) -> Result<String, String> {
 }
 
 impl<'a> Forest<'a> {
-    fn new(rows: &'a [Value]) -> Result<Self, String> {
+    pub(crate) fn new(rows: &'a [Value]) -> Result<Self, String> {
         if rows.len() > MAX_RECORDS {
             return Err("too many stored evaluations".to_owned());
         }
@@ -152,7 +153,7 @@ impl<'a> Forest<'a> {
         self.resolve(id, scope, configuration)
     }
 
-    fn resolve(
+    pub(crate) fn resolve(
         &mut self,
         mut id: &'a str,
         scope: &str,
