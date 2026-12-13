@@ -111,6 +111,15 @@ fn profile_curve(entity: &Value) -> bool {
             .is_some_and(|kind| !matches!(kind, "point" | "reference_line"))
 }
 
+/// Prove that all stated solid curves form exactly one simple line region.
+/// This replaces no ambiguous selection: several rings and incomplete proofs fail.
+fn only_line_region(entities: &[&Value]) -> bool {
+    super::infer::line_rings::recover(entities).is_some_and(|source| {
+        super::crossing::loop_regions(&source, entities)
+            .is_some_and(|regions| regions == vec![vec![0]])
+    })
+}
+
 /// The sketch a profile reference uses, and the SolidCraft profile selection for it.
 pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String, Value), String> {
     let profile = planar(profile.ok_or("it has no profile")?);
@@ -217,7 +226,12 @@ pub(super) fn profile(profile: Option<&Value>, ctx: &Context) -> Result<(String,
                 .row("sketches", sketch)
                 .ok_or("its sketch has no profiles")?;
             let entities = sketch_entities(ctx, sketch);
-            if count == 1 {
+            if count == 0 && only_line_region(&entities) {
+                // Design history can keep solved curves without a legacy loop
+                // table. A complete single-region proof states the same choice
+                // as the one-profile case; ambiguous candidates still need checks.
+                json!({"type":"all"})
+            } else if count == 1 {
                 // Other curves of the sketch can divide its one stored loop into several
                 // regions, and the source picked one of them: cutting the whole sketch would
                 // take them all.
@@ -2110,6 +2124,35 @@ mod tests {
             json!({"kind": "sketch_profiles", "value": {"sketch": "s", "profiles": [1]}}),
         );
         assert_eq!(plain.unwrap(), json!({"type": "curves", "loops": [["c1"]]}));
+    }
+
+    #[test]
+    fn a_missing_profile_table_needs_one_complete_simple_line_region() {
+        let square = |offset: f64| {
+            let points = [
+                [offset, 0.0],
+                [offset + 1.0, 0.0],
+                [offset + 1.0, 1.0],
+                [offset, 1.0],
+            ];
+            (0..4)
+                .map(|i| {
+                    let a = points[i];
+                    let b = points[(i + 1) % 4];
+                    json!({"id":format!("line-{offset}-{i}"),"geometry":{"kind":"line",
+                        "start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}})
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut entities = square(0.0);
+        assert!(super::only_line_region(&entities.iter().collect::<Vec<_>>()));
+        entities.extend(square(3.0));
+        assert!(!super::only_line_region(&entities.iter().collect::<Vec<_>>()));
+        let _ = entities.pop();
+        assert!(!super::only_line_region(&entities.iter().collect::<Vec<_>>()));
+        entities.clear();
+        entities.push(json!({"id":"opaque","geometry":{"kind":"native"}}));
+        assert!(!super::only_line_region(&entities.iter().collect::<Vec<_>>()));
     }
 
     #[test]

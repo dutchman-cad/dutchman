@@ -1842,3 +1842,7 @@ sketch curves rather than reporting a missing neutral target.
 Resolved point-to-point coincidences from planar design history remain carried, including
 points whose coincidence already holds in the solved geometry. Unresolved operands and
 unsupported contact specifications still receive a refusal.
+
+A native profile pick can keep a sketch with no legacy loop table when all its solid
+curves prove exactly one simple closed line region. Several regions or incomplete
+geometry still require the existing source-body confirmation.
