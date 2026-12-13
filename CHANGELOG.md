@@ -8,6 +8,14 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 
 [Semantic Versioning]: https://semver.org/spec/v2.0.0.html
 
+## 0.5.3 (2026-12-13)
+
+### Formats
+
+- Fix Onshape snapshot fetches being refused as account data when they contain feature creation IDs.
+
+  docs/onshape.md describes the snapshot tables.
+
 ## 0.5.2 (2026-12-10)
 
 ### Known issues
