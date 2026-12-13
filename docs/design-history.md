@@ -69,3 +69,8 @@ Translated ellipses with equal axes and radii use a shared unit-circle transform
 to prove their intersections. Enclosing major-radius circles and enclosed
 minor-radius disks can also prove strict separation or nesting without adding
 profile cuts. The disk-separation proof declines tangencies and other inconclusive pairs.
+
+Malformed-feature isolation coverage starts with the codec's retained unsupported
+operation at the typed design boundary and an explicit rollback state. It requires
+a single refusal naming that feature while independent sketch and extrusion
+history and final geometry remain available. Neutral validation is retained.

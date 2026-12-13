@@ -480,7 +480,7 @@ fn blind_holes_require_drill_point_and_depth_reference_and_read_thread_facts() {
 
 // Parameter regressions begin at the typed design boundary. The source evaluator
 // belongs to cadmpeg; a refused source assignment is retained as a native operation.
-fn projected_parameter_design(
+pub(super) fn projected_parameter_design(
     features: Vec<Value>,
     parameters: Vec<Value>,
 ) -> (Value, crate::Report) {
