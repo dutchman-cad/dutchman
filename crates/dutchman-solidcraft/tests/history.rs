@@ -29669,7 +29669,18 @@ fn a_refused_sheet_keeps_the_earlier_sketch() {
     model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     let (document, report) = convert(&model, &writer);
-    assert_eq!(types(&document), [("sketch".to_owned(), false), ("import".to_owned(), false)]);
-    assert_eq!(writer.plan(&model, &mut Report::default()).mode, Mode::PartialHistory);
-    assert!(report.outcome().unwrap().features.iter().any(|f| f.status == dutchman_core::FeatureStatus::Blocked));
+    assert_eq!(
+        types(&document),
+        [("sketch".to_owned(), false), ("import".to_owned(), false)]
+    );
+    assert_eq!(
+        writer.plan(&model, &mut Report::default()).mode,
+        Mode::PartialHistory
+    );
+    assert!(report
+        .outcome()
+        .unwrap()
+        .features
+        .iter()
+        .any(|f| f.status == dutchman_core::FeatureStatus::Blocked));
 }

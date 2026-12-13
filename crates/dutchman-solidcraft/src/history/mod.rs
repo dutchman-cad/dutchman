@@ -2651,7 +2651,10 @@ fn map_into(
         keep_sketches && crate::sketches_only(model) && !history.features.is_empty();
     // A refused first solid operation must not discard preceding editable sketches.
     let blocked_prefix = blocked.is_some()
-        && history.features.iter().any(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"));
+        && history
+            .features
+            .iter()
+            .any(|feature| feature.get("type").and_then(Value::as_str) == Some("sketch"));
     if !ctx.builds && !complete_sketches && !blocked_prefix {
         return Err(blocked.unwrap_or_else(|| {
             if no_timeline {
