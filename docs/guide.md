@@ -1686,3 +1686,14 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+### Saved cylindrical hole supports
+
+A hole referring to a saved cylindrical face can be rebuilt when the immediately
+preceding solid operation proves the entire entry wall: a full cylinder primitive
+or a blind, undrafted new-body extrusion of one filled circle. The cylinder's axis,
+radius and finite height must match. Directed placements retain their entry point
+and drilling direction and must enter the wall within that height. Unsigned axes
+retain the radial-entry rule, including refusal when the origin cannot choose an
+entry side. Intervening solid operations, reversed faces, annular profiles, draft,
+and unmatched supports remain not supported yet by this saved-face proof.
