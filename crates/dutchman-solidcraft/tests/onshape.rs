@@ -623,6 +623,59 @@ fn typed_plate(edit: impl FnOnce(&mut Vec<Value>)) -> (Model, Report) {
     (model, report)
 }
 
+/// Bind dimensions and expression dependencies by design identity, independently of REST.
+fn typed_parameter_plate(fallback: bool) -> (Model, Report) {
+    let (mut model, report) = typed_plate(|_| {});
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let reference = |key| json!({"kind":"reference","value":{
+        "target":{"kind":"parameter","value":common::parameter_id(key)}
+    }});
+    let (first, second, amount, expression) = if fallback {
+        ("stock", "reach", 25.4, "1 in")
+    } else {
+        ("span", "thick", 20.0, "20 mm")
+    };
+    let mut first = common::parameter(1, first, expression, "length", Some(amount), None);
+    let mut second = common::parameter(
+        2,
+        second,
+        "",
+        "length",
+        Some(if fallback { 25.4 } else { 2.0 }),
+        None,
+    );
+    second["definition"]["value"]["value"]["tokens"] = json!([
+        reference(1), {"kind":"text","value":if fallback {" * 1"} else {" / 10"}}
+    ]);
+    if fallback {
+        first["unit"] = json!([{"symbol":"in","power":1}]);
+        second["unit"] = first["unit"].clone();
+        // A complete typed sketch whose attachment has not been resolved cannot map.
+        wire["design"]["sketches"][0]["plane"]
+            .as_object_mut()
+            .unwrap()
+            .remove("resolved");
+        wire["design"]["parameters"] = json!([first, second]);
+    } else {
+        let mut length = common::parameter(3, "side", "", "length", Some(20.0), Some(1));
+        length["definition"]["value"]["value"]["tokens"] = json!([reference(1)]);
+        let mut depth = common::parameter(4, "depth", "", "length", Some(2.0), Some(2));
+        depth["definition"]["value"]["value"]["tokens"] = json!([reference(2)]);
+        wire["design"]["parameters"] = json!([first, second, length, depth]);
+        wire["design"]["features"][1]["definition"]["operation"]["value"]["span"]["end"]["value"] =
+            json!({"kind":"parameter","value":common::parameter_id(4)});
+        wire["design"]["sketch_constraints"] = json!([{
+            "id":"synthetic:design:sketch-constraint#1", "sketch":common::sketch_id(1),
+            "relation":{"kind":"length","value":{
+                "of":["synthetic:design:sketch-entity#1.1"],
+                "value":{"kind":"parameter","value":common::parameter_id(3)}
+            }}, "native_options":{},"source_settings":{}
+        }]);
+    }
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    (model, report)
+}
+
 fn write_synthetic(model: &Model, report: &mut Report) -> Value {
     write_synthetic_target(model, report, SolidCraftVersion::default())
 }
@@ -745,12 +798,13 @@ fn inch_variables_keep_expressions_units_and_drive_dimensions_and_symmetric_dept
 
 #[test]
 fn design_parameters_survive_a_fallback_with_no_mapped_sketch() {
-    let (model, mut report) = synthetic_bundle(|value| {
-        inch_variables(value);
-        value["features"][2]["entities"][0]["geometry"]["btType"] =
-            json!("UnsupportedSyntheticCurve");
-    });
+    let (model, mut report) = typed_parameter_plate(true);
     let doc = write_synthetic(&model, &mut report);
+    assert!(doc["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|feature| feature["type"] != "sketch"));
     assert_eq!(doc["params"].as_array().unwrap().len(), 2);
     assert!(doc["params"]
         .as_array()
@@ -977,7 +1031,7 @@ fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
 
 #[test]
 fn part_studio_variables_drive_the_sketch_dimension_and_extrude_depth() {
-    let (model, mut report) = variable_model();
+    let (model, mut report) = typed_parameter_plate(false);
     let host = Arc::new(Measurements {
         step: model.source_step.clone().unwrap(),
         calls: Mutex::default(),

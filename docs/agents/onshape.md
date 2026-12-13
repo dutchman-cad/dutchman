@@ -62,3 +62,8 @@ Shared writer tests for conic rendering and selected sketch regions use typed
 design entities and boundary picks over the public synthetic plate STEP. Keep
 the original STEP and evaluator checks; the bundle conversion tests retain the
 Onshape reader coverage.
+
+Shared parameter-writer fixtures bind sketch dimensions and feature extents by
+parameter identity. Dependent source expressions use reference tokens, preserving
+units and resolved lengths. A fallback fixture keeps the same typed parameters
+while leaving the sketch attachment unresolved; assert that no sketch maps.
