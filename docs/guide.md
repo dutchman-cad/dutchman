@@ -1672,7 +1672,7 @@ The app groups completed results so you can review both successes and problems:
   passed. Features reapplied to a rebuilt body count as retained history. Info notes do
   not disqualify a file. Use **Open** beside a file to open its output
   in SolidCraft.
-- **Real problems** include shape differences, missing geometry or placements, and history
+- **Real problems** include shape differences, missing geometry, missing placements, and history
   that stopped or flattened. The summary lists the affected original files.
 - **Notes only** stays collapsed. These notes do not change the shape.
 
