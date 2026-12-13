@@ -2302,3 +2302,89 @@ mod feature_profile_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod revolve_axis_boundary_tests {
+    use super::super::tests::{feature_id, sketch_id, square_sketch};
+    use super::*;
+
+    #[test]
+    fn closed_half_profile_keeps_axis_edge_and_separate_centerline_stays_construction() {
+        for separate in [false, true] {
+            let (sketch, mut entities) = square_sketch(1, 1);
+            for entity in &mut entities {
+                entity["construction"] = json!(false);
+            }
+            let boundary: Vec<_> = entities.iter().map(|e| json!({"entity":e["id"]})).collect();
+            let axis_id = if separate {
+                let mut axis = entities[3].clone();
+                axis["id"] = json!("test:design:sketch-entity#centerline");
+                axis["construction"] = json!(true);
+                // A separate centerline outside the closed rectangle.
+                axis["definition"]["value"]["value"]["start"]["u"] = json!(-2.0);
+                axis["definition"]["value"]["value"]["end"]["u"] = json!(-2.0);
+                let id = axis["id"].clone();
+                entities.push(axis);
+                id
+            } else {
+                entities[3]["id"].clone()
+            };
+            let profile = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"sketch_region","value":{"sketch":sketch_id(1),"region":{"outer":boundary,"holes":[]}}}}]}});
+            let axis_selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_entity","value":axis_id}}]}});
+            let operation = json!({"profile":profile,"axis":{"resolved":{"origin":{"x":if separate {-2.0} else {0.0},"y":0.0,"z":0.0},"direction":{"x":0.0,"y":1.0,"z":0.0}},
+                "inputs":[{"role":{"subject":"whole","relation":{"kind":"coincident"}},"reference":{"kind":"picks","value":axis_selection}}]},
+                "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}}});
+            let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+                "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                    {"kind":"feature","value":feature_id(1)},{"kind":"feature","value":feature_id(2)}]}}],
+                "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                    {"id":feature_id(2),"definition":{"operation":{"kind":"revolve","value":operation}}}],
+                "sketches":[sketch],"sketch_entities":entities});
+            let plan = Plan::new(&design).unwrap();
+            let sketches = Sketches::new(&design);
+            let (row, dependencies) = revolve(
+                &operation,
+                &feature_id(2),
+                &plan,
+                &sketches,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
+            assert_eq!(dependencies, [feature_id(1)]);
+            assert_eq!(
+                row["value"]["construction"]["value"]["profile"]["kind"],
+                "sketch_profiles"
+            );
+            let (sketch_row, curves, _) = sketches.build(&sketch_id(1)).unwrap();
+            assert_eq!(sketch_row["profiles"][0].as_array().unwrap().len(), 4);
+            assert_eq!(
+                curves.iter().filter(|e| e["construction"] == true).count(),
+                usize::from(separate)
+            );
+            if !separate {
+                let mut open_operation = operation.clone();
+                open_operation["profile"]["picks"]["value"][0]["target"]["value"]["region"]
+                    ["outer"]
+                    .as_array_mut()
+                    .unwrap()
+                    .pop();
+                let mut open_design = design.clone();
+                open_design["features"][1]["definition"]["operation"]["value"] =
+                    open_operation.clone();
+                let open_plan = Plan::new(&open_design).unwrap();
+                let open_sketches = Sketches::new(&open_design);
+                assert!(revolve(
+                    &open_operation,
+                    &feature_id(2),
+                    &open_plan,
+                    &open_sketches,
+                    &Binder::new(&Value::Null)
+                )
+                .unwrap_err()
+                .contains("does not close"));
+            }
+        }
+    }
+}

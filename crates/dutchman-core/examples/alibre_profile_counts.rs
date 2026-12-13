@@ -1,4 +1,6 @@
 //! Counts and structural states only; native decoding stays in cadmpeg.
+#[path = "alibre_profile_counts/revolve.rs"]
+mod alibre_revolve_counts;
 use dutchman_core::{design_history, read, Format, Report};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -66,7 +68,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "boolean":state(operation.pointer("/value/output/boolean")),
                 "operation":state(operation.pointer("/value/output/boolean/op")),
                 "targets":state(operation.pointer("/value/output/boolean/targets/picks")),
-                "body_counts":index.body_counts(id)}));
+                "revolve_structure":(kind == "revolve").then(|| alibre_revolve_counts::counts(&design, operation)),
+                "proof_failure":proof_failure(reason),"body_counts":index.body_counts(id)}));
         }
         println!(
             "{}",
@@ -74,4 +77,80 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     Ok(())
+}
+
+fn proof_failure(reason: Option<&str>) -> Value {
+    // Only literal messages present in our own source may be printed verbatim.
+    // Dynamically formatted messages can contain private identities or dimensions.
+    if let Some(reason) = reason {
+        for (module, source) in [
+            ("ops", include_str!("../src/design_history/ops.rs")),
+            ("sketch", include_str!("../src/design_history/sketch.rs")),
+            (
+                "fragments",
+                include_str!("../src/design_history/fragments.rs"),
+            ),
+        ] {
+            if let Some(position) = source.find(&format!("\"{reason}\"")) {
+                let function = source
+                    .get(..position)
+                    .and_then(|prefix| prefix.rsplit("fn ").next())
+                    .and_then(|suffix| suffix.split(['(', '<']).next())
+                    .unwrap_or("unknown");
+                return json!({"function":format!("{module}::{function}"),"condition":reason});
+            }
+        }
+    }
+    let (function, condition) = match reason {
+        None => ("none", "projection accepted"),
+        Some("fragment boundary does not close uniquely within sketch tolerance") => {
+            ("fragments::ring", "endpoint has no unique continuation")
+        }
+        Some("fragment boundary does not close within sketch tolerance") => {
+            ("fragments::ring", "last endpoint does not meet first")
+        }
+        Some("its profile picks are not boundaries of one sketch") => {
+            ("ops::profile", "mixed sketches or extra pick fields")
+        }
+        Some("its profile has a native selection, which is not projected yet") => {
+            ("ops::profile", "native annotation on selection")
+        }
+        Some("its profile sketch is malformed") => {
+            ("ops::profile", "first pick does not resolve a sketch")
+        }
+        Some("its profile is read in a state other than its input") => {
+            ("ops::profile", "selection state is not input")
+        }
+        Some("it states a profile fit, which is not projected yet") => {
+            ("ops::refuse_stated", "profile fit is stated")
+        }
+        Some("a region boundary curve is not stated") => (
+            "fragments::whole_ring",
+            "selected carrier is absent, including filtered construction curves",
+        ),
+        Some(r) if r.contains("fragment carrier") && r.contains("not stated") => (
+            "fragments::ring",
+            "named carrier was not included in the curve map",
+        ),
+        Some(r) if r.contains("intersections with") => (
+            "fragments::Curve::from",
+            "curve kind has no analytic intersection implementation",
+        ),
+        Some(r) if r.contains("profile sketch") && r.contains("not projected") => (
+            "ops::carrier -> Sketches::build",
+            "selected sketch entity projection failed",
+        ),
+        Some(r) if r.contains("timeline position") || r.contains("not available before") => (
+            "ops::carrier",
+            "sketch is unavailable in the feature input state",
+        ),
+        Some(r) if r.contains("profile") && r.contains("named pick") => {
+            ("ops::profile", "profile picks are not named")
+        }
+        Some(_) => (
+            "unclassified",
+            "add this static refusal to the counts allowlist",
+        ),
+    };
+    json!({"function":function,"condition":condition})
 }

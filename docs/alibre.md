@@ -39,3 +39,9 @@ Whole, hole-free profile boundaries use the existing sketch profile nesting proo
 including boundaries made of lines and arcs. Trimmed boundaries retain their region proof.
 An extrusion with a stated join and unread targets can use a uniquely recorded single
 input body. Multiple possible target bodies still stop with a named refusal.
+
+For a revolve, the axis can be an edge of its closed half-profile. Removing that
+edge would open the region and change what is revolved. A separate construction
+centerline stays outside the selected boundary. The design projection checks the
+named boundary through `Sketches::resolve_region` and `fragments::whole_ring` /
+`fragments::ring`; the writer still checks nesting and the revolve sweep side.
