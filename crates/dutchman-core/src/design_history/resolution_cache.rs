@@ -1,6 +1,6 @@
 //! Conversion-local reuse of immutable stored-state reads. No cache survives a conversion.
 use std::cell::RefCell;
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::rc::Rc;
 
@@ -17,16 +17,17 @@ type Document = [u8; 32];
 type Key = (Document, String, u64);
 type Read = Result<Rc<ResolvedState>, StateResolutionError>;
 type Projection = (Option<(serde_json::Value, Projected)>, Report);
-const MAX_ENTRIES: usize = 8;
-const MAX_BYTES: usize = 32 * 1024 * 1024;
+const MAX_ENTRIES: usize = 8192;
+const MAX_BYTES: usize = 256 * 1024 * 1024;
 const MAX_FAILURES: usize = 8192;
 const MAX_KEY_BYTES: usize = 4096;
 const MAX_PROJECTION_BYTES: usize = 128 * 1024 * 1024;
 
 #[derive(Default)]
 struct Cache {
-    states: BTreeMap<Key, (Rc<ResolvedState>, usize)>,
-    order: VecDeque<Key>,
+    states: BTreeMap<Key, (Rc<ResolvedState>, usize, u64)>,
+    order: BTreeMap<u64, Key>,
+    clock: u64,
     failures: BTreeMap<Key, StateResolutionError>,
     projection: Option<(Document, Projection)>,
     projection_bytes: usize,
@@ -35,22 +36,46 @@ struct Cache {
     peak: usize,
     hits: usize,
     misses: usize,
+    evictions: usize,
+    oversized: usize,
 }
 
 impl Cache {
+    fn next_stamp(&mut self) -> u64 {
+        if let Some(next) = self.clock.checked_add(1) {
+            self.clock = next;
+        } else {
+            // The cache has at most MAX_ENTRIES timestamps. Rebase in LRU order
+            // rather than letting an exhausted counter collide with a live key.
+            let order = std::mem::take(&mut self.order);
+            self.clock = 0;
+            for (_, key) in order {
+                if let Some((_, _, stamp)) = self.states.get_mut(&key) {
+                    self.clock = self.clock.saturating_add(1);
+                    *stamp = self.clock;
+                    self.order.insert(self.clock, key);
+                }
+            }
+            self.clock = self.clock.saturating_add(1);
+        }
+        self.clock
+    }
+
     fn read(&mut self, key: Key, resolve: impl FnOnce() -> Read) -> Read {
         self.read_bounded(key, MAX_BYTES, resolve)
     }
 
     fn read_bounded(&mut self, key: Key, budget: usize, resolve: impl FnOnce() -> Read) -> Read {
+        let now = self.next_stamp();
         if let Some(error) = self.failures.get(&key) {
             self.hits = self.hits.saturating_add(1);
             return Err(error.clone());
         }
-        if let Some((state, _)) = self.states.get(&key) {
+        if let Some((state, _, stamp)) = self.states.get_mut(&key) {
             self.hits = self.hits.saturating_add(1);
-            self.order.retain(|old| old != &key);
-            self.order.push_back(key);
+            self.order.remove(stamp);
+            *stamp = now;
+            self.order.insert(now, key);
             return Ok(Rc::clone(state));
         }
         self.misses = self.misses.saturating_add(1);
@@ -77,17 +102,21 @@ impl Cache {
                     while self.states.len() >= MAX_ENTRIES
                         || self.bytes.saturating_add(bytes) > budget
                     {
-                        let Some(old) = self.order.pop_front() else {
+                        let Some((_, old)) = self.order.pop_first() else {
                             break;
                         };
-                        if let Some((_, held)) = self.states.remove(&old) {
+                        if let Some((_, held, _)) = self.states.remove(&old) {
                             self.bytes = self.bytes.saturating_sub(held);
+                            self.evictions = self.evictions.saturating_add(1);
                         }
                     }
                     self.bytes = self.bytes.saturating_add(bytes);
-                    self.states.insert(key.clone(), (Rc::clone(state), bytes));
-                    self.order.push_back(key);
+                    self.states
+                        .insert(key.clone(), (Rc::clone(state), bytes, now));
+                    self.order.insert(now, key);
                     self.peak = self.peak.max(self.states.len());
+                } else {
+                    self.oversized = self.oversized.saturating_add(1);
                 }
             }
             Err(error)
@@ -184,6 +213,7 @@ thread_local! { static CONTEXT: RefCell<Option<Context>> = const { RefCell::new(
 pub(crate) struct Session(Option<Context>);
 impl Session {
     pub(crate) fn enter() -> Self {
+        note_session_start();
         Self(CONTEXT.with(|slot| slot.replace(Some(Context::default()))))
     }
 }
@@ -269,6 +299,137 @@ pub(super) fn handle(ir: &CadIr) -> Option<Handle> {
     ))
 }
 
+/// Profiling history stores bounded keys internally and emits counts only. It is
+/// independent of cache sessions so a lost binding/session is observable too.
+#[derive(Default, serde::Serialize)]
+struct ReuseCounts {
+    session_starts: u64,
+    requests: u64,
+    calls: u64,
+    repeated_ids: u64,
+    equal_keys: u64,
+    different_keys: u64,
+    different_documents: u64,
+    different_limits: u64,
+    unbound_requests: u64,
+    unbound_pairs: u64,
+    repeat_hits: u64,
+    repeat_misses: u64,
+    untracked: u64,
+    distance_overflow: u64,
+    max_calls_between: u64,
+    max_requests_between: u64,
+    calls_between: BTreeMap<u64, u64>,
+    requests_between: BTreeMap<u64, u64>,
+}
+struct Previous {
+    key: Option<Key>,
+    request: u64,
+    calls_after: u64,
+}
+#[derive(Default)]
+struct ReuseProbe {
+    counts: ReuseCounts,
+    previous: BTreeMap<String, Previous>,
+}
+fn count_distance(histogram: &mut BTreeMap<u64, u64>, distance: u64) -> bool {
+    if histogram.len() >= MAX_FAILURES && !histogram.contains_key(&distance) {
+        return false;
+    }
+    let count = histogram.entry(distance).or_default();
+    *count = count.saturating_add(1);
+    true
+}
+impl ReuseProbe {
+    fn observe(&mut self, id: &str, key: Option<Key>, miss: bool) {
+        let counts = &mut self.counts;
+        counts.requests = counts.requests.saturating_add(1);
+        if key.is_none() {
+            counts.unbound_requests = counts.unbound_requests.saturating_add(1);
+        }
+        if let Some(previous) = self.previous.get(id) {
+            counts.repeated_ids = counts.repeated_ids.saturating_add(1);
+            let calls = counts.calls.saturating_sub(previous.calls_after);
+            let requests = counts
+                .requests
+                .saturating_sub(previous.request)
+                .saturating_sub(1);
+            counts.max_calls_between = counts.max_calls_between.max(calls);
+            counts.max_requests_between = counts.max_requests_between.max(requests);
+            if !count_distance(&mut counts.calls_between, calls) {
+                counts.distance_overflow = counts.distance_overflow.saturating_add(1);
+            }
+            if !count_distance(&mut counts.requests_between, requests) {
+                counts.distance_overflow = counts.distance_overflow.saturating_add(1);
+            }
+            match (&previous.key, &key) {
+                (Some(before), Some(after)) => {
+                    if before == after {
+                        counts.equal_keys = counts.equal_keys.saturating_add(1);
+                    } else {
+                        counts.different_keys = counts.different_keys.saturating_add(1);
+                    }
+                    if before.0 != after.0 {
+                        counts.different_documents = counts.different_documents.saturating_add(1);
+                    }
+                    if before.2 != after.2 {
+                        counts.different_limits = counts.different_limits.saturating_add(1);
+                    }
+                }
+                _ => {
+                    counts.unbound_pairs = counts.unbound_pairs.saturating_add(1);
+                }
+            }
+            if miss {
+                counts.repeat_misses = counts.repeat_misses.saturating_add(1);
+            } else {
+                counts.repeat_hits = counts.repeat_hits.saturating_add(1);
+            }
+        }
+        if miss {
+            counts.calls = counts.calls.saturating_add(1);
+        }
+        if id.len() <= MAX_KEY_BYTES
+            && (self.previous.contains_key(id) || self.previous.len() < MAX_FAILURES)
+        {
+            self.previous.insert(
+                id.to_owned(),
+                Previous {
+                    key,
+                    request: counts.requests,
+                    calls_after: counts.calls,
+                },
+            );
+        } else {
+            counts.untracked = counts.untracked.saturating_add(1);
+        }
+    }
+}
+thread_local! { static REUSE_PROBE: RefCell<ReuseProbe> = RefCell::new(ReuseProbe::default()); }
+fn note_session_start() {
+    if std::env::var_os("DUTCHMAN_PROFILE_STATES").is_none() {
+        return;
+    }
+    REUSE_PROBE.with(|probe| {
+        let mut probe = probe.borrow_mut();
+        probe.counts.session_starts = probe.counts.session_starts.saturating_add(1);
+        let event = serde_json::json!({"dutchman_state_reuse":probe.counts});
+        let _ = writeln!(std::io::stderr().lock(), "{event}");
+    });
+}
+
+fn observe_request(id: &str, key: Option<Key>, miss: bool) {
+    if std::env::var_os("DUTCHMAN_PROFILE_STATES").is_none() {
+        return;
+    }
+    REUSE_PROBE.with(|probe| {
+        let mut probe = probe.borrow_mut();
+        probe.observe(id, key, miss);
+        let event = serde_json::json!({"dutchman_state_reuse":probe.counts});
+        let _ = writeln!(std::io::stderr().lock(), "{event}");
+    });
+}
+
 pub(super) fn resolve(ir: &CadIr, id: &EvaluationId, limits: &ResourceLimits) -> Read {
     resolve_bound(ir, id, limits, None)
 }
@@ -289,18 +450,19 @@ pub(super) fn resolve_bound(
         ir.resolved_evaluation_state(id, limits).map(Rc::new)
     };
     let Some((cache, binding)) = binding else {
+        observe_request(id.as_str(), None, true);
         return run();
     };
     let mut cache = cache.borrow_mut();
     let before = cache.misses;
-    let result = cache.read(
-        (
-            binding.document,
-            id.as_str().to_owned(),
-            limits.max_state_chain_depth,
-        ),
-        run,
+    let key = (
+        binding.document,
+        id.as_str().to_owned(),
+        limits.max_state_chain_depth,
     );
+    let miss = !cache.states.contains_key(&key) && !cache.failures.contains_key(&key);
+    observe_request(id.as_str(), Some(key.clone()), miss);
+    let result = cache.read(key, run);
     diagnostic(
         stage,
         id.as_str(),
@@ -406,14 +568,16 @@ fn diagnostic(
         "peak_entries":cache.map_or(0, |c| c.peak),
         "retained_wire_bytes":cache.map_or(0, |c| c.bytes),
         "summary_entries":cache.map_or(0, |c| c.body_counts.len()),
-        "failure_entries":cache.map_or(0, |c| c.failures.len())
+        "failure_entries":cache.map_or(0, |c| c.failures.len()),
+        "evictions":cache.map_or(0, |c| c.evictions),
+        "oversized":cache.map_or(0, |c| c.oversized)
     }});
     let _ = writeln!(std::io::stderr().lock(), "{event}");
 }
 
 #[cfg(test)]
 mod tests {
-    #![allow(clippy::unwrap_used, clippy::panic)]
+    #![allow(clippy::unwrap_used, clippy::panic, clippy::indexing_slicing)]
     use super::*;
     fn fixture() -> (CadIr, EvaluationId) {
         let mut ir = CadIr::empty();
@@ -425,6 +589,97 @@ mod tests {
             "content":{"base":{"kind":"empty"},"delta":cadmpeg_ir::design::evaluation::StateDelta::default()}
         })).unwrap());
         (ir, id)
+    }
+
+    #[test]
+    fn repeated_projection_sweep_hits_beyond_the_old_eight_entry_limit() {
+        let (ir, id) = fixture();
+        let limits = ResourceLimits::default();
+        let state = Rc::new(ir.resolved_evaluation_state(&id, &limits).unwrap());
+        let mut cache = Cache::default();
+        let mut probe = ReuseProbe::default();
+        const COUNT: usize = 597;
+        for _ in 0..2 {
+            for n in 0..COUNT {
+                let name = format!("test:evaluation#{n}");
+                let key = ([0; 32], name.clone(), limits.max_state_chain_depth);
+                let miss = !cache.states.contains_key(&key);
+                probe.observe(&name, Some(key.clone()), miss);
+                let result = cache.read(key, || Ok(Rc::clone(&state))).unwrap();
+                assert!(Rc::ptr_eq(&result, &state));
+            }
+        }
+        assert_eq!((cache.misses, cache.hits), (COUNT, COUNT));
+        assert_eq!(cache.peak, COUNT);
+        assert!(cache.bytes <= MAX_BYTES);
+        assert_eq!(cache.evictions, 0);
+        assert_eq!(probe.counts.equal_keys, COUNT as u64);
+        assert_eq!(probe.counts.different_keys, 0);
+        assert_eq!(probe.counts.repeat_hits, COUNT as u64);
+        assert_eq!(probe.counts.max_calls_between, (COUNT - 1) as u64);
+        assert_eq!(
+            probe.counts.requests_between.get(&((COUNT - 1) as u64)),
+            Some(&(COUNT as u64))
+        );
+    }
+
+    #[test]
+    fn byte_budget_evicts_the_least_recently_used_snapshot() {
+        let (ir, id) = fixture();
+        let state = Rc::new(
+            ir.resolved_evaluation_state(&id, &ResourceLimits::default())
+                .unwrap(),
+        );
+        let budget = state_bytes(&state).checked_mul(2).unwrap();
+        let keys: Vec<_> = (0..3)
+            .map(|n| ([0; 32], format!("test:evaluation#{n}"), 1))
+            .collect();
+        let mut cache = Cache::default();
+        for key in keys.iter().take(2) {
+            cache
+                .read_bounded(key.clone(), budget, || Ok(Rc::clone(&state)))
+                .unwrap();
+        }
+        cache.clock = u64::MAX; // Exercise bounded timestamp rebasing as well.
+        cache
+            .read_bounded(keys[0].clone(), budget, || {
+                panic!("the first entry must hit")
+            })
+            .unwrap();
+        cache
+            .read_bounded(keys[2].clone(), budget, || Ok(state))
+            .unwrap();
+        assert!(cache.states.contains_key(&keys[0]));
+        assert!(!cache.states.contains_key(&keys[1]));
+        assert!(cache.states.contains_key(&keys[2]));
+        assert_eq!(cache.evictions, 1);
+        assert!(cache.bytes <= budget);
+    }
+
+    #[test]
+    fn reuse_counts_distinguish_key_changes_and_unbound_reads_without_logging_ids() {
+        let mut probe = ReuseProbe::default();
+        let first = ([0; 32], "test:private-probe-id#1".to_owned(), 1);
+        probe.observe(&first.1, Some(first.clone()), true);
+        probe.observe(
+            "test:other#1",
+            Some(([0; 32], "test:other#1".to_owned(), 1)),
+            true,
+        );
+        probe.observe(&first.1, Some(first.clone()), false);
+        probe.observe(&first.1, Some(([1; 32], first.1.clone(), 2)), true);
+        probe.observe(&first.1, None, true);
+        assert_eq!(probe.counts.equal_keys, 1);
+        assert_eq!(probe.counts.different_keys, 1);
+        assert_eq!(probe.counts.different_documents, 1);
+        assert_eq!(probe.counts.different_limits, 1);
+        assert_eq!(probe.counts.unbound_requests, 1);
+        assert_eq!(probe.counts.unbound_pairs, 1);
+        assert_eq!(probe.counts.calls_between.get(&1), Some(&1));
+        assert_eq!(probe.counts.calls_between.get(&0), Some(&2));
+        assert!(!serde_json::to_string(&probe.counts)
+            .unwrap()
+            .contains(&first.1));
     }
 
     #[test]
@@ -479,7 +734,7 @@ mod tests {
         let limits = ResourceLimits::default();
         let state = Rc::new(ir.resolved_evaluation_state(&id, &limits).unwrap());
         let mut cache = Cache::default();
-        for n in 0..32 {
+        for n in 0..MAX_ENTRIES.saturating_add(4) {
             cache
                 .read(([0; 32], format!("test:evaluation#{n}"), 1), || {
                     Ok(Rc::clone(&state))

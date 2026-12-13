@@ -1212,7 +1212,8 @@ for output binding. Stored-state chain composition remains handled by cadmpeg.
 During a conversion, decode, history projection and writer preparation share stored-state
 reads for unchanged documents. Writer preparation can reuse the completed projection and
 its report messages. Count-only queries retain compact counts instead of copying topology.
-The shared cache retains at most eight full resolved states under a 32 MiB serialized-size
-budget and one projected-history result under a 128 MiB serialized-size budget; oversized
+The shared cache retains full resolved states under a 256 MiB serialized-size budget, with
+a defensive ceiling of 8192 entries, and one projected-history result under a 128 MiB
+serialized-size budget; oversized
 results are used without retention. Evicted full states can require another resolution.
 These budgets describe retained serialized size, rather than a limit on total process RSS.
