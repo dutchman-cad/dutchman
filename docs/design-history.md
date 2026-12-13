@@ -237,3 +237,13 @@ Attached sheet-metal bends read the design schema's separate `transition_form`
 and `transition_radius` fields and retain both in the projected transition.
 Repeated resolved body picks keep a plain-language refusal even when typed
 selection validation rejects the repeated identities first.
+
+Some sources keep only the final body and store no evaluation for a design. Their picked edge
+ids belong to that final body, so a fillet or chamfer finds each edge on the body SolidCraft
+rebuilds just before the blend, by the line or circle the pick's witness states. Exactly one
+rebuilt edge must lie on it, and a stated producing feature must be written earlier in the
+history. Otherwise the blend is refused with the reason: no rebuilt edge or more than one lies on
+the carrier, or the carrier is another kind of curve. A pick with no witness carrier, and a design
+scope that has evaluations but none holding the pick, still report that the historical input
+topology is missing. Curvature-continuous fillets, distance-and-angle chamfers, and unequal
+chamfers are not supported with these picks yet.

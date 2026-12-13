@@ -2517,6 +2517,63 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
     }
 }
 
+/// A source that keeps only its final body stores no evaluations: a blend's witness carriers
+/// reach the writer, unless a state of its scope exists or a pick has no carrier.
+#[test]
+fn blends_without_evaluations_keep_their_witness_carriers() {
+    let line = json!({"kind":"line","origin":xyz([0.0,0.0,5.0]),"direction":xyz([1.0,0.0,0.0])});
+    let pick = json!({"target":{"kind":"entity","value":{"kind":"generated","value":{
+        "kind":"edge","feature":feature_id(1)}}},"witness":{"curves":[line]}});
+    let mut bare = pick.clone();
+    bare.as_object_mut().unwrap().remove("witness");
+    let ir = design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Round", native("synthetic")),
+        ],
+        vec![square_sketch(1, 2)],
+        None,
+    );
+    // A stored state after the blend is no input of it: the gap stays refused.
+    let mut wire = serde_json::to_value(&ir).unwrap();
+    wire["design"]["evaluations"] = json!([{
+        "id":"test:design:evaluation#after-blend","scope":SCOPE,"status":"current",
+        "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":feature_id(2)}}},
+        "content":{"base":{"kind":"empty"},"delta":{"records":wire["geometry"],
+            "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]);
+    let stored = crate::ir_wire::from_value(wire).unwrap();
+    for (ir, pick, projected) in [
+        (&ir, pick.clone(), true),
+        (&stored, pick, false),
+        (&ir, bare, false),
+    ] {
+        let mut design = serde_json::to_value(&ir.design).unwrap();
+        design["features"][1]["definition"]["operation"] = json!({"kind":"fillet","value":{"groups":[{
+            "edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
+            "radius":{"kind":"constant","radius":lit(json!(1.0))}}]}});
+        let (rows, _) = super::project_design(ir, &design, &mut Report::default()).unwrap();
+        let row = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(2))
+            .unwrap();
+        if projected {
+            assert_eq!(operation(row)["kind"], "fillet");
+            assert_eq!(
+                operation(row)["value"]["groups"][0]["edges"],
+                json!({"kind":"carrier_edge","value":{"edges":[
+                    {"curve":line,"feature":feature_id(1)}]}})
+            );
+        } else {
+            assert_eq!(
+                operation(row)["value"]["projection_reason"],
+                "its resolved historical input topology is missing"
+            );
+        }
+    }
+}
+
 /// Use the serialized-design entry used by `project`, so a schema round trip cannot
 /// silently discard the nested field under test before the timeline sees it.
 #[test]

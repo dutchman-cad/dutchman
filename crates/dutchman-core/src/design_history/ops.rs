@@ -48,6 +48,7 @@ pub(super) fn project(
             payload(operation),
             feature,
             &plan.input_topologies,
+            plan.unevaluated_blends.contains(feature),
             binder,
         ),
         Some("hole") => super::hole::project(payload(operation), feature, plan, sketches, binder),
@@ -923,6 +924,7 @@ fn blend(
     operation: &Value,
     feature: &str,
     topologies: &[Value],
+    unevaluated: bool,
     binder: &Binder<'_>,
 ) -> Projection {
     if let Some(propagation) = operation.pointer("/source_settings/dutchman:tangent_propagation") {
@@ -1044,7 +1046,7 @@ fn blend(
                 map.insert("flip_direction".to_owned(), flip);
             }
         }
-        return blend(kind, &normalized, feature, topologies, binder);
+        return blend(kind, &normalized, feature, topologies, unevaluated, binder);
     }
     refuse_blend_stated(
         kind,
@@ -1078,7 +1080,15 @@ fn blend(
             .clone();
         // The accepted corner default is already represented by SolidCraft's fillet.
         row.remove("corner_style");
-        row.insert("edges".to_owned(), blend_edges(edges, feature, topologies)?);
+        let carried = unevaluated
+            .then(|| carrier_edges(edges))
+            .flatten()
+            .transpose()?;
+        let edges = match carried {
+            Some(edges) => edges,
+            None => blend_edges(edges, feature, topologies)?,
+        };
+        row.insert("edges".to_owned(), edges);
         let key = if kind == "fillet" { "radius" } else { "spec" };
         let dimension = group
             .get(key)
@@ -1219,6 +1229,61 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     Ok(
         json!({"kind": "historical", "value": {"state": state.get("id").ok_or("its input topology has no id")?, "edges": edges, "native": "design input edges"}}),
     )
+}
+
+/// With no stored input state, a picked id names an edge of the final body only, so it cannot
+/// be joined to the body before the blend. Keep each pick's witness carrier, for the writer to
+/// find on the body it rebuilds. `None` unless every pick is a whole edge with a carrier.
+fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
+        return None;
+    }
+    let picks = selection
+        .pointer(match selection.pointer("/picks/kind")?.as_str()? {
+            "named" => "/picks/value",
+            "rule" => "/picks/value/resolved",
+            _ => return None,
+        })?
+        .as_array()
+        .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
+    let mut edges = Vec::new();
+    for pick in picks {
+        if ["context", "domain"]
+            .iter()
+            .any(|key| pick.get(*key).is_some_and(|v| !v.is_null()))
+        {
+            return None;
+        }
+        let target = pick.get("target")?;
+        let producer = match kind(target)? {
+            "native" => None,
+            "entity" => {
+                let name = payload(target);
+                if kind(name) != Some("generated") || kind(payload(name)) != Some("edge") {
+                    return None;
+                }
+                Some(payload(name).get("feature")?.as_str()?)
+            }
+            _ => return None,
+        };
+        let curves = pick
+            .pointer("/witness/curves")?
+            .as_array()
+            .filter(|curves| !curves.is_empty())?;
+        let curve = match curves.as_slice() {
+            [curve] if matches!(kind(curve), Some("line" | "circle")) => curve,
+            _ => return Some(Err(
+                "its edge witness is not a single line or circle carrier, which is not supported yet"
+                    .to_owned(),
+            )),
+        };
+        let mut edge = json!({ "curve": curve });
+        if let (Some(row), Some(producer)) = (edge.as_object_mut(), producer) {
+            row.insert("feature".to_owned(), json!(producer));
+        }
+        edges.push(edge);
+    }
+    Some(Ok(json!({"kind":"carrier_edge","value":{"edges":edges}})))
 }
 
 // Resolve only whole edges in the consumer's stored input state. A native name is
@@ -1437,8 +1502,15 @@ mod blend_tests {
             json!({"kind":"text","value":{"kind":"parameter","value":"p"}}),
         ] {
             let operation = json!({"source_settings":{"dutchman:tangent_propagation":setting}});
-            let refusal =
-                blend("fillet", &operation, "f", &[], &Binder::new(&Value::Null)).unwrap_err();
+            let refusal = blend(
+                "fillet",
+                &operation,
+                "f",
+                &[],
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap_err();
             assert!(
                 refusal.contains("not a resolved complete edge list"),
                 "{refusal}"
@@ -1456,7 +1528,15 @@ mod blend_tests {
             "flip":{"kind":"literal","value":false}
         }],"controls":{"corners":[],"limits":[],"transitions":[]},
             "native_options":{},"source_settings":{}});
-        let (row, _) = blend("chamfer", &operation, "f", &[], &Binder::new(&Value::Null)).unwrap();
+        let (row, _) = blend(
+            "chamfer",
+            &operation,
+            "f",
+            &[],
+            false,
+            &Binder::new(&Value::Null),
+        )
+        .unwrap();
         assert_eq!(row["kind"], "chamfer");
         assert_eq!(row["value"]["groups"][0]["edges"]["kind"], "unresolved");
         assert_eq!(
@@ -1583,6 +1663,7 @@ mod blend_tests {
             &operation,
             "blend",
             std::slice::from_ref(&state),
+            false,
             &Binder::new(&Value::Null),
         )
         .unwrap();
@@ -1593,6 +1674,7 @@ mod blend_tests {
                 &operation,
                 "blend",
                 std::slice::from_ref(&state),
+                false,
                 &Binder::new(&Value::Null),
             )
             .unwrap();
@@ -1610,6 +1692,7 @@ mod blend_tests {
                 &legacy,
                 "blend",
                 std::slice::from_ref(&state),
+                false,
                 &Binder::new(&Value::Null),
             )
             .unwrap();
@@ -1624,6 +1707,7 @@ mod blend_tests {
                 &nested,
                 "blend",
                 std::slice::from_ref(&state),
+                false,
                 &Binder::new(&Value::Null),
             )
             .unwrap();
@@ -1635,6 +1719,7 @@ mod blend_tests {
             &legacy,
             "blend",
             std::slice::from_ref(&state),
+            false,
             &Binder::new(&Value::Null),
         )
         .unwrap();
@@ -1656,6 +1741,7 @@ mod blend_tests {
                     &operation,
                     "blend",
                     std::slice::from_ref(&state),
+                    false,
                     &Binder::new(&Value::Null),
                 )
                 .unwrap_err(),
@@ -1739,7 +1825,14 @@ mod blend_tests {
                         if binding == "literal" { json!(2.0) } else { json!("size") }});
                     let mut group = json!({"edges":{"kind":"historical","value":{"state":"input","edges":["edge"]}}});
                     group[key] = dimension;
-                    let result = blend(kind, &json!({"groups":[group]}), "blend", &[], &binder);
+                    let result = blend(
+                        kind,
+                        &json!({"groups":[group]}),
+                        "blend",
+                        &[],
+                        false,
+                        &binder,
+                    );
                     if resolved || binding == "literal" {
                         let (row, _) = result.unwrap();
                         assert_eq!(
@@ -1783,8 +1876,15 @@ mod blend_tests {
             let mut group = json!({"edges": edges});
             group[key] = law;
             let operation = json!({"groups": [group]});
-            let (mapped, _) =
-                blend(kind, &operation, "blend", &[], &Binder::new(&Value::Null)).unwrap();
+            let (mapped, _) = blend(
+                kind,
+                &operation,
+                "blend",
+                &[],
+                false,
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
             assert_eq!(mapped["value"]["groups"][0]["edges"], edges);
             assert!(mapped["value"]["groups"][0][key][if kind == "fillet" {
                 "radius"
@@ -1794,29 +1894,44 @@ mod blend_tests {
             .is_number());
             let mut missing = operation.clone();
             missing["groups"][0]["edges"] = json!({"kind": "native", "value": "pick"});
-            assert!(
-                blend(kind, &missing, "blend", &[], &Binder::new(&Value::Null))
-                    .unwrap_err()
-                    .contains("historical input topology")
-            );
+            assert!(blend(
+                kind,
+                &missing,
+                "blend",
+                &[],
+                false,
+                &Binder::new(&Value::Null)
+            )
+            .unwrap_err()
+            .contains("historical input topology"));
             let mut setback = operation.clone();
             setback["setbacks"] = json!([{"vertex": "corner"}]);
-            assert!(
-                blend(kind, &setback, "blend", &[], &Binder::new(&Value::Null))
-                    .unwrap_err()
-                    .contains("vertex setbacks")
-            );
+            assert!(blend(
+                kind,
+                &setback,
+                "blend",
+                &[],
+                false,
+                &Binder::new(&Value::Null)
+            )
+            .unwrap_err()
+            .contains("vertex setbacks"));
             let mut bound = operation;
             bound["groups"][0][key][if kind == "fillet" {
                 "radius"
             } else {
                 "distance"
             }] = json!({"kind": "parameter", "value": "size"});
-            assert!(
-                blend(kind, &bound, "blend", &[], &Binder::new(&Value::Null))
-                    .unwrap_err()
-                    .contains("parameter")
-            );
+            assert!(blend(
+                kind,
+                &bound,
+                "blend",
+                &[],
+                false,
+                &Binder::new(&Value::Null)
+            )
+            .unwrap_err()
+            .contains("parameter"));
         }
     }
 }

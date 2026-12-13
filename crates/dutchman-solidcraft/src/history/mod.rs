@@ -2449,6 +2449,7 @@ fn map_into(
                         subject: describe(feature),
                         edges: Vec::new(),
                         named_edges: Vec::new(),
+                        carriers: Vec::new(),
                         angle_chamfer: false,
                         curvature: false,
                         square_faces: false,

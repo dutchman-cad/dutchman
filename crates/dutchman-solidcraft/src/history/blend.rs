@@ -115,6 +115,8 @@ pub(crate) struct Pending {
     pub(crate) subject: String,
     pub(super) edges: Vec<Input>,
     pub(super) named_edges: Vec<NamedEdge>,
+    /// Edges known only by the carrier the source's witness states.
+    pub(super) carriers: Vec<Carrier>,
     /// A 45-degree chamfer, written as an equal-distance one.
     pub(super) angle_chamfer: bool,
     pub(super) curvature: bool,
@@ -139,6 +141,10 @@ impl Pending {
     pub(crate) fn needs_circle_carriers(&self) -> bool {
         self.edges.iter().any(|edge| near(edge.ends.0, edge.ends.1))
             || self.edges.iter().any(|edge| !edge.straight)
+            || self
+                .carriers
+                .iter()
+                .any(|carrier| matches!(carrier, Carrier::Circle(_)))
     }
 
     /// Whether proving it needs SolidCraft's faces of the bodies before it: a chamfer that
@@ -847,8 +853,19 @@ fn group(
     } else {
         Vec::new()
     };
+    let carriers = if selection.get("kind").and_then(Value::as_str) == Some("carrier_edge") {
+        if curvature || angle_chamfer || setbacks.is_some() {
+            return Err(
+                "witness-carrier edge picks for this blend treatment are not supported yet"
+                    .to_owned(),
+            );
+        }
+        carrier_edges(selection, ctx)?
+    } else {
+        Vec::new()
+    };
     let (inputs, points) = match selection.get("kind").and_then(Value::as_str) {
-        Some("faces_edge") => (Vec::new(), Vec::new()),
+        Some("faces_edge" | "carrier_edge") => (Vec::new(), Vec::new()),
         Some("historical") => historical(feature, selection, ctx)?,
         Some("generated") => generated(selection, ctx)?,
         found @ Some("native" | "unresolved") => {
@@ -915,6 +932,7 @@ fn group(
         subject: String::new(),
         edges: inputs,
         named_edges,
+        carriers,
         angle_chamfer,
         curvature,
         square_faces,
@@ -1334,29 +1352,146 @@ fn prove_named(
         }
         let (body, edges) = bodies.get(b).ok_or(NO_SHARED_EDGE)?;
         let edge = edges.get(e).ok_or(NO_SHARED_EDGE)?;
-        let point_hits = edges
-            .iter()
-            .filter(|other| {
-                if straight(other) {
-                    on_segment(edge.mid, (other.start, other.end))
-                } else {
-                    near(edge.mid, other.mid)
-                }
-            })
-            .count();
-        if point_hits != 1 {
+        if !select_midpoint(&mut selections, body, edge, edges) {
             return Err(
                 "its resolved generated-face edge has an ambiguous replay selection point"
                     .to_owned(),
             );
         }
-        if let Some(selection) = selections.iter_mut().find(|s| s.body == *body) {
-            selection.points.push(edge.mid);
-        } else {
-            selections.push(Selection {
-                body: body.clone(),
-                points: vec![edge.mid],
-            });
+    }
+    Ok(selections)
+}
+
+/// Add `edge`'s midpoint to its body's selection. False when another edge of the body passes
+/// through that point too, so it picks neither.
+fn select_midpoint(
+    selections: &mut Vec<Selection>,
+    body: &str,
+    edge: &ReplayedEdge,
+    edges: &[ReplayedEdge],
+) -> bool {
+    let hits = edges
+        .iter()
+        .filter(|other| {
+            if straight(other) {
+                on_segment(edge.mid, (other.start, other.end))
+            } else {
+                near(edge.mid, other.mid)
+            }
+        })
+        .count();
+    if hits != 1 {
+        return false;
+    }
+    if let Some(selection) = selections.iter_mut().find(|s| s.body == body) {
+        selection.points.push(edge.mid);
+    } else {
+        selections.push(Selection {
+            body: body.to_owned(),
+            points: vec![edge.mid],
+        });
+    }
+    true
+}
+
+/// The unbounded curve an edge pick's witness states, in model coordinates.
+#[derive(Clone, Debug)]
+pub(super) enum Carrier {
+    Line { origin: V3, direction: V3 },
+    Circle(CutCircle),
+}
+
+impl Carrier {
+    /// Whether the whole rebuilt `edge` lies on this carrier.
+    fn holds(&self, edge: &ReplayedEdge) -> bool {
+        match *self {
+            Self::Line { origin, direction } => {
+                straight(edge)
+                    && [edge.start, edge.end].into_iter().all(|point| {
+                        let along = scale(direction, dot(sub(point, origin), direction));
+                        near(point, add(origin, along))
+                    })
+            }
+            Self::Circle(circle) => {
+                let measured = edge.circle.as_ref().map(|found| {
+                    near(found.center, circle.centre)
+                        && same_length(found.radius, circle.radius)
+                        && parallel(found.axis, circle.axis)
+                });
+                // Two ends and a midpoint fix an open arc's circle. A closed edge gives only
+                // two distinct points, so it needs its own measured carrier.
+                !straight(edge)
+                    && measured.unwrap_or(!closed(edge))
+                    && [edge.start, edge.mid, edge.end].into_iter().all(|point| {
+                        dot(sub(point, circle.centre), circle.axis).abs() <= TOLERANCE
+                            && (distance(point, circle.centre) - circle.radius).abs() <= TOLERANCE
+                    })
+            }
+        }
+    }
+}
+
+fn carrier_edges(selection: &Value, ctx: &Context) -> Result<Vec<Carrier>, String> {
+    const CARRIER: &str = "its edge witness carrier is incomplete";
+    let rows = selection
+        .pointer("/value/edges")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty() && rows.len() <= LIMIT)
+        .ok_or("its witness-carrier edge selection is empty or exceeds the blend limit")?;
+    rows.iter()
+        .map(|row| {
+            if let Some(producer) = row.get("feature").and_then(Value::as_str) {
+                if !ctx.feature_ids.contains_key(producer) {
+                    return Err(
+                        "the feature that generated its edge is not replayed before it".to_owned(),
+                    );
+                }
+            }
+            let curve = row.get("curve").ok_or(CARRIER)?;
+            let point = |key: &str| v3(curve.get(key)).ok_or(CARRIER);
+            match curve.get("kind").and_then(Value::as_str) {
+                Some("line") => Ok(Carrier::Line {
+                    origin: point("origin")?,
+                    direction: unit(point("direction")?).ok_or(CARRIER)?,
+                }),
+                Some("circle") => Ok(Carrier::Circle(CutCircle {
+                    centre: point("center")?,
+                    axis: unit(point("axis")?).ok_or(CARRIER)?,
+                    radius: number(curve.get("radius"))
+                        .filter(|radius| *radius > TOLERANCE)
+                        .ok_or(CARRIER)?,
+                })),
+                _ => Err(CARRIER.to_owned()),
+            }
+        })
+        .collect()
+}
+
+/// Each witness carrier must hold exactly one edge of the rebuilt input body.
+fn prove_carriers(carriers: &[Carrier], bodies: &ReplayedBodies) -> Result<Vec<Selection>, String> {
+    let mut chosen = BTreeSet::new();
+    let mut selections = Vec::new();
+    for carrier in carriers {
+        let mut on = bodies.iter().enumerate().flat_map(|(b, (body, edges))| {
+            edges
+                .iter()
+                .enumerate()
+                .filter(|(_, edge)| carrier.holds(edge))
+                .map(move |(e, edge)| (b, e, body, edge, edges))
+        });
+        let (b, e, body, edge, edges) = on
+            .next()
+            .ok_or("no rebuilt edge lies on its edge witness carrier")?;
+        if on.next().is_some() {
+            return Err("more than one rebuilt edge lies on its edge witness carrier".to_owned());
+        }
+        if !chosen.insert((b, e)) {
+            return Err("its input edge selection repeats a rebuilt edge".to_owned());
+        }
+        if !select_midpoint(&mut selections, body, edge, edges) {
+            return Err(
+                "its witness-carrier edge has an ambiguous replay selection point".to_owned(),
+            );
         }
     }
     Ok(selections)
@@ -1537,6 +1672,9 @@ pub(crate) fn prove(
 ) -> Result<Vec<Selection>, String> {
     if !pending.named_edges.is_empty() {
         return prove_named(&pending.named_edges, bodies, faces);
+    }
+    if !pending.carriers.is_empty() {
+        return prove_carriers(&pending.carriers, bodies);
     }
     let mut chosen: Vec<(usize, usize)> = Vec::new();
     let mut picks = Vec::new();
@@ -2931,6 +3069,7 @@ mod tests {
             subject: "Treatment".to_owned(),
             edges,
             named_edges: Vec::new(),
+            carriers: Vec::new(),
             angle_chamfer: false,
             curvature: false,
             square_faces: false,
@@ -3972,6 +4111,39 @@ mod tests {
         let mut notes = dutchman_core::Report::default();
         super::super::refusal::report(&json!({"name": "Treatment"}), reason, &mut notes);
         notes.losses().first().and_then(|loss| loss.code.clone())
+    }
+
+    #[test]
+    fn witness_carriers_select_exactly_one_rebuilt_edge() {
+        let model = blend_edges();
+        let mut ctx = Context::testing(&model);
+        let selection = json!({"kind": "carrier_edge", "value": {"edges": [{"curve": {
+            "kind": "line", "origin": {"x": 0.0, "y": 0.0, "z": 5.0},
+            "direction": {"x": 1.0, "y": 0.0, "z": 0.0}}}]}});
+        let mut pending = proof(Vec::new());
+        pending.carriers = super::carrier_edges(&selection, &ctx).unwrap();
+        let edge = |start: f64, end: f64, z: f64| crate::verify::ReplayedEdge {
+            start: [start, 0.0, z],
+            end: [end, 0.0, z],
+            mid: [(start + end) / 2.0, 0.0, z],
+            length: end - start,
+            name: String::new(),
+            index: None,
+            circle: None,
+        };
+        let prove = |edges| super::prove(&pending, &vec![("Body".to_owned(), edges)], &[]);
+        let one = prove(vec![edge(0.0, 10.0, 5.0), edge(0.0, 10.0, 0.0)]).unwrap();
+        assert_eq!(one[0].points, vec![[5.0, 0.0, 5.0]]);
+        let two = prove(vec![edge(0.0, 4.0, 5.0), edge(6.0, 10.0, 5.0)]).unwrap_err();
+        assert!(two.contains("more than one rebuilt edge"), "{two}");
+        let none = prove(vec![edge(0.0, 10.0, 0.0)]).unwrap_err();
+        assert!(none.contains("no rebuilt edge"), "{none}");
+
+        let mut produced = selection.clone();
+        produced["value"]["edges"][0]["feature"] = json!("unwritten");
+        ctx.feature_ids.clear();
+        let reason = super::carrier_edges(&produced, &ctx).unwrap_err();
+        assert!(reason.contains("not replayed"), "{reason}");
     }
 
     #[test]

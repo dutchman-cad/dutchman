@@ -375,6 +375,20 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
+    // Blends with neither a stored state of their scope nor one found elsewhere.
+    plan.unevaluated_blends = plan
+        .order
+        .members
+        .iter()
+        .filter(|id| !outputs_index.has_evaluations(id))
+        .filter(|id| {
+            !plan
+                .input_topologies
+                .iter()
+                .any(|state| text(state, "input_of") == Some(id.as_str()))
+        })
+        .cloned()
+        .collect();
     let mut out = Rows::default();
     plan.result_topologies = plan.order.members.iter().filter_map(|id| {
         let bodies = outputs_index.made_by(id);
@@ -514,6 +528,7 @@ struct Plan {
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     datum_inputs: BTreeSet<String>,
+    unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
@@ -602,6 +617,7 @@ impl Plan {
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             datum_inputs: BTreeSet::new(),
+            unevaluated_blends: BTreeSet::new(),
             result_topologies: Vec::new(),
             positions,
             order,
