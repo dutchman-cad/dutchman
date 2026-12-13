@@ -220,20 +220,20 @@
     "text": "SolidCraft-Zielversion {version}"
   },
   "solidcraft_panel.automatic": {
-    "source": "Match installed SolidCraft ({version} when none found)",
-    "text": "Installierter SolidCraft-Version folgen ({version}, falls keine gefunden)"
+    "source": "Match installed SolidCraft ({version} if none is found)",
+    "text": "Installierter SolidCraft-Version folgen ({version}, falls keine gefunden wird)"
   },
   "solidcraft_panel.default": {
-    "source": "Default ({version})",
-    "text": "Standard ({version})"
+    "source": "SolidCraft {version}",
+    "text": "SolidCraft {version}"
   },
   "solidcraft_panel.newest": {
-    "source": "Newest known ({version})",
-    "text": "Neueste bekannte Version ({version})"
+    "source": "SolidCraft {version} (newest)",
+    "text": "SolidCraft {version} (neueste)"
   },
   "solidcraft_panel.legacy": {
-    "source": "0.25 and newer",
-    "text": "0.25 und neuer"
+    "source": "Opens in SolidCraft 0.25 and newer",
+    "text": "Öffnet in SolidCraft 0.25 und neuer"
   },
   "solidcraft_panel.choose": {
     "source": "Choose solidcraft-cli…",

@@ -4980,19 +4980,20 @@ fn solidcraft_target_default_screenshots() {
         "Download SolidCraft"
     };
     let automatic = if de {
-        "Installierter SolidCraft-Version folgen (0.60, falls keine gefunden)"
+        "Installierter SolidCraft-Version folgen (0.60, falls keine gefunden wird)"
     } else {
-        "Match installed SolidCraft (0.60 when none found)"
+        "Match installed SolidCraft (0.60 if none is found)"
     };
-    let default = if de {
-        "Standard (0.60)"
+    let newest = if de {
+        "SolidCraft 0.62 (neueste)"
     } else {
-        "Default (0.60)"
+        "SolidCraft 0.62 (newest)"
     };
+    let default = "SolidCraft 0.60";
     let legacy = if de {
-        "0.25 und neuer"
+        "Öffnet in SolidCraft 0.25 und neuer"
     } else {
-        "0.25 and newer"
+        "Opens in SolidCraft 0.25 and newer"
     };
     let places = if de { "Gesucht in:" } else { "Looked in:" };
     let viewport = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
@@ -5038,16 +5039,22 @@ fn solidcraft_target_default_screenshots() {
         );
         h.get_by_label(target).click_accesskit();
         h.run_steps(8);
-        for label in [automatic, default, legacy] {
+        for label in [automatic, newest, default, legacy] {
             assert!(
                 viewport.contains_rect(h.get_by_label(label).rect()),
                 "{language}: {label}"
             );
         }
+        for (above, below) in [(automatic, newest), (newest, default), (default, legacy)] {
+            assert!(
+                h.get_by_label(above).rect().center().y < h.get_by_label(below).rect().center().y,
+                "{language}: {above} must precede {below}"
+            );
+        }
         // egui does not report menu selection through AccessKit (is_selected() is None for every
         // entry), so the single highlighted entry is checked in the screenshot; here, no entry
         // other than the automatic one may claim to be selected.
-        for label in [default, legacy] {
+        for label in [newest, default, legacy] {
             use egui_kittest::kittest::NodeT;
             assert_ne!(
                 h.get_by_label(label).accesskit_node().is_selected(),

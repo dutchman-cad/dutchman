@@ -308,7 +308,7 @@ tool that is too slow to answer, as SolidCraft's can be the first time it runs, 
 `solidcraft-cli` beside it. Without one, the panel says so: on Windows, the single-file SolidCraft
 download leaves it out, and the portable ZIP and the MSI installer include it.
 
-Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in default (currently 0.60), even when history checking is off. **Match installed SolidCraft** follows the detected installation (capped at the built-in default), or uses the default when none is found. **Default** explicitly keeps the built-in default; **0.25 and newer** keeps supported FreeCAD helices as editable coils.
+Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in default (currently 0.60), even when history checking is off. **Match installed SolidCraft (0.60 if none is found)** follows the detected installation (capped at the built-in default), or uses the default when none is found. The remaining choices, in order, are **SolidCraft 0.62 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**. The last choice targets the older compatible format and keeps supported FreeCAD helices as editable coils.
 
 History checking stays on by default. Before a SolidCraft rebuild, Dutchman compares the
 memory needed for a second build with free memory, using what the design holds after

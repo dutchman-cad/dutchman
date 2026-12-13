@@ -3579,19 +3579,17 @@ impl App {
                 let version_label = |text, version: dutchman_solidcraft::SolidCraftVersion| {
                     i18n::format(locale, text, &[("version", &version.minor().to_string())])
                 };
-                let mut choices = vec![
-                    (
-                        None,
-                        version_label(Text::SolidCraftAutomatic, Default::default()),
-                    ),
-                    (
-                        Some(Default::default()),
-                        version_label(Text::SolidCraftDefault, Default::default()),
-                    ),
-                ];
+                let mut choices = vec![(
+                    None,
+                    version_label(Text::SolidCraftAutomatic, Default::default()),
+                )];
                 if newest != dutchman_solidcraft::SolidCraftVersion::default() {
                     choices.push((Some(newest), version_label(Text::SolidCraftNewest, newest)));
                 }
+                choices.push((
+                    Some(Default::default()),
+                    version_label(Text::SolidCraftDefault, Default::default()),
+                ));
                 choices.push((
                     Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1),
                     i18n::text(locale, Text::SolidCraftLegacy).to_owned(),
