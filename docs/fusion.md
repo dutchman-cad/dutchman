@@ -1203,3 +1203,6 @@ the feature in the design's global timeline order, including evaluations stored
 in another stream or scope. An unevaluated intervening feature does not hide that
 state. A pinned `at` anchor uses exactly its stated position; it does not fall back
 to a nearby evaluation. Missing input geometry remains a refusal.
+Projection borrows its serialized design for planning and copies it for sketch datum updates
+only when linked construction data needs patching. Body-to-face membership is indexed lazily
+per stored state and reused for output comparisons, including comparisons to final geometry.

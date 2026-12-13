@@ -1989,8 +1989,9 @@ mod boolean_target_tests {
 
     #[test]
     fn explicit_targets_must_equal_the_complete_input_body_set() {
-        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
-            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let mut plan = Plan::new(&design).unwrap();
         let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
             "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
             "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"test:design:feature#producer"},"resolved":[{"kind":"body","value":"test:geometry:body#1"}]}]}}}});

@@ -461,3 +461,54 @@ fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
     future["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
     assert_eq!(projected_blend(future)["kind"], "native");
 }
+
+#[test]
+fn body_face_index_matches_scans_at_scale_and_with_duplicate_links() {
+    let ir = history(|_, _| Vec::new());
+    let template = serde_json::to_string(&ir.geometry).unwrap();
+    for n in [1, 16, 64] {
+        let mut combined = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        for i in 0..n {
+            let copy: Value = serde_json::from_str(
+                &template.replace("synthetic:cube:", &format!("synthetic:copy{i}:")),
+            )
+            .unwrap();
+            for (arena, rows) in copy.as_object().unwrap() {
+                combined[arena]
+                    .as_array_mut()
+                    .unwrap()
+                    .extend(rows.as_array().unwrap().iter().cloned());
+            }
+        }
+        let mut topology: cadmpeg_ir::document::Topology =
+            serde_json::from_value(combined).unwrap();
+        // Duplicate region and shell identities can connect the same face to
+        // several bodies. The index must preserve the old scans' union behavior.
+        if n > 1 {
+            let mut region = topology.regions[0].clone();
+            region.body = topology.bodies[1].id.clone();
+            topology.regions.push(region);
+            let mut shell = topology.shells[0].clone();
+            shell.region = topology.regions[1].id.clone();
+            topology.shells.push(shell);
+        }
+        let index = super::BodyFaces::new(&topology);
+        for body in &topology.bodies {
+            assert_eq!(
+                index.get(body.id.as_str()),
+                &super::faces(&topology, body.id.as_str())
+            );
+        }
+        assert!(index.get("synthetic:missing:body#0").is_empty());
+        let state = super::StoredState {
+            records: std::rc::Rc::new(topology),
+            names: Vec::new(),
+            name_count: 0,
+            faces: std::cell::OnceCell::new(),
+        };
+        assert!(state.faces.get().is_none());
+        let first = state.faces();
+        assert!(std::ptr::eq(first, state.faces()));
+        assert_eq!(first.by_body, index.by_body);
+    }
+}

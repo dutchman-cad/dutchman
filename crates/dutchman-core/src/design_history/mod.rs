@@ -382,10 +382,23 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         Some(json!({"id":format!("design-result:{id}"),"output_of":id,
             "members":bodies.iter().map(|body| json!({"kind":"body","id":body.id})).collect::<Vec<_>>()}))
     }).collect();
-    let mut design = design.clone();
+    let linked_planes = json::rows(design, "features").any(|feature| {
+        feature
+            .pointer("/definition/operation/value/link")
+            .is_some()
+    });
+    let mut design = if linked_planes {
+        std::borrow::Cow::Owned(design.clone())
+    } else {
+        std::borrow::Cow::Borrowed(design)
+    };
     // Attached sketches may pick a linked plane rather than carry a second
     // copy of its solved frame. Give the sketch reader the same proven plane.
-    if let Some(features) = design.get_mut("features").and_then(Value::as_array_mut) {
+    if let Some(features) = linked_planes
+        .then(|| design.to_mut())
+        .and_then(|design| design.get_mut("features"))
+        .and_then(Value::as_array_mut)
+    {
         for feature in features {
             if feature
                 .pointer("/definition/operation/value/link")
@@ -509,8 +522,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
 }
 
 /// The history the design states, ahead of any row.
-struct Plan {
-    design: Value,
+struct Plan<'a> {
+    design: &'a Value,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
     datum_inputs: BTreeSet<String>,
@@ -531,8 +544,8 @@ struct Plan {
     owners: BTreeMap<String, Option<String>>,
 }
 
-impl Plan {
-    fn new(design: &Value) -> Result<Self, String> {
+impl<'a> Plan<'a> {
+    fn new(design: &'a Value) -> Result<Self, String> {
         let mut order = timeline::order(design)?;
         let features: BTreeMap<String, Value> = json::rows(design, "features")
             .filter_map(|feature| Some((text(feature, "id")?.to_owned(), feature.clone())))
@@ -598,7 +611,7 @@ impl Plan {
             .map(|(position, id)| (id.clone(), position))
             .collect();
         Ok(Self {
-            design: design.clone(),
+            design,
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
             datum_inputs: BTreeSet::new(),
@@ -658,7 +671,7 @@ impl Plan {
                     .is_none_or(|v| v.as_object().is_some_and(serde_json::Map::is_empty))
             })
             && self.owned.get(id).is_none_or(Vec::is_empty)
-            && !json::rows(&self.design, "evaluations").any(|evaluation| {
+            && !json::rows(self.design, "evaluations").any(|evaluation| {
                 contains_reference(evaluation.get("of").unwrap_or(&Value::Null), id)
             })
             && !self.features.iter().any(|(other, feature)| {
@@ -767,7 +780,7 @@ impl Plan {
                     payload(operation)
                         .as_str()
                         .ok_or_else(|| "the 3D sketch it binds is not resolved".to_owned())
-                        .and_then(|id| spatial::project(&self.design, id))
+                        .and_then(|id| spatial::project(self.design, id))
                 },
                 Err,
             );
@@ -806,7 +819,7 @@ impl Plan {
             out.sketch_feature(header, built, report);
             // The solved frame does not replace its construction provenance:
             // binders picked by the sketch are still used helpers.
-            if let Some(plane) = json::rows(&self.design, "sketches")
+            if let Some(plane) = json::rows(self.design, "sketches")
                 .find(|row| text(row, "id") == Some(sketch))
                 .and_then(|row| row.get("plane"))
             {
@@ -1246,7 +1259,7 @@ impl Rows {
             sketches: self.sketches.len(),
             unprojected: self.unprojected,
         };
-        let constraints = sketch::constraints(&plan.design, &self.sketches);
+        let constraints = sketch::constraints(plan.design, &self.sketches);
         let rows = json!({
             "sketch_constraints": constraints,
             "feature_input_topologies": plan.input_topologies,
