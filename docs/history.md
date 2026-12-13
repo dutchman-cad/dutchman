@@ -832,3 +832,7 @@ commands. The default target remains 0.52. Joint origins use explicit coordinate
 frames, so the new refusal of ambiguous plane names does not affect Dutchman.
 Existing writer settings and version gates stay unchanged. Designs saved by 0.61
 rebuild features whose kernel results changed once on first open in 0.62.
+
+SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
+format 23, keeps the default target at 0.52, and preserves all existing writer
+settings and version gates.
