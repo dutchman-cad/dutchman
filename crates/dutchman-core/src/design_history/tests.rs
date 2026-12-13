@@ -2395,3 +2395,59 @@ fn sketches_outside_the_timeline_remain_references_without_extra_features() {
         .iter()
         .all(|f| f["id"] != feature_id(3)));
 }
+
+#[test]
+fn coincident_fragment_carriers_project_one_selection() {
+    for disagree in [false, true] {
+        let (sketch, mut entities) = square_sketch(1, 1);
+        let mut duplicate = entities[0].clone();
+        duplicate["id"] = json!("test:design:sketch-entity#duplicate");
+        if disagree {
+            duplicate["definition"]["value"]["value"]["end"]["u"] = json!(12.);
+        }
+        entities.push(duplicate);
+        let mut op = extrude(1, Some(blind(5.)), new_body());
+        let mut boundary: Vec<Value> = (0..4)
+            .map(|k| {
+                json!({"entity":format!("test:design:sketch-entity#1{k}"),
+                    "fragment":{"index":0,"count":1}})
+            })
+            .collect();
+        boundary.push(json!({"entity":"test:design:sketch-entity#duplicate",
+            "fragment":{"index":0,"count":1}}));
+        op["value"]["profile"] = json!({"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"sketch_region",
+                "value":{"sketch":sketch_id(1),"region":{"outer":boundary,"holes":[]}}}}]}});
+        let mut ir = design_only(
+            vec![feature(1, "Block", op)],
+            vec![(sketch, entities)],
+            None,
+        );
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        if disagree {
+            assert!(written.unprojected > 0);
+            assert!(report.losses().iter().any(|loss| loss
+                .detail
+                .contains("coincident fragment carriers are not supported yet")));
+        } else {
+            assert_eq!(written.unprojected, 0);
+            let projected = rows(&ir);
+            let extrude = projected
+                .iter()
+                .find(|row| operation(row)["kind"] == "extrude")
+                .unwrap();
+            fn trimmed_outer(value: &Value) -> Option<&Vec<Value>> {
+                if value.get("kind") == Some(&json!("trimmed")) {
+                    return value.get("outer_boundary").and_then(Value::as_array);
+                }
+                match value {
+                    Value::Object(fields) => fields.values().find_map(trimmed_outer),
+                    Value::Array(rows) => rows.iter().find_map(trimmed_outer),
+                    _ => None,
+                }
+            }
+            assert_eq!(trimmed_outer(operation(extrude)).unwrap().len(), 4);
+        }
+    }
+}

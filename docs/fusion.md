@@ -1191,3 +1191,9 @@ Unnamed opaque Fusion operations with no stored result and no later input consum
 are reported as left out: “an unidentified Fusion operation with no stored result was
 skipped”. Later history continues to map. Final geometry verification still decides
 whether the history can be retained; a mismatch keeps the imported final shape.
+
+Sketch-region fragment picks that resolve to equivalent bounded carriers share one
+selection when their resolved spans agree. Duplicate lines may run in either direction;
+round curves must state the same geometry and parameter bounds. Duplicate carriers do
+not create intersection cuts. Collinear carriers with different extents, inconsistent
+fragment counts, and boundaries that do not close uniquely remain named refusals.

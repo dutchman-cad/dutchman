@@ -20,7 +20,7 @@ fn near(a: P, b: P) -> bool {
 fn point(v: &Value) -> Result<P, String> {
     Ok((scalar(v, "u")?, scalar(v, "v")?))
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Ellipse {
     center: P,
     axis: P,
@@ -45,7 +45,7 @@ impl Ellipse {
         )
     }
 }
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 enum Curve {
     Line(P, P),
     Round(P, f64, f64, f64, bool),
@@ -111,6 +111,16 @@ impl Curve {
                 "fragment intersections with {} are not supported yet",
                 other.unwrap_or("unstated curves")
             )),
+        }
+    }
+    // Only equivalent bounded carriers can share fragment numbering. Collinear
+    // curves with different extents still need a proof we do not have.
+    fn same_carrier(self, other: Self) -> bool {
+        match (self, other) {
+            (Self::Line(a, b), Self::Line(c, d)) => {
+                !near(a, b) && ((near(a, c) && near(b, d)) || (near(a, d) && near(b, c)))
+            }
+            _ => self == other,
         }
     }
     fn bounds(self) -> (f64, f64) {
@@ -377,7 +387,7 @@ pub(super) fn ring(
             }
             let mut cuts = Vec::new();
             for (other, d) in &curves {
-                if other == id {
+                if other == id || c.same_carrier(*d) {
                     continue;
                 }
                 for p in intersections(c, *d)? {
@@ -419,6 +429,24 @@ pub(super) fn ring(
             let i = usize::try_from(k).map_err(|_| "the fragment index is too large")?;
             a = *cuts.get(i).ok_or("the fragment start is missing")?;
             b = *cuts.get(i + 1).ok_or("the fragment end is missing")?;
+        }
+        // Several picks can name the same bounded carrier and interval. Keep
+        // one operand, but never collapse distinct spans merely by endpoints
+        // (the two halves of a circle have the same endpoints).
+        let duplicate = uses.iter().any(|(row, start, end): &(Value, P, P)| {
+            let Some(other) = text(row, "entity").and_then(|id| curves.get(id)) else {
+                return false;
+            };
+            let midpoint = row.get("interval").and_then(Value::as_array).and_then(|v| {
+                Some((v.first()?.as_f64()? + v.get(1)?.as_f64()?) / 2.)
+            });
+            c.same_carrier(*other)
+                && ((near(*start, c.at(a)) && near(*end, c.at(b)))
+                    || (near(*end, c.at(a)) && near(*start, c.at(b))))
+                && midpoint.is_some_and(|t| near(other.at(t), c.at((a + b) / 2.)))
+        });
+        if duplicate {
+            continue;
         }
         uses.push((json!({"entity":id,"interval":[a,b]}), c.at(a), c.at(b)));
     }
@@ -497,6 +525,25 @@ mod tests {
     }
     fn edge(id: &str, k: u64, n: u64) -> Value {
         json!({"entity":id,"fragment":{"index":k,"count":n}})
+    }
+    #[test]
+    fn duplicate_reversed_carriers_preserve_cut_numbering() {
+        let curves = BTreeMap::from([
+            ("a".into(), line((0., 0.), (4., 0.))),
+            ("b".into(), line((4., 0.), (0., 0.))),
+            ("right".into(), line((2., 0.), (2., 2.))),
+            ("top".into(), line((2., 2.), (0., 0.))),
+        ]);
+        // The duplicate selection runs backwards but names the same left half.
+        let boundary = json!([edge("a", 0, 2), edge("b", 1, 2),
+            {"entity":"right"}, {"entity":"top"}]);
+        let resolved = ring(&boundary, &curves).unwrap();
+        assert_eq!(resolved.as_array().unwrap().len(), 3);
+        let mut mismatch = boundary;
+        mismatch[1]["fragment"]["count"] = json!(3);
+        assert!(ring(&mismatch, &curves)
+            .unwrap_err()
+            .contains("cut count mismatch"));
     }
     #[test]
     fn sketch_points_do_not_poison_fragment_arrangements() {
