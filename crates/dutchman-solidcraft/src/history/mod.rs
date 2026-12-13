@@ -5530,6 +5530,76 @@ mod tests {
     }
 
     #[test]
+    fn localized_validation_reason_blocks_only_the_suffix() {
+        let reason = "a pick states a face, but the document stores no state at its anchor";
+        let mut features = (1..=2)
+            .map(|n| {
+                design::feature(
+                    n,
+                    &format!("Step {n}"),
+                    design::extrude(
+                        1,
+                        Some(json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"amount","value":{"kind":"literal","value":1.0}}})),
+                        json!({"kind":"new_body"}),
+                    ),
+                )
+            })
+            .collect::<Vec<_>>();
+        features.push(design::native(
+            3,
+            "Refused",
+            &format!("dutchman-validation: {reason}"),
+        ));
+        features.push(design::native(4, "Later", "unknown_operation"));
+        let model = design::with_design(
+            cube(),
+            features,
+            vec![design::square_sketch(1, 1, 1.0)],
+            Vec::new(),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert!(mapping
+            .result
+            .unwrap()
+            .stop
+            .as_deref()
+            .unwrap()
+            .ends_with(reason));
+        for name in ["Step 1", "Step 2"] {
+            assert_eq!(
+                mapping
+                    .features
+                    .iter()
+                    .find(|f| f.name.as_deref() == Some(name))
+                    .unwrap()
+                    .status,
+                FeatureStatus::Mapped
+            );
+        }
+        let refused = mapping
+            .features
+            .iter()
+            .find(|f| f.name.as_deref() == Some("Refused"))
+            .unwrap();
+        assert_eq!(refused.status, FeatureStatus::Blocked);
+        assert_eq!(refused.reason.as_deref(), Some(reason));
+        assert_eq!(
+            mapping
+                .features
+                .iter()
+                .find(|f| f.name.as_deref() == Some("Later"))
+                .unwrap()
+                .status,
+            FeatureStatus::Blocked
+        );
+    }
+
+    #[test]
     fn unordered_modelling_group_keeps_the_built_prefix() {
         let mut model = design::with_design(
             cube(),

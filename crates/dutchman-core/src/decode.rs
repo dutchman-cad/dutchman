@@ -1871,6 +1871,17 @@ pub(crate) fn validate_decoded(
     input_bytes: u64,
     report: &mut Report,
 ) -> Result<(), Error> {
+    validate_decoded_inner(ir, depth, policy, input_bytes, report, true)
+}
+
+fn validate_decoded_inner(
+    ir: &mut cadmpeg_ir::CadIr,
+    depth: DecodeDepth,
+    policy: &DecodePolicy,
+    input_bytes: u64,
+    report: &mut Report,
+    localize: bool,
+) -> Result<(), Error> {
     if depth == DecodeDepth::Geometry {
         geometry_only(ir);
     }
@@ -1883,6 +1894,27 @@ pub(crate) fn validate_decoded(
     let validation = validate_neutral_for_decode(&ctx, ir).map_err(|err| decode_error(&err))?;
     ctx.finish_session().map_err(|err| decode_error(&err))?;
     if !validation.is_ok() {
+        if localize && depth == DecodeDepth::Design {
+            if let Some(mut candidate) = refuse_validation_features(ir, &validation.findings) {
+                // Never admit a document merely because an error mentioned a feature.
+                // Removing its recipe must leave a fully checked neutral document.
+                let mut candidate_report = Report::default();
+                if validate_decoded_inner(
+                    &mut candidate,
+                    depth,
+                    policy,
+                    input_bytes,
+                    &mut candidate_report,
+                    false,
+                )
+                .is_ok()
+                {
+                    *ir = candidate;
+                    report.append(candidate_report);
+                    return Ok(());
+                }
+            }
+        }
         let first = validation
             .findings
             .iter()
@@ -1904,6 +1936,69 @@ pub(crate) fn validate_decoded(
     }
 
     Ok(())
+}
+
+/// Replace only recipes explicitly identified by validation, then let the normal mapper
+/// stop at those rows. Unattributed and document-wide errors retain the geometry-only retry.
+fn refuse_validation_features(
+    ir: &cadmpeg_ir::CadIr,
+    findings: &[cadmpeg_ir::report::check::Finding],
+) -> Option<cadmpeg_ir::CadIr> {
+    use serde_json::{json, Value};
+    use std::collections::BTreeMap;
+    let mut features = serde_json::to_value(&ir.design.features).ok()?;
+    let rows = features.as_array_mut()?;
+    let mut owners = BTreeMap::new();
+    // Only identities declared inside a feature count, never arbitrary referenced ids.
+    fn identities(value: &Value, owner: usize, owners: &mut BTreeMap<String, usize>) {
+        match value {
+            Value::Object(fields) => {
+                if let Some(id) = fields.get("id").and_then(Value::as_str) {
+                    owners.insert(id.to_owned(), owner);
+                }
+                for value in fields.values() {
+                    identities(value, owner, owners);
+                }
+            }
+            Value::Array(values) => {
+                for value in values {
+                    identities(value, owner, owners);
+                }
+            }
+            _ => {}
+        }
+    }
+    for (index, feature) in rows.iter().enumerate() {
+        identities(feature, index, &mut owners);
+    }
+    let mut reasons: BTreeMap<usize, Vec<String>> = BTreeMap::new();
+    for finding in findings
+        .iter()
+        .filter(|f| f.severity >= CadmpegSeverity::Error)
+    {
+        // A related feature alone does not make a document-wide finding local.
+        let owner = owners.get(finding.entity.as_deref()?)?;
+        reasons
+            .entry(*owner)
+            .or_default()
+            .push(finding.message.clone());
+    }
+    if reasons.is_empty() {
+        return None;
+    }
+    for (index, messages) in reasons {
+        let feature = rows.get_mut(index)?.as_object_mut()?;
+        let definition = feature.get_mut("definition")?.as_object_mut()?;
+        definition.insert(
+            "operation".into(),
+            json!({"kind":"native","value":{
+            "kind": format!("dutchman-validation: {}", messages.join("; ")),
+            "native_options":{},"source_settings":{}}}),
+        );
+    }
+    let mut candidate = ir.clone();
+    candidate.design.features = serde_json::from_value(features).ok()?;
+    Some(candidate)
 }
 
 /// Classify structured findings while the private model is still available.
@@ -2458,6 +2553,71 @@ mod tests {
         assert!(
             undecoded_assembly_error(Format::InventorAssembly, &ir, &undecoded, false).is_none()
         );
+    }
+
+    #[test]
+    fn missing_pick_anchor_refuses_its_feature_without_erasing_the_prefix() {
+        use crate::design_history::tests::{
+            blind, design_only, extrude, feature, feature_id, new_body, square_sketch,
+        };
+        use serde_json::json;
+        let features = (1..=4)
+            .map(|n| {
+                let mut operation = extrude(1, Some(blind(2.0)), new_body());
+                if n == 3 {
+                    let source = cadmpeg_ir::examples::unit_cube().unwrap();
+                    operation["value"]["profile"]["picks"]["value"][0]["target"] =
+                        json!({"kind":"face","value":source.geometry.faces[0].id});
+                    operation["value"]["profile"]["at"] = json!({"kind":"pinned","value":{
+                    "kind":"after","value":{"kind":"feature","value":feature_id(2)}}});
+                }
+                feature(n, &format!("Step {n}"), operation)
+            })
+            .collect();
+        let mut ir = design_only(features, vec![square_sketch(1, 1)], None);
+        let mut report = Report::default();
+        with_fallback(&mut ir, &mut report, &policy(), 0).unwrap();
+        assert_eq!(ir.design.features.len(), 4);
+        let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+        let features = rows["features"].as_array().unwrap();
+        for n in 1..=2 {
+            let row = features
+                .iter()
+                .find(|row| row["id"] == feature_id(n))
+                .unwrap();
+            assert_eq!(row["definition"]["value"]["kind"], "extrude");
+        }
+        let refused = &features
+            .iter()
+            .find(|row| row["id"] == feature_id(3))
+            .unwrap()["definition"]["value"];
+        assert_eq!(refused["kind"], "native");
+        let reason = refused["value"]["projection_reason"].as_str().unwrap();
+        assert!(reason.contains("anchor"), "{reason}");
+        assert!(reason.contains("state"), "{reason}");
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(crate::report::HISTORY_LEFT_OUT)));
+    }
+
+    #[test]
+    fn document_wide_history_error_still_uses_geometry_only_retry() {
+        use crate::design_history::tests::{design_only, feature, native, square_sketch};
+        let mut ir = design_only(
+            vec![feature(1, "Step", native("unknown"))],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        // Duplicate arena identities are a document-wide error, not a recipe failure.
+        ir.design.sketches.push(ir.design.sketches[0].clone());
+        let mut report = Report::default();
+        with_fallback(&mut ir, &mut report, &policy(), 0).unwrap();
+        assert!(ir.design.features.is_empty());
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(crate::report::HISTORY_LEFT_OUT)));
     }
 
     #[test]

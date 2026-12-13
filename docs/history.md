@@ -865,3 +865,10 @@ A nested unordered group containing modelling features stops editable history at
 that group. Features before the group retain their history; the group and the
 remaining modelling features use the original geometry because the source states
 no safe modelling order within the group.
+
+When neutral validation identifies a particular feature or a pick declared within
+it, Dutchman refuses that feature's recipe and checks the document again. If the
+remaining document passes, editable history before the refused feature is kept;
+the refused feature and the remaining modelling history are blocked with the
+validation reason. Findings that cannot be assigned to a feature, or failures
+that remain after refusing its recipe, still use the geometry-only fallback.

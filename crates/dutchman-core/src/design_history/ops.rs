@@ -19,6 +19,12 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
+    if let Some(reason) = text(payload(operation), "kind")
+        .filter(|_| kind(operation) == Some("native"))
+        .and_then(|kind| kind.strip_prefix("dutchman-validation: "))
+    {
+        return Err(reason.to_owned());
+    }
     match kind(operation) {
         Some("sweep") => super::sweep::project(payload(operation), feature, plan, sketches, binder),
         Some("loft") => super::loft::project(payload(operation), feature, plan, sketches, binder),
