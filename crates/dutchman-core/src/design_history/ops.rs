@@ -2049,19 +2049,31 @@ mod face_extent_tests {
                 "sketches":[sketch],"sketch_entities":entities});
             let plan = Plan::new(&d).unwrap();
             let sketches = Sketches::new(&d);
-            let (selected, _) = swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
+            let (selected, _) =
+                swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
             assert_eq!(selected["value"]["regions"][0]["kind"], "loops");
             assert!(selected["value"]["regions"][0]["outer"].is_number());
             // Multiple regions of one sketch remain separate selections.
             let pick = selection["picks"]["value"][0].clone();
-            selection["picks"]["value"].as_array_mut().unwrap().push(pick);
-            let (selected, _) = swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
+            selection["picks"]["value"]
+                .as_array_mut()
+                .unwrap()
+                .push(pick);
+            let (selected, _) =
+                swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
             assert_eq!(selected["value"]["regions"].as_array().unwrap().len(), 2);
             selection["picks"]["value"][1]["instance"] = json!("other-instance");
             assert!(swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).is_err());
-            selection["picks"]["value"][1].as_object_mut().unwrap().remove("instance");
+            selection["picks"]["value"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("instance");
             selection["picks"]["value"][1]["target"]["value"]["sketch"] = json!("unknown-copy");
-            assert!(swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap_err().contains("same sketch"));
+            assert!(
+                swept_profile(Some(&selection), &feature_id(2), &plan, &sketches)
+                    .unwrap_err()
+                    .contains("same sketch")
+            );
         }
     }
 
