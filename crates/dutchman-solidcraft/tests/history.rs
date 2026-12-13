@@ -8552,23 +8552,32 @@ fn periodic_spline_profiles_keep_editable_history_and_profile_selections() {
 }
 
 fn spline_annulus() -> Model {
-    let profile =
-        json!({"kind": "sketch_profiles", "value": {"sketch": SKETCH, "profiles": [0, 1]}});
-    let mut model = periodic_spline_profile(profile);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["sketch_entities"]
+    let mut model = periodic_spline_profile(first_profile());
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    // State the circle and its annular region directly in the design layer.
+    // Legacy boundary-loop indices are not separate material-region picks.
+    let mut outer = wire["design"]["sketch_entities"][0].clone();
+    outer["id"] = json!("f3d:model:sketch-entity#2");
+    outer["definition"] = json!({"kind":"free", "value":{"kind":"circle", "value":{
+        "center":{"u":0.0,"v":0.0}, "radius":25.0}}});
+    wire["design"]["sketch_entities"]
         .as_array_mut()
         .unwrap()
-        .push(circle(2, [0.0, 0.0], 25.0));
-    // State both boundaries explicitly: the first translation had no circle yet,
-    // so its unresolved second profile cannot supply a loop arena on readback.
-    wire["model"]["sketches"][0]["profiles"] = json!([
-        [{"entity":"f3d:model:sketch-entity#1","reversed":false}],
-        [{"entity":"f3d:model:sketch-entity#2","reversed":false}]
-    ]);
-    wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] = json!({"kind":"planar","value":{"kind":"sketch_profiles","value":{
-            "sketch":SKETCH,"profiles":[0,1]}}});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        .push(outer);
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#2")
+        .unwrap();
+    feature["definition"]["operation"]["value"]["profile"] = json!({
+    "at":{"kind":"input"}, "picks":{"kind":"named", "value":[{
+        "target":{"kind":"sketch_region", "value":{"sketch":SKETCH, "region":{
+            "outer":[{"entity":"f3d:model:sketch-entity#2"}],
+            "holes":[[{"entity":"f3d:model:sketch-entity#1"}]]
+        }}}
+    }]}});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     model
 }
 

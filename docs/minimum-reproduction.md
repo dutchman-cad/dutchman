@@ -189,3 +189,7 @@ replace driving dimensions with equal-length relations.
 When replacing a synthetic feature recipe with a captured base, keep any retained sketch
 owned by that same surviving feature as reference geometry. Do not create a new timeline
 step or assign a sketch whose owner was removed to an unrelated feature.
+
+For an annulus made from a circle and a closed spline, state one design region with the
+circle as its outer boundary and the spline as a hole. Two legacy boundary-loop indices
+are not interchangeable with two design regions; create both curves before selecting them.
