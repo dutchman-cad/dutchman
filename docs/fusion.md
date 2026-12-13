@@ -710,6 +710,10 @@ stored pose and no joint, or with a later pose that was not used, is named in a 
 those positions are usually right: when one looks misplaced, it's the place to look. The full list is
 `part_positions.assumed` in the [JSON report](json.md).
 
+An occurrence with no displayed pose uses its own stored transform. A component with neither
+is left out, with what it holds, and the report says that the design states no placement for
+it. **As first placed** reads no displayed poses, so it needs the stored transform.
+
 **As Fusion last showed them** prefers the displayed-pose source, then uses current poses
 where available without Smart's checks, and first placements otherwise. Until displayed
 poses are bound by the decoder, this option relies on current poses, which can be stale.

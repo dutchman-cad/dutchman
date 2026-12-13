@@ -1033,6 +1033,75 @@ fn local_components_with_threads(
     )
 }
 
+/// Takes out each Fusion occurrence that states no placement: no transform of its own and no
+/// displayed pose that moved it off the stand-in identity. What it holds goes with it.
+fn refuse_unstated_placements(
+    document: &mut Value,
+    displayed: &BTreeSet<String>,
+    report: &mut Report,
+) -> Vec<LeftOut> {
+    let mut left_out = Vec::new();
+    let Some(rows) = document
+        .pointer_mut("/model/occurrences")
+        .and_then(Value::as_array_mut)
+    else {
+        return left_out;
+    };
+    let mut refused = BTreeSet::<String>::new();
+    for row in rows.iter() {
+        let Some(id) = row.get("id").and_then(Value::as_str) else {
+            continue;
+        };
+        let fusion = ["native_ref", "id"].iter().any(|key| {
+            row.get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|value| value.starts_with("f3d:"))
+        });
+        if fusion
+            && row.get(products::UNSTATED).and_then(Value::as_bool) == Some(true)
+            && !displayed.contains(id)
+            && transform(row).is_ok_and(|placed| placed == IDENTITY)
+        {
+            refused.insert(id.to_owned());
+            let name = row.get("name").and_then(Value::as_str).map(str::to_owned);
+            leave_out(
+                report,
+                &mut left_out,
+                (name.as_deref().unwrap_or("component"), &name, None),
+                Stage::Map,
+                "the design states no placement for this component, so it and what it holds \
+                 are left out"
+                    .to_owned(),
+            );
+        }
+    }
+    // Rows are in tree order, but a second pass keeps this independent of it.
+    let mut gone = refused.clone();
+    loop {
+        let before = gone.len();
+        for row in rows.iter() {
+            if row
+                .pointer("/parent/occurrence")
+                .and_then(Value::as_str)
+                .is_some_and(|parent| gone.contains(parent))
+            {
+                if let Some(id) = row.get("id").and_then(Value::as_str) {
+                    gone.insert(id.to_owned());
+                }
+            }
+        }
+        if gone.len() == before {
+            break;
+        }
+    }
+    rows.retain(|row| {
+        row.get("id")
+            .and_then(Value::as_str)
+            .is_none_or(|id| !gone.contains(id))
+    });
+    left_out
+}
+
 /// A decoder may retain a sketch selection beside a fallback historical face.
 /// Restore that resolved selection before slicing so its sketch comes along too.
 fn restore_sketch_profiles(document: &mut Value, sketches: &BTreeMap<String, usize>) {
@@ -1101,6 +1170,7 @@ fn local_components_in_document(
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
     source_occurrence_order(&mut document);
     let displayed = poses::select(model, &mut document, positions, report)?;
+    let unstated = refuse_unstated_placements(&mut document, &displayed, report);
     let unproven = poses::unproven(&document, report);
     let wire = document.get("model").unwrap_or(&Value::Null);
     let arena = |name: &str| {
@@ -1162,6 +1232,9 @@ fn local_components_in_document(
         .collect();
     leave_out_solidworks_suppressed(&mut occurrences, report);
     if occurrences.is_empty() {
+        if let Some(first) = unstated.first() {
+            return Err(first.reason.clone());
+        }
         return Ok(None);
     }
     if occurrences.len() > MAX_PLACEMENTS {
@@ -1230,7 +1303,7 @@ fn local_components_in_document(
         prepared,
         external,
         external_built: BTreeMap::new(),
-        left_out: Vec::new(),
+        left_out: unstated,
         all_owned: loose.is_empty(),
         some_owned: !owned.is_empty(),
         unattributed: Vec::new(),
@@ -10230,6 +10303,56 @@ mod tests {
                 placed(5, "block", inside(3), 30.0),
             ])),
         )
+    }
+
+    /// One block beside a frame at 100 mm, the block stating no transform of its own.
+    fn block_without_transform() -> Model {
+        let mut block = placed(1, "block", root(), 0.0);
+        block.as_object_mut().unwrap().remove("transform");
+        nested(
+            false,
+            Some(json!([placed(0, "frame", root(), 100.0), block])),
+        )
+    }
+
+    fn placed_x(model: &Model) -> (Vec<f64>, Vec<String>) {
+        let (assembly, _) = local_components_with(model, &BTreeMap::new())
+            .unwrap()
+            .unwrap();
+        (
+            assembly
+                .placements
+                .iter()
+                .map(|placement| placement.transform[0][3])
+                .collect(),
+            assembly
+                .left_out
+                .iter()
+                .map(|left| left.reason.clone())
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn a_displayed_pose_places_an_occurrence() {
+        let model = with_displayed(&block_without_transform(), &[(1, 40.0)]);
+        assert_eq!(placed_x(&model), (vec![100.0, 40.0], vec![]));
+    }
+
+    #[test]
+    fn an_occurrence_with_no_displayed_pose_uses_its_own_transform() {
+        let model = with_displayed(&two_frames(), &[(0, 100.0)]);
+        let (x, left_out) = placed_x(&model);
+        assert_eq!(x, [100.0, 300.0]);
+        assert!(left_out.is_empty());
+    }
+
+    #[test]
+    fn an_occurrence_with_neither_pose_nor_transform_is_refused_with_a_reason() {
+        let (x, left_out) = placed_x(&block_without_transform());
+        assert_eq!(x, [100.0]);
+        assert_eq!(left_out.len(), 1);
+        assert!(left_out[0].contains("states no placement"));
     }
 
     #[test]
