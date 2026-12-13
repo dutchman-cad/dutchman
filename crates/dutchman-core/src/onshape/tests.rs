@@ -35,13 +35,15 @@ fn changed_fixture(fixture: &[u8], mut edit: impl FnMut(&mut Value)) -> Vec<u8> 
 
 fn read(bytes: &[u8]) -> (Value, Report) {
     let mut report = Report::default();
-    let model = crate::read_bytes(
-        Format::OnshapeBundle,
+    // These are unit tests of the reader retained for codec refusals.
+    // Public codec routing is covered by tests/onshape_design.rs.
+    let model = crate::read_onshape_in_tree(
         std::path::Path::new("synthetic.onshape-bundle"),
         bytes,
         &mut report,
     )
     .unwrap();
+    assert!(model.ir.native.namespace("onshape").is_some());
     let mut wire = crate::ir_wire::to_value(&model.ir).unwrap()["model"].clone();
     wire["features"]
         .as_array_mut()
@@ -304,8 +306,8 @@ fn design_curve(name: &str, kind: &str, value: Value) -> Value {
         "roles":[],"native_options":{},"source_settings":{}})
 }
 
-fn design_edge(name: &str, reversed: bool) -> Value {
-    json!({"entity":format!("test:design:sketch-entity#{name}"),"reversed":reversed})
+fn design_edge(name: &str) -> Value {
+    json!({"entity":format!("test:design:sketch-entity#{name}")})
 }
 
 fn projected_regions(wire: &Value) -> &Vec<Value> {
@@ -333,7 +335,7 @@ fn a_selected_region_excludes_other_closed_geometry_of_its_sketch() {
     }
     entities.extend(other);
     let outer: Vec<_> = (0..4)
-        .map(|n| design_edge(&format!("1{n}"), false))
+        .map(|n| design_edge(&format!("1{n}")))
         .collect();
     let wire = design_regions(entities, vec![json!({"outer":outer,"holes":[]})]);
     let boundary = projected_boundary(&wire, &projected_regions(&wire)[0]);
@@ -359,7 +361,7 @@ fn a_region_can_keep_an_outer_circle_and_an_inner_hole() {
     let wire = design_regions(
         entities,
         vec![json!({
-        "outer":[design_edge("outer",false)],"holes":[[design_edge("inner",true)]]})],
+        "outer":[design_edge("outer")],"holes":[[design_edge("inner")]]})],
     );
     let region = &projected_regions(&wire)[0];
     assert!(projected_boundary(&wire, region)[0]["entity"]
@@ -429,8 +431,8 @@ fn adjacent_regions_keep_the_shared_edge_in_each_directed_boundary() {
     let regions = [
         ["bottom-left", "divider", "top-left", "left"],
         ["bottom-right", "right", "top-right", "divider"],
-    ].into_iter().enumerate().map(|(index, names)| json!({
-        "outer":names.into_iter().map(|name| design_edge(name,index==1 && name=="divider")).collect::<Vec<_>>(),
+    ].into_iter().map(|names| json!({
+        "outer":names.into_iter().map(design_edge).collect::<Vec<_>>(),
         "holes":[]})).collect();
     let wire = design_regions(entities, regions);
     let regions = projected_regions(&wire);
@@ -1920,7 +1922,7 @@ fn directed_regions_reject_open_separated_crossing_and_reversed_boundaries() {
             resolved["disambiguationData"][0]["entities"] = json!(boundaries);
             replace_query(selected(response), &resolved);
         });
-        let result = super::review::decode(&bytes);
+        let result = super::review::decode_in_tree(&bytes);
         let wire = super::review::wire(&result);
         let feature = &wire["model"]["features"][1]["definition"]["value"];
         assert_eq!(
@@ -2012,7 +2014,7 @@ fn stored_attachment_frame_maps_and_missing_or_contradictory_axes_refuse() {
                 "x":if datum=="contradictory" {json!({"x":0.0,"y":0.0,"z":1.0})} else {json!({"x":0.0,"y":1.0,"z":0.0})}});
             },
         );
-        let result = super::review::decode(&bytes);
+        let result = super::review::decode_in_tree(&bytes);
         let wire = super::review::wire(&result);
         assert_eq!(
             wire["model"]["features"][2]["definition"]["value"]["kind"],
@@ -2135,7 +2137,7 @@ fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
         "thickness2",
         "midplane",
     ] {
-        let result = super::review::decode(&stored_thin_bundle(false, false, "ADD", Some(missing)));
+        let result = super::review::decode_in_tree(&stored_thin_bundle(false, false, "ADD", Some(missing)));
         let wire = super::review::wire(&result);
         assert_eq!(
             wire["model"]["features"][2]["definition"]["value"]["kind"], "native",
@@ -2163,7 +2165,7 @@ fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
             }
         },
     );
-    let result = super::review::decode(&bytes);
+    let result = super::review::decode_in_tree(&bytes);
     assert_eq!(
         super::review::wire(&result)["model"]["features"][2]["definition"]["value"]["kind"],
         "native"
@@ -2215,7 +2217,7 @@ fn exact_conic_intersections_map_closed_lenses_and_refuse_missing_intervals() {
                 query["disambiguationData"][0]["entities"] = json!(edges);
                 replace_query(selected(response), &query);
             });
-            let result = super::review::decode(&bytes);
+            let result = super::review::decode_in_tree(&bytes);
             let wire = super::review::wire(&result);
             assert_eq!(
                 wire["model"]["features"][1]["definition"]["value"]["kind"],

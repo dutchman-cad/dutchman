@@ -91,3 +91,14 @@ When a placement or refusal fixture includes an unsupported synthetic feature,
 give it a valid REST feature envelope (type tag, ID, name, suppression state and
 parameters) and an explicit list rollback position. Unsupported construction
 should be the test condition, independently of missing record metadata.
+
+Reader unit tests must state which implementation they exercise. Tests of the
+still-supported in-tree fallback’s parser and admission behavior use
+`read_onshape_in_tree`; normalized-design and public conversion tests keep the
+automatic codec route. Assert the native namespace distinction so routing changes
+cannot silently change the tested reader. Do not route public integration tests
+through the fallback to conceal a codec behavior gap.
+
+Typed region boundaries carry entity or fragment identity, without a `reversed`
+field. Whole-boundary projection recovers traversal from connected geometry and
+hole membership; direction flags belong only to the projected model view.

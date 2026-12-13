@@ -15,6 +15,7 @@ pub(super) struct Sketches<'a> {
     sketches: BTreeMap<&'a str, &'a Value>,
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
     entities: BTreeMap<&'a str, Vec<&'a Value>>,
+    entity_by_id: BTreeMap<&'a str, &'a Value>,
 }
 
 /// The sketch row, its entity rows, and whether the design left construction unstated for
@@ -27,7 +28,11 @@ impl<'a> Sketches<'a> {
             .filter_map(|sketch| Some((text(sketch, "id")?, sketch)))
             .collect();
         let mut entities: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+        let mut entity_by_id = BTreeMap::new();
         for entity in rows(design, "sketch_entities") {
+            if let Some(id) = text(entity, "id") {
+                entity_by_id.insert(id, entity);
+            }
             if let Some(sketch) = text(entity, "sketch") {
                 entities.entry(sketch).or_default().push(entity);
             }
@@ -417,16 +422,55 @@ impl Sketches<'_> {
         Ok(result)
     }
 
+    // Design boundaries name carriers; traversal is recovered from connected
+    // geometry rather than an unsupported direction field on the design record.
+    fn whole_boundary(&self, sketch: &str, ring: &Value, hole: bool) -> Option<Value> {
+        let edges = ring.as_array()?;
+        if edges.is_empty() || edges.len() > 4096 {
+            return None;
+        }
+        let requested: std::collections::BTreeSet<&str> = edges
+            .iter()
+            .filter_map(|edge| text(edge, "entity"))
+            .collect();
+        let mut curves = BTreeMap::new();
+        for id in requested {
+            let entity = self.entity_by_id.get(id)?;
+            if text(entity, "sketch")? != sketch {
+                return None;
+            }
+            let row = entity_row(entity, sketch).ok()??;
+            let id = text(&row, "id")?;
+            let geometry = row.get("geometry")?;
+            if kind(geometry) != Some("point") {
+                curves.insert(id.to_owned(), geometry.clone());
+            }
+        }
+        let ordered = fragments::ring(ring, &curves).ok()?;
+        let edges = ordered.as_array()?;
+        Some(json!(edges.iter().map(|edge| json!({
+            "entity":edge.get("entity"),
+            "reversed":if hole && edges.len() == 1 { true } else {
+                edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)
+            }
+        })).collect::<Vec<_>>()))
+    }
+
     fn boundaries(&self, sketch: &str) -> Vec<Value> {
         let mut boundaries = Vec::new();
         for region in self.regions.get(sketch).into_iter().flatten() {
-            for ring in region.get("outer").into_iter().chain(
-                region
-                    .get("holes")
-                    .and_then(Value::as_array)
-                    .into_iter()
-                    .flatten(),
-            ) {
+            for (index, ring) in region
+                .get("outer")
+                .into_iter()
+                .chain(
+                    region
+                        .get("holes")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten(),
+                )
+                .enumerate()
+            {
                 // A trimmed ring is a boundary of an arrangement region, not a
                 // loop of whole carrier curves. Keep it on the consumer only.
                 if ring.as_array().is_some_and(|edges| {
@@ -436,12 +480,9 @@ impl Sketches<'_> {
                 }) {
                     continue;
                 }
-                let boundary = json!(ring
-                    .as_array()
-                    .into_iter()
-                    .flatten()
-                    .map(|edge| json!({"entity":edge.get("entity"), "reversed":edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)}))
-                    .collect::<Vec<_>>());
+                let Some(boundary) = self.whole_boundary(sketch, ring, index > 0) else {
+                    continue;
+                };
                 if !boundaries.contains(&boundary) {
                     boundaries.push(boundary);
                 }
@@ -560,14 +601,13 @@ impl Sketches<'_> {
                     .all(|edge| edge.get("interval").is_none());
                 if whole {
                     let boundaries = self.boundaries(sketch);
-                    let index = |ring: &Value| {
-                        let value = json!(ring.as_array().into_iter().flatten().map(|edge|
-                            json!({"entity":edge.get("entity"),"reversed":edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)})).collect::<Vec<_>>());
+                    let index = |ring: &Value, hole| {
+                        let value = self.whole_boundary(sketch, ring, hole)?;
                         boundaries.iter().position(|candidate| *candidate == value)
                     };
-                    return json!({"kind":"loops", "outer":region.get("outer").and_then(index),
+                    return json!({"kind":"loops", "outer":region.get("outer").and_then(|ring| index(ring, false)),
                         "holes":region.get("holes").and_then(Value::as_array).into_iter().flatten()
-                            .map(index).collect::<Vec<_>>()});
+                            .map(|ring| index(ring, true)).collect::<Vec<_>>()});
                 }
                 let outer = ring(region.get("outer").unwrap_or(&Value::Null));
                 let holes: Vec<Value> = region.get("holes").and_then(Value::as_array)

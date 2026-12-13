@@ -87,6 +87,21 @@ impl ResultModel {
         &self.report
     }
 }
+pub(super) fn decode_in_tree(bytes: &[u8]) -> ResultModel {
+    let mut report = crate::Report::default();
+    // Pin the existing fallback parser under review, rather than whichever
+    // capabilities the separately versioned codec currently implements.
+    let model = crate::read_onshape_in_tree(
+        std::path::Path::new("synthetic.onshape-bundle"),
+        bytes,
+        &mut report,
+    )
+    .unwrap();
+    assert!(model.ir.native.namespace("onshape").is_some());
+    ResultModel { model, report }
+}
+
+/// Tests of normalized design output must continue to exercise the public codec route.
 pub(super) fn decode(bytes: &[u8]) -> ResultModel {
     let mut report = crate::Report::default();
     let model = crate::read_bytes(
@@ -96,8 +111,10 @@ pub(super) fn decode(bytes: &[u8]) -> ResultModel {
         &mut report,
     )
     .unwrap();
+    assert!(model.ir.native.namespace("onshape").is_none());
     ResultModel { model, report }
 }
+
 pub(super) fn wire(result: &ResultModel) -> Value {
     let mut wire = crate::ir_wire::to_value(result.ir()).unwrap();
     wire["model"]["features"]
@@ -458,7 +475,7 @@ fn thin_open_curves_refuse_unresolved_sides_for_both_directions_and_flips() {
                     json!({"parameterId":"thickness2","expression":"0 mm"}),
                 ]);
             });
-            let result = decode(&bytes);
+            let result = decode_in_tree(&bytes);
             assert_eq!(kind(&wire(&result), 1), "native");
             assert_typed_native_fallback(&result, 1);
             assert!(loss(&result, "onshape/extrude.thin-not-supported"));
@@ -522,7 +539,7 @@ fn blind_holes_require_drill_point_and_depth_reference_and_read_thread_facts() {
                 _ => panic!("unknown synthetic case"),
             }
         });
-        let result = decode(&bytes);
+        let result = decode_in_tree(&bytes);
         let wire = wire(&result);
         if matches!(case, "left" | "tip") {
             assert_eq!(
@@ -673,7 +690,7 @@ fn unresolved_variables_refuse_sketch_dimension_values_and_leave_inactive_values
                 features.insert(1, variable("span", "original", "LENGTH", "1 mm"));
             }
         });
-        let result = decode(&bytes);
+        let result = decode_in_tree(&bytes);
         let wire = wire(&result);
         assert_eq!(kind(&wire, 3), "extrude");
         let consumer = super::id(
@@ -779,7 +796,7 @@ fn next_face_extents_refuse_recesses_and_uncovered_interiors() {
                     "loops":[{"coedges":[]}]}));
             }
         });
-        let result = decode(&bytes);
+        let result = decode_in_tree(&bytes);
         assert_eq!(kind(&wire(&result), 2), "native");
         assert!(result
             .report()
