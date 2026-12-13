@@ -300,7 +300,8 @@ fn operation(
                     "attachment",
                     "inside_radius",
                     "relief",
-                    "transition",
+                    "transition_form",
+                    "transition_radius",
                 ],
                 &[],
             )?;
@@ -309,26 +310,31 @@ fn operation(
             let attachment = attachment(data, feature, plan)?;
             let mut row = json!({"plate":plate,"attachment":attachment,
                 "inside_radius":number(data.get("inside_radius").ok_or("its attached bend inside_radius is missing")?)?});
-            for key in ["relief", "transition"] {
-                if let Some(value) = data.get(key) {
-                    let mut value = value.clone();
-                    let allowed: &[&str] = if key == "relief" {
-                        &["form", "width", "depth", "minimum_remnant", "seam_gap"]
-                    } else {
-                        &["form", "radius"]
-                    };
-                    super::ops::refuse_stated(&value, allowed, &[])?;
-                    if let Some(fields) = value.as_object_mut() {
-                        for (name, operand) in fields.iter_mut() {
-                            if name != "form" {
-                                *operand = json!(number(operand)?);
-                            }
+            if data.get("transition_form").is_some() || data.get("transition_radius").is_some() {
+                let mut transition = serde_json::Map::new();
+                if let Some(form) = data.get("transition_form") {
+                    transition.insert("form".into(), form.clone());
+                }
+                if let Some(radius) = data.get("transition_radius") {
+                    transition.insert("radius".into(), json!(number(radius)?));
+                }
+                row["transition"] = Value::Object(transition);
+            }
+            if let Some(value) = data.get("relief") {
+                let mut value = value.clone();
+                super::ops::refuse_stated(
+                    &value,
+                    &["form", "width", "depth", "minimum_remnant", "seam_gap"],
+                    &[],
+                )?;
+                if let Some(fields) = value.as_object_mut() {
+                    for (name, operand) in fields.iter_mut() {
+                        if name != "form" {
+                            *operand = json!(number(operand)?);
                         }
                     }
-                    if let Some(fields) = row.as_object_mut() {
-                        fields.insert(key.into(), value);
-                    }
                 }
+                row["relief"] = value;
             }
             Ok(json!({"kind":"sheet_metal_bend","value":row}))
         }

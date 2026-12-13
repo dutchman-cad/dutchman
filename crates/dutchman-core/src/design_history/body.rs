@@ -285,6 +285,33 @@ fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
     {
         return Err("its body selection is not at its input state".into());
     }
+    // Preserve a plain-language duplicate reason even when the typed selection
+    // reader rejects repeated resolved identities before projection can inspect them.
+    if let Some(picks) = value
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|picks| picks.len() <= 10_000)
+    {
+        let mut seen = BTreeSet::new();
+        for pick in picks {
+            if let Some(resolved) = pick
+                .get("resolved")
+                .and_then(Value::as_array)
+                .filter(|rows| rows.len() == 1)
+            {
+                for target in resolved
+                    .iter()
+                    .filter(|target| kind(target) == Some(expected))
+                {
+                    if let Some(id) = payload(target).as_str() {
+                        if !seen.insert(id) {
+                            return Err("its body selection repeats a body".into());
+                        }
+                    }
+                }
+            }
+        }
+    }
     let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(value.clone())
         .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let picks = value.get("picks").ok_or("its body picks are missing")?;

@@ -251,8 +251,8 @@ fn generated_flange_edge_targets_still_require_their_own_input_state() {
     let d = design();
     let mut plan = Plan::new(&d).unwrap();
     plan.input_topologies
-        .push(json!({"id":"before","input_of":feature_id(2),"edges":["edge-a","edge-b"]}));
-    let picks: Vec<_> = ["edge-a", "edge-b"]
+        .push(json!({"id":"before","input_of":feature_id(2),"edges":["test:geometry:edge#edge-a","test:geometry:edge#edge-b"]}));
+    let picks: Vec<_> = ["test:geometry:edge#edge-a", "test:geometry:edge#edge-b"]
         .iter()
         .enumerate()
         .map(|(index, edge)| {
@@ -280,12 +280,13 @@ fn generated_flange_edge_targets_still_require_their_own_input_state() {
     };
     assert_eq!(
         project_row(&value).unwrap().0["value"]["edges"]["value"]["edges"],
-        json!(["edge-a", "edge-b"])
+        json!(["test:geometry:edge#edge-a", "test:geometry:edge#edge-b"])
     );
     value["kind"]["value"]["edges"]["picks"]["value"][1]["resolved"][0]["value"] =
-        json!("final-edge");
+        json!("test:geometry:edge#final-edge");
     assert!(project_row(&value).unwrap_err().contains("do not belong"));
-    value["kind"]["value"]["edges"]["picks"]["value"][1]["resolved"][0]["value"] = json!("edge-a");
+    value["kind"]["value"]["edges"]["picks"]["value"][1]["resolved"][0]["value"] =
+        json!("test:geometry:edge#edge-a");
     assert!(project_row(&value).unwrap_err().contains("repeated"));
     value["kind"]["value"]["edges"]["picks"]["value"][1]["target"]["value"]["value"]["kind"] =
         json!("face");
@@ -309,7 +310,7 @@ fn attached_bends_preserve_the_explicit_plate_pair_and_own_input_edges() {
                 "resolved":[{"kind":"edge","value":"test:geometry:edge#attachment"}]}]}},
             "inside_radius":{"kind":"literal","value":2.0},
             "relief":{"form":"style_default","width":{"kind":"literal","value":1.0},"depth":{"kind":"literal","value":0.5},"minimum_remnant":{"kind":"literal","value":0.0},"seam_gap":{"kind":"literal","value":0.0}},
-            "transition":{"form":"style_default","radius":{"kind":"literal","value":0.0}}}),
+            "transition_form":"style_default","transition_radius":{"kind":"literal","value":0.0}}),
         );
         // Exercise the pinned wire type as well as the projection.
         let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =

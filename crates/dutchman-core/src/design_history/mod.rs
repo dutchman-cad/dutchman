@@ -1325,7 +1325,7 @@ mod solid_edge_admission {
             vec![tests::feature(
                 1,
                 "Unsupported hem",
-                tests::native("solid_edge:hem"),
+                tests::native("solidedge:hem"),
             )],
             vec![],
             None,

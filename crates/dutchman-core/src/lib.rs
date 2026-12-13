@@ -1384,7 +1384,7 @@ mod tests {
             let mut model = cube.clone();
             let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             let linked = |key: &str| {
-                json!({"id": format!("f3d:synthetic:fixture:definition#{key}"),
+                json!({"id": format!("f3d:fixture:definition#{key}"),
                     "storage": {"kind": "external", "path": format!("{key}.f3d")},
                     "bom_properties": {}, "bodies": [], "occurrences": [], "instance_bodies": []})
             };
@@ -1403,23 +1403,13 @@ mod tests {
                 json!({"id": format!("f3d:synthetic:occurrence#{key}"), "name": name,
                     "prototype": definition, "transform": at(x), "overrides": []})
             };
-            let mut moved = placed(
-                "moved",
-                "f3d:synthetic:fixture:definition#moved",
-                "Moved",
-                20.0,
-            );
+            let mut moved = placed("moved", "f3d:fixture:definition#moved", "Moved", 20.0);
             if !stated {
                 moved.as_object_mut().unwrap().remove("transform");
             }
             wire["model"]["occurrences"] = json!([
                 placed("local", "synthetic:fixture:definition#local", "Local", 0.0),
-                placed(
-                    "posed",
-                    "f3d:synthetic:fixture:definition#posed",
-                    "Posed",
-                    10.0
-                ),
+                placed("posed", "f3d:fixture:definition#posed", "Posed", 10.0),
                 moved
             ]);
             wire["native"]["f3d"]["display_poses"] = json!([{

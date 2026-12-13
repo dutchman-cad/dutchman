@@ -188,3 +188,8 @@ The FreeCAD preflight regression uses the public CC0 P01a sketch-and-pad fixture
 It requires full editable history both from the direct writer planner and through
 preflight. A failure prints the forecast's planner detail, or the direct planner's
 decode and planning reports, to distinguish missing reader data from planning loss.
+
+Attached sheet-metal bends read the design schema's separate `transition_form`
+and `transition_radius` fields and retain both in the projected transition.
+Repeated resolved body picks keep a plain-language refusal even when typed
+selection validation rejects the repeated identities first.

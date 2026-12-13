@@ -6509,7 +6509,7 @@ mod tests {
             .unwrap()
             .push(json!({"id": "synthetic:model:body#loose", "kind": "general"}));
         wire["design"]["parameters"] = json!([{
-            "id": "synthetic:model:parameter#length", "name": "length", "expression": "1 mm",
+            "id": "synthetic:model:parameter#length", "name": "length",
             "scope":"synthetic:fixture:definition#file", "position":0,
             "unit":[{"symbol":"mm","power":1}],
             "value":{"kind":"number","value":1.0},
