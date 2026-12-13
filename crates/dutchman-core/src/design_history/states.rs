@@ -442,12 +442,38 @@ impl<'a> StateIndex<'a> {
             local
         }
     }
+    /// Independently available input and result body counts for diagnostics.
+    pub fn available_body_counts(&self, feature: &str) -> (Option<usize>, Option<usize>) {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return (None, None);
+        };
+        (
+            bodies(self, place.scope, &place.before).map(|(_, b, _)| b.len()),
+            bodies(self, place.scope, &place.after).map(|(_, b, _)| b.len()),
+        )
+    }
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;
         let (_, before, _) = bodies(self, place.scope, &place.before)?;
         let (_, after, _) = bodies(self, place.scope, &place.after)?;
         Some((before.len(), after.len()))
+    }
+    /// Identity inventories for an implicit merge; no geometric matching is used.
+    pub(super) fn join_inventory(&self, feature: &str) -> Option<Value> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, before, records) = bodies(self, place.scope, &place.before)?;
+        if before.len() > 10_000
+            || records
+                .bodies
+                .iter()
+                .any(|b| b.kind != cadmpeg_ir::topology::BodyKind::Solid)
+        {
+            return None;
+        }
+        let after = bodies(self, place.scope, &place.after)
+            .map(|(_, held, _)| held.into_keys().collect::<Vec<_>>());
+        Some(json!({"before": before.into_keys().collect::<Vec<_>>(), "after":after}))
     }
     /// Body inventory for a pattern, including states with several bodies so the
     /// mapper can report the ambiguity rather than falling back to final identities.

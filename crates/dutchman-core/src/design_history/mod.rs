@@ -3,7 +3,8 @@
 //!
 //! A solid extrusion joining unread input targets creates a new body only when
 //! its component has no earlier potentially body-producing feature or cached input body.
-//! Otherwise projection names the unread join targets in its refusal.
+//! Stored solid input inventories resolve a sole target; multibody joins use identities
+//! consumed in the stored result. Otherwise projection names the ambiguity in its refusal.
 //!
 //! No native reader states a history only in `design` except Solid Edge. The mappers read the
 //! `model` arenas (`features`, `sketches`, `sketch_entities`), so a document whose `model`
@@ -323,6 +324,12 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         }
     };
     let outputs_index = states::StateIndex::new(ir);
+    plan.join_inventories = plan
+        .order
+        .members
+        .iter()
+        .filter_map(|id| outputs_index.join_inventory(id).map(|v| (id.clone(), v)))
+        .collect();
     plan.datum_inputs = plan
         .order
         .members
@@ -563,6 +570,7 @@ struct Plan {
     design: Value,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
+    join_inventories: BTreeMap<String, Value>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
@@ -652,6 +660,7 @@ impl Plan {
             design: design.clone(),
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
+            join_inventories: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             result_topologies: Vec::new(),

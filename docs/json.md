@@ -2614,3 +2614,8 @@ Recovery also distinguishes unavailable recipe definitions and failures to
 serialize or encode refusal recipes from missing ownership. These failures no
 longer report that feature ownership is unavailable. Diagnostic ownership and
 recovery use the same attributed issue records.
+
+The internal projected extrude definition may carry `merge_targets`, an array of
+stored input body identities resolved for an unread join. This is an internal
+history operand, not a new conversion-report field. The writer resolves these
+identities to earlier mapped body names before emitting scoped targets.

@@ -440,6 +440,22 @@ pub(crate) fn map(
     if surface && operation != "new_body" {
         return Err("sheet extrude boolean operations are not supported yet".to_owned());
     }
+    let merge_targets = definition.get("merge_targets").map(|targets| {
+        if ctx.target_version < crate::SolidCraftVersion::V0_52_0 {
+            return Err("implicit merge targets need SolidCraft 0.52 or newer; kept the original geometry".to_owned());
+        }
+        let ids = targets.as_array().filter(|ids| !ids.is_empty() && ids.len() <= 10_000)
+            .ok_or("its merge targets are not stated")?;
+        ids.iter().map(|id| {
+            let id = id.as_str().ok_or("its merge target identity is not stated")?;
+            let (_, name) = ctx.named_bodies.iter().find(|(known, _)| known == id)
+                .ok_or("its merge target has no earlier mapped body name")?;
+            if ctx.body_name_shared(id, name) {
+                return Err("its merge target body name is ambiguous".to_owned());
+            }
+            Ok(name.clone())
+        }).collect::<Result<Vec<String>, String>>()
+    }).transpose()?;
     let body_names = body_names(feature, ctx, operation);
     if !surface && !face_profile && thin.is_none() {
         let proven = match (operation, end) {
@@ -526,6 +542,9 @@ pub(crate) fn map(
     }
     if let (Some(names), Some(fields)) = (body_names, out.as_object_mut()) {
         fields.insert("body_names".to_owned(), json!(names));
+    }
+    if let (Some(targets), Some(fields)) = (merge_targets, out.as_object_mut()) {
+        fields.insert("targets".to_owned(), json!(targets));
     }
     Ok(out)
 }

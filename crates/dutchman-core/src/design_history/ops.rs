@@ -388,6 +388,41 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
+/// Resolve implicit merge targets from stored identities, never spatial guesses.
+fn implicit_join_targets(feature: &str, plan: &Plan) -> Result<Option<Vec<String>>, String> {
+    let Some(inventory) = plan.join_inventories.get(feature) else {
+        return Ok(None);
+    };
+    let before = inventory
+        .get("before")
+        .and_then(Value::as_array)
+        .ok_or("its merge input bodies are not stated")?;
+    let ids = before
+        .iter()
+        .map(|v| v.as_str().map(str::to_owned))
+        .collect::<Option<Vec<_>>>()
+        .ok_or("its merge input identities are not stated")?;
+    if ids.len() == 1 {
+        return Ok(Some(ids));
+    }
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let refusal = format!("unread join targets are not supported yet with {} input bodies without an unambiguous stored result", ids.len());
+    let after = inventory
+        .get("after")
+        .and_then(Value::as_array)
+        .ok_or_else(|| refusal.clone())?;
+    let targets: Vec<_> = ids
+        .into_iter()
+        .filter(|id| !after.iter().any(|v| v.as_str() == Some(id.as_str())))
+        .collect();
+    if targets.is_empty() {
+        return Err(refusal);
+    }
+    Ok(Some(targets))
+}
+
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
@@ -420,6 +455,14 @@ fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str
             != Some("unread")
     {
         return required_op(output);
+    }
+    if output.get("body") == Some(&json!({"kind":"solid"}))
+        && boolean
+            == &json!({"kind":"apply", "op":{"kind":"join"},
+            "targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}})
+        && implicit_join_targets(feature, plan)?.is_some()
+    {
+        return Ok("join");
     }
     let refusal = "unread join targets are not supported yet when an earlier body may exist";
     let position = plan.positions.get(feature).ok_or(refusal)?;
@@ -874,6 +917,15 @@ fn extrude(
         }
     }
     row.insert("op".to_owned(), json!(extrude_op(output, feature, plan)?));
+    if output
+        .pointer("/boolean/targets/picks/kind")
+        .and_then(Value::as_str)
+        == Some("unread")
+    {
+        if let Some(targets) = implicit_join_targets(feature, plan)? {
+            row.insert("merge_targets".into(), json!(targets));
+        }
+    }
     if let Some(solid) = solid(output)? {
         row.insert("solid".to_owned(), json!(solid));
     }
@@ -2214,6 +2266,36 @@ mod sheet_output_tests {
 #[cfg(test)]
 mod boolean_target_tests {
     use super::*;
+
+    #[test]
+    fn unread_merge_uses_input_and_result_identities() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let output = json!({"body":{"kind":"solid"},"boolean":json!({"kind":"apply","op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}})});
+        plan.join_inventories
+            .insert("consumer".into(), json!({"before":["a"],"after":null}));
+        assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "join");
+        assert_eq!(
+            implicit_join_targets("consumer", &plan).unwrap().unwrap(),
+            ["a"]
+        );
+        plan.join_inventories.insert(
+            "consumer".into(),
+            json!({"before":["a","b"],"after":["b","c"]}),
+        );
+        assert_eq!(
+            implicit_join_targets("consumer", &plan).unwrap().unwrap(),
+            ["a"]
+        );
+        assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "join");
+        for after in [Value::Null, json!(["a", "b", "c"])] {
+            plan.join_inventories
+                .insert("consumer".into(), json!({"before":["a","b"],"after":after}));
+            assert!(extrude_op(&output, "consumer", &plan)
+                .unwrap_err()
+                .contains("2 input bodies"));
+        }
+    }
 
     #[test]
     fn explicit_targets_must_equal_the_complete_input_body_set() {

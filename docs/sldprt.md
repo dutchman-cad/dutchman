@@ -289,3 +289,12 @@ curved faces against the source. Exact curved boundaries are not guaranteed. Thi
 is not proof that a surface was tessellated: planar faces can already be present in the
 stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
 analytic surfaces from those planes.
+
+SolidWorks extrudes with Merge result can use a stored solid input inventory when the
+join target list is unread. A sole input body is the target. With multiple input
+bodies, only identities absent from the stored result are selected; Dutchman does
+not infer contacts from geometry. Missing or inconclusive result states keep the
+original geometry with a reason naming the input body count. Scoped implicit merges
+require SolidCraft 0.52 or newer and an earlier mapped name for each target body.
+The typed join states merge semantics; a separate native Merge result flag is not
+exposed by this diagnostic.
