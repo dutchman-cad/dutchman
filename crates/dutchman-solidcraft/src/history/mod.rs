@@ -3000,6 +3000,7 @@ pub(crate) fn prove_blends(
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
     mut result: impl FnMut(&History, u64, bool) -> infer::Fit,
+    mut checkpoint: impl FnMut(&History, u64, &str) -> Result<infer::Fit, String>,
 ) {
     let Ok(history) = &mut mapping.result else {
         return;
@@ -3296,26 +3297,24 @@ pub(crate) fn prove_blends(
             // result frame. Never guess a translation or choose the opposite end face.
             let final_state = result_proof == Some(true) && history.stop.is_none();
             let fit = if final_state {
-                measure(history, infer::MEASURE_BUDGET)
+                Ok(measure(history, infer::MEASURE_BUDGET))
             } else {
-                infer::Fit::Unknown
-            };
-            let refusal = match fit {
-                infer::Fit::Matches(measure)
-                    if measure.deviation.is_some_and(|deviation| deviation.within()) => None,
-                infer::Fit::Matches(measure) if measure.deviation.is_some() => {
-                    measure.deviation.map(|deviation| format!(
-                        "a face extrude on an imported base is not supported yet without a matching source result check: surfaces differ by {:.6} mm",
-                        deviation.max
-                    ))
+                // Before the end, the source's own result after this feature is the check.
+                let id = history
+                    .features
+                    .get(at)
+                    .and_then(|feature| feature.get("id"))
+                    .and_then(Value::as_u64);
+                let source = mapping
+                    .features
+                    .get(pending.outcome)
+                    .and_then(|outcome| outcome.source_id.as_deref());
+                match id.zip(source) {
+                    Some((id, source)) => checkpoint(history, id, source),
+                    None => Err(NO_RESULT_AFTER.to_owned()),
                 }
-                infer::Fit::Differs(why) => Some(format!(
-                    "a face extrude on an imported base is not supported yet without a matching source result check: {why}"
-                )),
-                infer::Fit::Unknown | infer::Fit::Matches(_) => Some(
-                    "a face extrude on an imported base is not supported yet without a matching source result check".to_owned()
-                ),
             };
+            let refusal = base_face_refusal(fit);
             if let Some(reason) = refusal {
                 if let Some(outcome) = mapping.features.get_mut(pending.outcome) {
                     outcome.status = FeatureStatus::Blocked;
@@ -3330,6 +3329,25 @@ pub(crate) fn prove_blends(
     if let Some((source, reason)) = first {
         shorten(mapping, source, reason);
     }
+}
+
+/// The source stores no result after a feature, so there is nothing to check it against.
+pub(crate) const NO_RESULT_AFTER: &str = "the source states no result after this feature";
+
+/// Why a face extrude on an imported base is refused after `fit`, its comparison with the
+/// source's result; `None` when the surfaces match.
+fn base_face_refusal(fit: Result<infer::Fit, String>) -> Option<String> {
+    const REFUSAL: &str = "a face extrude on an imported base is not supported yet without a matching source result check";
+    let why = match fit {
+        Ok(infer::Fit::Matches(measure)) => match measure.deviation {
+            Some(deviation) if deviation.within() => return None,
+            Some(deviation) => Some(format!("surfaces differ by {:.6} mm", deviation.max)),
+            None => None,
+        },
+        Ok(infer::Fit::Differs(why)) | Err(why) => Some(why),
+        Ok(infer::Fit::Unknown) => None,
+    };
+    Some(why.map_or_else(|| REFUSAL.to_owned(), |why| format!("{REFUSAL}: {why}")))
 }
 
 /// Maps, just before `feature`, each sketch it uses that the source keeps without a timeline
@@ -4712,6 +4730,37 @@ fn describe(feature: &Value) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_base_face_extrude_needs_a_matching_source_result() {
+        let fit = |max| {
+            infer::Fit::Matches(infer::Measure {
+                against: dutchman_core::InferredAgainst::OriginalShape,
+                deviation: Some(crate::verify::Deviation {
+                    max,
+                    size: 10.0,
+                    faces: Some((6, 6)),
+                }),
+            })
+        };
+        assert_eq!(super::base_face_refusal(Ok(fit(0.0))), None);
+        let differs = super::base_face_refusal(Ok(fit(1.5))).unwrap();
+        assert!(
+            differs.ends_with("surfaces differ by 1.500000 mm"),
+            "{differs}"
+        );
+        let differs =
+            super::base_face_refusal(Ok(infer::Fit::Differs("a body's area differs".to_owned())))
+                .unwrap();
+        assert!(differs.ends_with(": a body's area differs"), "{differs}");
+        let missing = super::base_face_refusal(Err(super::NO_RESULT_AFTER.to_owned())).unwrap();
+        assert!(
+            missing.contains("without a matching source result check")
+                && missing.ends_with("the source states no result after this feature"),
+            "{missing}"
+        );
+        assert!(super::base_face_refusal(Ok(infer::Fit::Unknown)).is_some());
+    }
+
     use serde_json::json;
 
     use super::*;
