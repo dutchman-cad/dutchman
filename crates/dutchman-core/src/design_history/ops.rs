@@ -1577,6 +1577,20 @@ mod face_extent_tests {
         assert_eq!(row["value"]["extent"]["side"]["termination"]["offset"], 3.0);
         assert_eq!(row["value"]["start"]["face"]["value"]["state"], "input");
         assert_eq!(dependencies, vec![feature_id(1)]);
+        // Native from-face origins use the same historical witness proof as limits.
+        let surface =
+            json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},"normal":{"x":0,"y":0,"z":1}});
+        plan.input_topologies[0]["face_geometry"] =
+            json!([{"face":"test:brep:face#1","surface":surface}]);
+        let mut from_face = operation.clone();
+        from_face["origin"]["value"]["faces"]["picks"]["value"] = json!([{
+            "target":{"kind":"native"},"resolved":[{"kind":"face","value":"final-only"}],
+            "witness":{"surface":surface}}]);
+        let (from_row, _) = run(&from_face, &plan).unwrap();
+        assert_eq!(
+            from_row["value"]["start"]["face"]["value"]["faces"],
+            json!(["test:brep:face#1"])
+        );
         let mut face_profile = operation.clone();
         face_profile["profile"] = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
             "target":{"kind":"feature_result","value":feature_id(1)},

@@ -135,7 +135,7 @@ pub(super) fn faces(
 ) -> Result<Value, String> {
     let value = selection.ok_or("its extent face selection is missing")?;
     if value.pointer("/at/kind").and_then(Value::as_str) != Some("current") {
-        return super::body::historical(selection, feature, plan);
+        return input_faces(value, feature, &plan.input_topologies);
     }
     let _: cadmpeg_ir::design::selection::SetSelection = serde_json::from_value(value.clone())
         .map_err(|e| format!("its extent selection is not completely readable: {e}"))?;
@@ -190,6 +190,89 @@ pub(super) fn faces(
         }
     }
     Ok(json!({"kind":"faces","value":ids}))
+}
+
+// Like blend edges, extent faces must belong to the consumer's stored input state.
+// Native labels are provenance, never topology identities.
+fn input_faces(value: &Value, feature: &str, states: &[Value]) -> Result<Value, String> {
+    super::ops::refuse_stated(value, &["at", "picks"], &[])?;
+    if value.get("at") != Some(&json!({"kind":"input"}))
+        || kind(value.get("picks").unwrap_or(&Value::Null)) != Some("named")
+    {
+        return Err("its extent faces are not named input picks".into());
+    }
+    let picks = value
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .filter(|rows| !rows.is_empty() && rows.len() <= 10_000)
+        .ok_or("its extent face picks are missing or exceed the limit")?;
+    let mut inputs = states
+        .iter()
+        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature));
+    let state = inputs.next().ok_or("its input topology is missing")?;
+    if inputs.next().is_some() {
+        return Err("its input topology is ambiguous".into());
+    }
+    let members = state
+        .get("faces")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or("its input faces are missing")?;
+    let mut ids = Vec::new();
+    for pick in picks {
+        super::ops::refuse_stated(pick, &["target", "resolved", "witness", "native"], &[])?;
+        let target = pick.get("target").ok_or("its extent pick has no target")?;
+        if kind(target) != Some("native") && !super::body::topology_target(target, "face") {
+            return Err("its extent pick is not a face".into());
+        }
+        let resolved = pick
+            .get("resolved")
+            .filter(|v| !v.is_null())
+            .map(|v| {
+                v.as_array()
+                    .filter(|v| v.len() == 1)
+                    .and_then(|v| v.first())
+                    .filter(|v| kind(v) == Some("face"))
+                    .and_then(|v| payload(v).as_str())
+                    .ok_or("its extent pick must resolve to one face")
+            })
+            .transpose()?;
+        let id = if let Some(id) =
+            resolved.filter(|id| members.iter().any(|v| v.as_str() == Some(id)))
+        {
+            id
+        } else {
+            let witness = pick.get("witness").filter(|v| !v.is_null())
+                .ok_or("its extent face pick has no resolved input face or witness; this is not supported yet")?;
+            super::ops::refuse_stated(witness, &["surface"], &[])?;
+            let surface = witness
+                .get("surface")
+                .filter(|v| v.is_object())
+                .ok_or("its extent face witness has no surface")?;
+            let geometry = state
+                .get("face_geometry")
+                .and_then(Value::as_array)
+                .filter(|rows| rows.len() <= 10_000)
+                .ok_or("its input face geometry is missing")?;
+            let mut matches = geometry
+                .iter()
+                .filter(|row| row.get("surface") == Some(surface))
+                .filter_map(|row| row.get("face").and_then(Value::as_str))
+                .filter(|id| members.iter().any(|v| v.as_str() == Some(id)));
+            let id = matches.next().ok_or("its extent face witness does not match the input geometry; this is not supported yet")?;
+            if matches.next().is_some() {
+                return Err("its extent face witness matches more than one input face".into());
+            }
+            id
+        };
+        if ids.contains(&id) {
+            return Err("its extent repeats a face identity".into());
+        }
+        ids.push(id);
+    }
+    Ok(
+        json!({"kind":"historical","value":{"state":state.get("id").ok_or("its input topology has no id")?,"faces":ids,"native":"design input faces"}}),
+    )
 }
 
 /// Recognize only a plane coincident with one face at the feature's input state.
@@ -650,5 +733,47 @@ mod face_operand_tests {
         assert_eq!(plane(&construction).unwrap()["origin"]["z"], 12.0);
         construction["after"] = json!(["test:design:feature#1"]);
         assert!(plane(&construction).is_err());
+    }
+}
+
+#[cfg(test)]
+mod input_proof_tests {
+    use super::*;
+
+    #[test]
+    fn to_face_proves_input_ids_and_unique_witnesses() {
+        let surface =
+            json!({"kind":"plane","origin":{"x":0,"y":0,"z":7},"normal":{"x":0,"y":0,"z":1}});
+        let states = vec![json!({"id":"input","input_of":"f","faces":["input-face"],
+            "face_geometry":[{"face":"input-face","surface":surface}]})];
+        let d = json!({});
+        let binder = Binder::new(&d);
+        let run = |pick: Value| {
+            let target = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"to_geometry","value":{"target":target}}});
+            extrude_selected(&span, &binder, |v| input_faces(v, "f", &states))
+        };
+        for pick in [
+            json!({"target":{"kind":"native"},"resolved":[{"kind":"face","value":"input-face"}]}),
+            json!({"target":{"kind":"native"},"resolved":[{"kind":"face","value":"final-only"}],"witness":{"surface":surface}}),
+            json!({"target":{"kind":"native"},"witness":{"surface":surface}}),
+        ] {
+            let (row, _) = run(pick).unwrap();
+            assert_eq!(
+                row["side"]["termination"]["target"]["value"]["faces"],
+                json!(["input-face"])
+            );
+        }
+        let mut mismatch = surface.clone();
+        mismatch["origin"]["z"] = json!(99);
+        assert!(
+            run(json!({"target":{"kind":"native"},"witness":{"surface":mismatch}}))
+                .unwrap_err()
+                .contains("does not match")
+        );
+        assert!(run(json!({"target":{"kind":"native"}}))
+            .unwrap_err()
+            .contains("no resolved input face or witness"));
     }
 }
