@@ -1735,8 +1735,12 @@ fn stored_state(
     if stored.next().is_some() {
         return None;
     }
-    ir.resolved_evaluation_state(&evaluation.id, &ResourceLimits::desktop())
-        .ok()
+    crate::design_history::states::resolved_evaluation_state(
+        ir,
+        &evaluation.id,
+        &ResourceLimits::desktop(),
+    )
+    .ok()
 }
 
 /// The configurations of the part by name, each with the document as that configuration holds

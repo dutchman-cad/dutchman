@@ -505,10 +505,70 @@ fn body_face_index_matches_scans_at_scale_and_with_duplicate_links() {
             names: Vec::new(),
             name_count: 0,
             faces: std::cell::OnceCell::new(),
+            sampled: std::cell::OnceCell::new(),
         };
         assert!(state.faces.get().is_none());
         let first = state.faces();
         assert!(std::ptr::eq(first, state.faces()));
         assert_eq!(first.by_body, index.by_body);
     }
+}
+
+#[test]
+fn sampling_cache_reuses_success_and_failure_without_changing_pick_identity() {
+    for empty in [false, true] {
+        let ir =
+            history(|earlier, nothing| vec![state(1, 1, if empty { nothing } else { earlier })]);
+        let index = super::StateIndex::new(&ir);
+        assert_eq!(
+            index.resolution_calls.get(),
+            0,
+            "index construction is lazy"
+        );
+        let feature = feature_id(2);
+        let implicit = index.input_topology(&feature);
+        let at = json!({"kind":"pinned","value":{"kind":"after",
+            "value":{"kind":"feature","value":feature_id(1)}}});
+        let pinned = index.pinned_input_topology(&feature, &at);
+        assert_eq!(index.resolution_calls.get(), 1);
+        let stored = index.resolved.borrow();
+        let cached = stored
+            .get("test:design:evaluation#1")
+            .unwrap()
+            .as_ref()
+            .unwrap();
+        assert!(cached.sampled.get().is_some());
+        assert_eq!(cached.sampled.get().unwrap().is_none(), empty);
+        if empty {
+            assert!(implicit.is_none());
+            assert!(pinned.is_none());
+        } else {
+            let mut expected = implicit.unwrap();
+            expected["id"] = json!(format!("{feature}:test:design:evaluation#1:design-input"));
+            expected["selection_at"] = at;
+            assert_eq!(pinned.unwrap(), expected);
+        }
+    }
+}
+
+#[test]
+fn empty_output_does_not_resolve_its_predecessor_and_missing_content_is_cached() {
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    let index = super::StateIndex::new(&ir);
+    assert!(index.made_by(&feature_id(2)).is_empty());
+    assert_eq!(index.resolution_calls.get(), 1);
+    assert_eq!(index.resolved.borrow().len(), 1);
+    let mut ir = ir;
+    ir.design.evaluations.first_mut().unwrap().content = None;
+    let index = super::StateIndex::new(&ir);
+    for _ in 0..4 {
+        assert!(index.records("test:design:evaluation#1").is_none());
+    }
+    assert_eq!(index.resolution_calls.get(), 0);
+    assert!(index
+        .resolved
+        .borrow()
+        .get("test:design:evaluation#1")
+        .unwrap()
+        .is_none());
 }

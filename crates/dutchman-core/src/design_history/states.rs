@@ -24,6 +24,36 @@ use cadmpeg_ir::document::Topology;
 use cadmpeg_ir::CadIr;
 use serde_json::{json, Value};
 
+/// Count actual resolver calls when the profiling worker opts in. The JSON
+/// diagnostic is separate from progress records and does not change reports.
+///
+/// # Errors
+///
+/// Returns cadmpeg's original resolution error without changing limits or semantics.
+#[doc(hidden)]
+pub fn resolved_evaluation_state(
+    ir: &CadIr,
+    id: &cadmpeg_ir::design::ids::EvaluationId,
+    limits: &ResourceLimits,
+) -> Result<
+    cadmpeg_ir::design::edit::state_view::ResolvedState,
+    cadmpeg_ir::design::edit::state_view::StateResolutionError,
+> {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    if *ENABLED.get_or_init(|| std::env::var_os("DUTCHMAN_PROFILE_STATES").is_some()) {
+        let count = CALLS
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            .saturating_add(1);
+        use std::io::Write as _;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "{{\"dutchman_state_resolution_calls\":{count}}}"
+        );
+    }
+    ir.resolved_evaluation_state(id, limits)
+}
+
 /// A body only a stored state of the history holds.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StateBody {
@@ -226,6 +256,7 @@ pub struct StateIndex<'a> {
     pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
     final_bodies: BTreeSet<&'a str>,
     final_faces: OnceCell<BodyFaces>,
+    resolution_calls: std::cell::Cell<usize>,
 }
 
 struct StoredState {
@@ -233,6 +264,7 @@ struct StoredState {
     names: Vec<Value>,
     name_count: usize,
     faces: OnceCell<BodyFaces>,
+    sampled: OnceCell<Option<Value>>,
 }
 
 /// Face membership is independent of body placement. Build it once per queried topology,
@@ -333,6 +365,7 @@ impl<'a> StateIndex<'a> {
                 .map(|body| body.id.as_str())
                 .collect(),
             final_faces: OnceCell::new(),
+            resolution_calls: std::cell::Cell::new(0),
         }
     }
 
@@ -346,13 +379,21 @@ impl<'a> StateIndex<'a> {
         resolved
             .entry(evaluation.id.as_str().to_owned())
             .or_insert_with(|| {
-                let state = self
-                    .ir
-                    .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
-                    .ok()?;
+                // cadmpeg selects the first id, including duplicate evaluation ids.
+                self.evaluations
+                    .ids
+                    .get(evaluation.id.as_str())?
+                    .content
+                    .as_ref()?;
+                self.resolution_calls
+                    .set(self.resolution_calls.get().saturating_add(1));
+                let state =
+                    resolved_evaluation_state(self.ir, &evaluation.id, &ResourceLimits::default())
+                        .ok()?;
                 Some(Rc::new(StoredState {
                     records: Rc::new(state.records().clone()),
                     faces: OnceCell::new(),
+                    sampled: OnceCell::new(),
                     name_count: state.names().len(),
                     names: state
                         .names()
@@ -569,6 +610,9 @@ fn made_by_in(index: &StateIndex<'_>, feature: &str) -> Vec<StateBody> {
     let Some((evaluation, after, records)) = bodies(index, place.scope, &place.after) else {
         return Vec::new();
     };
+    if after.is_empty() {
+        return Vec::new();
+    }
     let before = bodies(index, place.scope, &place.before)
         .map(|(_, bodies, _)| bodies)
         .unwrap_or_default();
@@ -611,6 +655,9 @@ fn final_outputs_at(index: &StateIndex<'_>, place: Option<&Place<'_>>) -> Vec<St
     let Some((_, after, records)) = bodies(index, place.scope, &place.after) else {
         return Vec::new();
     };
+    if after.is_empty() {
+        return Vec::new();
+    }
     let before = bodies(index, place.scope, &place.before)
         .map(|(_, bodies, _)| bodies)
         .unwrap_or_default();
@@ -717,6 +764,21 @@ fn input_topology_in(
         (*evaluation)?
     };
     let state = index.resolve(evaluation)?;
+    let mut topology = state.sampled.get_or_init(|| sample_input(&state)).clone()?;
+    let fields = topology.as_object_mut()?;
+    fields.insert(
+        "id".into(),
+        json!(if pinned.is_some() {
+            format!("{feature}:{}:design-input", evaluation.id.as_str())
+        } else {
+            format!("{feature}:design-input")
+        }),
+    );
+    fields.insert("input_of".into(), json!(feature));
+    Some(topology)
+}
+
+fn sample_input(state: &StoredState) -> Option<Value> {
     // A state past the sampling bound is never sampled. Decide that on the typed
     // records before copying them to JSON: the copy of a
     // whole assembly's geometry for each blend ran a large assembly out of memory.
@@ -858,7 +920,7 @@ fn input_topology_in(
     }
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
     Some(json!({
-        "id": if pinned.is_some() { format!("{feature}:{}:design-input", evaluation.id.as_str()) } else { format!("{feature}:design-input") }, "input_of": feature, "bodies": bodies.keys().collect::<Vec<_>>(),
+        "bodies": bodies.keys().collect::<Vec<_>>(),
         "faces": kept, "edges": edges, "edge_geometry": sampled, "entity_names": entity_names,
         "face_geometry": face_geometry, "face_owners": owners,
         "body_writers": [], "vertices": [],

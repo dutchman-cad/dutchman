@@ -1206,3 +1206,6 @@ to a nearby evaluation. Missing input geometry remains a refusal.
 Projection borrows its serialized design for planning and copies it for sketch datum updates
 only when linked construction data needs patching. Body-to-face membership is indexed lazily
 per stored state and reused for output comparisons, including comparisons to final geometry.
+Repeated picks of the same stored evaluation reuse its sampled input topology, including
+sampling refusals. Empty output inventories do not require resolving a predecessor solely
+for output binding. Stored-state chain composition remains handled by cadmpeg.
