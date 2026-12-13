@@ -19,7 +19,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .collect();
     let mut wire = serde_json::to_value(&model.ir)?;
     if let Some(fields) = wire.as_object_mut() {
-        fields.insert("lane_input_topologies".into(), serde_json::to_value(states)?);
+        fields.insert(
+            "lane_input_topologies".into(),
+            serde_json::to_value(states)?,
+        );
     }
     serde_json::to_writer(std::io::stdout(), &wire)?;
     Ok(())

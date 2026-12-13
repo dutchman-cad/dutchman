@@ -131,12 +131,14 @@ mod tests {
             "kind":"circle", "center":{"x":2.0,"y":3.0,"z":4.0},
             "axis":{"x":0.0,"y":0.0,"z":1.0},
             "ref_direction":{"x":1.0,"y":0.0,"z":0.0}, "radius":5.0
-        })).unwrap();
+        }))
+        .unwrap();
         let placed = cadmpeg_ir::transform::Transform::affine([
             [1.0, 0.0, 0.0, 10.0],
             [0.0, 1.0, 0.0, 20.0],
             [0.0, 0.0, 1.0, 30.0],
-        ]).unwrap();
+        ])
+        .unwrap();
         let carrier = circle_carrier(&geometry, placed).unwrap();
         let center = carrier.get("center").unwrap();
         // The geometry vector wire form is shared with the input samples.
@@ -146,7 +148,8 @@ mod tests {
         let line: SolvedCurveGeometry = serde_json::from_value(json!({
             "kind":"line", "origin":{"x":0.0,"y":0.0,"z":0.0},
             "direction":{"x":1.0,"y":0.0,"z":0.0}
-        })).unwrap();
+        }))
+        .unwrap();
         assert!(circle_carrier(&line, placed).is_none());
     }
 }

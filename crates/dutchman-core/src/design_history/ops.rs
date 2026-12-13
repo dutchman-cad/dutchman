@@ -1405,7 +1405,10 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
                     "its resolved rule edge is not in the historical input topology".to_owned()
                 })?;
                 if matches.next().is_some() {
-                    return Err("its resolved rule edge is repeated in the historical input topology".into());
+                    return Err(
+                        "its resolved rule edge is repeated in the historical input topology"
+                            .into(),
+                    );
                 }
                 return Ok(edge);
             }
@@ -1848,13 +1851,30 @@ mod blend_tests {
             json!([{"target":{"kind":"native"},"resolved":[{"kind":"edge","value":"a"}]}]),
         ] {
             let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{"terms":[{"rule":{"kind":"native","value":"synthetic:unknown"}}],"resolved":result}}});
-            assert_eq!(blend_edges(&selection,"blend",std::slice::from_ref(&state)).unwrap()["value"]["edges"], json!(["a"]));
+            assert_eq!(
+                blend_edges(&selection, "blend", std::slice::from_ref(&state)).unwrap()["value"]
+                    ["edges"],
+                json!(["a"])
+            );
             selection["picks"]["value"]["resolved"] = json!([{"kind":"edge","value":"not-input"}]);
-            assert!(blend_edges(&selection,"blend",std::slice::from_ref(&state)).unwrap_err().contains("not in"));
+            assert!(
+                blend_edges(&selection, "blend", std::slice::from_ref(&state))
+                    .unwrap_err()
+                    .contains("not in")
+            );
             selection["picks"]["value"]["resolved"] = json!([]);
-            assert!(blend_edges(&selection,"blend",std::slice::from_ref(&state)).unwrap_err().contains("synthetic:unknown"));
-            selection["picks"]["value"]["resolved"] = json!([{"target":{"kind":"native"},"witness":{"point":{"x":0.,"y":0.,"z":0.}}}]);
-            assert!(blend_edges(&selection,"blend",std::slice::from_ref(&state)).unwrap_err().contains("identity"));
+            assert!(
+                blend_edges(&selection, "blend", std::slice::from_ref(&state))
+                    .unwrap_err()
+                    .contains("synthetic:unknown")
+            );
+            selection["picks"]["value"]["resolved"] =
+                json!([{"target":{"kind":"native"},"witness":{"point":{"x":0.,"y":0.,"z":0.}}}]);
+            assert!(
+                blend_edges(&selection, "blend", std::slice::from_ref(&state))
+                    .unwrap_err()
+                    .contains("identity")
+            );
         }
     }
 
