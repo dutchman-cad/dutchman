@@ -146,3 +146,10 @@ Synthetic ownership fixtures use complete codec/namespace identities and the
 neutral expression grammar (`1[mm]`), with explicit unit declarations and resolved
 caches. Current body selections use typed feature-result picks plus resolved
 body identities so target-set checks reach the intended historical input state.
+
+Whole design-region boundaries name their curve carriers without direction flags.
+For lines and conics, projection follows the unique chain of matching endpoints
+so adjacent regions can traverse a shared edge in opposite directions. A whole
+circle or ellipse used as a hole runs opposite to its outer-boundary direction.
+These remain whole sketch loops; recovering direction does not trim their curves
+or include unselected sketch geometry.

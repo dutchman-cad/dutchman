@@ -287,6 +287,54 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
         }
     }
 }
+/// Whole CurveRefs omit direction. Recover it from a unique endpoint chain,
+/// without turning whole carriers into trimmed operands or considering unpicked
+/// curves. Other curve families retain their existing whole-loop representation.
+pub(super) fn whole_ring(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+    hole: bool,
+) -> Result<Value, String> {
+    let edges = boundary
+        .as_array()
+        .ok_or("the selected boundary is not stated")?;
+    if edges.is_empty() || edges.len() > 4096 {
+        return Err("the selected boundary exceeds the supported size".into());
+    }
+    let mut selected = BTreeMap::new();
+    for edge in edges {
+        let id = text(edge, "entity").ok_or("a region boundary has no curve")?;
+        let geometry = geometries
+            .get(id)
+            .ok_or("a region boundary curve is not stated")?;
+        if !matches!(
+            text(geometry, "kind"),
+            Some("line" | "arc" | "circle" | "ellipse")
+        ) {
+            return Ok(boundary.clone());
+        }
+        selected.insert(id.to_owned(), geometry.clone());
+    }
+    let mut result = ring(boundary, &selected)?;
+    let closed_hole = hole
+        && selected.len() == 1
+        && selected.values().next().is_some_and(|g| {
+            text(g, "kind") == Some("circle")
+                || (text(g, "kind") == Some("ellipse") && g.get("bounds").is_none())
+        });
+    for edge in result.as_array_mut().into_iter().flatten() {
+        if let Some(fields) = edge.as_object_mut() {
+            fields.remove("interval");
+            // A single closed hole has no endpoint to determine its direction;
+            // its interior lies on the opposite side from the outer boundary.
+            if closed_hole {
+                fields.insert("reversed".into(), json!(true));
+            }
+        }
+    }
+    Ok(result)
+}
+
 pub(super) fn ring(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
@@ -402,6 +450,45 @@ pub(super) fn ring(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whole_carriers_recover_the_return_edge_without_trimming() {
+        let geometries = BTreeMap::from([
+            ("bottom".into(), line((0., 0.), (1., 0.))),
+            ("diagonal".into(), line((1., 0.), (0., 1.))),
+            ("return".into(), line((0., 0.), (0., 1.))),
+            // Unselected geometry must not prevent the selected loop closing.
+            ("unused".into(), json!({"kind":"nurbs"})),
+        ]);
+        let boundary = json!([{"entity":"bottom"},{"entity":"diagonal"},{"entity":"return"}]);
+        let result = whole_ring(&boundary, &geometries, false).unwrap();
+        assert_eq!(result[2]["reversed"], true);
+        assert!(result
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|edge| edge.get("interval").is_none()));
+    }
+
+    #[test]
+    fn whole_closed_hole_runs_opposite_to_the_outer_circle() {
+        let geometries = BTreeMap::from([("circle".into(), circle(0.))]);
+        let boundary = json!([{"entity":"circle"}]);
+        let outer = whole_ring(&boundary, &geometries, false).unwrap();
+        let hole = whole_ring(&boundary, &geometries, true).unwrap();
+        assert_ne!(outer[0]["reversed"], true);
+        assert_eq!(hole[0]["reversed"], true);
+        assert_eq!(hole[0]["entity"], "circle");
+        assert!(hole[0].get("interval").is_none());
+    }
+
+    #[test]
+    fn whole_spline_boundaries_keep_the_existing_carrier_representation() {
+        let geometries = BTreeMap::from([("spline".into(), json!({"kind":"nurbs"}))]);
+        let boundary = json!([{"entity":"spline"}]);
+        assert_eq!(whole_ring(&boundary, &geometries, false).unwrap(), boundary);
+    }
+
     fn circle(x: f64) -> Value {
         json!({"kind":"circle","center":{"u":x,"v":0.},"radius":1.})
     }

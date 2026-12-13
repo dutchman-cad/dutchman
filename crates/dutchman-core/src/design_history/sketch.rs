@@ -375,15 +375,12 @@ fn curve(curve: &Value) -> Result<Value, String> {
 
 impl Sketches<'_> {
     fn resolve_region(&self, sketch: &str, region: &Value) -> Result<Value, String> {
-        if !region
+        let fragmented = region
             .get("outer")
             .into_iter()
             .chain(rows(region, "holes"))
             .flat_map(|r| r.as_array().into_iter().flatten())
-            .any(|e| e.get("fragment").is_some())
-        {
-            return Ok(region.clone());
-        }
+            .any(|e| e.get("fragment").is_some());
         let entities = self
             .entities
             .get(sketch)
@@ -406,12 +403,24 @@ impl Sketches<'_> {
         }
         let mut result = region.clone();
         let object = result.as_object_mut().ok_or("the region is not stated")?;
+        let resolve = |boundary: &Value, hole| {
+            if fragmented {
+                fragments::ring(boundary, &curves)
+            } else if boundary
+                .as_array()
+                .is_some_and(|edges| edges.iter().any(|edge| edge.get("interval").is_some()))
+            {
+                Ok(boundary.clone())
+            } else {
+                fragments::whole_ring(boundary, &curves, hole)
+            }
+        };
         object.insert(
             "outer".into(),
-            fragments::ring(region.get("outer").unwrap_or(&Value::Null), &curves)?,
+            resolve(region.get("outer").unwrap_or(&Value::Null), false)?,
         );
         let holes = rows(region, "holes")
-            .map(|r| fragments::ring(r, &curves))
+            .map(|r| resolve(r, true))
             .collect::<Result<Vec<_>, _>>()?;
         object.insert("holes".into(), json!(holes));
         Ok(result)
@@ -420,6 +429,9 @@ impl Sketches<'_> {
     fn boundaries(&self, sketch: &str) -> Vec<Value> {
         let mut boundaries = Vec::new();
         for region in self.regions.get(sketch).into_iter().flatten() {
+            let Ok(region) = self.resolve_region(sketch, region) else {
+                continue;
+            };
             for ring in region.get("outer").into_iter().chain(
                 region
                     .get("holes")

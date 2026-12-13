@@ -304,8 +304,9 @@ fn design_curve(name: &str, kind: &str, value: Value) -> Value {
         "roles":[],"native_options":{},"source_settings":{}})
 }
 
-fn design_edge(name: &str, reversed: bool) -> Value {
-    json!({"entity":format!("test:design:sketch-entity#{name}"),"reversed":reversed})
+fn design_edge(name: &str) -> Value {
+    // CurveRef stores the carrier identity; direction is recovered from the ring.
+    json!({"entity":format!("test:design:sketch-entity#{name}")})
 }
 
 fn projected_regions(wire: &Value) -> &Vec<Value> {
@@ -332,9 +333,7 @@ fn a_selected_region_excludes_other_closed_geometry_of_its_sketch() {
         }
     }
     entities.extend(other);
-    let outer: Vec<_> = (0..4)
-        .map(|n| design_edge(&format!("1{n}"), false))
-        .collect();
+    let outer: Vec<_> = (0..4).map(|n| design_edge(&format!("1{n}"))).collect();
     let wire = design_regions(entities, vec![json!({"outer":outer,"holes":[]})]);
     let boundary = projected_boundary(&wire, &projected_regions(&wire)[0]);
     assert_eq!(wire["sketch_entities"].as_array().unwrap().len(), 8);
@@ -359,7 +358,7 @@ fn a_region_can_keep_an_outer_circle_and_an_inner_hole() {
     let wire = design_regions(
         entities,
         vec![json!({
-        "outer":[design_edge("outer",false)],"holes":[[design_edge("inner",true)]]})],
+        "outer":[design_edge("outer")],"holes":[[design_edge("inner")]]})],
     );
     let region = &projected_regions(&wire)[0];
     assert!(projected_boundary(&wire, region)[0]["entity"]
@@ -429,9 +428,14 @@ fn adjacent_regions_keep_the_shared_edge_in_each_directed_boundary() {
     let regions = [
         ["bottom-left", "divider", "top-left", "left"],
         ["bottom-right", "right", "top-right", "divider"],
-    ].into_iter().enumerate().map(|(index, names)| json!({
-        "outer":names.into_iter().map(|name| design_edge(name,index==1 && name=="divider")).collect::<Vec<_>>(),
-        "holes":[]})).collect();
+    ]
+    .into_iter()
+    .map(|names| {
+        json!({
+        "outer":names.into_iter().map(design_edge).collect::<Vec<_>>(),
+        "holes":[]})
+    })
+    .collect();
     let wire = design_regions(entities, regions);
     let regions = projected_regions(&wire);
     assert_eq!(regions.len(), 2);
