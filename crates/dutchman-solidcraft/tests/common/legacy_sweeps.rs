@@ -266,15 +266,21 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             } else {
                 data["plate"] = v.get("plate")?.clone();
                 data["inside_radius"] = lit(v.get("inside_radius")?.clone());
-                for key in ["relief", "transition"] {
-                    if let Some(value) = v.get(key) {
-                        let mut value = value.clone();
-                        for (name, operand) in value.as_object_mut()?.iter_mut() {
-                            if name != "form" {
-                                *operand = lit(operand.clone());
-                            }
+                if let Some(relief) = v.get("relief") {
+                    let mut relief = relief.clone();
+                    for (name, operand) in relief.as_object_mut()?.iter_mut() {
+                        if name != "form" {
+                            *operand = lit(operand.clone());
                         }
-                        data[key] = value;
+                    }
+                    data["relief"] = relief;
+                }
+                if let Some(transition) = v.get("transition") {
+                    if let Some(form) = transition.get("form") {
+                        data["transition_form"] = form.clone();
+                    }
+                    if let Some(radius) = transition.get("radius") {
+                        data["transition_radius"] = lit(radius.clone());
                     }
                 }
             }
@@ -538,7 +544,9 @@ mod tests {
             (
                 "sheet_metal_bend",
                 json!({"plate":"test:design:feature#4",
-                "inside_radius":2.0,"attachment":attachment}),
+                "inside_radius":2.0,"attachment":attachment,
+                "relief":{"form":"style_default","width":1.0,"depth":0.5,"minimum_remnant":0.0,"seam_gap":0.0},
+                "transition":{"form":"style_default","radius":0.0}}),
                 "attached_bend",
             ),
         ] {

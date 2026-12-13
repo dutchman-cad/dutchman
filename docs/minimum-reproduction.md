@@ -221,3 +221,7 @@ A captured body consumed by a feature belongs in an owned design state immediate
 that feature. Use its captured topology identity in resolved selections. An ambiguous
 unresolved selection needs two distinct captured bodies in that input state; a consumed-only
 record does not supply a producer for a tool evaluation. Do not substitute final geometry.
+
+Attached-bend reproductions must state their required relief data and use the design
+schema fields `transition_form` and `transition_radius`. The writer retains the same
+transition behavior; tests should keep their geometry and refusal assertions.

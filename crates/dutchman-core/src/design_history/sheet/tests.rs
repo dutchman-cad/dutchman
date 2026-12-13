@@ -309,7 +309,7 @@ fn attached_bends_preserve_the_explicit_plate_pair_and_own_input_edges() {
                 "resolved":[{"kind":"edge","value":"test:geometry:edge#attachment"}]}]}},
             "inside_radius":{"kind":"literal","value":2.0},
             "relief":{"form":"style_default","width":{"kind":"literal","value":1.0},"depth":{"kind":"literal","value":0.5},"minimum_remnant":{"kind":"literal","value":0.0},"seam_gap":{"kind":"literal","value":0.0}},
-            "transition":{"form":"style_default","radius":{"kind":"literal","value":0.0}}}),
+            "transition_form":"style_default","transition_radius":{"kind":"literal","value":0.0}}),
         );
         // Exercise the pinned wire type as well as the projection.
         let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
@@ -331,6 +331,7 @@ fn attached_bends_preserve_the_explicit_plate_pair_and_own_input_edges() {
             json!(["test:geometry:edge#attachment"])
         );
         assert_eq!(row["value"]["relief"]["width"], 1.0);
+        assert_eq!(row["value"]["transition"]["form"], "style_default");
         assert_eq!(row["value"]["transition"]["radius"], 0.0);
     }
 }
