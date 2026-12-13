@@ -159,6 +159,8 @@ type Env = Box<dyn Fn(&str) -> Option<String>>;
 /// Finds, saves and forgets the Onshape keys. Lookup order: environment variables, then the
 /// system credential store, then the private file.
 pub struct Store {
+    // Internal staging switch. All constructors leave managed-token discovery off.
+    pub(super) oauth: bool,
     pub(super) env: Env,
     system: Option<Box<dyn Backend>>,
     file: Option<Box<dyn Backend>>,
@@ -180,6 +182,7 @@ impl Store {
         file: Option<Box<dyn Backend>>,
     ) -> Self {
         Self {
+            oauth: false,
             env: Box::new(env),
             system,
             file,
