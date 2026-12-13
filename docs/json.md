@@ -2599,3 +2599,10 @@ boundary in global design timeline order, across streams and scopes.
 Where a design scope stores no evaluation, a blend's `edges` may be `kind: "carrier_edge"`:
 `value.edges` lists each pick's witness `curve` (a `line` or `circle` in model coordinates) and,
 where the source names it, the producing `feature`.
+
+Resolved design sketch blocks expanded into ordinary editable entities report the
+informational loss code `history/sketch-block-expanded`. Their projected sketch
+feature's existing `source_properties` map includes `block_expansion_note`, stating
+that the target stores expanded geometry without a reusable block definition.
+This note does not indicate a blocked feature. Unresolved placement or unsupported
+internal constraint placement still produces the existing named sketch refusal.
