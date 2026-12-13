@@ -9273,6 +9273,232 @@ fn dropzone_screenshots() {
     }
 }
 
+/// Synthetic completed batch, all three groups, landscape, both languages and themes.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders batch summary screenshots"]
+fn batch_summary_screenshots() {
+    batch_review_screenshots(false);
+}
+
+/// Frozen private review, with a result for each problem file; never presses Send.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders private batch review screenshots"]
+fn batch_private_review_screenshots() {
+    batch_review_screenshots(true);
+}
+
+#[cfg(feature = "test-support")]
+fn batch_review_screenshots(private_review: bool) {
+    let test = if private_review {
+        "batch_private_review_screenshots"
+    } else {
+        "batch_summary_screenshots"
+    };
+    if std::env::var_os("DUTCHMAN_BATCH_SHOTS_CHILD").is_none() {
+        for locale in ["en-US", "de-DE"] {
+            let state = screenshot_state::State::new();
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", test])
+                .env("DUTCHMAN_BATCH_SHOTS_CHILD", locale)
+                .env("DUTCHMAN_LANGUAGE", locale)
+                .env("LC_ALL", format!("{locale}.UTF-8"))
+                .envs(state.env())
+                .status()
+                .unwrap();
+            assert!(status.success());
+        }
+        let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+        let state = if private_review {
+            "batch-review"
+        } else {
+            "batch-summary"
+        };
+        let mut comparison = String::from("| Theme | English | German |\n|---|---|---|\n");
+        for theme in ["day", "night"] {
+            comparison.push_str(&format!("| {theme} | ![English]({state}-en-US-{theme}.png) | ![German]({state}-de-DE-{theme}.png) |\n"));
+        }
+        std::fs::write(dir.join(format!("{state}-comparison.md")), comparison).unwrap();
+        return;
+    }
+    let locale = std::env::var("DUTCHMAN_BATCH_SHOTS_CHILD").unwrap();
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut index = String::new();
+    let demo = screenshot_state::demo();
+    let german = locale == "de-DE";
+    let perfect = if german {
+        "Perfekt konvertiert: 1"
+    } else {
+        "Converted perfectly: 1"
+    };
+    let problems = if german {
+        "Echte Probleme: 2"
+    } else {
+        "Real problems: 2"
+    };
+    let notes = if german {
+        "Nur Hinweise: 1"
+    } else {
+        "Notes only: 1"
+    };
+    let send = if german {
+        "Privat senden: 2"
+    } else {
+        "Send privately: 2"
+    };
+    for (theme, name) in [
+        (ThemePreference::Light, "day"),
+        (ThemePreference::Dark, "night"),
+    ] {
+        let mut harness = Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .build_eframe(|cc| test_app(cc));
+        harness.ctx.set_theme(theme);
+        let rows = [
+            ("bracket.f3d", serde_json::json!({"ok": true, "mode": "history", "verification": {"status": "verified"}, "losses": []})),
+            ("housing.f3d", serde_json::json!({"ok": true, "verification": {"status": "differs"}, "losses": []})),
+            ("handle.f3d", serde_json::json!({"ok": true, "verification": {"status": "flattened"}, "losses": []})),
+            ("cover.f3d", serde_json::json!({"ok": true, "losses": [{"level": "Info", "subject": "seam edges", "message": "Seam edges kept on the imported body"}]})),
+        ].into_iter().map(|(name, report)| dutchman_gui::app::Row {
+            input: { let path = demo.join(name); std::fs::write(&path, b"synthetic screenshot source").unwrap(); path }, output: Some(PathBuf::from(name).with_extension("sc")),
+            status: Status::Converted, progress: None, report: Some(report), job: None, size: None,
+        }).collect();
+        harness.state_mut().set_out_dir(demo.join("Converted"));
+        harness.state_mut().preview_batch_for_test(rows);
+        harness.run_steps(8);
+        harness.get_by_label(perfect).scroll_to_me();
+        harness.run_steps(8);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
+        let open_action = if german {
+            "In SolidCraft öffnen"
+        } else {
+            "Open it in SolidCraft"
+        };
+        let problem_action = if german {
+            "Senden Sie die Dateien, damit Dutchman sie beheben kann"
+        } else {
+            "Send them so Dutchman can fix them"
+        };
+        for label in [perfect, problems, notes, send, open_action, problem_action] {
+            assert!(
+                window.contains_rect(harness.get_by_label(label).rect()),
+                "{locale}: {label} clipped"
+            );
+        }
+        let note_explanation = if german {
+            "Diese Hinweise ändern die Form nicht."
+        } else {
+            "These notes don't change the shape."
+        };
+        assert!(
+            harness.query_by_label(note_explanation).is_none(),
+            "notes must start collapsed"
+        );
+        let state = if private_review {
+            harness.get_by_label(send).click();
+            harness.run_steps(8);
+            harness
+                .get_by_label(if german {
+                    "Privaten Stapel-Upload prüfen"
+                } else {
+                    "Review private batch upload"
+                })
+                .scroll_to_me();
+            harness.run_steps(8);
+            for file in ["housing.f3d", "handle.f3d"] {
+                let label = demo.join(file).display().to_string();
+                assert!(
+                    window.contains_rect(harness.get_by_label(&label).rect()),
+                    "{locale}: {file} clipped"
+                );
+            }
+            let ready = if german {
+                "Bereit; noch nichts gesendet"
+            } else {
+                "Ready; nothing sent yet"
+            };
+            let summary = if german {
+                "Zusammenfassung zum Senden"
+            } else {
+                "Summary to send"
+            };
+            assert_eq!(harness.query_all_by_label(summary).count(), 2);
+            assert_eq!(harness.query_all_by_label(ready).count(), 2);
+            for result in harness.query_all_by_label(ready) {
+                assert!(
+                    window.contains_rect(result.rect()),
+                    "{locale}: per-file result clipped"
+                );
+            }
+            let controls = if locale == "de-DE" {
+                ["Senden", "Abbrechen"]
+            } else {
+                ["Send", "Cancel"]
+            };
+            let consent = if locale == "de-DE" {
+                "Prüfen Sie jede Zusammenfassung und Datei unten. Erst wenn Sie „Senden“ drücken, wird etwas hochgeladen. „Senden“ lädt sie privat zu uns hoch; Ihre Protokolle bleiben auf diesem Computer, und die Dateien werden nie als öffentliche Tests verwendet."
+            } else {
+                "Check each summary and file below. Nothing is uploaded until you press Send. Send uploads them privately to us; your logs stay on this computer, and the files are never used as public tests."
+            };
+            for label in [
+                if german {
+                    "Privaten Stapel-Upload prüfen"
+                } else {
+                    "Review private batch upload"
+                },
+                consent,
+                &demo.join("housing.f3d").display().to_string(),
+            ] {
+                assert!(
+                    window.contains_rect(harness.get_by_label(label).rect()),
+                    "{locale}: {label} clipped at review top"
+                );
+            }
+            shot(&mut harness, &dir, &mut index, &format!("batch-review-top-{locale}"), name,
+                "Synthetic private batch review at the top: heading, consent and first file; nothing sent.");
+            // The summaries come before the controls, so reveal the bottom of the
+            // results panel before checking and capturing the action buttons.
+            // AccessKit scroll requests do not move this ScrollArea, so wheel it down with the
+            // pointer over the results panel, as a person would.
+            let over_results = harness.get_by_label(consent).rect().center();
+            let footer_top = harness.get_by_label("Convert").rect().top();
+            for _ in 0..40 {
+                let last_control = harness.get_by_label(controls[1]).rect();
+                if window.contains_rect(last_control) && last_control.bottom() <= footer_top {
+                    break;
+                }
+                harness.hover_at(over_results);
+                harness.event(egui::Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: egui::vec2(0.0, -120.0),
+                    modifiers: egui::Modifiers::NONE,
+                });
+                harness.run_steps(2);
+            }
+            harness.run_steps(4);
+            for label in controls {
+                let rect = harness.get_by_label(label).rect();
+                assert!(
+                    window.contains_rect(rect),
+                    "{locale}: {label} clipped at {rect:?}"
+                );
+                assert!(
+                    rect.bottom() <= footer_top,
+                    "{locale}: {label} covered by bottom bar at {rect:?}"
+                );
+            }
+            "batch-review-bottom"
+        } else {
+            "batch-summary"
+        };
+        shot(&mut harness, &dir, &mut index, &format!("{state}-{locale}"), name,
+            "Synthetic completed batch; English and German at 1280×800. Private review shows per-file readiness; nothing sent.");
+    }
+    std::fs::write(dir.join(format!("{test}-{locale}.md")), index).unwrap();
+}
+
 /// CI's screenshots workflow runs this integration target with test-support enabled.
 #[cfg(feature = "test-support")]
 #[test]
