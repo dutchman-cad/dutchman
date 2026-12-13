@@ -1140,3 +1140,9 @@ missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
+
+Component history keeps the design parameters its features reference, including their
+parameter dependencies, even when the complete parameter table cannot be projected.
+Bindings use the full parameter identity, including member-document qualifiers and source
+paths; similarly named parameters in other components are not substitutes. A binding still
+needs a resolved numeric value.
