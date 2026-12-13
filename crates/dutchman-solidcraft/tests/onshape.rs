@@ -676,6 +676,12 @@ fn typed_parameter_plate(kind: ParameterPlate) -> (Model, Report) {
         second["unit"] = first["unit"].clone();
     }
     if fallback {
+        for parameter in [&mut first, &mut second] {
+            parameter.get_mut("source_settings").unwrap().as_object_mut().unwrap().insert(
+                "dutchman:retain_without_sketches".to_owned(),
+                json!({"kind":"bool","value":{"kind":"literal","value":true}}),
+            );
+        }
         // A complete typed sketch whose attachment has not been resolved cannot map.
         wire["design"]["sketches"][0]["plane"]
             .as_object_mut()

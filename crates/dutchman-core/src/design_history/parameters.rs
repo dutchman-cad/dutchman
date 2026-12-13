@@ -27,6 +27,8 @@ pub struct Parameter {
     /// The declared length display unit, or the canonical display unit when undeclared.
     /// Evaluated values remain in canonical units.
     pub display_unit: Option<&'static str>,
+    /// Explicit source capability to retain parameters without mapped sketches.
+    pub retain_without_sketches: bool,
     pub entry: ParameterEntry,
 }
 
@@ -236,6 +238,9 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             } else {
                 None
             },
+            retain_without_sketches: row
+                .pointer("/source_settings/dutchman:retain_without_sketches/value/value")
+                .and_then(Value::as_bool) == Some(true),
             entry: ParameterEntry {
                 name: name.into(),
                 value,

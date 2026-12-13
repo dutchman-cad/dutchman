@@ -125,7 +125,8 @@ conversion falls back to the STEP body. Sketch dimensions and blind extrude dept
 that use `#name` retain the parameter dependency, including symmetric extrudes.
 The reader evaluates lengths in millimeters while keeping literal units in the
 written expression and a compatible display unit on design parameters. Neutral
-design-level parameters remain available when no sketch maps. Declared length
+design-level parameters remain available when no sketch maps when the source
+explicitly states that retention capability. Declared length
 units (millimeters, centimeters, meters, inches, or feet) are retained for display
 while evaluated lengths remain in millimeters. Feature properties identify
 symmetric parameters measured over the total span.

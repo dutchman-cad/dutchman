@@ -502,3 +502,17 @@ fn composite_declared_units_keep_the_existing_fallback() {
     row["unit"] = json!([{"symbol":"mm","power":2}]);
     assert_eq!(read(&document(vec![row]), "part").source, Source::Declined);
 }
+
+#[test]
+fn retaining_parameters_without_sketches_requires_an_explicit_capability() {
+    let mut row = parameter("p", 0, None);
+    assert!(!read(&document(vec![row.clone()]), "part").rows[0].retain_without_sketches);
+    for enabled in [false, true] {
+        row.as_object_mut().unwrap().insert("source_settings".to_owned(), json!({
+            "dutchman:retain_without_sketches":{"kind":"bool",
+                "value":{"kind":"literal","value":enabled}}
+        }));
+        assert_eq!(read(&document(vec![row.clone()]), "part").rows[0]
+            .retain_without_sketches, enabled);
+    }
+}

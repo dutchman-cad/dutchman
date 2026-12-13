@@ -126,3 +126,8 @@ Typed history fixture builders must use the direct CADIR reader after editing
 `design` records. The legacy-edit test adapter is for edits to projected model
 rows; a stale cube projection can otherwise replace the newly built history.
 Keep source bundle conversions on their public reader route.
+
+Fallback parameter retention is an explicit capability: a typed parameter can
+state `dutchman:retain_without_sketches` as a literal Boolean source setting.
+Ownerless parameters alone do not opt in; generic native fallback archives keep
+their previous output. Synthetic Onshape fallback fixtures state this capability.

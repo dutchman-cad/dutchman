@@ -13,16 +13,6 @@ pub(super) fn project(
     let _: cadmpeg_ir::design::ops::swept::Sweep = serde_json::from_value(operation.clone())
         .map_err(|e| format!("the sweep is not completely readable: {e}"))?;
     native_options(operation)?;
-    // Even recognized neutral settings remain outside the supported projection.
-    for field in ["native_options", "source_settings"] {
-        if operation
-            .get(field)
-            .and_then(Value::as_object)
-            .is_none_or(|m| !m.is_empty())
-        {
-            return Err(format!("sweep {field} are not supported yet"));
-        }
-    }
     let sketches_rows: Vec<Value> = super::json::rows(&plan.design, "sketches")
         .chain(super::json::rows(&plan.design, "spatial_sketches"))
         .cloned()
@@ -502,9 +492,6 @@ fn extent_row(extent: &Value) -> Result<Value, String> {
     Ok(Value::Object(row))
 }
 
-#[cfg(test)]
-mod tests;
-
 /// Name every sketch carrier read by the normalized operand and verify its rows.
 pub(super) fn dependencies(
     row: &Value,
@@ -540,6 +527,9 @@ pub(super) fn dependencies(
     }
     Ok(dependencies.into_iter().collect())
 }
+
+#[cfg(test)]
+mod tests;
 
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
