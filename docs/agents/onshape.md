@@ -121,3 +121,12 @@ shared core recipe adds an embedded definition for its synthetic scope without
 assigning the cube's unrelated geometry to that definition. Keep neutral
 validation enabled in parameter and hole regressions; a minted scope ID alone
 is not a product record.
+
+The STEP decoder can report `step/topology.pcurve-global-fidelity-unproved` even
+when feature history maps. This is a missing global fidelity witness, not proof
+that a particular feature failed. Keep cadmpeg's reported severity: retaining
+`Model::source_step` does not establish that witness, and the STEP writer passes
+`Model::fidelity` to its encoding plan rather than manufacturing a proof. In a
+STEP-backed synthetic test about unrelated history behavior, allow only this
+exact code alongside the expected diagnostics; keep checking every other loss.
+A test specifically proving pcurve fidelity must still require the witness.
