@@ -59,3 +59,8 @@ by transforming the line into the ellipse's unit-circle coordinates. It retains
 rotated axes, bounded-arc intervals and intervals crossing the ellipse seam.
 Disjoint concentric nested ellipses and circles do not add cuts; other ellipse
 and conic pairs remain unsupported until their intersections can be proved.
+
+Unsupported thin features remain represented in the design layer. Regression
+coverage checks their native fallback after a typed document round-trip, preserves
+geometry and design records, and retains named refusal and source-fidelity checks.
+An empty design arena is no longer the expected state for these features.

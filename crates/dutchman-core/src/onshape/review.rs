@@ -338,6 +338,29 @@ fn quantities_require_dimensioned_expressions_or_explicit_units() {
     }
 }
 
+// Thin features now have typed design records. Check their refusal through the
+// design projection itself, rather than requiring the legacy reader's empty arena.
+pub(super) fn assert_typed_native_fallback(result: &ResultModel, ordinal: usize) {
+    let source = wire(result);
+    let feature_id = source["model"]["features"][ordinal]["id"].as_str().unwrap();
+    let typed = crate::ir_wire::from_value(serde_json::to_value(result.ir()).unwrap()).unwrap();
+    assert!(!typed.design.features.is_empty());
+    assert_eq!(typed.design, result.ir().design);
+    assert_eq!(typed.geometry, result.ir().geometry);
+    let validation = cadmpeg_ir::validate_neutral(&typed).unwrap();
+    assert!(validation.is_ok(), "{validation:#?}");
+    let (projected, _) =
+        crate::design_history::project(&typed, &mut crate::Report::default()).unwrap();
+    let feature = projected["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == feature_id)
+        .unwrap();
+    assert_eq!(feature["definition"]["value"]["kind"], "native");
+    assert_eq!(feature["source_properties"]["projected_from"], "design");
+}
+
 #[test]
 fn thin_open_curves_refuse_unresolved_sides_for_both_directions_and_flips() {
     for reversed in [false, true] {
@@ -367,7 +390,7 @@ fn thin_open_curves_refuse_unresolved_sides_for_both_directions_and_flips() {
             });
             let result = decode(&bytes);
             assert_eq!(kind(&wire(&result), 1), "native");
-            assert!(result.ir().design.features.is_empty());
+            assert_typed_native_fallback(&result, 1);
             assert!(loss(&result, "onshape/extrude.thin-not-supported"));
             validate(result);
         }
@@ -698,7 +721,7 @@ fn next_face_extents_refuse_recesses_and_uncovered_interiors() {
 }
 
 #[test]
-fn thin_variants_keep_source_fidelity_valid_and_do_not_create_design_rows() {
+fn thin_variants_keep_source_fidelity_valid_and_native_design_fallback() {
     for midplane in [false, true] {
         for flip in [false, true] {
             for second in ["0 mm", "0.2 mm"] {
@@ -716,7 +739,7 @@ fn thin_variants_keep_source_fidelity_valid_and_do_not_create_design_rows() {
                 });
                 let result = decode(&bytes);
                 assert_eq!(kind(&wire(&result), 1), "native");
-                assert!(result.ir().design.features.is_empty());
+                assert_typed_native_fallback(&result, 1);
                 assert!(loss(&result, "onshape/extrude.thin-not-supported"));
                 validate(result);
             }

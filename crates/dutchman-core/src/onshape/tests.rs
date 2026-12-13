@@ -2011,7 +2011,7 @@ fn missing_thin_scope_side_thickness_or_direction_refuses_with_named_loss() {
             wire["model"]["features"][2]["definition"]["value"]["kind"], "native",
             "{missing}"
         );
-        assert!(result.ir().design.features.is_empty());
+        super::review::assert_typed_native_fallback(&result, 2);
         assert!(
             result
                 .report()
