@@ -545,3 +545,8 @@ The Onshape spline-domain regression builds its four-pole polynomial curve in
 code. It checks source-domain admission on the retained geometry adapter, then
 constructs typed design records to check projection of the complete knot domain
 and native fallback for a rejected trimmed source curve.
+
+The attachment-frame regression in `onshape/tests.rs` authors its plane, support
+and rectangular sketch in code. It tests the retained source frame adapter and
+then typed design projection, preserving translated placement and native fallback
+for absent, contradictory and off-plane source frames.

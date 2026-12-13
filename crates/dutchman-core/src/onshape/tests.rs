@@ -2037,23 +2037,47 @@ fn face_plane_tangential_origins_and_rotated_local_geometry_keep_attachment_nati
 
 #[test]
 fn stored_attachment_frame_maps_and_missing_or_contradictory_axes_refuse() {
+    use crate::design_history::tests::{design_only, feature, native, sketch_id, square_sketch};
     for datum in ["present", "absent", "contradictory", "off-plane"] {
-        let bytes = super::review::edit(
-            &face_sketch_bundle([0.0, 0.0, 1.0], true),
-            |path, response| {
-                if !path.ends_with("features.json") || datum == "absent" {
-                    return;
-                }
-                response["features"][2]["plane"] = json!({
+        let mut source = json!({});
+        if datum != "absent" {
+            source["plane"] = json!({
                 "origin":{"x":0.04,"y":0.07,"z":if datum=="off-plane" {0.006} else {0.005}},
                 "normal":{"x":0.0,"y":0.0,"z":1.0},
                 "x":if datum=="contradictory" {json!({"x":0.0,"y":0.0,"z":1.0})} else {json!({"x":0.0,"y":1.0,"z":0.0})}});
-            },
+        }
+        let support = json!({"origin":{"x":0.,"y":0.,"z":5.},
+            "normal":{"x":0.,"y":0.,"z":1.}});
+        let admitted = super::sketch::attachment_frame(&source, &support, None);
+        let (mut sketch, entities) = square_sketch(1, 1);
+        if datum == "present" {
+            let frame = admitted.unwrap();
+            assert_eq!(frame["origin"], topology::point([40.0, 70.0, 5.0]));
+            sketch["plane"]["resolved"] = json!({"origin":frame["origin"],
+                "x_axis":frame["u_axis"],"y_axis":{"x":-1.,"y":0.,"z":0.},
+                "z_axis":frame["normal"]});
+        } else {
+            // Keep the named source refusal on its admission boundary. Core
+            // receives an opaque source operation, not contradictory axes.
+            assert!(admitted.unwrap_err().contains("attachment"), "{datum}");
+        }
+        let (operation, sketches) = if datum == "present" {
+            (
+                json!({"kind":"sketch","value":sketch_id(1)}),
+                vec![(sketch, entities)],
+            )
+        } else {
+            (native("onshape:Sketch"), vec![])
+        };
+        let ir = design_only(
+            vec![feature(1, "Attached sketch", operation)],
+            sketches,
+            None,
         );
-        let result = super::review::decode(&bytes);
-        let wire = super::review::wire(&result);
+        let mut report = Report::default();
+        let (wire, _) = crate::design_history::project(&ir, &mut report).unwrap();
         assert_eq!(
-            wire["model"]["features"][2]["definition"]["value"]["kind"],
+            wire["features"][0]["definition"]["value"]["kind"],
             if datum == "present" {
                 "sketch"
             } else {
@@ -2063,19 +2087,28 @@ fn stored_attachment_frame_maps_and_missing_or_contradictory_axes_refuse() {
         );
         if datum == "present" {
             assert_eq!(
-                wire["model"]["sketches"]
-                    .as_array()
-                    .unwrap()
-                    .last()
-                    .unwrap()["placement"]["frame"]["origin"],
+                wire["sketches"][0]["placement"]["frame"]["origin"],
                 topology::point([40.0, 70.0, 5.0])
             );
+            assert_eq!(
+                wire["sketches"][0]["placement"]["frame"]["u_axis"],
+                topology::point([0., 1., 0.])
+            );
+            assert!(!report
+                .losses()
+                .iter()
+                .any(|l| l.code.as_deref() == Some(crate::design_history::CODE_FEATURE)));
         } else {
-            assert!(result.report().losses().iter().any(|l| l.code.as_deref()
-                == Some("onshape/history.not-supported")
-                && l.detail.contains("attachment")));
+            assert!(
+                report
+                    .losses()
+                    .iter()
+                    .any(|l| l.code.as_deref() == Some(crate::design_history::CODE_FEATURE)),
+                "{datum}"
+            );
         }
-        super::review::validate(result);
+        // Both accepted geometry and source-native fallback survive serialization.
+        crate::ir_wire::from_value(crate::ir_wire::to_value(&ir).unwrap()).unwrap();
     }
 }
 
