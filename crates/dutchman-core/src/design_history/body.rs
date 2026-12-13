@@ -314,35 +314,35 @@ fn named_with_resolved_native(
     {
         return Err("its body selection is not at its input state".into());
     }
-    // Preserve a plain-language duplicate reason even when the typed selection
-    // reader rejects repeated resolved identities before projection can inspect them.
-    if let Some(picks) = value
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
-        .filter(|picks| picks.len() <= 10_000)
-    {
-        let mut seen = BTreeSet::new();
-        for pick in picks {
-            if let Some(resolved) = pick
-                .get("resolved")
-                .and_then(Value::as_array)
-                .filter(|rows| rows.len() == 1)
-            {
-                for target in resolved
-                    .iter()
-                    .filter(|target| kind(target) == Some(expected))
-                {
-                    if let Some(id) = payload(target).as_str() {
-                        if !seen.insert(id) {
-                            return Err("its body selection repeats a body".into());
-                        }
-                    }
-                }
-            }
+    // Body operands form a set even when several producer picks name the same
+    // resolved body. Validate each pick before collapsing identities: the typed
+    // ordered-selection reader otherwise rejects repeats across picks itself.
+    if expected == "body" {
+        let picks = value
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .filter(|picks| !picks.is_empty() && picks.len() <= 10_000)
+            .ok_or("its body picks are empty or exceed the selection limit")?;
+        let mut template = value.clone();
+        if let Some(rows) = template.pointer_mut("/picks/value") {
+            *rows = json!([]);
         }
+        for pick in picks {
+            let mut single = template.clone();
+            if let Some(rows) = single.pointer_mut("/picks/value") {
+                *rows = json!([pick]);
+            }
+            let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(single)
+                .map_err(|error| {
+                    format!("its body selection is not completely readable: {error}")
+                })?;
+        }
+    } else {
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(value.clone()).map_err(|error| {
+                format!("its body selection is not completely readable: {error}")
+            })?;
     }
-    let _: cadmpeg_ir::design::selection::OrderedSelection = serde_json::from_value(value.clone())
-        .map_err(|error| format!("its body selection is not completely readable: {error}"))?;
     let picks = value.get("picks").ok_or("its body picks are missing")?;
     if value
         .get("at")
@@ -387,7 +387,18 @@ fn named_with_resolved_native(
         }
         .filter(|id| !id.is_empty())
         .ok_or("its body identity is missing")?;
+        if expected == "body"
+            && kind(target) == Some("body")
+            && payload(target).as_str() != Some(id)
+        {
+            return Err(
+                "its body selection is ambiguous: a named body resolves to a different body".into(),
+            );
+        }
         if !seen.insert(id) {
+            if expected == "body" {
+                continue;
+            }
             return Err("its body selection repeats a body".into());
         }
         out.push(id.to_owned());

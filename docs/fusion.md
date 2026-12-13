@@ -1210,3 +1210,9 @@ refused native pick can additionally resolve through its explicit neutral body
 identity when exactly one earlier stored feature result holds that identity.
 Missing, ambiguous, and forward identities remain refused; native expressions
 are not interpreted. This fallback preserves join, cut, intersection, and tool retention.
+
+Design-layer Boolean body selections collapse repeated picks of the same resolved
+input body, preserving first-pick order. A body explicitly named as one identity
+but resolved as another remains ambiguous and is not mapped. Multiple resolutions
+per pick, repeated identities in the input topology, and ambiguous input states
+also remain unsupported; duplicate picks do not bypass those checks.

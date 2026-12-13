@@ -173,3 +173,24 @@ fn accepted_combine_operands_do_not_require_stored_result_resolution() {
         "a native body reference is not supported yet"
     );
 }
+
+#[test]
+fn repeated_body_picks_keep_first_order_and_validate_every_pick() {
+    let pick = |n| {
+        json!({"target":{"kind":"feature_result","value":format!("test:design:feature#{n}")},
+        "resolved":[{"kind":"body","value":format!("test:model:body#{n}")}]})
+    };
+    let mut selected = json!({"at":{"kind":"input"},"picks":{"kind":"named",
+        "value":[pick(2),pick(1),pick(2)]}});
+    assert_eq!(
+        selection(Some(&selected)).unwrap(),
+        ["test:model:body#2", "test:model:body#1"]
+    );
+    selected["picks"]["value"][2]["context"] = json!({"occurrence":"instance"});
+    assert!(selection(Some(&selected)).is_err());
+    selected["picks"]["value"][2] = pick(2);
+    selected["picks"]["value"][2]["resolved"] = json!([
+        {"kind":"body","value":"test:model:body#2"},
+        {"kind":"body","value":"test:model:body#1"}]);
+    assert!(selection(Some(&selected)).is_err());
+}

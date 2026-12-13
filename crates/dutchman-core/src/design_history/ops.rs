@@ -2226,6 +2226,20 @@ mod boolean_target_tests {
             .push(json!({"id":"input","input_of":"consumer",
             "bodies":["test:geometry:body#1"]}));
         assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "cut");
+        // Two picks of one synthetic input solid are one Boolean participant.
+        let mut repeated = output.clone();
+        let pick = repeated["boolean"]["targets"]["picks"]["value"][0].clone();
+        repeated["boolean"]["targets"]["picks"]["value"]
+            .as_array_mut()
+            .unwrap()
+            .push(pick);
+        assert_eq!(extrude_op(&repeated, "consumer", &plan).unwrap(), "cut");
+        repeated["boolean"]["targets"]["picks"]["value"][1]["target"] =
+            json!({"kind":"body","value":"test:geometry:body#2"});
+        assert!(extrude_op(&repeated, "consumer", &plan)
+            .unwrap_err()
+            .contains("ambiguous"));
+
         plan.input_topologies[0]["bodies"] =
             json!(["test:geometry:body#1", "test:geometry:body#2"]);
         assert!(extrude_op(&output, "consumer", &plan)
