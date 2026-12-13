@@ -10,7 +10,10 @@ fn main() {
         match dutchman_core::read(Format::FusionArchive, Path::new(&input), &mut report) {
             Ok(model) => {
                 let events = dutchman_solidcraft::extent_face_probe(&model);
-                println!("{}", json!({"file":index + 1,"decode":"ok","events":events}));
+                println!(
+                    "{}",
+                    json!({"file":index + 1,"decode":"ok","events":events})
+                );
             }
             Err(_) => println!("{}", json!({"file":index + 1,"decode":"error","events":[]})),
         }

@@ -936,12 +936,19 @@ thread_local! {
 
 pub(super) fn begin_probe() {
     EXTENT_PROBE.with(|slot| {
-        if let Ok(mut slot) = slot.try_borrow_mut() { *slot = Some(Vec::new()); }
+        if let Ok(mut slot) = slot.try_borrow_mut() {
+            *slot = Some(Vec::new());
+        }
     });
 }
 
 pub(super) fn end_probe() -> Vec<Value> {
-    EXTENT_PROBE.with(|slot| slot.try_borrow_mut().ok().and_then(|mut slot| slot.take()).unwrap_or_default())
+    EXTENT_PROBE.with(|slot| {
+        slot.try_borrow_mut()
+            .ok()
+            .and_then(|mut slot| slot.take())
+            .unwrap_or_default()
+    })
 }
 
 /// The same bounded evaluation composition used for stored blend inputs.
@@ -953,22 +960,29 @@ fn evaluated_plane(
     let Some(selection) = selection else {
         return Ok(None);
     };
-    let surface = dutchman_core::extent_faces::surface(
-        ctx.design,
-        ctx.arena("features"),
-        feature,
-        selection,
-    );
+    let surface =
+        dutchman_core::extent_faces::surface(ctx.design, ctx.arena("features"), feature, selection);
     EXTENT_PROBE.with(|slot| {
-        let Ok(mut slot) = slot.try_borrow_mut() else { return };
+        let Ok(mut slot) = slot.try_borrow_mut() else {
+            return;
+        };
         let Some(events) = slot.as_mut() else { return };
-        if events.len() >= 10_000 { return; }
-        let mut counts = dutchman_core::extent_faces::diagnostics(ctx.design, ctx.arena("features"), feature, selection);
+        if events.len() >= 10_000 {
+            return;
+        }
+        let mut counts = dutchman_core::extent_faces::diagnostics(
+            ctx.design,
+            ctx.arena("features"),
+            feature,
+            selection,
+        );
         counts["function"] = json!("history::extrude::evaluated_plane");
         counts["refusal_function"] = json!("history::unsupported_selection");
         counts["binder_called"] = json!(true);
         counts["binder_result"] = json!(match &surface {
-            Ok(Some(_)) => "surface", Ok(None) => "none", Err(_) => "error",
+            Ok(Some(_)) => "surface",
+            Ok(None) => "none",
+            Err(_) => "error",
         });
         counts["binder_error"] = json!(match &surface {
             Err(why) if why == "the face first appears after this feature" => "later_face",
@@ -1704,8 +1718,16 @@ mod evaluated_extent_tests {
         let mut ctx = Context::testing(&model);
         ctx.design = &design;
         let extent = json!({"termination":{"kind":"to_face","face":selection}});
-        match side(&model["features"][1], Some(&extent), &mut ctx, [0.0,0.0,1.0], [0.0,0.0,1.0]).unwrap() {
-            Side::ToPlane(point) => assert_eq!(point, [0.0,0.0,6.0]),
+        match side(
+            &model["features"][1],
+            Some(&extent),
+            &mut ctx,
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        )
+        .unwrap()
+        {
+            Side::ToPlane(point) => assert_eq!(point, [0.0, 0.0, 6.0]),
             _ => panic!("the wrapped pick must use the evaluated plane"),
         }
     }
@@ -1717,9 +1739,19 @@ mod evaluated_extent_tests {
         let mut selection = json!({"kind":"native","value":pick});
         let mut ctx = Context::testing(&model);
         ctx.design = &design;
-        assert_eq!(evaluated_plane(&ctx, &model["features"][1], Some(&selection)).unwrap_err(), "the face first appears after this feature");
-        selection["value"]["picks"]["value"][0]["resolved"].as_array_mut().unwrap().push(json!({"kind":"face","value":"another-face"}));
-        assert!(evaluated_plane(&ctx, &model["features"][1], Some(&selection)).unwrap_err().contains("exactly one resolved face"));
+        assert_eq!(
+            evaluated_plane(&ctx, &model["features"][1], Some(&selection)).unwrap_err(),
+            "the face first appears after this feature"
+        );
+        selection["value"]["picks"]["value"][0]["resolved"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"kind":"face","value":"another-face"}));
+        assert!(
+            evaluated_plane(&ctx, &model["features"][1], Some(&selection))
+                .unwrap_err()
+                .contains("exactly one resolved face")
+        );
     }
 
     #[test]
@@ -1744,5 +1776,4 @@ mod evaluated_extent_tests {
         assert!(!text.contains("input-face"));
         assert!(!text.contains("synthetic face pick"));
     }
-
 }
