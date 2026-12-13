@@ -3939,6 +3939,12 @@ fn plain_notes_screenshots() {
                 .get_by_label_contains(losses_label)
                 .click_accesskit();
             harness.run_steps(8);
+            if language == "german" {
+                harness.get_by_label("Einladung öffnen");
+                harness.get_by_label("Kopieren und Direktnachricht öffnen");
+                harness.get_by_label_contains("Schon dabei?");
+                harness.get_by_label_contains("Der Feature-Verlauf dieses Teils");
+            }
             shot(
                 &mut harness,
                 &dir,
@@ -3957,7 +3963,11 @@ fn plain_notes_screenshots() {
             harness.run_steps(8);
             // The results column scrolls; bring its last button into view so the whole list shows.
             harness
-                .get_by_label_contains("Report this file")
+                .get_by_label_contains(if language == "german" {
+                    "Diese Datei melden"
+                } else {
+                    "Report this file"
+                })
                 .scroll_to_me();
             harness.run_steps(8);
             shot(

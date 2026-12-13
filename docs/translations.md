@@ -8,8 +8,7 @@ the Fusion exporter's status and switch-on steps (a failed download still shows 
 design list, progress, buttons, and the
 reasons it gives when an export or design list stops, the combined update prompt, and result
 rows, and the **Is there a problem? Is something missing?** panel's headings, notes, and buttons
-use them so far; the rest of the app is still written in its code, including the titles and
-buttons of the report panel's step cards. The
+use them so far, including the report panel’s step-card titles, buttons, and hints. The
 message the panel copies for the Discord DM stays English, because the team's bot reads it.
 Text that comes from the converter or the report service, such as an error message, a folder
 plan or the answer to a send, stays English for now.
@@ -161,3 +160,7 @@ this override in an isolated child process.
 
 The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
 Program names come from the Electronics module and are not translated.
+
+Result rows translate severity labels and Dutchman’s plain-note sentences into German, along
+with the full-log and file-report buttons. Unknown messages from cadmpeg or SolidCraft and
+Developer details retain their original text. Help-card buttons and notes wrap within each card.

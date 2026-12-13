@@ -6213,12 +6213,16 @@ fn row_ui(
             .default_open(false)
             .show(ui, |ui| {
                 for loss in &view.developer_details {
-                    loss_line(ui, p, loss);
+                    raw_loss_line(ui, p, loss);
                 }
             });
         }
         theme::control_row(ui, |ui| {
-            if view.has_log && ui.button("Save the full log…").clicked() {
+            if view.has_log
+                && ui
+                    .button(crate::i18n::board_text("Save the full log…"))
+                    .clicked()
+            {
                 action = Some(Action::Pick(Pick::SaveLog(index)));
             }
             // Every finished file has the way to report it, whatever the card says: Dutchman
@@ -6449,10 +6453,14 @@ fn test_diagnostics_folder() -> Option<PathBuf> {
 fn report_this_file(ui: &mut egui::Ui) -> bool {
     let p = *theme::palette(ui);
     ui.add(
-        egui::Button::new(RichText::new(REPORT_THIS_FILE).strong().color(p.spectre))
-            .fill(p.surface_2)
-            .stroke(Stroke::new(1.0_f32, p.spectre))
-            .min_size(egui::vec2(0.0, theme::control_height(ui))),
+        egui::Button::new(
+            RichText::new(crate::i18n::board_text(REPORT_THIS_FILE))
+                .strong()
+                .color(p.spectre),
+        )
+        .fill(p.surface_2)
+        .stroke(Stroke::new(1.0_f32, p.spectre))
+        .min_size(egui::vec2(0.0, theme::control_height(ui))),
     )
     .on_hover_text("Choose this file in \"Is there a problem? Is something missing?\"")
     .clicked()
@@ -6554,6 +6562,14 @@ fn missing_ui(ui: &mut egui::Ui, p: &Palette, text: &str) {
 
 /// One loss: its level word, coloured, then its subject and message.
 fn loss_line(ui: &mut egui::Ui, p: &Palette, loss: &present::LossLine) {
+    draw_loss_line(ui, p, loss, true);
+}
+
+fn raw_loss_line(ui: &mut egui::Ui, p: &Palette, loss: &present::LossLine) {
+    draw_loss_line(ui, p, loss, false);
+}
+
+fn draw_loss_line(ui: &mut egui::Ui, p: &Palette, loss: &present::LossLine, translate: bool) {
     let level = loss.level.as_str();
     let colour = match level {
         "Degraded" => p.lantern_text,
@@ -6569,8 +6585,18 @@ fn loss_line(ui: &mut egui::Ui, p: &Palette, loss: &present::LossLine) {
         color,
         ..Default::default()
     };
-    job.append(level, 0.0, format(colour));
-    job.append(&loss.text, theme::SPACE_1, format(p.ink));
+    let level_text = if translate {
+        crate::i18n::board_text(level)
+    } else {
+        level.to_owned()
+    };
+    let message = if translate {
+        crate::i18n::result_text(&loss.text)
+    } else {
+        loss.text.clone()
+    };
+    job.append(&level_text, 0.0, format(colour));
+    job.append(&message, theme::SPACE_1, format(p.ink));
     job.wrap.max_width = ui.available_width();
     ui.add(egui::Label::new(job).wrap());
 }

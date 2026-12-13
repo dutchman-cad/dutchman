@@ -71,7 +71,6 @@
   "report_panel.no_file_intro": "Tell us on Discord, before or after you convert. A GitHub issue is the backup.",
   "report_panel.running_intro": "Taking a long time, or stuck? Tell us while it runs.",
   "report_panel.private_attachment": "Private attachment: {name} (bundle)",
-  "report_panel.step_hint": "A STEP export of the same design, at the same version and part positions, lets us check every part.",
   "report_panel.dm_general": "Paste the message and say what's wrong.",
   "report_panel.join_done": "The invite opened in your browser. Then go to step 2.",
   "report_panel.dm_done_drag": "Copied. Paste it into the DM, say what's wrong, then drag the file in.",

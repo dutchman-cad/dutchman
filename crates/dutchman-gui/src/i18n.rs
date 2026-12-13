@@ -47,6 +47,45 @@ macro_rules! texts {
 }
 
 texts! {
+    ResultDmTools => "result.dm_tools" [hours],
+    ResultDmLink => "result.dm_link" [limit],
+    ResultGeometry => "result.geometry",
+    ResultDrag => "result.drag",
+    ResultStepTitle => "result.steptitle",
+    ResultDmButton => "result.dmbutton",
+    ResultDmTitle => "result.dmtitle",
+    ResultJoinNote => "result.joinnote",
+    ResultJoinButton => "result.joinbutton",
+    ResultJoinTitle => "result.jointitle",
+    ResultReportFile => "result.reportfile",
+    ResultSaveLog => "result.savelog",
+    PlainNote26 => "result.note_26",
+    PlainNote25 => "result.note_25",
+    PlainNote24 => "result.note_24",
+    PlainNote23 => "result.note_23",
+    PlainNote22 => "result.note_22",
+    PlainNote21 => "result.note_21",
+    PlainNote20 => "result.note_20",
+    PlainNote19 => "result.note_19",
+    PlainNote18 => "result.note_18",
+    PlainNote17 => "result.note_17",
+    PlainNote16 => "result.note_16",
+    PlainNote15 => "result.note_15",
+    PlainNote14 => "result.note_14",
+    PlainNote13 => "result.note_13",
+    PlainNote12 => "result.note_12",
+    PlainNote11 => "result.note_11",
+    PlainNote10 => "result.note_10",
+    PlainNote9 => "result.note_9",
+    PlainNote8 => "result.note_8",
+    PlainNote7 => "result.note_7",
+    PlainNote6 => "result.note_6",
+    PlainNote5 => "result.note_5",
+    PlainNote4 => "result.note_4",
+    PlainNote3 => "result.note_3",
+    PlainNote2 => "result.note_2",
+    PlainNote1 => "result.note_1",
+    PlainNote0 => "result.note_0",
     ResultLosses => "result.losses",
     ResultDetails => "result.details",
     ResultDeveloper => "result.developer",
@@ -1039,12 +1078,81 @@ pub(crate) fn current_locale() -> Locale {
     }
 }
 
+pub(crate) fn result_text(source: &str) -> String {
+    result_text_in(current_locale(), source)
+}
+
+fn result_text_in(locale: Locale, source: &str) -> String {
+    for (prefix, suffix, id, arg) in [
+        (
+            "Paste the message. Dutchy replies with a private upload link (up to ",
+            ").",
+            Text::ResultDmLink,
+            "limit",
+        ),
+        (
+            "Paste the message. Dutchy replies with a private upload link for the tool library (",
+            " hours).",
+            Text::ResultDmTools,
+            "hours",
+        ),
+    ] {
+        if let Some(value) = source
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_suffix(suffix))
+        {
+            return format(locale, id, &[(arg, value)]);
+        }
+    }
+    if let Some(subject) = source.strip_suffix(": geometry not supported yet") {
+        return std::format!("{subject}: {}", text(locale, Text::ResultGeometry));
+    }
+    board_text_in(locale, source)
+}
+
 pub(crate) fn board_text(source: &str) -> String {
     board_text_in(current_locale(), source)
 }
 
 fn board_text_in(locale: Locale, source: &str) -> String {
     let ids = [
+        Text::ResultGeometry,
+        Text::ResultDrag,
+        Text::ResultStepTitle,
+        Text::ResultDmButton,
+        Text::ResultDmTitle,
+        Text::ResultJoinNote,
+        Text::ResultJoinButton,
+        Text::ResultJoinTitle,
+        Text::ResultReportFile,
+        Text::ResultSaveLog,
+        Text::PlainNote26,
+        Text::PlainNote25,
+        Text::PlainNote24,
+        Text::PlainNote23,
+        Text::PlainNote22,
+        Text::PlainNote21,
+        Text::PlainNote20,
+        Text::PlainNote19,
+        Text::PlainNote18,
+        Text::PlainNote17,
+        Text::PlainNote16,
+        Text::PlainNote15,
+        Text::PlainNote14,
+        Text::PlainNote13,
+        Text::PlainNote12,
+        Text::PlainNote11,
+        Text::PlainNote10,
+        Text::PlainNote9,
+        Text::PlainNote8,
+        Text::PlainNote7,
+        Text::PlainNote6,
+        Text::PlainNote5,
+        Text::PlainNote4,
+        Text::PlainNote3,
+        Text::PlainNote2,
+        Text::PlainNote1,
+        Text::PlainNote0,
         Text::ResultLosses,
         Text::ResultDetails,
         Text::ResultDeveloper,
@@ -1096,6 +1204,26 @@ pub(crate) fn result_summary(source: &str) -> String {
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+    #[test]
+    fn result_notes_translate_owned_sentences_and_preserve_external_text() {
+        for note in dutchman_core::PLAIN_NOTES {
+            assert_eq!(
+                super::result_text_in(super::Locale::En, note.sentence),
+                note.sentence
+            );
+            assert_ne!(
+                super::result_text_in(super::Locale::De, note.sentence),
+                note.sentence
+            );
+        }
+        let external = "body: a message from SolidCraft";
+        assert_eq!(super::result_text_in(super::Locale::De, external), external);
+        assert_eq!(
+            super::result_text_in(super::Locale::De, "body: geometry not supported yet"),
+            "body: Geometrie wird noch nicht unterstützt"
+        );
+        assert_eq!(super::result_text_in(super::Locale::De, "Paste the message. Dutchy replies with a private upload link (up to 300 MB)."), "Fügen Sie die Nachricht ein. Dutchy antwortet mit einem privaten Upload-Link (bis zu 300 MB).");
+    }
 
     use std::collections::BTreeSet;
 

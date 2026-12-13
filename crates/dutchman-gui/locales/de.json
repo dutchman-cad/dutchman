@@ -206,5 +206,165 @@
   "result.dropped": {
     "source": "Dropped",
     "text": "Weggelassen"
+  },
+  "result.note_0": {
+    "source": "This part's feature history couldn't be read, so it was imported as a solid shape you can look at but not edit feature by feature.",
+    "text": "Der Feature-Verlauf dieses Teils konnte nicht gelesen werden. Es wurde als Volumenkörper importiert, den Sie ansehen, aber nicht Feature für Feature bearbeiten können."
+  },
+  "result.note_1": {
+    "source": "A feature couldn't be rebuilt from its sketch, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.",
+    "text": "Ein Feature konnte nicht aus seiner Skizze neu aufgebaut werden. Sein gespeichertes Ergebnis wurde als Volumenkörper importiert; dieses Feature ist nicht bearbeitbar, spätere Features bauen darauf auf."
+  },
+  "result.note_2": {
+    "source": "A feature that ends on a curved face couldn't be rebuilt, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.",
+    "text": "Ein Feature, das an einer gekrümmten Fläche endet, konnte nicht neu aufgebaut werden. Sein gespeichertes Ergebnis wurde als Volumenkörper importiert; dieses Feature ist nicht bearbeitbar, spätere Features bauen darauf auf."
+  },
+  "result.note_3": {
+    "source": "Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with your source before relying on it.",
+    "text": "Der neu aufgebaute Verlauf ergab nicht die ursprüngliche Form. Die ursprüngliche Form wurde beibehalten; vergleichen Sie das Ergebnis mit der Quelle, bevor Sie sich darauf verlassen."
+  },
+  "result.note_4": {
+    "source": "SolidCraft couldn't rebuild a feature, so that part of the editable history is missing and the original shape is kept instead.",
+    "text": "SolidCraft konnte ein Feature nicht neu aufbauen. Dieser Teil des bearbeitbaren Verlaufs fehlt; stattdessen bleibt die ursprüngliche Form erhalten."
+  },
+  "result.note_5": {
+    "source": "Which part of a sketch a feature uses could not be matched with the source, so that feature was not kept as an editable feature.",
+    "text": "Der von einem Feature verwendete Skizzenbereich konnte nicht der Quelle zugeordnet werden. Dieses Feature wurde daher nicht als bearbeitbares Feature übernommen."
+  },
+  "result.note_6": {
+    "source": "Dutchman worked out which part of a sketch a feature uses and the result matched the source; check it if the shape looks wrong.",
+    "text": "Dutchman hat den von einem Feature verwendeten Skizzenbereich ermittelt. Das Ergebnis stimmt mit der Quelle überein; prüfen Sie es, falls die Form falsch aussieht."
+  },
+  "result.note_7": {
+    "source": "Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.",
+    "text": "Dutchman hat den von einem Feature verwendeten Skizzenbereich durch Ausprobieren in SolidCraft ermittelt; prüfen Sie ihn, falls die Form falsch aussieht."
+  },
+  "result.note_8": {
+    "source": "A modeled thread was kept in the shape but is not an editable thread feature yet.",
+    "text": "Ein modelliertes Gewinde bleibt in der Form erhalten, ist aber noch kein bearbeitbares Gewinde-Feature."
+  },
+  "result.note_9": {
+    "source": "Dutchman confirmed which bodies a feature acts on; there is nothing to do.",
+    "text": "Dutchman hat bestätigt, auf welche Körper ein Feature wirkt; Sie müssen nichts tun."
+  },
+  "result.note_10": {
+    "source": "The design's materials and appearances weren't carried over, so set them again in SolidCraft if you need them.",
+    "text": "Materialien und Erscheinungsbilder wurden nicht übernommen. Legen Sie diese bei Bedarf in SolidCraft erneut fest."
+  },
+  "result.note_11": {
+    "source": "A face color that repeated its body's color was not written; nothing looks different.",
+    "text": "Eine Flächenfarbe, die der Körperfarbe entsprach, wurde nicht geschrieben; das Aussehen bleibt gleich."
+  },
+  "result.note_12": {
+    "source": "Some colors or appearances weren't carried over to the converted design.",
+    "text": "Einige Farben oder Erscheinungsbilder wurden nicht in das konvertierte Design übernommen."
+  },
+  "result.note_13": {
+    "source": "Bodies that belong to configurations that aren't active were left out of the converted design.",
+    "text": "Körper aus inaktiven Konfigurationen wurden im konvertierten Design weggelassen."
+  },
+  "result.note_14": {
+    "source": "The saved configuration couldn't be read, so bodies from other configurations may be included; check them.",
+    "text": "Die gespeicherte Konfiguration konnte nicht gelesen werden. Körper aus anderen Konfigurationen könnten enthalten sein; prüfen Sie diese."
+  },
+  "result.note_15": {
+    "source": "Some sketch dimensions couldn't be read and may be missing; add any you need again in SolidCraft.",
+    "text": "Einige Skizzenmaße konnten nicht gelesen werden und fehlen möglicherweise; ergänzen Sie benötigte Maße in SolidCraft."
+  },
+  "result.note_16": {
+    "source": "Some of the file's internal records were kept but not interpreted; the shape and features are not affected.",
+    "text": "Einige interne Datensätze wurden beibehalten, aber nicht interpretiert; Form und Features sind davon nicht betroffen."
+  },
+  "result.note_17": {
+    "source": "Some of the file's internal records were kept but not interpreted; the shape and features are not affected.",
+    "text": "Einige interne Datensätze wurden beibehalten, aber nicht interpretiert; Form und Features sind davon nicht betroffen."
+  },
+  "result.note_18": {
+    "source": "Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
+    "text": "Einige interne Datensätze haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben; die Form ist davon nicht betroffen."
+  },
+  "result.note_19": {
+    "source": "Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
+    "text": "Einige interne Datensätze haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben; die Form ist davon nicht betroffen."
+  },
+  "result.note_20": {
+    "source": "Some of the file's internal attributes have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
+    "text": "Einige interne Attribute haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben; die Form ist davon nicht betroffen."
+  },
+  "result.note_21": {
+    "source": "Some of the file's standard STEP records were kept but not interpreted; the shape is not affected.",
+    "text": "Einige Standard-STEP-Datensätze wurden beibehalten, aber nicht interpretiert; die Form ist davon nicht betroffen."
+  },
+  "result.note_22": {
+    "source": "Some edge tolerances have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
+    "text": "Einige Kantentoleranzen haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben; die Form ist davon nicht betroffen."
+  },
+  "result.note_23": {
+    "source": "The features of each part were grouped into a folder in the timeline.",
+    "text": "Die Features jedes Teils wurden in einem Ordner in der Zeitleiste gruppiert."
+  },
+  "result.note_24": {
+    "source": "Parts were placed with the position rule chosen for this conversion.",
+    "text": "Die Teile wurden nach der für diese Konvertierung gewählten Positionsregel platziert."
+  },
+  "result.note_25": {
+    "source": "Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.",
+    "text": "Einige Teile liegen am Ursprung ihres Designs, weil ihre Platzierung nicht gelesen werden konnte. Ihre Position kann daher von der Quelle abweichen."
+  },
+  "result.note_26": {
+    "source": "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
+    "text": "Einige Teile verwenden eine gespeicherte Position ohne weitere Bestätigung; prüfen Sie diese, wenn ein Teil falsch platziert aussieht."
+  },
+  "result.savelog": {
+    "source": "Save the full log…",
+    "text": "Vollständiges Protokoll speichern…"
+  },
+  "result.reportfile": {
+    "source": "Report this file…",
+    "text": "Diese Datei melden…"
+  },
+  "result.jointitle": {
+    "source": "Join our Discord",
+    "text": "Unserem Discord beitreten"
+  },
+  "result.joinbutton": {
+    "source": "Open invite",
+    "text": "Einladung öffnen"
+  },
+  "result.joinnote": {
+    "source": "Already in? Skip this step.",
+    "text": "Schon dabei? Diesen Schritt überspringen."
+  },
+  "result.dmtitle": {
+    "source": "DM Dutchy",
+    "text": "Dutchy eine Direktnachricht senden"
+  },
+  "result.dmbutton": {
+    "source": "Copy and open DM",
+    "text": "Kopieren und Direktnachricht öffnen"
+  },
+  "result.steptitle": {
+    "source": "Please add a STEP export",
+    "text": "Bitte einen STEP-Export hinzufügen"
+  },
+  "result.drag": {
+    "source": "Drag the file in (its folder is open).",
+    "text": "Ziehen Sie die Datei hinein (ihr Ordner ist geöffnet)."
+  },
+  "result.geometry": {
+    "source": "geometry not supported yet",
+    "text": "Geometrie wird noch nicht unterstützt"
+  },
+  "report_panel.step_hint": {
+    "source": "A STEP export of the same design, at the same version and part positions, lets us check every part.",
+    "text": "Ein STEP-Export desselben Designs mit derselben Version und denselben Teilepositionen ermöglicht uns, jedes Teil zu prüfen."
+  },
+  "result.dm_link": {
+    "source": "Paste the message. Dutchy replies with a private upload link (up to {limit}).",
+    "text": "Fügen Sie die Nachricht ein. Dutchy antwortet mit einem privaten Upload-Link (bis zu {limit})."
+  },
+  "result.dm_tools": {
+    "source": "Paste the message. Dutchy replies with a private upload link for the tool library ({hours} hours).",
+    "text": "Fügen Sie die Nachricht ein. Dutchy antwortet mit einem privaten Upload-Link für die Werkzeugbibliothek ({hours} Stunden)."
   }
 }
