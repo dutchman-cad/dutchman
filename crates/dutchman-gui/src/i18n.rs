@@ -1081,6 +1081,18 @@ fn board_text_in(locale: Locale, source: &str) -> String {
         .unwrap_or_else(|| source.to_owned())
 }
 
+/// Translate the shared report's count summary at the desktop boundary.
+pub(crate) fn result_summary(source: &str) -> String {
+    source
+        .split(' ')
+        .map(|word| {
+            let bare = word.trim_end_matches([',', ':']);
+            format!("{}{}", board_text(bare), &word[bare.len()..])
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
@@ -1412,16 +1424,4 @@ mod tests {
         assert_eq!(lookup(&catalogs, Locale::De, "a.missing"), "a.missing");
         assert_eq!(lookup(&Catalogs::default(), Locale::En, "a.done"), "a.done");
     }
-}
-
-/// Translate the shared report's count summary at the desktop boundary.
-pub(crate) fn result_summary(source: &str) -> String {
-    source
-        .split(' ')
-        .map(|word| {
-            let bare = word.trim_end_matches([',', ':']);
-            format!("{}{}", board_text(bare), &word[bare.len()..])
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
