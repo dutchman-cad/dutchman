@@ -1791,3 +1791,8 @@ confirmation against the stored body; they do not by themselves prove an exact s
 
 A sheet-metal corner explicitly recorded as leaving geometry and topology unchanged needs
 no replay feature and does not stop the remaining history.
+
+For a native profile pick with no stored loop table, separate closed rings of straight
+lines can supply candidates for body comparison. Ring discovery requires exact shared
+endpoints, consistent direction, and no branches. Touching or intersecting rings remain
+refused; a candidate is kept only after the existing shape and uniqueness checks pass.
