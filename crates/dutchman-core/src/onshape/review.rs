@@ -199,6 +199,7 @@ fn latest_refused_variable_binding_blocks_later_consumers() {
 
 #[test]
 fn boolean_operands_refuse_invalid_and_repeated_values_and_keep_valid_controls() {
+    use crate::design_history::tests::{blind, extrude, feature, native, new_body, sketch_id};
     for key in [
         "oppositeDirection",
         "hasDraft",
@@ -212,21 +213,38 @@ fn boolean_operands_refuse_invalid_and_repeated_values_and_keep_valid_controls()
             vec![json!(1)],
             vec![json!(false), json!(true)],
         ] {
-            let bytes = edit(&fixture("plate-fillet"), |path, response| {
-                if !path.ends_with("features.json") {
-                    return;
-                }
-                let parameters = response["features"][1]["parameters"]
-                    .as_array_mut()
-                    .unwrap();
-                for value in &values {
-                    parameters.push(json!({"parameterId":key,"value":value}));
-                }
-            });
-            let result = decode(&bytes);
-            let wire = wire(&result);
+            let source = json!({"parameters":values.iter().map(|value|
+                json!({"parameterId":key,"value":value})).collect::<Vec<_>>()});
+            let parsed = super::features::enabled(&source, key);
             let valid = values.len() == 1 && values[0].is_boolean();
+            assert_eq!(parsed.is_ok(), valid, "{key} {values:?}");
+            if valid {
+                assert_eq!(parsed.as_ref().unwrap(), &values[0].as_bool().unwrap());
+            }
             let gated = matches!(key, "hasDraft" | "hasSecondDirection") && values[0] == true;
+            // The codec retains unread controls as a native feature. Direction and
+            // symmetry have direct typed counterparts; draft/second-side admission
+            // remains a source-codec responsibility.
+            let operation = if !valid || gated {
+                native("onshape:unresolved_extrude_controls")
+            } else {
+                let mut operation = extrude(1, Some(blind(3.0)), new_body());
+                if key == "oppositeDirection" {
+                    operation["value"]["direction"]["reversed"] =
+                        json!({"kind":"literal","value":parsed.unwrap()});
+                } else if key == "symmetric" && parsed.unwrap() {
+                    operation["value"]["span"] = json!({"kind":"symmetric",
+                        "amount":{"kind":"literal","value":3.0},"measure":"total"});
+                }
+                operation
+            };
+            let (wire, report) = projected_parameter_design(
+                vec![
+                    feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                    feature(2, "Boolean controls", operation),
+                ],
+                Vec::new(),
+            );
             assert_eq!(
                 kind(&wire, 1),
                 if valid && !gated { "extrude" } else { "native" },
@@ -243,24 +261,44 @@ fn boolean_operands_refuse_invalid_and_repeated_values_and_keep_valid_controls()
                     }
                 );
             }
-            if !valid || gated {
-                assert!(loss(&result, "onshape/history.not-supported"));
+            if valid && !gated && key == "symmetric" {
+                assert_eq!(
+                    wire["model"]["features"][1]["definition"]["value"]["value"]["extent"]["kind"],
+                    if values[0] == true {
+                        "symmetric"
+                    } else {
+                        "one_sided"
+                    }
+                );
             }
-            validate(result);
+            if !valid || gated {
+                assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+                    == Some(crate::design_history::CODE_FEATURE)
+                    && loss.subject == "Boolean controls"));
+            }
         }
     }
     for key in ["suppressed", "parentSuppressed"] {
         for value in [json!("false"), json!(0), json!(null)] {
-            let bytes = edit(&fixture("plate-fillet"), |path, response| {
-                if path.ends_with("features.json") {
-                    response["features"][1][key] = value.clone();
-                }
-            });
-            let result = decode(&bytes);
-            let wire = wire(&result);
+            let mut source = json!({});
+            source[key] = value;
+            assert!(super::suppression(&source).is_err());
+            let (wire, report) = projected_parameter_design(
+                vec![
+                    feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+                    feature(
+                        2,
+                        "Unread suppression",
+                        native("onshape:unresolved_suppression"),
+                    ),
+                ],
+                Vec::new(),
+            );
             assert_eq!(kind(&wire, 1), "native");
             assert!(wire["model"]["features"][1].get("suppressed").is_none());
-            assert!(loss(&result, "onshape/history.not-supported"));
+            assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+                == Some(crate::design_history::CODE_FEATURE)
+                && loss.subject == "Unread suppression"));
         }
     }
 }

@@ -95,3 +95,9 @@ Dimensional-quantity regressions retain the source unit/expression admission
 matrix and project its result through typed parameters. Accepted length and
 angle caches drive the expected extrusion or revolution; unread quantities
 have no cache and require a named consumer refusal with an unresolved parameter.
+
+Boolean-control regressions preserve direct admission checks for malformed and
+repeated controls, then check typed direction and symmetry projection. Unread
+controls retain a native feature with a named refusal; unread suppression does
+not invent a suppression state. Source draft and second-side admission remain
+the codec's responsibility.
