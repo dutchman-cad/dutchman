@@ -1216,3 +1216,18 @@ input body, preserving first-pick order. A body explicitly named as one identity
 but resolved as another remains ambiguous and is not mapped. Multiple resolutions
 per pick, repeated identities in the input topology, and ambiguous input states
 also remain unsupported; duplicate picks do not bypass those checks.
+
+Repeated typed curve and region profile picks also collapse by target identity.
+A native provenance annotation alongside a typed sketch pick does not change that
+identity. Occurrence and context options still require a supported selection;
+profiles spanning several sketches are not combined by this projection.
+Native operations without a projected definition report their source kind when
+the design states it, rather than just saying that a native operand remains.
+
+For a build-machine diagnosis, `bash lanejob/mw.sh` probes and measures the three
+public nozzle/pinion regression inputs, or accepts explicit input paths. It builds
+the release CLI and decoded-design inventory example, then writes the decoded
+operands, reports, and summaries under `.lane/`. The probe prints target kinds,
+sketch counts, resolved identities, repeated targets, and native definition records
+for the first blocked feature. Its main-code note describes the legacy historical
+face-to-profile restoration; its model rows are from the current build.

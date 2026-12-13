@@ -164,9 +164,8 @@ pub(super) fn project(
                 .ok_or("its native record class is missing")?;
             Err(format!("InventorClass:{class} is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"))
         }
-        // The enclosing diagnostic already names the feature. Keep the reason
-        // readable rather than prefixing it with a raw format-specific kind tag.
-        Some("native") => Err("the source states only its own kind".to_owned()),
+        Some("native") => Err(format!("a {} feature is not supported yet",
+            text(payload(operation), "kind").unwrap_or("native"))),
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
     }
@@ -231,10 +230,9 @@ pub(super) fn profile<'a>(
             _ => false,
         };
         if !same
-            || pick.as_object().is_none_or(|p| {
-                p.keys()
-                    .any(|k| k != "target" && !(kind(target) == Some("native") && k == "native"))
-            })
+            || pick
+                .as_object()
+                .is_none_or(|p| p.keys().any(|k| k != "target" && k != "native"))
         {
             return Err("its profile picks are not boundaries of one sketch".to_owned());
         }
@@ -490,6 +488,13 @@ pub(super) fn refuse_stated(
     }
     for (key, value) in fields {
         if !known.contains(&key.as_str()) && stated(value) {
+            if key == "native" {
+                let name = text(value, "kind").or_else(|| text(value, "type_name"));
+                return Err(format!(
+                    "a {} feature is not supported yet: its native definition is not projected",
+                    name.unwrap_or("native")
+                ));
+            }
             return Err(format!("it states {key}, which is not projected yet"));
         }
     }
@@ -624,7 +629,20 @@ pub(super) fn swept_profile(
         ));
     }
     let (sketch, carrier) = profile(selection, feature, plan, sketches)?;
-    let mut selected = sketches.selected(selection.unwrap_or(&Value::Null), sketch);
+    let mut unique = selection.cloned().unwrap_or(Value::Null);
+    if let Some(picks) = unique
+        .pointer_mut("/picks/value")
+        .and_then(Value::as_array_mut)
+    {
+        let mut identities = std::collections::BTreeSet::new();
+        picks.retain(|pick| {
+            // Profile validation above has already rejected instance/context fields.
+            // Native provenance does not change the identity of a typed target.
+            let target = pick.get("target").unwrap_or(&Value::Null);
+            identities.insert(target.to_string())
+        });
+    }
+    let mut selected = sketches.selected(&unique, sketch);
     // A failed boundary proof is not an editable sweep operand. Retain its
     // specific refusal instead of counting the feature as successfully projected.
     if let Some(region) = selected
@@ -2068,6 +2086,18 @@ mod face_extent_tests {
             swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
         assert_eq!(selected["value"]["entities"], json!([entity]));
         assert_eq!(dependencies, [feature_id(1)]);
+        let mut repeated = selection.clone();
+        let mut pick = repeated["picks"]["value"][0].clone();
+        pick["native"] = json!({"codec":"synthetic","value":{"kind":"text","value":"provenance"}});
+        repeated["picks"]["value"]
+            .as_array_mut()
+            .unwrap()
+            .push(pick);
+        let (deduped, _) =
+            swept_profile(Some(&repeated), &feature_id(2), &plan, &sketches).unwrap();
+        assert_eq!(deduped, selected);
+        repeated["picks"]["value"][1]["context"] = json!({"occurrence":"other"});
+        assert!(swept_profile(Some(&repeated), &feature_id(2), &plan, &sketches).is_err());
     }
 
     #[test]

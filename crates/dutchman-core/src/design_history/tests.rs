@@ -1879,10 +1879,9 @@ fn only_exact_fusion_timeline_native_kinds_are_non_geometric() {
         assert_eq!(written.unprojected, 1, "{kind}");
         assert_eq!(operation(&rows(&ir)[0])["kind"], "native", "{kind}");
         assert!(
-            report
-                .losses()
-                .iter()
-                .any(|loss| loss.detail.contains("the source states only its own kind")),
+            report.losses().iter().any(|loss| loss
+                .detail
+                .contains(&format!("a {kind} feature is not supported yet"))),
             "{kind}"
         );
     }

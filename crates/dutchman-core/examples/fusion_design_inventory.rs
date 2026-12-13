@@ -9,6 +9,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Format::FusionArchive
     };
     let model = read(format, Path::new(&input), &mut Report::default())?;
-    serde_json::to_writer(std::io::stdout(), &model.ir)?;
+    let document = dutchman_core::ir_wire::to_value(&model.ir)?;
+    serde_json::to_writer(std::io::stdout(), &document)?;
     Ok(())
 }
