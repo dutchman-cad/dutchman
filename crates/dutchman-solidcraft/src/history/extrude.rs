@@ -1297,8 +1297,7 @@ mod tests {
         let mut side = blind(4.0);
         side["draft"] = json!(angle);
         for forward in [true, false] {
-            let mapped =
-                extent(Some(&json!({"kind":"one_sided", "side":side})), forward).unwrap();
+            let mapped = extent(Some(&json!({"kind":"one_sided", "side":side})), forward).unwrap();
             assert!(mapped["taper"].as_str().unwrap().starts_with('-'));
             assert!((7.0 * angle.tan() + 1.4).abs() < 1e-12);
             for height in [7.0, -7.0] {
@@ -1309,8 +1308,7 @@ mod tests {
             assert!(taper_start(&mapped, 0.0, true).is_err());
             assert!(taper_start(&mapped, 0.0, false).is_ok());
         }
-        let plain =
-            extent(Some(&json!({"kind":"one_sided", "side":blind(4.0)})), true).unwrap();
+        let plain = extent(Some(&json!({"kind":"one_sided", "side":blind(4.0)})), true).unwrap();
         assert!(taper_start(&plain, 7.0, false).is_ok());
         assert!(taper_start(&plain, 0.0, true).is_ok());
     }
