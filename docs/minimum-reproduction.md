@@ -169,3 +169,7 @@ afterward does not restore that selection.
 A repeated radius or diameter dimension can be represented in a synthetic design fixture
 by one radial constraint per curve, all referring to the original parameter. Keep each
 constraint identity distinct so none of the dimensioned curves disappears during decoding.
+
+Keep an explicit trimmed profile boundary explicit even when its interval covers an entire
+curve. In design-record fixtures, retain that interval instead of replacing the operand
+with a whole-loop selection; tests may depend on its interior-point selection behavior.

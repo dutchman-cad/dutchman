@@ -5752,8 +5752,7 @@ fn whole_and_trimmed_history() -> Model {
 
 /// As [`whole_and_trimmed_history`], with the whole region's consumer taking `profile`.
 fn whole_and_trimmed_history_with(profile: Value) -> Model {
-    let mut model = cube_with_history(2.0, whole_sketch(), None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(2.0, whole_sketch(), None);
     let m = &mut wire["model"];
     m["sketch_entities"]
         .as_array_mut()
@@ -5781,8 +5780,7 @@ fn whole_and_trimmed_history_with(profile: Value) -> Model {
     // State the selection only after all of its synthetic boundaries exist.
     wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
         json!({"kind":"planar","value":profile});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]
@@ -5892,8 +5890,7 @@ fn solidcraft_replays_whole_and_trimmed_regions_of_the_same_source_sketch() {
 fn whole_and_notch_history() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
         "regions": [{"kind": "loops", "outer": 0, "holes": [1]}]}});
-    let mut model = cube_with_history(2.0, whole_sketch(), None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(2.0, whole_sketch(), None);
     let m = &mut wire["model"];
     m["sketch_entities"].as_array_mut().unwrap().extend([
         line(5, [3.0, 10.0], [3.0, 8.0]),
@@ -5923,8 +5920,7 @@ fn whole_and_notch_history() -> Model {
     // State the selection only after all of its synthetic boundaries exist.
     wire["model"]["features"][1]["definition"]["value"]["value"]["profile"] =
         json!({"kind":"planar","value":profile});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]

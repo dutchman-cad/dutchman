@@ -182,6 +182,20 @@ impl<'a> From<&'a Boundary> for cadmpeg_ir::design::regions::TrimmedUse<'a> {
         }
     }
 }
+fn retain_intervals(ring: &mut Value, source: &[Boundary]) {
+    for edge in ring.as_array_mut().into_iter().flatten() {
+        if edge.get("interval").is_some() || edge.get("fragment").is_some() {
+            continue;
+        }
+        let Some(boundary) = source.iter().find(|boundary| {
+            edge.get("entity").and_then(Value::as_str) == Some(boundary.entity.as_str())
+        }) else {
+            continue;
+        };
+        edge["interval"] = json!(boundary.interval);
+    }
+}
+
 fn region_picks(
     profile: &Value,
     entities: &[cadmpeg_ir::design::ops::sketch::SketchEntity<
@@ -208,7 +222,18 @@ fn region_picks(
             let arrangement = cadmpeg_ir::design::regions::Arrangement::new(entities, &sketch).ok()?;
             let outer = boundary(r.get("outer_boundary")?)?;
             let holes: Option<Vec<_>> = r.get("hole_boundaries")?.as_array()?.iter().map(boundary).collect();
-            serde_json::to_value(arrangement.region(&outer, &holes?).ok()?).ok()?
+            let holes = holes?;
+            let mut region = serde_json::to_value(arrangement.region(&outer, &holes).ok()?).ok()?;
+            // A full-range trimmed use remains a trimmed operand. The arrangement
+            // canonicalizes it to a whole carrier, but the writer must retain
+            // the source's explicit region selection and interior-point path.
+            retain_intervals(region.get_mut("outer")?, &outer);
+            if let Some(rings) = region.get_mut("holes").and_then(Value::as_array_mut) {
+                for (ring, source) in rings.iter_mut().zip(&holes) {
+                    retain_intervals(ring, source);
+                }
+            }
+            region
         } else if r["kind"] == "loops" {
             let ring = |index: &Value| -> Option<Value> {
                 let edges = sketch_row["profiles"].get(usize::try_from(index.as_u64()?).ok()?)?.as_array()?;
@@ -603,5 +628,36 @@ mod repeated_radial_regressions {
                 );
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod explicit_trim_regressions {
+    use super::*;
+
+    #[test]
+    fn full_range_trims_remain_explicit_and_existing_fragments_are_untouched() {
+        let id = "test:design:sketch-entity#1";
+        let boundary = Boundary {
+            entity: serde_json::from_value(json!(id)).unwrap(),
+            interval: [0.0, 1.0],
+            reversed: false,
+        };
+        let mut ring = json!([{"entity":id}]);
+        retain_intervals(&mut ring, std::slice::from_ref(&boundary));
+        assert_eq!(ring, json!([{"entity":id,"interval":[0.0,1.0]}]));
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1",
+                "region":{"outer":ring,"holes":[]}}}}]}});
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(selection).unwrap();
+        let mut partial = json!([{"entity":id,"interval":[0.2,0.7]}]);
+        let original = partial.clone();
+        retain_intervals(&mut partial, std::slice::from_ref(&boundary));
+        assert_eq!(partial, original);
+        let mut fragment = json!([{"entity":id,"fragment":"existing"}]);
+        let original = fragment.clone();
+        retain_intervals(&mut fragment, &[boundary]);
+        assert_eq!(fragment, original);
     }
 }
