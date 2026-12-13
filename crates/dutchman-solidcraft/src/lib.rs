@@ -168,6 +168,12 @@ impl Default for SolidCraftWriter {
 }
 
 impl SolidCraftWriter {
+    /// Anonymous structural diagnostics for unresolved extrude and revolve profiles.
+    /// Measurements contain no source names, identities or dimensional values.
+    pub fn probe_profiles(&self, model: &Model) -> Value {
+        history::infer::probe(model, &mut Measuring { writer: self, model, step: "", progress: None })
+    }
+
     /// A writer that writes history when it can, checked with the SolidCraft CLI it finds.
     pub fn new() -> Self {
         SolidCraftWriter::default()
@@ -1760,6 +1766,45 @@ pub(crate) struct Measuring<'a, 'p> {
 }
 
 impl history::infer::Host for Measuring<'_, '_> {
+    fn result_fit(&mut self, feature: &Value, prefix: &history::History, budget: Duration) -> history::infer::Fit {
+        use history::infer::Fit;
+        let Some(id) = feature.get("id").and_then(Value::as_str) else { return Fit::Unknown };
+        let mut nests = self.model.ir.model.history_bodies.iter().filter(|nest|
+            nest.produced_by.as_ref().is_some_and(|producer| producer.as_str() == id));
+        let Some(nest) = nests.next() else { return Fit::Unknown };
+        if nests.next().is_some() { return Fit::Unknown; }
+        let started = dutchman_core::time::Instant::now();
+        let model = history::base::nested_model(self.model, nest, "Stored result");
+        let Ok(step) = step::restate(&model, &mut Report::default()) else { return Fit::Unknown };
+        let Some(remaining) = budget.checked_sub(started.elapsed()) else { return Fit::Unknown };
+        match self.writer.bounded_profile_check(&model, prefix, &step, None, true, remaining, self.progress) {
+            Fit::Matches(mut measure) => {
+                measure.against = dutchman_core::InferredAgainst::StoredBodies;
+                Fit::Matches(measure)
+            }
+            other => other,
+        }
+    }
+
+    fn result_volume(&mut self, feature: &Value, budget: Duration) -> Option<f64> {
+        let id = feature.get("id")?.as_str()?;
+        let mut nests = self.model.ir.model.history_bodies.iter().filter(|nest|
+            nest.produced_by.as_ref().is_some_and(|producer| producer.as_str() == id));
+        let nest = nests.next()?;
+        if nests.next().is_some() { return None; }
+        let started = dutchman_core::time::Instant::now();
+        let model = history::base::nested_model(self.model, nest, "Stored result");
+        let step = step::restate(&model, &mut Report::default()).ok()?;
+        let design = self.writer.import_design(&model, &step, None, &mut Report::default()).ok()?;
+        let cli = self.writer.selected_evaluator(&self.writer.verification).ok()?;
+        let remaining = budget.checked_sub(started.elapsed())?;
+        let (outcome, bodies) = verify::replay(cli.as_ref(), remaining.min(self.writer.timeout), &design);
+        if !matches!(outcome, verify::Outcome::Matches) { return None; }
+        let bodies = bodies?;
+        let [body] = bodies.as_slice() else { return None };
+        body.volume.filter(|v| v.is_finite() && *v > 0.0)
+    }
+
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
         use history::infer::{Fit, Measure};
         let started = dutchman_core::time::Instant::now();

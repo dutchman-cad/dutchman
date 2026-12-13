@@ -381,7 +381,7 @@ fn sketch_line(axis: Option<&Value>, sketch_id: &str, sketch: &Mapped) -> Option
 }
 
 /// The axis as a SolidCraft line in model space, which must lie in the sketch plane.
-fn axis(axis: Option<&Value>, normal: [f64; 3], plane_origin: [f64; 3]) -> Result<Value, String> {
+pub(super) fn axis(axis: Option<&Value>, normal: [f64; 3], plane_origin: [f64; 3]) -> Result<Value, String> {
     let axis = axis.ok_or("it has no axis")?;
     let origin = v3(axis.get("origin")).ok_or("its axis is malformed")?;
     let direction = v3(axis.get("direction"))
@@ -399,7 +399,7 @@ fn axis(axis: Option<&Value>, normal: [f64; 3], plane_origin: [f64; 3]) -> Resul
 }
 
 /// The total angle (radians) and whether it is split evenly either side of the sketch.
-fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
+pub(super) fn sweep(extent: Option<&Value>) -> Result<(f64, bool), String> {
     let extent = extent.ok_or("it has no extent")?;
     let angle = |termination: Option<&Value>| -> Result<f64, String> {
         let termination = termination.unwrap_or(&Value::Null);

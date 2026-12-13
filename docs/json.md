@@ -521,6 +521,11 @@ its carrier sketch only after the same source body comparison confirms it. The l
 `history/profile-region-inferred` has level `Degraded`, names the consuming feature in `subject`,
 and says Dutchman inferred the region and the source body check confirmed it. This body check is
 separate from an extrude's end-cap area proof, which `profile_unverified` continues to describe.
+Feature-local confirmation can also use stored cap boundaries, a full new-body revolve's
+Pappus volume, or a complete replay comparison with that feature's captured result. Those
+inferences use `measured_against: "stored_bodies"`, `matches: 1` and the number of candidate
+regions examined. `deviation_mm` is null for this source-evidence path. Missing input geometry
+never turns a total boolean result volume into a delta. This adds no report fields.
 A failed or unavailable check blocks the feature with `its inferred profile region could not be confirmed by
 the source body check`. Trimmed regions select interior points from their directed boundary
 intervals; an unclosed or ambiguous boundary blocks with `its trimmed profile boundary does not

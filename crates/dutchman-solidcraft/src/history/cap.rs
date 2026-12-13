@@ -230,7 +230,7 @@ pub(super) fn face_loops(face: &Value) -> Vec<&str> {
 }
 
 /// A loop followed as a polygon in the sketch's plane coordinates.
-fn loop_ring(ctx: &Context, lp: &Value, end: &End) -> Option<Vec<P2>> {
+pub(super) fn loop_ring(ctx: &Context, lp: &Value, end: &End) -> Option<Vec<P2>> {
     let mut ring: Vec<P2> = Vec::new();
     for coedge in lp.pointer("/boundary/coedges")?.as_array()? {
         let coedge = ctx.row("coedges", coedge.as_str()?)?;

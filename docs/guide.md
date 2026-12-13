@@ -816,6 +816,17 @@ confirm a single straight-sided candidate by matching its complete boundary to t
 outward end cap within 0.0001 mm, in either loop orientation. Equal area, centroid, or a
 single loop alone does not establish this match. Holes, curved boundaries, multiple caps,
 and ambiguous candidates still require replay confirmation.
+For intermediate extrudes and revolves, a uniquely bound result body captured at that
+feature can supply confirmation too. Straight-sided blind extrudes compare the cap in
+that captured result, even when later features change the final faces. Partial revolves
+compare both planar caps. A full revolve creating an independent body can use Pappus's
+area × centroid radius × angle formula against its stored body's kernel-measured volume
+(relative tolerance 0.1%); this requires the profile to stay on one side of an axis in its
+plane. Boolean revolves require a complete stored-state replay rather than treating total
+result volume as a body delta. Curved or compound profiles can also be confirmed by a
+complete stored-state replay, including a surface comparison. Every enumerated candidate
+must be ruled out or measured; ties and unavailable evidence retain the refusal.
+
 Otherwise the feature stays blocked with its reason.
 When neither confirms, Dutchman measures every region of the sketch the selection can name (up to
 24) in SolidCraft against the source, and keeps the feature only when exactly one region matches;
@@ -1691,3 +1702,16 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+
+To diagnose unresolved profile selections without sharing design names, run
+`lanejob/probe.sh input.f3d` in a checkout with the Rust toolchain and a SolidCraft CLI.
+The script builds the small `profile_probe` example and writes anonymous structural JSON to
+`.lane/out/probe.counts.txt`. Build and decoder logs stay in `.lane/out/`; do not share those
+logs. The structural report includes all unresolved extrude/revolve selections independently,
+including candidates behind the first blocker, so confirmed rows may also appear. It records
+candidate counts, feature-local result availability, the check that fails, dimensionless
+boundary distance, area and volume ratios, axis placement and planar end-face counts.
+Unavailable measurements are null; missing stored geometry is distinct from an evaluation
+result reference whose geometry was not captured. A probe context cannot invent missing
+preceding target bodies, so a candidate can report that it cannot be mapped in that context.
