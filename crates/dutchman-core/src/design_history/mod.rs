@@ -321,21 +321,6 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
             }
         })
         .collect();
-    plan.result_topologies = ir
-        .design
-        .evaluations
-        .iter()
-        .filter_map(|evaluation| {
-            let cadmpeg_ir::design::refs::Evaluated::Tool(feature) = &evaluation.of else {
-                return None;
-            };
-            let records = outputs_index.records(evaluation.id.as_str())?;
-            Some(
-                json!({"id":evaluation.id,"output_of":feature,"members":records.bodies.iter()
-            .map(|body| json!({"kind":"body","id":body.id})).collect::<Vec<_>>()}),
-            )
-        })
-        .collect();
     let mut out = Rows::default();
     plan.result_topologies = plan.order.members.iter().filter_map(|id| {
         let bodies = outputs_index.made_by(id);
@@ -356,6 +341,12 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
         .flatten()
         .filter_map(Value::as_str)
         .collect();
+    let final_bodies: BTreeSet<&str> = ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| body.id.as_str())
+        .collect();
     let mut bound = BTreeSet::new();
     for row in &mut out.features {
         if let Some(id) = row.get("id").and_then(Value::as_str) {
@@ -374,7 +365,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
                         .and_then(Value::as_str)
                         == Some("sketch");
                     outputs.retain(|id| {
-                        ir.geometry.bodies.iter().any(|body| body.id.as_str() == id)
+                        final_bodies.contains(id.as_str())
                             || (sketch && historical_bodies.contains(id.as_str()))
                     });
                 }

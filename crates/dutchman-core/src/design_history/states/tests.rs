@@ -200,3 +200,61 @@ fn feature_and_body_reads_share_one_resolution_per_evaluation() {
     assert!(std::rc::Rc::ptr_eq(&first, &second));
     assert_eq!(index.resolved.borrow().len(), 2);
 }
+
+#[test]
+fn evaluation_lookup_visits_only_the_requested_position_at_scale() {
+    let ir = history(|_, _| Vec::new());
+    let scope = ir.design.scopes.first().unwrap();
+    let records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+    for n in [64, 256, 1024] {
+        let evaluations: Vec<cadmpeg_ir::design::evaluation::Evaluation> = (1..=n)
+            .map(|i| serde_json::from_value(state(i, i, &records)).unwrap())
+            .collect();
+        let index = super::Evaluations::new(&evaluations);
+        // Reverse order makes a whole-document scan examine a quadratic number
+        // of candidates. Repeated reads model several picks of each feature.
+        for i in (1..=n).rev() {
+            let position = cadmpeg_ir::design::refs::Position::After(
+                cadmpeg_ir::design::refs::Member::Feature(
+                    serde_json::from_value(json!(feature_id(i))).unwrap(),
+                ),
+            );
+            for _ in 0..4 {
+                let found = index.at(scope, &position).unwrap();
+                assert_eq!(found.id.as_str(), format!("test:design:evaluation#{i}"));
+                assert!(std::ptr::eq(
+                    found,
+                    *index.ids.get(found.id.as_str()).unwrap()
+                ));
+            }
+        }
+        assert_eq!(index.visited.get(), n as usize * 4);
+    }
+}
+
+#[test]
+fn evaluation_indexes_keep_the_first_matching_duplicate() {
+    let ir = history(|_, _| Vec::new());
+    let scope = ir.design.scopes.first().unwrap();
+    let records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+    let mut no_content = state(1, 1, &records);
+    no_content.as_object_mut().unwrap().remove("content");
+    let evaluations = vec![
+        serde_json::from_value(no_content).unwrap(),
+        serde_json::from_value(state(1, 1, &records)).unwrap(),
+        serde_json::from_value(state(2, 1, &records)).unwrap(),
+    ];
+    let index = super::Evaluations::new(&evaluations);
+    let position =
+        cadmpeg_ir::design::refs::Position::After(cadmpeg_ir::design::refs::Member::Feature(
+            serde_json::from_value(json!(feature_id(1))).unwrap(),
+        ));
+    assert!(std::ptr::eq(
+        index.at(scope, &position).unwrap(),
+        &evaluations[1]
+    ));
+    assert!(std::ptr::eq(
+        *index.ids.get("test:design:evaluation#1").unwrap(),
+        &evaluations[0]
+    ));
+}

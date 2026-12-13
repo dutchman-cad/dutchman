@@ -1178,3 +1178,8 @@ Design-history extrusions with explicit Boolean body targets can use the complet
 body set when a unique stored input topology proves that set. A selection of only some
 input bodies is not supported yet. Symmetric amounts still require a stated total or
 per-side measure; an unstated measure is not guessed.
+
+Design-history projection indexes stored evaluations once per projection and resolves states
+only when needed for input topology or body bindings. Tool evaluations whose result is not
+used are no longer resolved in a discarded preliminary pass. These performance changes keep
+the same projected history and final-body bindings.
