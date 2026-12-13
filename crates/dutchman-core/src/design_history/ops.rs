@@ -769,9 +769,26 @@ fn blend(
     if let Some(sets) = operation.get("sets").and_then(Value::as_array) {
         refuse_stated(
             operation,
-            &["sets", "controls", "native_options", "source_settings"],
+            &[
+                "sets",
+                "controls",
+                "corner_style",
+                "native_options",
+                "source_settings",
+            ],
             &[],
         )?;
+        if let Some(style) = operation.get("corner_style").filter(|v| !v.is_null()) {
+            // SolidCraft's ordinary fillet already uses rolling-ball corners.
+            // Keep other corner treatments explicit rather than silently dropping them.
+            match (kind, super::json::kind(style)) {
+                ("fillet", Some("rolling_ball")) => {}
+                ("fillet", Some("setback")) => {
+                    return Err("setback fillet corners are not supported yet".into());
+                }
+                _ => return Err("its corner style is not supported yet".into()),
+            }
+        }
         if let Some(controls) = operation.get("controls") {
             refuse_stated(controls, &["corners", "limits", "transitions"], &[])?;
             for field in ["corners", "limits", "transitions"] {
@@ -1237,16 +1254,51 @@ mod blend_tests {
     #[test]
     fn typed_fillet_sets_keep_their_input_edges_and_radius() {
         let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"edge","value":"edge"}}]}});
-        let operation = json!({"sets":[{"kind":"edges","edges":selection,"section":{"size":{"kind":"radius","value":{"kind":"literal","value":2.0}}},"hold":[null,null]}],"controls":{"corners":[],"limits":[],"transitions":[]},"native_options":{},"source_settings":{}});
+        let mut operation = json!({"sets":[{"kind":"edges","edges":selection,"section":{"size":{"kind":"radius","value":{"kind":"literal","value":2.0}}},"hold":[null,null]}],"controls":{"corners":[],"limits":[],"transitions":[]},"native_options":{},"source_settings":{}});
         let state = json!({"id":"input","input_of":"blend","edges":["edge"]});
         let (row, _) = blend(
             "fillet",
             &operation,
             "blend",
-            &[state],
+            std::slice::from_ref(&state),
             &Binder::new(&Value::Null),
         )
         .unwrap();
+        for style in [Value::Null, json!({"kind":"rolling_ball"})] {
+            operation["corner_style"] = style;
+            let (mapped, _) = blend(
+                "fillet",
+                &operation,
+                "blend",
+                std::slice::from_ref(&state),
+                &Binder::new(&Value::Null),
+            )
+            .unwrap();
+            assert_eq!(mapped, row);
+        }
+        for (style, reason) in [
+            (
+                json!({"kind":"setback"}),
+                "setback fillet corners are not supported yet",
+            ),
+            (
+                json!({"kind":"native","value":"synthetic"}),
+                "its corner style is not supported yet",
+            ),
+        ] {
+            operation["corner_style"] = style;
+            assert_eq!(
+                blend(
+                    "fillet",
+                    &operation,
+                    "blend",
+                    std::slice::from_ref(&state),
+                    &Binder::new(&Value::Null),
+                )
+                .unwrap_err(),
+                reason
+            );
+        }
         assert_eq!(
             row["value"]["groups"][0]["radius"],
             json!({"kind":"constant","radius":2.0})
