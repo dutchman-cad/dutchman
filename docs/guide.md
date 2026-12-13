@@ -261,6 +261,8 @@ If one part alone is too large, simplify it in the source application and conver
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
 converted history. Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
+The released v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.63 is in development and not part of v0.5.1.
+
 ## Your first conversion
 
 You need a native CAD file: your own, or one of the small test files below. To see converted
@@ -1664,4 +1666,27 @@ The writer refuses excessive measurements rather than saving a design that canno
 sketch planes whose origin is outside the length range (including negative and non-finite
 coordinates) are omitted with a history loss reason.
 
-Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.62. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.62 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.63. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.63 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+
+### Review a completed batch
+
+The app groups completed results so you can review both successes and problems:
+
+- **Converted perfectly** means the full feature history rebuilt and shape verification
+  passed. Features reapplied to a rebuilt body count as retained history. Info notes do
+  not disqualify a file. Use **Open** beside a file to open its output
+  in SolidCraft.
+- **Real problems** include shape differences, missing geometry, missing placements, and history
+  that stopped or flattened. The summary lists the affected original files.
+- **Notes only** stays collapsed. These notes do not change the shape.
+
+**Send these N files privately** opens one review listing only the problem files,
+with each report summary and its original source attachment (the original
+`.onshape-bundle` for Onshape). Nothing is uploaded until you click **Send**.
+Send uploads each through the private cloud report inbox and shows per-file progress
+and results: sent, too large, or failed with a reason. The same 25 MiB request limit
+and reserved metadata overhead apply as in the single-file review. Files that cannot
+fit must use their original source with the private-send card's DM/upload-link route;
+the review identifies those files rather than silently sending only their summaries.
+Logs stay on this computer, and the files are never used as public tests. Files without verification or
+rebuilt history are not labeled perfect; their detailed result cards remain available.

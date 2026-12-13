@@ -1,7 +1,9 @@
 # The desktop app
 
 The window opens wider than tall (1280 by 800 points, or 90% of a smaller monitor) and
-never smaller than 520 by 420.
+never smaller than 520 by 420. In a wide window, the choices and results columns scroll
+separately above the Convert bar. The results scrollbar includes the batch summary and
+private upload review, so its Send and Cancel buttons can be brought fully into view.
 
 ## Fusion tool libraries
 
@@ -284,7 +286,7 @@ Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
 notice explaining when the installed SolidCraft is newer than Dutchman knows, too old
 (before minor 0.18), or older and the selected target loses editable history. Only the last case suggests newer SolidCraft for more history;
-0.44 patch 1 through 0.62 currently need no such notice. The notice never blocks conversion.
+0.44 patch 1 through 0.63 currently need no such notice. The notice never blocks conversion.
 The pill shows the detected release, or **SolidCraft not found** with a download link in its
 panel. **Advanced > SolidCraft version…** opens the same panel. Narrow windows show only
 the version or **not found**, shorten **Update**, and put theme choices in a menu.
@@ -430,6 +432,20 @@ log so you can attach it without guessing which file belongs to the run. An olde
 version is shown as an advisory notice, such as "This log is from Dutchman 0.2.5; this is
 0.2.6." It never blocks conversion.
 
+For a completed batch, **Send these N files privately** opens one review of the
+problem files only. It lists each source attachment and the exact summary metadata.
+Nothing is sent before **Send**. Send uploads each summary and original source through
+the same cloud report inbox, with per-file sending, sent, too-large, or failure results.
+The same request and attachment limits apply. Too-large files are named in the review;
+use the original file with the private-send card's DM/upload-link route instead.
+There is no automatic summary-only substitution. The review explains that uploads go privately
+to us, logs stay on this computer, and the files are never used as public tests.
+
+The batch group headings and private-send entry button follow the app language override
+(`DUTCHMAN_LANGUAGE=de` for German). CI screenshot comparisons cover both languages
+at 1280×800 in day and night themes. Private review captures show the heading,
+consent and first file at the top, then scroll to show Send and Cancel at the bottom.
+
 Onshape result cards also offer **Show bundle** and **Send to Dutchman**. The fetched
 `.onshape-bundle` stays beside the `.sc` with the same base name after the app closes,
 including when you opened the document by pasting or dropping its link. It is named after
@@ -489,9 +505,9 @@ is offered the final `X.Y.Z`; a nightly (`X.Y.Z-nightly.<commit>`) is too. Only 
 are ever offered, to anyone: the app, the Electronics module and CAD Lifeboat have no channel
 for candidates.
 SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.60) is
-older than the newest supported release (0.62), the default is the recommended version: a
+older than the newest supported release (0.63), the default is the recommended version: a
 SolidCraft on it, at any patch, shows **Up to date (0.60 is the recommended version)** in
-Settings and gets no update offer, and an older SolidCraft is offered 0.60, not 0.62. A
+Settings and gets no update offer, and an older SolidCraft is offered 0.60, not 0.63. A
 SolidCraft already on the newest release is supported and shows **Up to date**. When the
 default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis, and Fusion exports
 finish. While installation runs, new conversions and exports wait. **Remind me later** waits three days; **Skip these versions** remembers each item and
