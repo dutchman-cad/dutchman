@@ -2986,3 +2986,9 @@ mod reuse_tests;
 
 #[cfg(test)]
 mod checkpoint_tests;
+
+/// Counts-only diagnostic of actual legacy extent binder calls; no native names or geometry.
+#[doc(hidden)]
+pub fn extent_face_probe(model: &Model) -> Vec<Value> {
+    history::extent_face_probe(model)
+}

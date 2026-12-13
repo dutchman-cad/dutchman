@@ -4704,3 +4704,43 @@ mod tests {
         assert_eq!(history.features[1]["flip"], true);
     }
 }
+
+/// Record the actual legacy mapper's extent fallback calls, without source identifiers.
+pub(crate) fn extent_face_probe(model: &Model) -> Vec<Value> {
+    extrude::begin_probe();
+    let mapping = map(model, &mut Report::default(), crate::SolidCraftVersion::default());
+    let mut events = extrude::end_probe();
+    for event in &mut events {
+        let ordinal = event.get("feature_ordinal").and_then(Value::as_u64);
+        let outcome = mapping.features.iter().find(|feature| feature.ordinal == ordinal);
+        event["refused_native_face"] = json!(outcome.is_some_and(|feature| feature.reason.as_deref().is_some_and(|why| why.contains("a native face reference"))));
+        event["mapping_status"] = json!(match outcome.map(|feature| &feature.status) {
+            Some(FeatureStatus::Mapped) => "mapped", Some(FeatureStatus::Blocked) => "blocked", _ => "other",
+        });
+    }
+    let document = dutchman_core::ir_wire::to_value(&model.ir).unwrap_or(Value::Null);
+    let design = document.get("design").unwrap_or(&Value::Null);
+    let features = document.pointer("/model/features").and_then(Value::as_array).map_or(&[][..], Vec::as_slice);
+    for outcome in mapping.features.iter().filter(|feature| feature.kind == "extrude"
+        && feature.reason.as_deref().is_some_and(|why| why.contains("a native face reference"))) {
+        if events.iter().any(|event| event.get("feature_ordinal").and_then(Value::as_u64) == outcome.ordinal) { continue; }
+        let feature = features.iter().find(|feature| feature.get("id").and_then(Value::as_str) == outcome.source_id.as_deref());
+        if let Some(feature) = feature {
+            let definition = operation(feature);
+            let mut selections: Vec<_> = ["/start/face", "/extent/side/termination/face", "/extent/side/termination/target", "/extent/first/termination/face", "/extent/first/termination/target", "/extent/second/termination/face", "/extent/second/termination/target"]
+                .into_iter().filter_map(|path| definition.pointer(path)).collect();
+            if selections.is_empty() { selections.push(&Value::Null); }
+            for selection in selections {
+                let mut event = dutchman_core::extent_faces::diagnostics(design, features, feature, selection);
+                event["function"] = json!("history::unsupported_selection");
+                event["refusal_function"] = json!("history::unsupported_selection");
+                event["binder_called"] = json!(false);
+                event["binder_result"] = json!("not_called");
+                event["refused_native_face"] = json!(true);
+                event["mapping_status"] = json!("blocked");
+                events.push(event);
+            }
+        }
+    }
+    events
+}

@@ -1158,3 +1158,13 @@ existing final-face and historical curved-face paths retain their checks.
 A face stored only later is refused with “the face first appears after this
 feature”. A face removed from the latest input is not recovered from an older
 snapshot. `lanejob/m2.sh` remains available for local member-file measurements.
+
+For a counts-only trace of native extent refusals, run
+`bash lanejob/probe.sh file.f3d ...` on a build machine. The runner builds its
+example first, then writes `.lane/out/probe.counts.txt`. It reports actual binder
+calls and results, selection and resolved-entity kinds, witness presence, and
+face membership in composed evaluations by timeline ordinal. Native reference
+contents, source identifiers, names, witness coordinates, and geometry stay out
+of this output. Build and decode logs remain private under `.lane/out/`.
+A native reference that wraps a decoded resolved pick uses that face identity
+for the same input-evaluation binding; a witness alone does not establish it.
