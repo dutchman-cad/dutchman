@@ -22,6 +22,7 @@ pub(super) fn project(
     if let Some(sketch) = row
         .pointer("/value/profile/value")
         .and_then(Value::as_str)
+        .or_else(|| row.pointer("/value/profile/value/sketch").and_then(Value::as_str))
         .or_else(|| {
             row.pointer("/value/construction/profile/value/sketch")
                 .and_then(Value::as_str)
@@ -158,7 +159,7 @@ fn operation(
         }
         Some("wall") => {
             super::ops::refuse_stated(data, &["profile", "thickness", "side", "rule"], &[])?;
-            let profile = profile(data.get("profile").ok_or("its profile is missing")?)?;
+            let profile = profile(data.get("profile").ok_or("its profile is missing")?, feature, plan, sketches)?;
             let mut row = json!({"profile":profile});
             if let Some(v) = data.get("thickness") {
                 if let Some(fields) = row.as_object_mut() {
@@ -224,6 +225,22 @@ fn operation(
             let mut entities = Vec::new();
             for pick in picks {
                 let target = pick.get("target").ok_or("its contour target is missing")?;
+                if kind(target) == Some("sketch") && picks.len() == 1
+                    && pick.as_object().is_some_and(|v| v.len() == 1)
+                {
+                    let owner = payload(target).as_str().ok_or("its contour sketch identity is missing")?;
+                    let (_, curves, _) = sketches.build(owner)?;
+                    for curve in curves {
+                        if curve.get("construction").and_then(Value::as_bool) == Some(true) {
+                            continue;
+                        }
+                        let id = curve.get("id").and_then(Value::as_str)
+                            .ok_or("its contour curve identity is missing")?.to_owned();
+                        entities.push(id);
+                    }
+                    sketch = Some(owner);
+                    continue;
+                }
                 if kind(target) != Some("sketch_entity")
                     || pick.as_object().is_none_or(|v| v.len() != 1)
                 {
@@ -239,9 +256,12 @@ fn operation(
                     return Err("its contour entities belong to different sketches".into());
                 }
                 sketch = Some(owner);
-                entities.push(id);
+                entities.push(id.to_owned());
             }
             let sketch = sketch.ok_or("its contour sketch is missing")?;
+            if !super::sketch::unsolved_entities(sketches, sketch).is_empty() {
+                return Err("its contour sketch has curves without solved geometry; this is not supported yet".into());
+            }
             let (record, _, _) = sketches.build(sketch)?;
             let direction = record
                 .pointer("/placement/frame/normal")
@@ -276,6 +296,7 @@ fn operation(
             let profile = profile(
                 data.get("profile")
                     .ok_or("its attached-plate profile is missing")?,
+                feature, plan, sketches,
             )?;
             let side = match text(data, "side") {
                 Some("along") => "forward",
@@ -374,28 +395,23 @@ fn attachment(data: &Value, feature: &str, plan: &Plan) -> Result<Value, String>
         .ok_or_else(|| "its attachment edges are missing".into())
 }
 
-fn profile(value: &Value) -> Result<Value, String> {
-    let selection = value;
-    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
-        || selection.get("native").is_some()
-    {
-        return Err("its sheet profile has no complete input selection".into());
+// Require named, local sketch operands before using the shared region proof.
+fn profile(value: &Value, feature: &str, plan: &Plan, sketches: &Sketches<'_>) -> Result<Value, String> {
+    let picks = value.pointer("/picks/value").and_then(Value::as_array)
+        .filter(|picks| !picks.is_empty() && picks.len() <= 10_000)
+        .ok_or("its sheet profile needs a bounded set of named sketch picks")?;
+    if picks.iter().any(|pick| !matches!(pick.pointer("/target/kind").and_then(Value::as_str),
+        Some("sketch" | "sketch_region" | "sketch_entity"))) {
+        return Err("its sheet profile boundary cannot be proven from one sketch's own curves yet".into());
     }
-    let picks = selection
-        .pointer("/picks/value")
-        .and_then(Value::as_array)
-        .ok_or("its sheet profile picks are missing")?;
-    let [pick] = picks.as_slice() else {
-        return Err("its sheet profile is not one whole sketch".into());
-    };
-    let target = pick
-        .get("target")
-        .ok_or("its sheet profile target is missing")?;
-    if kind(target) != Some("sketch") || pick.as_object().is_none_or(|p| p.len() != 1) {
-        return Err("its sheet profile is not one whole sketch".into());
+    // `profile` proves membership and availability, including owned stored-state
+    // copies only when they have a preceding history carrier.
+    let (sketch, _) = super::ops::profile(Some(value), feature, plan, sketches)?;
+    if !super::sketch::unsolved_entities(sketches, sketch).is_empty() {
+        return Err("its sheet sketch has curves without solved geometry; this is not supported yet".into());
     }
-    Ok(json!({"kind":"sketch", "value":payload(target)}))
+    let (selected, _) = super::ops::swept_profile(Some(value), feature, plan, sketches)?;
+    Ok(selected)
 }
 
 fn flange(sheet: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {

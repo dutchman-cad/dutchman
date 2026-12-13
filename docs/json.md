@@ -2599,3 +2599,8 @@ boundary in global design timeline order, across streams and scopes.
 Where a design scope stores no evaluation, a blend's `edges` may be `kind: "carrier_edge"`:
 `value.edges` lists each pick's witness `curve` (a `line` or `circle` in model coordinates) and,
 where the source names it, the producing `feature`.
+
+Sheet profile picks can retain proven sketch regions rather than expanding to the
+whole sketch. Unproven sheet boundaries produce a `blocked` feature with a reason;
+earlier editable sketches remain in partial history even when no earlier feature
+builds a solid. This adds no report fields.

@@ -1846,3 +1846,10 @@ unsupported contact specifications still receive a refusal.
 A native profile pick can keep a sketch with no legacy loop table when all its solid
 curves prove exactly one simple closed line region. Several regions or incomplete
 geometry still require the existing source-body confirmation.
+
+Sheet-metal base flanges can use a selected region of one sketch when its boundary
+is proven from that sketch's curves. Contour flanges can use an open sketch or
+ordered picks of its curves. Projected curves need solved geometry in the sketch;
+a stored-state sketch copy needs its own curves and an earlier history carrier.
+An unsupported sheet operation stops rebuilding at that feature and retains the
+earlier editable history, including a prefix containing only sketches.

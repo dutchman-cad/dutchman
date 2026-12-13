@@ -45,9 +45,11 @@ impl<'a> Sketches<'a> {
             let operation = feature
                 .pointer("/definition/operation/value")
                 .unwrap_or(&Value::Null);
+            let sheet_profile = operation.pointer("/kind/value/profile");
             let selections = operation
                 .get("profile")
                 .into_iter()
+                .chain(sheet_profile)
                 .chain(rows(operation, "sections").filter_map(|section| section.get("form")));
             for selection in selections {
                 for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {
