@@ -117,7 +117,10 @@ pub(super) fn project(
         {
             Err("replacing a source shape with its mirror is not supported yet; SolidCraft mirrors keep the original body".into())
         }
-        Some("native") => Err("the source states only its own kind".to_owned()),
+        Some("native") => Err(format!(
+            "{} is not mapped yet: the source states only its own kind",
+            text(payload(operation), "kind").unwrap_or("this feature")
+        )),
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
     }

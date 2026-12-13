@@ -2277,6 +2277,12 @@ fn bound_components(mode: &str, stored: bool) -> Model {
         }
     }
     wire["model"]["appearance_bindings"] = json!(bindings);
+    if stored {
+        // Design-layer stored features retain explicit body names. State the
+        // original product name on the body, rather than relying on the former
+        // reader to replace it with the history row's display name.
+        wire["geometry"]["bodies"][0]["name"] = json!("Stored solid");
+    }
     wire["model"]["features"] = if stored {
         json!([{"id": "synthetic:test:feature#stored", "ordinal": 0, "name": "Stored solid", "suppressed": false, "dependencies": [], "outputs": [body], "definition": {"kind": "operation", "value": {"kind": "stored_geometry", "value": {}}}, "source_properties": {}, "source_content": []}])
     } else {

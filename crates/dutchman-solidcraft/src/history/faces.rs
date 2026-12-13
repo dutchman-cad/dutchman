@@ -938,10 +938,9 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
             }
             let mut omitted = std::collections::BTreeSet::new();
             for body in bodies {
-                // A stated empty shell cannot carry a STEP solid or surface. In
-                // particular, faces whose reverse shell link survives decoding
-                // do not turn an empty membership list into a writable shell.
-                // Avoid asking the encoder to restate that incomplete fragment.
+                // Shell members hold free edges and vertices. Faces name their
+                // shell through Face.shell, so an empty members list alone does
+                // not mean that a solid shell is empty.
                 let empty_shells = ctx
                     .arena("regions")
                     .iter()
@@ -957,10 +956,16 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
                     .collect::<Vec<_>>();
                 if !empty_shells.is_empty()
                     && empty_shells.iter().all(|shell| {
-                        shell
-                            .and_then(|shell| shell.get("members"))
-                            .and_then(Value::as_array)
-                            .is_some_and(Vec::is_empty)
+                        shell.is_some_and(|shell| {
+                            shell
+                                .get("members")
+                                .and_then(Value::as_array)
+                                .is_some_and(Vec::is_empty)
+                                && !ctx.arena("faces").iter().any(|face| {
+                                    face.get("shell").and_then(Value::as_str)
+                                        == shell.get("id").and_then(Value::as_str)
+                                })
+                        })
                     })
                 {
                     omitted.insert(body.to_owned());

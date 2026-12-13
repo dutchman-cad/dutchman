@@ -24,8 +24,44 @@ fn feature(id: &str, ordinal: u64, definition: Value) -> Value {
 }
 
 fn model(wire: &Value) -> Model {
+    let ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut design = serde_json::to_value(&ir).unwrap();
+    // The old fixture's explicit dependency identifies the sketch that generated
+    // the stored wire. State that provenance in the design-layer edge picks.
+    for feature in wire["model"]["features"].as_array().into_iter().flatten() {
+        let owner = feature["dependencies"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|id| {
+                wire["model"]["features"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .any(|row| {
+                        &row["id"] == *id
+                            && row.pointer("/definition/value/kind") == Some(&json!("sketch"))
+                    })
+            });
+        let Some(owner) = owner else { continue };
+        let Some(picks) = design["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["id"] == feature["id"])
+            .and_then(|row| row.pointer_mut("/definition/operation/value/path/picks/value"))
+            .and_then(Value::as_array_mut)
+        else {
+            continue;
+        };
+        for pick in picks {
+            if let Some(producer) = pick.pointer_mut("/target/value/value/feature") {
+                *producer = owner.clone();
+            }
+        }
+    }
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(design).unwrap(),
         fidelity: None,
         name: "Synthetic edge selections".to_owned(),
         source_file: None,
@@ -539,7 +575,26 @@ fn topological_sketch_wires_resolve_only_to_their_own_exact_curves() {
         let w = SolidCraftWriter::new()
             .target_version(Some("0.44.1".parse().unwrap()))
             .verification(Verification::Off);
-        let (_, document, report) = written(&wire, &w);
+        let source = model(&wire);
+        let projected = dutchman_core::ir_wire::to_value(&source.ir).unwrap();
+        let rows = projected["model"]["features"].as_array().unwrap();
+        let rail = rows
+            .iter()
+            .find(|row| row["id"] == "test:model:feature#4")
+            .unwrap();
+        assert!(rail["outputs"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("test:wire:body#1")));
+        let consumer = rows
+            .iter()
+            .find(|row| row["id"] == "test:model:feature#3")
+            .unwrap();
+        assert!(consumer["dependencies"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("test:model:feature#4")));
+        let (_, document, report) = written_model(&source, &w);
         let features = document["features"].as_array().unwrap();
         let sweep = features
             .iter()
