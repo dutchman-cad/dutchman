@@ -83,7 +83,7 @@ add-folder page and the reasons it gives when a folder can't be added or saved. 
 relative check times and Onshape status also have German translations. Program names and
 errors from the system, such as one from the start-at-login setting, stay as supplied.
 The Sync screenshot test includes the German first screen at 1280×800, with bounds checks
-for its labels, buttons and validation message.
+for its labels, buttons, and validation message.
 
 The **These files already exist** window, shown before a conversion that would replace files in
 the output folder, uses the catalogs for its heading, note, and buttons. The reason given for each
