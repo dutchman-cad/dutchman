@@ -2229,10 +2229,17 @@ fn flattened_history_leaves_out_a_sketch_with_an_unresolved_plane() {
 #[test]
 fn flattened_history_leaves_out_a_sketch_that_does_not_map() {
     let mut model = reference_sketch_history();
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["sketch_entities"][0]["geometry"] =
-        json!({"kind": "native", "native_kind": "Reference curve"});
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    // An unsolved native form states no curve in the design layer. Use a resolved
+    // curve the target cannot carry, so this still exercises a mapping failure.
+    let mut curve = nonuniform_spline_geometry()["curve"].clone();
+    let points = curve["poles"]["points"].as_array().unwrap().clone();
+    curve["poles"] = json!({"kind":"rational", "points":points.iter().enumerate()
+        .map(|(i, point)| json!({"point":point, "weight":if i == 0 {2.0} else {1.0}}))
+        .collect::<Vec<_>>()});
+    wire["design"]["sketch_entities"][0]["definition"] =
+        json!({"kind":"free", "value":{"kind":"nurbs", "value":curve}});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (document, report) = convert(
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
@@ -14454,6 +14461,49 @@ fn major_elliptical_arcs_are_exact_conic_chains_in_a_whole_sketch() {
             (got[0] - expected).abs() / expected < 1e-3,
             "{got:?} vs {expected}"
         );
+    }
+}
+
+#[test]
+fn inactive_design_constraints_do_not_change_the_sketch_or_loss_counts() {
+    let mut model =
+        sketch_relation_history(json!({"kind":"horizontal", "entity":"f3d:model:sketch-entity#1"}));
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut inactive_native = wire["design"]["sketch_constraints"][0].clone();
+    inactive_native["id"] = json!("f3d:model:sketch-constraint#2");
+    inactive_native["active"] = json!({"kind":"literal","value":false});
+    inactive_native["relation"] = json!({"kind":"native","value":{
+        "kind":"scalar_equality", "operands":[], "values":[]}});
+    let mut active = wire["design"]["sketch_constraints"][0].clone();
+    active["id"] = json!("f3d:model:sketch-constraint#3");
+    active["active"] = json!({"kind":"literal","value":true});
+    active["relation"] = json!({"kind":"vertical","value":{
+        "a":{"kind":"entity","value":"f3d:model:sketch-entity#2"}}});
+    wire["design"]["sketch_constraints"][0]["active"] = json!({"kind":"literal","value":false});
+    wire["design"]["sketch_constraints"]
+        .as_array_mut()
+        .unwrap()
+        .extend([inactive_native, active]);
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    let constraints = document["features"][0]["sketch"]["constraints"]
+        .as_array()
+        .unwrap();
+    assert_eq!(constraints.len(), 1, "{constraints:?}");
+    assert_eq!(constraints[0]["type"], "vertical");
+    assert!(
+        !report
+            .losses()
+            .iter()
+            .any(|loss| loss.detail.contains("constraints not carried")),
+        "{:?}",
+        report.losses()
+    );
+    if let Some(cli) = solidcraft() {
+        assert_eq!(volumes(&cli, &written(&model).0), [1000.0]);
     }
 }
 

@@ -1813,3 +1813,7 @@ members still need an established feature order.
 Solver-only scalar equalities and angle differences remain counted as unsupported sketch
 relations when retained as native design records. Their report explains that scalar
 identities have no sketch-entity binding; solved sketch geometry remains exact.
+
+Planar sketch constraints retain literal activity from the design: inactive relations do not
+change the sketch or count as lost constraints. If activity depends on an unresolved
+parameter, the relation is reported as not carried rather than applied as active.

@@ -661,7 +661,18 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             _ => json!({"kind": "native", "native_kind": text(v, "kind").unwrap_or("design relation"),
                 "entities": [], "operands": [], "native_properties": {}}),
         };
-        Some(json!({"id": row.get("id")?, "sketch": sketch, "definition": definition}))
+        let mut projected = json!({"id": row.get("id")?, "sketch": sketch, "definition": definition});
+        if let Some(active) = row.get("active") {
+            if kind(active) == Some("literal") && payload(active).is_boolean() {
+                projected["active"] = payload(active).clone();
+            } else {
+                // Unresolved activity must not turn a constraint on by default.
+                projected["definition"] = json!({"kind":"native",
+                    "native_kind":"constraint with unresolved activity",
+                    "entities":[], "operands":[], "native_properties":{}});
+            }
+        }
+        Some(projected)
     }).collect()
 }
 
@@ -688,6 +699,30 @@ mod curve_tests {
                 "second":{"kind":"entity","value":"q"}, "parameter":"d"}})]
             );
         }
+    }
+
+    #[test]
+    fn planar_constraints_preserve_activity_without_guessing_parameter_values() {
+        let relation = json!({"kind":"horizontal","value":{"a":{"kind":"entity","value":"line"}}});
+        let project = |active: Option<Value>| {
+            let mut row = json!({"id":"c","sketch":"s","relation":relation});
+            if let Some(active) = active {
+                row["active"] = active;
+            }
+            constraints(&json!({"sketch_constraints":[row]}), &[json!({"id":"s"})])
+        };
+        for active in [false, true] {
+            let projected = project(Some(json!({"kind":"literal","value":active})));
+            assert_eq!(projected[0]["active"], active);
+            assert_eq!(projected[0]["definition"]["kind"], "horizontal");
+        }
+        assert!(project(None)[0].get("active").is_none());
+        let unresolved = project(Some(json!({"kind":"parameter","value":"enabled"})));
+        assert_eq!(unresolved[0]["definition"]["kind"], "native");
+        assert_eq!(
+            unresolved[0]["definition"]["native_kind"],
+            "constraint with unresolved activity"
+        );
     }
 
     #[test]

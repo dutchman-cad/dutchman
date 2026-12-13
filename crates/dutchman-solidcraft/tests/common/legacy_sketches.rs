@@ -354,8 +354,12 @@ fn constraint(row: &Value) -> Value {
             "operands": d["entities"].as_array().into_iter().flatten().map(operand).collect::<Vec<_>>(), "values": []}),
         ),
     };
-    json!({"id": row["id"], "sketch": row["sketch"], "relation": {"kind": kind, "value": value},
-        "native_options": {}, "source_settings": {}})
+    let mut translated = json!({"id": row["id"], "sketch": row["sketch"], "relation": {"kind": kind, "value": value},
+        "native_options": {}, "source_settings": {}});
+    if let Some(active) = row.get("active") {
+        translated["active"] = super::lit(active.clone());
+    }
+    translated
 }
 
 fn stored_outputs(source: &Value, wire: &mut Value) {
@@ -511,6 +515,18 @@ mod tests {
             json!({"kind": "length", "value": {
             "of": ["line"], "value": {"kind": "parameter", "value": "width"}}})
         );
+    }
+
+    #[test]
+    fn inactive_constraints_keep_typed_activity() {
+        let row = constraint(
+            &json!({"id":"test:design:constraint#1", "sketch":"test:design:sketch#1",
+            "active":false, "definition":{"kind":"horizontal", "entity":"test:design:entity#1"}}),
+        );
+        let _: cadmpeg_ir::design::ops::sketch::SketchConstraint<
+            cadmpeg_ir::design::ops::sketch::Planar,
+        > = serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(row["active"], json!({"kind":"literal","value":false}));
     }
 
     #[test]
