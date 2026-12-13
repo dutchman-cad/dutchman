@@ -268,3 +268,9 @@ loops follow the outer loop is refused by name.
 ## Bodies named without geometry
 
 A feature result can name a body without its shape. Later features can still target that body.
+
+Synthetic generated-edge fixtures replace native-only identity annotations when
+they state a sketch producer; resolved input identities and replay checks remain.
+Corner Join and typed sheet-rule positive regressions target SolidCraft 0.53.0
+explicitly, with separate refusal checks for 0.52.0. The writer's release gates
+and default target are unchanged.

@@ -1518,6 +1518,7 @@ mod typed_tests {
     fn template_resolves_rule_by_identity() {
         let model = json!({"sheet_metal_rules": [{"id": "r", "thickness": 2.0}]});
         let mut ctx = Context::new(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_53_0;
         assert!(matches!(
             typed(
                 &json!({}),
@@ -1530,5 +1531,15 @@ mod typed_tests {
         assert!(source_rule(&json!({"rule": "absent"}), &ctx)
             .unwrap_err()
             .contains("absent"));
+        ctx.target_version = crate::SolidCraftVersion::V0_52_0;
+        let error = typed(
+            &json!({}),
+            &json!({"kind": {"kind": "apply_rule", "value": {"rule": "r"}}}),
+            &mut ctx,
+            &[],
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("0.53.0"), "{error}");
     }
 }
