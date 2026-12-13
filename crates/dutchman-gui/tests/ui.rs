@@ -3940,6 +3940,19 @@ fn plain_notes_screenshots() {
                 .click_accesskit();
             harness.run_steps(8);
             if language == "german" {
+                for label in [
+                    "1. KONSTRUKTIONEN HINZUFÜGEN",
+                    "Von diesem Computer",
+                    "Dateien hinzufügen…",
+                    "Vorgabe",
+                    "Ausgabeformat",
+                ] {
+                    let rect = harness.get_by_label(label).rect();
+                    assert!(
+                        rect.left() >= 0.0 && rect.right() <= 1280.0 && rect.bottom() <= 800.0,
+                        "{label}: {rect:?}"
+                    );
+                }
                 harness.get_by_label("Einladung öffnen");
                 harness.get_by_label("Kopieren und Direktnachricht öffnen");
                 harness.get_by_label_contains("Schon dabei?");

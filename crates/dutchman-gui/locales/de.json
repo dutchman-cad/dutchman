@@ -357,7 +357,7 @@
   },
   "report_panel.step_hint": {
     "source": "A STEP export of the same design, at the same version and part positions, lets us check every part.",
-    "text": "Ein STEP-Export desselben Designs mit derselben Version und denselben Teilepositionen ermöglicht uns, jedes Teil zu prüfen."
+    "text": "Ein STEP-Export derselben Konstruktion mit gleicher Version und Bauteilposition hilft uns, jedes Teil zu prüfen."
   },
   "result.dm_link": {
     "source": "Paste the message. Dutchy replies with a private upload link (up to {limit}).",
@@ -366,5 +366,241 @@
   "result.dm_tools": {
     "source": "Paste the message. Dutchy replies with a private upload link for the tool library ({hours} hours).",
     "text": "Fügen Sie die Nachricht ein. Dutchy antwortet mit einem privaten Upload-Link für die Werkzeugbibliothek ({hours} Stunden)."
+  },
+  "left.label_0": {
+    "source": "1. Add your designs",
+    "text": "1. Konstruktionen hinzufügen"
+  },
+  "left.label_1": {
+    "source": "Drop design files, folders, ZIPs, or link shortcuts here",
+    "text": "Dateien, Ordner, ZIPs oder Links hier ablegen"
+  },
+  "left.label_2": {
+    "source": "From this computer",
+    "text": "Von diesem Computer"
+  },
+  "left.label_3": {
+    "source": "Add files…",
+    "text": "Dateien hinzufügen…"
+  },
+  "left.label_4": {
+    "source": "Add folder…",
+    "text": "Ordner hinzufügen…"
+  },
+  "left.label_5": {
+    "source": "Check a folder",
+    "text": "Ordner prüfen"
+  },
+  "left.label_6": {
+    "source": "From a link",
+    "text": "Über einen Link"
+  },
+  "left.label_7": {
+    "source": "Onshape, public Fusion, or Google Drive file link",
+    "text": "Dateilink: Onshape, öffentliches Fusion oder Google Drive"
+  },
+  "left.label_8": {
+    "source": "Add link",
+    "text": "Link hinzufügen"
+  },
+  "left.label_9": {
+    "source": "From Onshape",
+    "text": "Aus Onshape"
+  },
+  "left.label_10": {
+    "source": "Connect Onshape",
+    "text": "Onshape verbinden"
+  },
+  "left.label_11": {
+    "source": "Onshape connected ✓",
+    "text": "Onshape verbunden ✓"
+  },
+  "left.label_12": {
+    "source": "Drop, or paste files or links (Ctrl+V)",
+    "text": "Dateien oder Links ablegen oder einfügen (Ctrl+V)"
+  },
+  "left.label_13": {
+    "source": "Drop, or paste files or links (⌘V)",
+    "text": "Dateien oder Links ablegen oder einfügen (⌘V)"
+  },
+  "left.label_14": {
+    "source": "2. Choose where to save them",
+    "text": "2. Speicherort wählen"
+  },
+  "left.label_15": {
+    "source": "Save to",
+    "text": "Speichern in"
+  },
+  "left.label_16": {
+    "source": "Not chosen yet",
+    "text": "Noch nicht gewählt"
+  },
+  "left.label_17": {
+    "source": "Change…",
+    "text": "Ändern…"
+  },
+  "left.label_18": {
+    "source": "3. Pick how to convert them",
+    "text": "3. Konvertierung wählen"
+  },
+  "left.label_19": {
+    "source": "Preset",
+    "text": "Vorgabe"
+  },
+  "left.label_20": {
+    "source": "Standard",
+    "text": "Standard"
+  },
+  "left.label_21": {
+    "source": "Fast",
+    "text": "Schnell"
+  },
+  "left.label_22": {
+    "source": "Full",
+    "text": "Vollständig"
+  },
+  "left.label_23": {
+    "source": "Advanced",
+    "text": "Erweitert"
+  },
+  "left.label_24": {
+    "source": "Output format",
+    "text": "Ausgabeformat"
+  },
+  "left.label_25": {
+    "source": "Existing files",
+    "text": "Vorhandene Dateien"
+  },
+  "left.label_26": {
+    "source": "Replace existing files",
+    "text": "Vorhandene Dateien ersetzen"
+  },
+  "left.label_27": {
+    "source": "Checks",
+    "text": "Prüfungen"
+  },
+  "left.label_28": {
+    "source": "Check feature history in SolidCraft",
+    "text": "Feature-Verlauf in SolidCraft prüfen"
+  },
+  "left.label_29": {
+    "source": "Convert and check history even if memory is low",
+    "text": "Auch bei wenig Speicher konvertieren und Verlauf prüfen"
+  },
+  "left.label_30": {
+    "source": "Convert",
+    "text": "Konvertieren"
+  },
+  "left.label_31": {
+    "source": "Add designs to convert.",
+    "text": "Konstruktionen zum Konvertieren hinzufügen."
+  },
+  "left.label_32": {
+    "source": "Choose an output folder.",
+    "text": "Ausgabeordner wählen."
+  },
+  "left.label_33": {
+    "source": "Formats",
+    "text": "Formate"
+  },
+  "left.label_34": {
+    "source": "Export from Fusion…",
+    "text": "Aus Fusion exportieren…"
+  },
+  "left.label_35": {
+    "source": "More",
+    "text": "Mehr"
+  },
+  "left.label_36": {
+    "source": "More about Dutchman and your files",
+    "text": "Mehr über Dutchman und Ihre Dateien"
+  },
+  "left.label_37": {
+    "source": "Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case.",
+    "text": "Dutchman wird aktiv entwickelt und ohne Gewähr bereitgestellt. Bewahren Sie vorsichtshalber eine Kopie Ihrer Konstruktionen an einem anderen Ort auf."
+  },
+  "left.memory": {
+    "source": "{amount} GB of memory free",
+    "text": "{amount} GB Speicher frei"
+  },
+  "report_panel.question": {
+    "source": "Is there a problem? Is something missing?",
+    "text": "Gibt es ein Problem? Fehlt etwas?"
+  },
+  "report_panel.about": {
+    "source": "About {name}",
+    "text": "Über {name}"
+  },
+  "report_panel.no_file_intro": {
+    "source": "Tell us on Discord, before or after you convert. A GitHub issue is the backup.",
+    "text": "Sagen Sie uns auf Discord Bescheid, vor oder nach dem Konvertieren. Alternativ geht auch ein GitHub-Issue."
+  },
+  "report_panel.running_intro": {
+    "source": "Taking a long time, or stuck? Tell us while it runs.",
+    "text": "Dauert es lange oder hängt es? Melden Sie sich, während es läuft."
+  },
+  "report_panel.private_attachment": {
+    "source": "Private attachment: {name} (bundle)",
+    "text": "Privater Anhang: {name} (Paket)"
+  },
+  "report_panel.dm_general": {
+    "source": "Paste the message and say what's wrong.",
+    "text": "Fügen Sie die Nachricht ein und beschreiben Sie das Problem."
+  },
+  "report_panel.join_done": {
+    "source": "The invite opened in your browser. Then go to step 2.",
+    "text": "Die Einladung wurde im Browser geöffnet. Weiter mit Schritt 2."
+  },
+  "report_panel.dm_done_drag": {
+    "source": "Copied. Paste it into the DM, say what's wrong, then drag the file in.",
+    "text": "Kopiert. In die Direktnachricht einfügen, Problem beschreiben und Datei hineinziehen."
+  },
+  "report_panel.dm_done_link": {
+    "source": "Copied. Paste it into the DM and say what's wrong; Dutchy replies with an upload link.",
+    "text": "Kopiert. In die Direktnachricht einfügen und Problem beschreiben; Dutchy antwortet mit einem Upload-Link."
+  },
+  "report_panel.dm_done": {
+    "source": "Copied. Paste it into the DM and say what's wrong.",
+    "text": "Kopiert. In die Direktnachricht einfügen und Problem beschreiben."
+  },
+  "report_panel.github_opened": {
+    "source": "The GitHub form opened in your browser. Never attach the design.",
+    "text": "Das GitHub-Formular wurde im Browser geöffnet. Hängen Sie die Konstruktion niemals an."
+  },
+  "report_panel.not_on_discord": {
+    "source": "Not on Discord?",
+    "text": "Nicht auf Discord?"
+  },
+  "report_panel.cloud_report": {
+    "source": "Review and send report",
+    "text": "Bericht prüfen und senden"
+  },
+  "report_panel.cloud_report_wait": {
+    "source": "Available when this file finishes",
+    "text": "Verfügbar, sobald diese Datei fertig ist"
+  },
+  "report_panel.more": {
+    "source": "More",
+    "text": "Mehr"
+  },
+  "report_panel.updates_copied": {
+    "source": "A claim code is copied. Join our Discord (step 1) if you haven't, then paste the code on its own in Dutchy's DM to get updates on this report.",
+    "text": "Ein Bestätigungscode wurde kopiert. Treten Sie unserem Discord bei (Schritt 1) und senden Sie den Code allein als Direktnachricht an Dutchy, um Neuigkeiten zu diesem Bericht zu erhalten."
+  },
+  "left.counts": {
+    "source": "{converted} converted, {failed} failed",
+    "text": "{converted} konvertiert, {failed} fehlgeschlagen"
+  },
+  "left.checker": {
+    "source": "Checks with {path}.",
+    "text": "Prüfung mit {path}."
+  },
+  "left.no_checker": {
+    "source": "No solidcraft-cli found, so history is written unchecked: install SolidCraft, choose its solidcraft-cli under SolidCraft version…, or set {env} to its full path.",
+    "text": "solidcraft-cli wurde nicht gefunden. Der Verlauf wird ungeprüft geschrieben. Installieren Sie SolidCraft, wählen Sie solidcraft-cli unter SolidCraft version… oder setzen Sie {env} auf den vollständigen Pfad."
+  },
+  "left.custom": {
+    "source": "Custom (based on {preset})",
+    "text": "Angepasst (auf Basis von {preset})"
   }
 }

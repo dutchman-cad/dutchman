@@ -47,6 +47,49 @@ macro_rules! texts {
 }
 
 texts! {
+    LeftCustom => "left.custom" [preset],
+    LeftNoChecker => "left.no_checker" [env],
+    LeftChecker => "left.checker" [path],
+    LeftCounts => "left.counts" [converted, failed],
+    LeftLabel0 => "left.label_0",
+    LeftLabel1 => "left.label_1",
+    LeftLabel2 => "left.label_2",
+    LeftLabel3 => "left.label_3",
+    LeftLabel4 => "left.label_4",
+    LeftLabel5 => "left.label_5",
+    LeftLabel6 => "left.label_6",
+    LeftLabel7 => "left.label_7",
+    LeftLabel8 => "left.label_8",
+    LeftLabel9 => "left.label_9",
+    LeftLabel10 => "left.label_10",
+    LeftLabel11 => "left.label_11",
+    LeftLabel12 => "left.label_12",
+    LeftLabel13 => "left.label_13",
+    LeftLabel14 => "left.label_14",
+    LeftLabel15 => "left.label_15",
+    LeftLabel16 => "left.label_16",
+    LeftLabel17 => "left.label_17",
+    LeftLabel18 => "left.label_18",
+    LeftLabel19 => "left.label_19",
+    LeftLabel20 => "left.label_20",
+    LeftLabel21 => "left.label_21",
+    LeftLabel22 => "left.label_22",
+    LeftLabel23 => "left.label_23",
+    LeftLabel24 => "left.label_24",
+    LeftLabel25 => "left.label_25",
+    LeftLabel26 => "left.label_26",
+    LeftLabel27 => "left.label_27",
+    LeftLabel28 => "left.label_28",
+    LeftLabel29 => "left.label_29",
+    LeftLabel30 => "left.label_30",
+    LeftLabel31 => "left.label_31",
+    LeftLabel32 => "left.label_32",
+    LeftLabel33 => "left.label_33",
+    LeftLabel34 => "left.label_34",
+    LeftLabel35 => "left.label_35",
+    LeftLabel36 => "left.label_36",
+    LeftLabel37 => "left.label_37",
+    LeftMemory => "left.memory" [amount],
     ResultDmTools => "result.dm_tools" [hours],
     ResultDmLink => "result.dm_link" [limit],
     ResultGeometry => "result.geometry",
@@ -1078,6 +1121,53 @@ pub(crate) fn current_locale() -> Locale {
     }
 }
 
+pub(crate) fn left_text(source: &str) -> String {
+    let locale = current_locale();
+    let ids = [
+        Text::LeftLabel0,
+        Text::LeftLabel1,
+        Text::LeftLabel2,
+        Text::LeftLabel3,
+        Text::LeftLabel4,
+        Text::LeftLabel5,
+        Text::LeftLabel6,
+        Text::LeftLabel7,
+        Text::LeftLabel8,
+        Text::LeftLabel9,
+        Text::LeftLabel10,
+        Text::LeftLabel11,
+        Text::LeftLabel12,
+        Text::LeftLabel13,
+        Text::LeftLabel14,
+        Text::LeftLabel15,
+        Text::LeftLabel16,
+        Text::LeftLabel17,
+        Text::LeftLabel18,
+        Text::LeftLabel19,
+        Text::LeftLabel20,
+        Text::LeftLabel21,
+        Text::LeftLabel22,
+        Text::LeftLabel23,
+        Text::LeftLabel24,
+        Text::LeftLabel25,
+        Text::LeftLabel26,
+        Text::LeftLabel27,
+        Text::LeftLabel28,
+        Text::LeftLabel29,
+        Text::LeftLabel30,
+        Text::LeftLabel31,
+        Text::LeftLabel32,
+        Text::LeftLabel33,
+        Text::LeftLabel34,
+        Text::LeftLabel35,
+        Text::LeftLabel36,
+        Text::LeftLabel37,
+    ];
+    ids.into_iter()
+        .find(|id| text(Locale::En, *id) == source)
+        .map_or_else(|| source.to_owned(), |id| text(locale, id).to_owned())
+}
+
 pub(crate) fn result_text(source: &str) -> String {
     result_text_in(current_locale(), source)
 }
@@ -1552,4 +1642,18 @@ mod tests {
         assert_eq!(lookup(&catalogs, Locale::De, "a.missing"), "a.missing");
         assert_eq!(lookup(&Catalogs::default(), Locale::En, "a.done"), "a.done");
     }
+}
+
+/// Localize the completed conversion count without changing the shared report text.
+pub(crate) fn left_summary(source: &str) -> String {
+    if let Some((converted, failed)) = source.split_once(" converted, ") {
+        if let Some(failed) = failed.strip_suffix(" failed") {
+            return format(
+                current_locale(),
+                Text::LeftCounts,
+                &[("converted", converted), ("failed", failed)],
+            );
+        }
+    }
+    source.to_owned()
 }

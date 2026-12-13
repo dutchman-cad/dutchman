@@ -1675,3 +1675,5 @@ text reports and CLI summaries show one count line. Expand the group for the ind
 notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
 
 Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
+
+In German mode, the desktop input controls, save and conversion steps, footer and problem panel also use German labels. Product and format names remain unchanged.

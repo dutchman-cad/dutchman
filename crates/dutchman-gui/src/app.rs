@@ -388,11 +388,11 @@ fn dropped_while_running(dropped: &[PathBuf]) -> String {
     format!("Added {what}. Press Convert when this conversion finishes.")
 }
 
-fn preset_label(preset: Preset) -> &'static str {
+fn preset_label(preset: Preset) -> String {
     match preset {
-        Preset::Fast => "Fast",
-        Preset::Standard => "Standard",
-        Preset::Full => "Full",
+        Preset::Fast => crate::i18n::left_text("Fast"),
+        Preset::Standard => crate::i18n::left_text("Standard"),
+        Preset::Full => crate::i18n::left_text("Full"),
     }
 }
 
@@ -3138,7 +3138,10 @@ impl App {
     /// One quiet line at the bottom of the window: the as-is notice and a link to its details.
     fn as_is_footer(&self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = *theme::palette(ui);
-        let text = (crate::FOOTER, crate::FOOTER_MORE);
+        let text = (
+            crate::i18n::left_text(crate::FOOTER),
+            crate::i18n::left_text(crate::FOOTER_MORE),
+        );
         // The panel spans the whole window below both columns. A row is as tall as a button by
         // default; the footer's is as tall as its small text, so it never costs the controls room.
         ui.spacing_mut().interact_size.y = 0.0;
@@ -3151,7 +3154,7 @@ impl App {
                 egui::WidgetInfo::labeled(
                     egui::WidgetType::Link,
                     true,
-                    "More about Dutchman and your files",
+                    crate::i18n::left_text("More about Dutchman and your files"),
                 )
             });
             if more.clicked() {
@@ -3554,7 +3557,7 @@ impl App {
     fn inputs_panel(&mut self, ui: &mut egui::Ui) {
         let p = *theme::palette(ui);
         let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-        section_label(ui, &p, "1. Add your designs");
+        section_label(ui, &p, &crate::i18n::left_text("1. Add your designs"));
         let padding = Margin::symmetric(
             theme::CARD_PADDING as i8,
             if self.inputs.is_empty() {
@@ -3571,8 +3574,10 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.add_space(theme::SPACE_4);
                     ui.label(
-                        RichText::new("Drop design files, folders, ZIPs, or link shortcuts here")
-                            .heading(),
+                        RichText::new(crate::i18n::left_text(
+                            "Drop design files, folders, ZIPs, or link shortcuts here",
+                        ))
+                        .heading(),
                     );
                     ui.label(
                         RichText::new(crate::file_filters::drop_zone_formats())
@@ -3674,9 +3679,13 @@ impl App {
                 }
                 if let Some(available) = self.estimate_available().filter(|bytes| *bytes > 0) {
                     ui.label(
-                        RichText::new(format!("{:.1} GB of memory free", gigabytes(available)))
-                            .small()
-                            .color(p.tide),
+                        RichText::new(crate::i18n::format(
+                            crate::i18n::current_locale(),
+                            crate::i18n::Text::LeftMemory,
+                            &[("amount", &format!("{:.1}", gigabytes(available)))],
+                        ))
+                        .small()
+                        .color(p.tide),
                     );
                 }
             };
@@ -3718,65 +3727,95 @@ impl App {
                 ui.add_space(theme::SPACE_2);
             }
             // The ways to add a design, grouped by where it comes from.
-            group_row(ui, &p, "From this computer", |ui| {
-                let enabled = !self.running() && !self.updater.blocks_conversions();
-                if ui
-                    .add_enabled(enabled, egui::Button::new("Add files…"))
-                    .clicked()
-                {
-                    worker::pick(Pick::Files, self.sender.clone(), ui.ctx().clone());
-                }
-                if ui
-                    .add_enabled(enabled, egui::Button::new("Add folder…"))
-                    .clicked()
-                {
-                    worker::pick(Pick::Folder, self.sender.clone(), ui.ctx().clone());
-                }
-                if ui
-                    .add_enabled(enabled, egui::Button::new("Check a folder"))
-                    .clicked()
-                {
-                    self.notice = None;
-                    self.doctor = Some(crate::doctor::Page::new(None));
-                }
-            });
-            group_row_labelled(ui, &p, "From a link", |ui, label_id| {
-                let enabled = !self.running();
-                let height = theme::control_height(ui);
-                // The field takes what the button leaves, so field and button share one row.
-                let button_room = 80.0;
-                let field = ui
-                    .add_enabled(
-                        enabled,
-                        egui::TextEdit::singleline(&mut self.share_link)
-                            .hint_text("Onshape, public Fusion, or Google Drive file link")
-                            .char_limit(8192)
-                            .desired_width((ui.available_width() - button_room).clamp(120.0, 360.0))
-                            .min_size(egui::vec2(0.0, height))
-                            .vertical_align(Align::Center),
-                    )
-                    .labelled_by(label_id);
-                if ui
-                    .add_enabled(enabled, egui::Button::new("Add link"))
-                    .clicked()
-                    || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                {
-                    let link = std::mem::take(&mut self.share_link);
-                    self.queue_links(&link);
-                }
-            });
+            group_row(
+                ui,
+                &p,
+                &crate::i18n::left_text("From this computer"),
+                |ui| {
+                    let enabled = !self.running() && !self.updater.blocks_conversions();
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(crate::i18n::left_text("Add files…")),
+                        )
+                        .clicked()
+                    {
+                        worker::pick(Pick::Files, self.sender.clone(), ui.ctx().clone());
+                    }
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(crate::i18n::left_text("Add folder…")),
+                        )
+                        .clicked()
+                    {
+                        worker::pick(Pick::Folder, self.sender.clone(), ui.ctx().clone());
+                    }
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(crate::i18n::left_text("Check a folder")),
+                        )
+                        .clicked()
+                    {
+                        self.notice = None;
+                        self.doctor = Some(crate::doctor::Page::new(None));
+                    }
+                },
+            );
+            group_row_labelled(
+                ui,
+                &p,
+                &crate::i18n::left_text("From a link"),
+                |ui, label_id| {
+                    let enabled = !self.running();
+                    let height = theme::control_height(ui);
+                    // The field takes what the button leaves, so field and button share one row.
+                    let button_room = if crate::i18n::current_locale() == crate::i18n::Locale::De {
+                        112.0
+                    } else {
+                        80.0
+                    };
+                    let field = ui
+                        .add_enabled(
+                            enabled,
+                            egui::TextEdit::singleline(&mut self.share_link)
+                                .hint_text(crate::i18n::left_text(
+                                    "Onshape, public Fusion, or Google Drive file link",
+                                ))
+                                .char_limit(8192)
+                                .desired_width(
+                                    (ui.available_width() - button_room).clamp(120.0, 360.0),
+                                )
+                                .min_size(egui::vec2(0.0, height))
+                                .vertical_align(Align::Center),
+                        )
+                        .labelled_by(label_id);
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(crate::i18n::left_text("Add link")),
+                        )
+                        .clicked()
+                        || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
+                        let link = std::mem::take(&mut self.share_link);
+                        self.queue_links(&link);
+                    }
+                },
+            );
             if self.downloading {
                 ui.horizontal(|ui| {
                     ui.spinner();
                     ui.label("Downloading shared files…");
                 });
             }
-            group_row(ui, &p, "From Onshape", |ui| {
+            group_row(ui, &p, &crate::i18n::left_text("From Onshape"), |ui| {
                 if ui
                     .button(if self.onshape.connected() {
-                        "Onshape connected ✓"
+                        crate::i18n::left_text("Onshape connected ✓")
                     } else {
-                        "Connect Onshape"
+                        crate::i18n::left_text("Connect Onshape")
                     })
                     .on_hover_text(
                         "Save your Onshape API keys, or open a Part Studio from its link",
@@ -3791,9 +3830,9 @@ impl App {
             ui.add_space(theme::SPACE_2 - theme::SPACE_1);
             ui.label(
                 RichText::new(if cfg!(target_os = "macos") {
-                    "Drop, or paste files or links (⌘V)"
+                    crate::i18n::left_text("Drop, or paste files or links (⌘V)")
                 } else {
-                    "Drop, or paste files or links (Ctrl+V)"
+                    crate::i18n::left_text("Drop, or paste files or links (Ctrl+V)")
                 })
                 .small()
                 .color(p.tide),
@@ -3804,11 +3843,15 @@ impl App {
     /// One row of the options grid: the label, then the Preset choice.
     fn preset_ui(&mut self, ui: &mut egui::Ui) {
         let label = if self.custom {
-            format!("Custom (based on {})", preset_label(self.options.preset))
+            crate::i18n::format(
+                crate::i18n::current_locale(),
+                crate::i18n::Text::LeftCustom,
+                &[("preset", &preset_label(self.options.preset))],
+            )
         } else {
             preset_label(self.options.preset).to_owned()
         };
-        let name = ui.label("Preset");
+        let name = ui.label(crate::i18n::left_text("Preset"));
         let response = egui::ComboBox::from_id_salt("preset")
             .selected_text(label)
             .show_ui(ui, |ui| {
@@ -3877,7 +3920,7 @@ impl App {
             .num_columns(2)
             .min_col_width(LABEL_COLUMN)
             .show(ui, |ui| self.preset_ui(ui));
-        egui::CollapsingHeader::new("Advanced").show(ui, |ui| {
+        egui::CollapsingHeader::new(crate::i18n::left_text("Advanced")).show(ui, |ui| {
             // Indented one step under Advanced; the label column keeps its right edge.
             let indent = ui.spacing().indent;
             egui::Grid::new("options-advanced")
@@ -4382,7 +4425,7 @@ impl App {
     }
 
     fn output_rows(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let name = ui.label("Output format");
+        let name = ui.label(crate::i18n::left_text("Output format"));
         egui::ComboBox::from_id_salt("output-format")
             .selected_text(match self.options.to {
                 dutchman::OutputFormat::Solidcraft => "SolidCraft",
@@ -4411,16 +4454,22 @@ impl App {
             .response
             .labelled_by(name.id);
         ui.end_row();
-        ui.label("Existing files");
-        ui.checkbox(&mut self.options.replace, "Replace existing files")
-            .on_hover_text("You choose per file before it starts");
+        ui.label(crate::i18n::left_text("Existing files"));
+        ui.checkbox(
+            &mut self.options.replace,
+            crate::i18n::left_text("Replace existing files"),
+        )
+        .on_hover_text("You choose per file before it starts");
         ui.end_row();
-        ui.label("Checks");
+        ui.label(crate::i18n::left_text("Checks"));
         {
             let mut verify = !self.options.no_verify;
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .checkbox(&mut verify, "Check feature history in SolidCraft")
+                    .checkbox(
+                        &mut verify,
+                        crate::i18n::left_text("Check feature history in SolidCraft"),
+                    )
                     .changed()
                 {
                     self.options.no_verify = !verify;
@@ -4431,21 +4480,25 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.checkbox(
                     &mut self.options.no_memory_check,
-                    "Convert and check history even if memory is low",
+                    crate::i18n::left_text("Convert and check history even if memory is low"),
                 ).on_hover_text("Force the conversion and history check despite the memory estimate. This can run out of memory. Checking history off stays off.");
             });
             ui.end_row();
             ui.label("");
             let checker = match &self.checker {
-                Ok(cli) => format!("Checks with {}.", display(cli)),
+                Ok(cli) => crate::i18n::format(
+                    crate::i18n::current_locale(),
+                    crate::i18n::Text::LeftChecker,
+                    &[("path", &display(cli))],
+                ),
                 Err(dutchman_solidcraft::NoCli::Blocked(why)) => why.clone(),
                 Err(dutchman_solidcraft::NoCli::TooOld(why)) => {
                     format!("History is written unchecked: {why}.")
                 }
-                Err(dutchman_solidcraft::NoCli::NotFound(_)) => format!(
-                    "No solidcraft-cli found, so history is written unchecked: install SolidCraft, \
-                     choose its solidcraft-cli under SolidCraft version…, or set {} to its full path.",
-                    dutchman_solidcraft::CLI_ENV
+                Err(dutchman_solidcraft::NoCli::NotFound(_)) => crate::i18n::format(
+                    crate::i18n::current_locale(),
+                    crate::i18n::Text::LeftNoChecker,
+                    &[("env", dutchman_solidcraft::CLI_ENV)],
                 ),
             };
             let label = egui::Label::new(RichText::new(&checker).small().color(p.tide));
@@ -4536,7 +4589,7 @@ impl App {
                         egui::vec2(LABEL_COLUMN, height),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.label("Save to");
+                            ui.label(crate::i18n::left_text("Save to"));
                         },
                     );
                     match self.out_dir.as_deref().map(display_home) {
@@ -4565,13 +4618,16 @@ impl App {
                             }
                         }
                         None => {
-                            ui.label(RichText::new("Not chosen yet").color(p.tide));
+                            ui.label(
+                                RichText::new(crate::i18n::left_text("Not chosen yet"))
+                                    .color(p.tide),
+                            );
                         }
                     }
                 },
                 |ui| {
                     if collapsed {
-                        if ui.button("Change…").clicked() {
+                        if ui.button(crate::i18n::left_text("Change…")).clicked() {
                             clicked.set(true);
                         }
                     } else if ui
@@ -4591,7 +4647,11 @@ impl App {
 
     fn output_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = *theme::palette(ui);
-        section_label(ui, &p, "2. Choose where to save them");
+        section_label(
+            ui,
+            &p,
+            &crate::i18n::left_text("2. Choose where to save them"),
+        );
         let has_results = self.rows.iter().any(|row| row.report.is_some());
         if !has_results {
             self.output_expanded = false;
@@ -4608,7 +4668,11 @@ impl App {
             self.save_to_row(ui, ctx, &p, false);
         });
         ui.add_space(theme::SPACE_2);
-        section_label(ui, &p, "3. Pick how to convert them");
+        section_label(
+            ui,
+            &p,
+            &crate::i18n::left_text("3. Pick how to convert them"),
+        );
         panel(ui, &p, false, |ui| {
             ui.add_enabled_ui(!self.running(), |ui| self.options_ui(ui, &p));
         });
@@ -4869,7 +4933,7 @@ impl App {
 
     fn actions_ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context, summary: Option<&str>) {
         let p = *theme::palette(ui);
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             if self.running() {
                 let fetching = self.run.is_none() && self.intake.active && self.intake.stop_onshape;
                 let fetch_stopping = self.intake.stop.load(std::sync::atomic::Ordering::SeqCst);
@@ -4902,7 +4966,7 @@ impl App {
                     && !self.inputs.is_empty()
                     && self.out_dir.is_some();
                 let convert = egui::Button::new(
-                    RichText::new("Convert")
+                    RichText::new(crate::i18n::left_text("Convert"))
                         .color(if ready { p.on_spectre } else { p.tide })
                         .text_style(TextStyle::Button),
                 )
@@ -4914,13 +4978,13 @@ impl App {
                 }
                 if !ready {
                     let why = if self.updater.telemetry_uploading() {
-                        "Sharing usage statistics; this takes a moment."
+                        "Sharing usage statistics; this takes a moment.".to_owned()
                     } else if self.updater.blocks_conversions() {
-                        "Finish updating before starting another conversion."
+                        "Finish updating before starting another conversion.".to_owned()
                     } else if self.inputs.is_empty() {
-                        "Add designs to convert."
+                        crate::i18n::left_text("Add designs to convert.")
                     } else {
-                        "Choose an output folder."
+                        crate::i18n::left_text("Choose an output folder.")
                     };
                     ui.label(RichText::new(why).small().color(p.tide));
                 }
@@ -4928,15 +4992,15 @@ impl App {
             if let Some(folder) = &self.batch_report_saved {
                 let saved = format!("Report saved to {}/", file_name(folder));
                 let status = match summary.filter(|_| !self.rows.is_empty()) {
-                    Some(summary) => format!("{summary} · {saved}"),
+                    Some(summary) => format!("{} · {saved}", crate::i18n::left_summary(summary)),
                     None => saved,
                 };
                 ui.label(RichText::new(status).color(p.tide));
             } else if let Some(summary) = summary.filter(|_| !self.rows.is_empty()) {
-                ui.label(RichText::new(summary).color(p.tide));
+                ui.label(RichText::new(crate::i18n::left_summary(summary)).color(p.tide));
             }
             self.batch_report_button(ui);
-            ui.menu_button("Formats", |ui| {
+            ui.menu_button(crate::i18n::left_text("Formats"), |ui| {
                 ui.label("L0–L9: cadmpeg’s published format-support level; each conversion’s report says what that file kept.");
                 for format in dutchman_core::Format::ALL {
                     ui.horizontal_wrapped(|ui| {
@@ -4956,7 +5020,7 @@ impl App {
                 && ui
                     .add_enabled(
                         !self.running() && !self.updater.blocks_conversions(),
-                        egui::Button::new("Export from Fusion…"),
+                        egui::Button::new(crate::i18n::left_text("Export from Fusion…")),
                     )
                     .on_hover_text(
                         "Ask the Fusion exporter in your Fusion to export designs, then convert them. \
