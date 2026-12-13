@@ -3,6 +3,8 @@
 #![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+mod common;
+
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -503,10 +505,7 @@ fn real_solidcraft_replays_the_synthetic_bodies_against_the_step_exports() {
 
 #[test]
 fn sketch_only_history_writes_without_an_import_or_step_blob() {
-    let (mut model, mut report) = model("plate-fillet");
-    model.source_step = None;
-    model.ir.geometry = Default::default();
-    keep_first_feature(&mut model);
+    let (model, mut report) = sketch_only_model();
     let writer = SolidCraftWriter::new().verification(Verification::Off);
     writer.convertible(&model).unwrap();
     let mut bytes = Vec::new();
@@ -910,10 +909,7 @@ fn sketch_only_designs_are_checked_by_a_clean_replay_without_bodies() {
                 Err("not used".to_owned())
             }
         }
-        let (mut model, mut report) = model("plate-fillet");
-        model.source_step = None;
-        model.ir.geometry = Default::default();
-        keep_first_feature(&mut model);
+        let (model, mut report) = sketch_only_model();
         let writer = SolidCraftWriter::new().evaluator(Arc::new(Fixed(eval)));
         writer.write(&model, &mut Vec::new(), &mut report).unwrap();
         let check = &report.outcome().unwrap().check;
@@ -1269,17 +1265,29 @@ fn unresolved_onshape_thin_walls_keep_final_geometry_with_verification_off() {
     }
 }
 
-/// Leaves only the first feature of the Onshape history, as a sketch-only part.
-fn keep_first_feature(model: &mut Model) {
-    let namespace = model
-        .ir
-        .native
-        .namespace_mut(cadmpeg_ir::codec_id!("onshape"));
-    for (name, records) in namespace.arenas_mut().iter_mut() {
-        if name.as_str() == "features" {
-            records.retain(|record| serde_json::to_value(record).unwrap()["ordinal"] == 0);
-        }
-    }
+/// Writer-only sketch fixture: its input is the design layer, not native reader rows.
+fn sketch_only_model() -> (Model, Report) {
+    let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    ir.geometry = Default::default();
+    ir.design = Default::default();
+    let base = Model {
+        ir,
+        fidelity: None,
+        name: "Sketch".to_owned(),
+        source_file: Some("synthetic.onshape-bundle".to_owned()),
+        source_step: None,
+        configuration_geometry: Default::default(),
+        merge_bodies: false,
+        openscad: None,
+        assembly: None,
+    };
+    let model = common::with_design(
+        base,
+        vec![common::feature(1, "Sketch", json!({"kind":"sketch","value":common::sketch_id(1)}))],
+        vec![common::square_sketch(1, 1, 10.0)],
+        vec![],
+    );
+    (model, Report::default())
 }
 
 /// The Onshape history row of the feature at `ordinal`, in the document's native records.

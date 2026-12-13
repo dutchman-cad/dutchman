@@ -47,3 +47,9 @@ docs work (#897) are Dutchman's.
 Work on <URL>
 Read AGENTS.md and docs/agents/onshape.md, then follow the issue brief.
 ```
+
+Writer-only tests that need a sketch-only input should construct a synthetic typed
+design sketch with no geometry or source STEP. Removing records from the old
+`native/onshape/features` arena does not remove features from a decoded design.
+Keep reader and fetch coverage in bundle-based tests; keep no-import, no-STEP-blob,
+and replay checks in the shared writer tests when porting their inputs.
