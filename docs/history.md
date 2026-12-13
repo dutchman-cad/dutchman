@@ -872,3 +872,12 @@ remaining document passes, editable history before the refused feature is kept;
 the refused feature and the remaining modelling history are blocked with the
 validation reason. Findings that cannot be assigned to a feature, or failures
 that remain after refusing its recipe, still use the geometry-only fallback.
+A missing-anchor finding may identify the selected face or edge rather than its
+consumer. Dutchman follows that pick back to the owning feature. If the finding
+provides no usable identity, Dutchman locates topological selections whose anchor
+states are absent. This inference applies only to missing-anchor findings, and
+the resulting document must still pass neutral validation.
+
+Several validation issues on one feature share a single refusal recipe. Its
+reason retains each distinct issue text. Diagnostics and recovery consume the
+same attribution results, so the reported owning features are the ones refused.

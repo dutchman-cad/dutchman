@@ -2599,3 +2599,18 @@ boundary in global design timeline order, across streams and scopes.
 Where a design scope stores no evaluation, a blend's `edges` may be `kind: "carrier_edge"`:
 `value.edges` lists each pick's witness `curve` (a `line` or `circle` in model coordinates) and,
 where the source names it, the producing `feature`.
+
+Neutral design validation emits `history/validation-issue` informational losses
+before attempting feature-local recovery. Their `message` is a JSON object with
+`phase` (`initial` or `candidate`), `kind` (the check), `code` (the validator rule),
+`names_entity`, `related_count`,
+`names_feature_or_pick` (whether an explicit identity or path locates a consumer),
+and `owner_ordinals` (zero-based source timeline positions). No source identities
+or finding text occur in this diagnostic message. An owner may be inferred from a
+missing selection anchor even when `names_feature_or_pick` is false.
+`history/validation-recovery` distinguishes unavailable ownership, a failed
+candidate recheck, and accepted feature-local recovery.
+Recovery also distinguishes unavailable recipe definitions and failures to
+serialize or encode refusal recipes from missing ownership. These failures no
+longer report that feature ownership is unavailable. Diagnostic ownership and
+recovery use the same attributed issue records.

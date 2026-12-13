@@ -480,6 +480,27 @@ impl<'a> StateIndex<'a> {
         })
     }
 
+    /// Whether the anchor has a stored state, without sampling or requiring body geometry.
+    pub(crate) fn selection_has_anchor(&self, feature: &str, at: &Value) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let evaluation = match at.get("kind").and_then(Value::as_str) {
+            Some("input") => self.evaluations.at(place.scope, &place.before),
+            Some("pinned") => {
+                let Some(position) = at
+                    .get("value")
+                    .and_then(|v| serde_json::from_value::<Position>(v.clone()).ok())
+                else {
+                    return false;
+                };
+                self.evaluations.at(place.scope, &position)
+            }
+            _ => return true,
+        };
+        evaluation.is_some_and(|evaluation| self.resolve(evaluation).is_some())
+    }
+
     pub(super) fn input_topology(&self, feature: &str) -> Option<Value> {
         input_topology_in(self, feature, None)
     }

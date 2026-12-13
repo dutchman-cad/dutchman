@@ -27,11 +27,14 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
-    if let Some(reason) = text(payload(operation), "kind")
-        .filter(|_| kind(operation) == Some("native"))
-        .and_then(|kind| kind.strip_prefix("dutchman-validation: "))
+    if kind(operation) == Some("native")
+        && text(payload(operation), "kind") == Some("dutchman:validation-refused")
     {
-        return Err(reason.to_owned());
+        return Err(operation
+            .pointer("/value/source_settings/dutchman:validation_reason/value/value")
+            .and_then(Value::as_str)
+            .unwrap_or("this feature failed the source model's checks")
+            .to_owned());
     }
     match kind(operation) {
         Some("sweep") => super::sweep::project(payload(operation), feature, plan, sketches, binder),

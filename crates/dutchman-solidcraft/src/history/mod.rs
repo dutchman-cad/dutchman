@@ -5550,8 +5550,11 @@ mod tests {
 
     #[test]
     fn localized_validation_reason_blocks_only_the_suffix() {
-        let reason = "a pick states a face, but the document stores no state at its anchor";
-        let mut features = (1..=2)
+        let reasons = ["first", "second", "third"].map(|pick| {
+            format!("a pick states {pick}, but the document stores no state at its anchor")
+        });
+        let reason = reasons.join("; ");
+        let mut features = (1..=4)
             .map(|n| {
                 design::feature(
                     n,
@@ -5565,12 +5568,24 @@ mod tests {
                 )
             })
             .collect::<Vec<_>>();
-        features.push(design::native(
-            3,
+        features.push(design::feature(
+            5,
             "Refused",
-            &format!("dutchman-validation: {reason}"),
+            json!({"kind":"native","value":{
+            "kind":"dutchman:validation-refused", "native_options":{},
+            "source_settings":{"dutchman:validation_reason":{
+                "kind":"text","value":{"kind":"literal","value":reason}}}}}),
         ));
-        features.push(design::native(4, "Later", "unknown_operation"));
+        features.push(design::feature(
+            6,
+            "Later",
+            design::extrude(
+                1,
+                Some(json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"amount","value":{"kind":"literal","value":1.0}}})),
+                json!({"kind":"new_body"}),
+            ),
+        ));
         let model = design::with_design(
             cube(),
             features,
@@ -5588,8 +5603,8 @@ mod tests {
             .stop
             .as_deref()
             .unwrap()
-            .ends_with(reason));
-        for name in ["Step 1", "Step 2"] {
+            .ends_with(reason.as_str()));
+        for name in ["Step 1", "Step 2", "Step 3", "Step 4"] {
             assert_eq!(
                 mapping
                     .features
@@ -5606,7 +5621,7 @@ mod tests {
             .find(|f| f.name.as_deref() == Some("Refused"))
             .unwrap();
         assert_eq!(refused.status, FeatureStatus::Blocked);
-        assert_eq!(refused.reason.as_deref(), Some(reason));
+        assert_eq!(refused.reason.as_deref(), Some(reason.as_str()));
         assert_eq!(
             mapping
                 .features
