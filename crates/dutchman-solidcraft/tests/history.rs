@@ -22767,7 +22767,9 @@ fn design_cube(features: Vec<Value>, sketches: &[(u32, u32)], rollback: Option<u
     design["sketches"] = Value::Array(rows);
     design["sketch_entities"] = Value::Array(entities);
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        // This recipe edits typed design records, not the projected model view.
+        // The legacy adapter would interpret the cube's stale view as an edit.
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         fidelity: None,
         name: "cube".to_owned(),
         source_file: Some("cube.par".to_owned()),

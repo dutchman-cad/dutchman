@@ -121,3 +121,8 @@ shared core recipe adds an embedded definition for its synthetic scope without
 assigning the cube's unrelated geometry to that definition. Keep neutral
 validation enabled in parameter and hole regressions; a minted scope ID alone
 is not a product record.
+
+Typed history fixture builders must use the direct CADIR reader after editing
+`design` records. The legacy-edit test adapter is for edits to projected model
+rows; a stale cube projection can otherwise replace the newly built history.
+Keep source bundle conversions on their public reader route.
