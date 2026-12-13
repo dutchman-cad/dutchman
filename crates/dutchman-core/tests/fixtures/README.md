@@ -535,3 +535,8 @@ The missing-source subshape-binder regression in `dutchman-solidcraft/tests/help
 uses the same synthetic typed pad, with a source-native binder record and an explicit
 sketch-plane datum pick. It supplies no resolved binder source geometry, so the
 original helper refusal is checked independently of FreeCAD object decoding.
+
+The FreeCAD MCP/CLI contents parity regression uses the existing public CC0
+`freecad-1.1.4-A01/P01a.FCStd` recipe above. It is copied unchanged to the test's
+project folder; no native object summaries are manufactured or edited. Its
+feature-count/verdict, CLI parity and no-output/no-evaluator assertions remain.

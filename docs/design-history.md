@@ -148,3 +148,8 @@ proofs as a generated pick; a producer identity is not invented for it.
 One-sided extrusion taper is projected when the source explicitly places its
 neutral plane at the origin, tapers holes with the region, and states the forward
 blind span and end angle. Other taper constructions keep a named refusal.
+
+An appearance target without a written body name is called unwritable only when
+an individual bounded STEP restatement proves that it yields no importable solid
+or surface. This also covers siblings omitted before import naming is performed;
+other restatement failures do not establish that classification.
