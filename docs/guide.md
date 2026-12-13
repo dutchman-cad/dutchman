@@ -259,7 +259,7 @@ If one part alone is too large, simplify it in the source application and conver
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.62 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.63 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
@@ -1674,3 +1674,26 @@ what the design writer supports. Check the source dimensions and placement, then
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes whose origin is outside the length range (including negative and non-finite
 coordinates) are omitted with a history loss reason.
+
+### Review a completed batch
+
+The app groups completed results so you can review both successes and problems:
+
+- **Converted perfectly** means the full feature history rebuilt and shape verification
+  passed. Features reapplied to a rebuilt body count as retained history. Info notes do
+  not disqualify a file. Use **Open** beside a file to open its output
+  in SolidCraft.
+- **Real problems** include shape differences, missing geometry, missing placements, and history
+  that stopped or flattened. The summary lists the affected original files.
+- **Notes only** stays collapsed. These notes do not change the shape.
+
+**Send these N files privately** opens one review listing only the problem files,
+with each report summary and its original source attachment (the original
+`.onshape-bundle` for Onshape). Nothing is uploaded until you click **Send**.
+Send uploads each through the private cloud report inbox and shows per-file progress
+and results: sent, too large, or failed with a reason. The same 25 MiB request limit
+and reserved metadata overhead apply as in the single-file review. Files that cannot
+fit must use their original source with the private-send card's DM/upload-link route;
+the review identifies those files rather than silently sending only their summaries.
+Logs stay on this computer, and the files are never used as public tests. Files without verification or
+rebuilt history are not labeled perfect; their detailed result cards remain available.
