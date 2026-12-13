@@ -2442,7 +2442,11 @@ fn orient_unequal(
                     .get_mut(index)
                     .and_then(Value::as_object_mut)
                 {
-                    fields.insert("flip".to_owned(), Value::Bool(true));
+                    // A two-offset fillet keeps its face order in its style.
+                    match fields.get_mut("style").and_then(Value::as_object_mut) {
+                        Some(style) => style.insert("flip".to_owned(), Value::Bool(true)),
+                        None => fields.insert("flip".to_owned(), Value::Bool(true)),
+                    };
                 }
             }
             match replay(history, &[id], false)?.first() {
@@ -4702,5 +4706,43 @@ mod tests {
         assert_eq!(replays, 3);
         assert!(history.features[0].get("flip").is_none());
         assert_eq!(history.features[1]["flip"], true);
+    }
+
+    /// A two-offset fillet is flipped inside its style, where SolidCraft reads it.
+    #[test]
+    fn two_offset_fillets_keep_their_flip_in_the_style() {
+        let mut history = History {
+            features: vec![json!({"id": 5, "type": "fillet", "body": "A",
+                "style": {"type": "two_distance", "distance2": "3 mm"}})],
+            ..History::default()
+        };
+        let cuts = [blend::Cut::testing(
+            "A",
+            [1.0, 0.0, 0.0],
+            [[0.0, 1.0, 10.0], [0.0, 0.0, 7.0]],
+            ([0.0, 0.0, 10.0], [10.0, 0.0, 10.0]),
+        )];
+        let mut replay = |history: &History, _: &[u64], _: bool| -> Replayed {
+            let flipped = history.features.iter().any(|f| f["style"]["flip"] == true);
+            let edges = [[1.0, 10.0], [0.0, 7.0]].map(|[y, z]| crate::verify::ReplayedEdge {
+                start: [0.0, y, z],
+                end: [10.0, y, z],
+                mid: [5.0, y, z],
+                length: 10.0,
+                name: String::new(),
+                index: None,
+                circle: None,
+            });
+            let edges = if flipped { edges.to_vec() } else { Vec::new() };
+            Ok(vec![Ok(crate::verify::Replay {
+                bodies: vec![("A".to_owned(), edges)],
+                faces: Vec::new(),
+            })])
+        };
+        assert_eq!(
+            orient_unequal(&mut history, 0, 0, &cuts, &mut replay),
+            Ok(true)
+        );
+        assert!(history.features[0].get("flip").is_none());
     }
 }

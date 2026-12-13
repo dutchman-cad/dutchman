@@ -45,6 +45,11 @@
 //! first unless the chamfer is flipped, so the history then replays each body's chamfer and
 //! keeps whichever way puts its edges there, on that body and along its input edges
 //! ([`cut_as`]).
+//!
+//! A two-offset fillet (tangency weight 1) is SolidCraft's `two_distance` fillet, whose section
+//! is the same tangent conic between square faces. Its face order is settled the same way, from
+//! each offset's line on the source's final support faces; an open curved edge is accepted only
+//! where it runs on tangentially to a straight one, which settles the order for it.
 
 use std::collections::BTreeSet;
 
@@ -91,6 +96,13 @@ const UNSHOWN: &str = "the source's final body has no chamfer face where either 
 const BOTH: &str = "the source's final body has a chamfer face both ways round, so which face takes the distance cannot be proven yet";
 /// Set by [`map`] on an edge group whose source set blends only the edges it lists.
 const LISTED: &str = "dutchman_listed_only";
+const TWO_OFFSET_WEIGHT: &str =
+    "two-offset fillets without a tangency weight of 1 are not supported yet";
+const TWO_OFFSET_CURVE: &str = "two-offset fillets on curved edges that do not run on from a straight input edge are not supported yet: which face takes which offset cannot be proven";
+const TWO_OFFSET_SQUARE: &str =
+    "two-offset fillets on non-perpendicular input faces are not supported yet";
+const TWO_OFFSET_UNSHOWN: &str = "two-offset fillets need the source's final faces to show where each offset ends, and they do not either way round, which is not supported yet";
+const TWO_OFFSET_BOTH: &str = "two-offset fillets whose offsets the source's final body shows both ways round are not supported yet";
 const CURVATURE: &str = "curvature-continuous fillets are not supported yet: SolidCraft's curvature-continuous fillet has a different fullness, which would change the fillet's shape";
 /// The first SolidCraft release whose `type: curvature` fillet can take the source's fullness.
 /// Up to 0.60.1 its fullness is fixed (equal in area to the circular fillet), while Fusion's
@@ -160,8 +172,8 @@ impl Pending {
     }
 }
 
-/// A chamfer's setbacks when they differ: `distance` along the face it is measured on, and the
-/// other face's own distance or the angle from the first face.
+/// A chamfer's setbacks when they differ, or a two-offset fillet's: `distance` along the face it
+/// is measured on, and the other face's own distance or the angle from the first face.
 #[derive(Clone, Debug)]
 pub(crate) struct Unequal {
     distance: f64,
@@ -170,6 +182,8 @@ pub(crate) struct Unequal {
     faces: Vec<SourceFace>,
     /// The source's final circular edges, for chamfers on full circles.
     circles: Vec<CutCircle>,
+    /// A two-offset fillet: each offset ends on its own support face, not on one blend face.
+    fillet: bool,
 }
 
 /// Circle geometry used to locate an unequal chamfer's resulting edges.
@@ -208,6 +222,8 @@ pub(crate) struct Cut {
     span: Segment,
     /// The input circle and its unit outward direction at the points.
     around: Option<(CutCircle, V3)>,
+    /// For a two-offset fillet, the direction into the face each of `points` lies on.
+    supports: Option<[V3; 2]>,
 }
 
 /// One selected input edge, from its feature input topology.
@@ -427,6 +443,7 @@ fn refuse_unmodeled(definition: &Value, kind: &str, groups: &[Value]) -> Result<
         let known: &[&str] = match law.get("kind").and_then(Value::as_str) {
             Some("constant") => &["kind", "radius"],
             Some("chordal") => &["kind", "chord_length"],
+            Some("asymmetric") => &["kind", "offset_one", "offset_two"],
             Some("distance") => &["kind", "distance"],
             Some("two_distances") => &["kind", "first", "second"],
             Some("distance_angle") => &["kind", "distance", "angle"],
@@ -613,27 +630,50 @@ fn smooth_continuation(
     *second.pointer_mut("/value/edges")? = Value::Array(own);
     let (a, _) = historical(feature, &first, ctx).ok()?;
     let (b, _) = historical(feature, &second, ctx).ok()?;
-    let ends = |input: &Input| -> Option<[(V3, V3); 2]> {
-        Some([
-            (input.ends.0, end_tangent(input, input.ends.0)?),
-            (input.ends.1, end_tangent(input, input.ends.1)?),
-        ])
-    };
-    let meets = a.iter().filter_map(ends).any(|x| {
-        b.iter().filter_map(ends).any(|y| {
-            x.iter().any(|(p, t)| {
-                y.iter()
-                    .any(|(q, u)| near(*p, *q) && unit(*u).is_some_and(|u| parallel(*t, u)))
-            })
-        })
-    });
-    if !meets {
+    if !a.iter().any(|a| b.iter().any(|b| run_on(a, b))) {
         return None;
     }
     second
         .pointer("/value/edges")
         .and_then(Value::as_array)
         .cloned()
+}
+
+/// Whether open edges `a` and `b` meet end to end along one tangent.
+fn run_on(a: &Input, b: &Input) -> bool {
+    let ends = |input: &Input| -> Option<[(V3, V3); 2]> {
+        Some([
+            (input.ends.0, end_tangent(input, input.ends.0)?),
+            (input.ends.1, end_tangent(input, input.ends.1)?),
+        ])
+    };
+    let (Some(x), Some(y)) = (ends(a), ends(b)) else {
+        return false;
+    };
+    x.iter().any(|(p, t)| {
+        y.iter()
+            .any(|(q, u)| near(*p, *q) && unit(*u).is_some_and(|u| parallel(*t, u)))
+    })
+}
+
+/// Whether every open curved edge of `inputs` runs on, through other inputs, from a straight one.
+fn runs_on_from_straight(inputs: &[Input]) -> bool {
+    let mut proven: Vec<&Input> = inputs.iter().filter(|input| input.straight).collect();
+    let mut left: Vec<&Input> = inputs
+        .iter()
+        .filter(|input| !input.straight && !input.is_closed())
+        .collect();
+    while !left.is_empty() {
+        let (reached, rest): (Vec<&Input>, Vec<&Input>) = left
+            .into_iter()
+            .partition(|input| proven.iter().any(|known| run_on(known, input)));
+        if reached.is_empty() {
+            return false;
+        }
+        proven.extend(reached);
+        left = rest;
+    }
+    true
 }
 
 /// The direction of open `input` at its end `end`: a line's own, or an arc's tangent there.
@@ -731,6 +771,7 @@ fn group(
     let mut out = Map::new();
     out.insert("type".to_owned(), json!(kind));
     out.insert("suppressed".to_owned(), json!(false));
+    let two_offsets = group.pointer("/radius/kind").and_then(Value::as_str) == Some("asymmetric");
     // A tangency weight of exactly 1 blends with a circular cross-section: the fillet's faces
     // are circular cylinders and tori, as an unweighted fillet's are.
     let weighted = match group.get("tangency_weight").filter(|v| !v.is_null()) {
@@ -742,6 +783,7 @@ fn group(
         // SolidCraft's chamfer takes no weight; leaving it out could change the chamfer.
         Some(_) => return Err("chamfers with a tangency weight are not supported yet".to_owned()),
     };
+    let mut setbacks = None;
     if kind == "fillet" {
         let law = group.get("radius").ok_or("its radius is not given")?;
         match law.get("kind").and_then(Value::as_str) {
@@ -757,6 +799,27 @@ fn group(
                 // between the fillet's two contact lines, whatever angle the faces meet at.
                 out.insert("radius".to_owned(), json!(length(law.get("chord_length"))?));
                 out.insert("style".to_owned(), json!({"type": "chord"}));
+            }
+            Some("asymmetric") => {
+                if !weighted {
+                    return Err(TWO_OFFSET_WEIGHT.to_owned());
+                }
+                if !crate::VersionGate::TwoDistanceFillet.supported(ctx.target_version) {
+                    return Err(format!(
+                        "two-offset fillets need SolidCraft 0.58 or newer (target {})",
+                        ctx.target_version.minor()
+                    ));
+                }
+                let (first, second) = (law.get("offset_one"), law.get("offset_two"));
+                out.insert("radius".to_owned(), json!(length(first)?));
+                out.insert(
+                    "style".to_owned(),
+                    json!({"type": "two_distance", "distance2": length(second)?}),
+                );
+                setbacks = Some((
+                    number(first).ok_or(DIMENSION)?,
+                    Second::Distance(number(second).ok_or(DIMENSION)?),
+                ));
             }
             Some("variable") => {
                 // A radius law needs a source binding to an ordered, directed
@@ -774,7 +837,6 @@ fn group(
             }
         }
     }
-    let mut setbacks = None;
     if kind != "fillet" {
         let mut second_setback = None;
         let spec = group
@@ -863,8 +925,11 @@ fn group(
             ctx.target_version.minor()
         ));
     }
+    if two_offsets && !runs_on_from_straight(&inputs) {
+        return Err(TWO_OFFSET_CURVE.to_owned());
+    }
     let unequal = match setbacks {
-        Some(_) if inputs.iter().any(|input| !input.straight && input.circle.is_none()) => return Err(
+        Some(_) if !two_offsets && inputs.iter().any(|input| !input.straight && input.circle.is_none()) => return Err(
             "unequal chamfers on curved input edges other than full circles are not supported yet"
                 .to_owned(),
         ),
@@ -882,6 +947,7 @@ fn group(
                 } else {
                     Vec::new()
                 },
+                fillet: two_offsets,
             })
         }
         None => None,
@@ -909,7 +975,7 @@ fn group(
         trimmed,
         path: false,
     };
-    if weighted && !curvature {
+    if weighted && !curvature && !two_offsets {
         report.push(
             Severity::Info,
             describe(feature),
@@ -1583,6 +1649,11 @@ pub(crate) fn cuts(
     };
     inputs
         .iter()
+        // A two-offset fillet's open curved edges take the order of the straight edge they run
+        // on from ([`runs_on_from_straight`]).
+        .filter(|input| {
+            !unequal.fillet || input.straight || input.circle.is_some() || input.is_closed()
+        })
         .map(|input| {
             let (index, body, edge, edges) = bodies
                 .iter()
@@ -1607,15 +1678,34 @@ pub(crate) fn cuts(
                 }
                 _ => sides(edge, edges).ok_or(SIDES)?,
             };
+            if unequal.fillet && dot(a, b).abs() > ANGLE {
+                return Err(TWO_OFFSET_SQUARE.to_owned());
+            }
             let mut orders: Vec<Cut> = [(a, b), (b, a)]
                 .into_iter()
                 .filter_map(|(first, second)| unequal.cut(input, body, first, second))
                 .filter(|cut| cut.shown(unequal))
                 .collect();
-            if orders.len() > 1 {
-                return Err(BOTH.to_owned());
+            // Equal offsets put the same lines on the faces either way round.
+            let equal = unequal.fillet
+                && matches!(unequal.second, Second::Distance(second)
+                    if (second - unequal.distance).abs() <= PLANE);
+            if orders.len() > 1 && !equal {
+                return Err(if unequal.fillet {
+                    TWO_OFFSET_BOTH
+                } else {
+                    BOTH
+                }
+                .to_owned());
             }
-            orders.pop().ok_or_else(|| UNSHOWN.to_owned())
+            orders.pop().ok_or_else(|| {
+                if unequal.fillet {
+                    TWO_OFFSET_UNSHOWN
+                } else {
+                    UNSHOWN
+                }
+                .to_owned()
+            })
         })
         .collect()
 }
@@ -1930,6 +2020,7 @@ impl Unequal {
             points: [on_first, on_second],
             span: input.ends,
             around,
+            supports: self.fillet.then_some([first, second]),
         })
     }
 }
@@ -2006,7 +2097,14 @@ impl Cut {
     /// a circle, both its edges on circles of that body.
     fn shown(&self, unequal: &Unequal) -> bool {
         match self.around {
-            None => unequal.faces.iter().any(|face| self.on_face(face)),
+            None => match self.supports {
+                None => unequal.faces.iter().any(|face| self.on_face(face)),
+                Some(supports) => self.points.iter().zip(supports).all(|(&point, toward)| {
+                    unequal.faces.iter().any(|face| {
+                        dot(face.normal, toward).abs() <= ANGLE && self.on_line(face, point)
+                    })
+                }),
+            },
             Some((circle, outward)) => self.points.iter().all(|&point| {
                 circle.ring(point, outward).is_some_and(|ring| {
                     unequal
@@ -2021,11 +2119,14 @@ impl Cut {
     /// Whether `face` holds this cut: both its lines on the face's plane, each along a boundary
     /// edge of the face.
     fn on_face(&self, face: &SourceFace) -> bool {
+        self.points.iter().all(|&point| self.on_line(face, point))
+    }
+
+    /// Whether the cut's line through `point` is a boundary edge of `face`, on its plane.
+    fn on_line(&self, face: &SourceFace, point: V3) -> bool {
         dot(face.normal, self.along).abs() <= ANGLE
-            && self.points.iter().all(|&point| {
-                (dot(face.normal, point) - face.offset).abs() <= PLANE
-                    && face.lines.iter().any(|&line| self.runs(line, point))
-            })
+            && (dot(face.normal, point) - face.offset).abs() <= PLANE
+            && face.lines.iter().any(|&line| self.runs(line, point))
     }
 
     /// Whether `segment` lies on the cut's line through `point` and overlaps its input edge.
@@ -2057,6 +2158,7 @@ impl Cut {
             points,
             span,
             around: None,
+            supports: None,
         }
     }
 }
@@ -4488,6 +4590,7 @@ mod tests {
             second,
             faces,
             circles: Vec::new(),
+            fillet: false,
         }
     }
 
@@ -4502,6 +4605,101 @@ mod tests {
             body.1.push(line([x0, *y, *z], [x0 + 10.0, *y, *z]));
         }
         body
+    }
+
+    fn two_offsets(edges: &[&str], weight: Value) -> Value {
+        json!([{"edges": picks(edges), "tangency_weight": weight,
+            "radius": {"kind": "asymmetric", "offset_one": 1.0, "offset_two": 3.0}}])
+    }
+
+    #[test]
+    fn two_offset_fillets_are_written_with_a_setback_on_each_face() {
+        let (fillet, _) =
+            blend("fillet", two_offsets(&["a"], json!(1.0)), json!({}), None).unwrap();
+        assert_eq!(fillet["type"], "fillet");
+        assert_eq!(fillet["style"]["type"], "two_distance");
+        assert_ne!(fillet["radius"], fillet["style"]["distance2"]);
+        for weight in [Value::Null, json!(0.5)] {
+            let error = blend("fillet", two_offsets(&["a"], weight), json!({}), None).unwrap_err();
+            assert!(error.contains("tangency weight"), "{error}");
+        }
+        let older = Some(crate::SolidCraftVersion::V0_54_0);
+        let error = blend("fillet", two_offsets(&["a"], json!(1.0)), json!({}), older).unwrap_err();
+        assert!(error.contains("0.58 or newer"), "{error}");
+    }
+
+    /// The support faces of the top front edge's fillet: `top` mm in from the edge on the top
+    /// face and `front` mm down the front face.
+    fn supports(top: f64, front: f64) -> [super::SourceFace; 2] {
+        let line = |y: f64, z: f64| ([0.0, y, z], [10.0, y, z]);
+        [
+            super::SourceFace {
+                normal: [0.0, 0.0, 1.0],
+                offset: 10.0,
+                lines: vec![line(top, 10.0)],
+            },
+            super::SourceFace {
+                normal: [0.0, -1.0, 0.0],
+                offset: 0.0,
+                lines: vec![line(0.0, 10.0 - front)],
+            },
+        ]
+    }
+
+    fn two_offset_cuts(
+        second: f64,
+        faces: Vec<super::SourceFace>,
+        inputs: &[super::Input],
+    ) -> Result<Vec<super::Cut>, String> {
+        let mut unequal = unequal(super::Second::Distance(second), faces);
+        unequal.fillet = true;
+        super::cuts(&unequal, inputs, &vec![cube("A", 0.0)], &[])
+    }
+
+    #[test]
+    fn two_offset_fillets_take_the_face_order_the_source_faces_show() {
+        let inputs = [top_front(0.0)];
+        for (top, front) in [(1.0, 3.0), (3.0, 1.0)] {
+            let cuts = two_offset_cuts(3.0, supports(top, front).to_vec(), &inputs).unwrap();
+            let [cut] = cuts.as_slice() else {
+                panic!("one cut: {cuts:?}");
+            };
+            let on_top = [5.0, top, 10.0];
+            assert!(
+                cut.points.iter().any(|&point| super::near(point, on_top)),
+                "{cut:?}"
+            );
+        }
+        let [top, _] = supports(1.0, 3.0);
+        let error = two_offset_cuts(3.0, vec![top], &inputs).unwrap_err();
+        assert!(error.contains("either way round"), "{error}");
+        let both = [supports(1.0, 3.0), supports(3.0, 1.0)].concat();
+        let error = two_offset_cuts(3.0, both, &inputs).unwrap_err();
+        assert!(error.contains("both ways round"), "{error}");
+        // Equal offsets leave nothing to choose.
+        assert!(two_offset_cuts(1.0, supports(1.0, 1.0).to_vec(), &inputs).is_ok());
+    }
+
+    #[test]
+    fn two_offset_fillets_take_curved_edges_only_on_from_a_straight_one() {
+        // A quarter circle that runs on tangentially from the end of the top front edge.
+        let arc = |y: f64| {
+            let turn = std::f64::consts::FRAC_PI_4;
+            super::Input {
+                point: [10.0 + 5.0 * turn.sin(), y + 5.0 - 5.0 * turn.cos(), 10.0],
+                ends: ([10.0, y, 10.0], [15.0, y + 5.0, 10.0]),
+                tangent: [turn.cos(), turn.sin(), 0.0],
+                length: 5.0 * std::f64::consts::FRAC_PI_2,
+                straight: false,
+                circle: None,
+            }
+        };
+        assert!(super::runs_on_from_straight(&[arc(0.0), top_front(0.0)]));
+        assert!(!super::runs_on_from_straight(&[arc(30.0), top_front(0.0)]));
+        assert!(!super::runs_on_from_straight(&[arc(0.0)]));
+        let faces = supports(1.0, 3.0).to_vec();
+        let cuts = two_offset_cuts(3.0, faces, &[top_front(0.0), arc(0.0)]).unwrap();
+        assert_eq!(cuts.len(), 1);
     }
 
     #[test]
@@ -4837,6 +5035,7 @@ mod tests {
             second,
             faces: Vec::new(),
             circles,
+            fillet: false,
         };
         let cuts = |unequal: &super::Unequal, faces: &[Vec<crate::verify::ReplayedFace>]| {
             super::cuts(
@@ -4911,6 +5110,7 @@ mod tests {
             second: super::Second::Distance(2.0),
             faces: Vec::new(),
             circles: vec![circle(10.0, 3.5), circle(8.0, 2.5)],
+            fillet: false,
         };
         pending.unequal = Some(unequal.clone());
         let before = vec![

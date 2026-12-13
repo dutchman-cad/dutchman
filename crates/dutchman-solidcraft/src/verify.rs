@@ -604,6 +604,9 @@ pub enum VersionGate {
     /// Fillets and chamfers that blend only their listed edges (`tangent_chain: false`). Only
     /// Onshape blends need it, so it does not count towards an installed release's history notice.
     BlendListedEdges,
+    /// Fillets with a setback on each face (`type: two_distance`). 0.58.0 is the oldest release
+    /// checked to take it.
+    TwoDistanceFillet,
     /// 45-degree distance-and-angle chamfers proven square from SolidCraft's replayed faces: on
     /// open circular arcs and straight edges beside a curved one, with or without the curve in
     /// the selection, and every edge the tangent chain carries the chamfer on to. The gate
@@ -669,6 +672,7 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
+            Self::TwoDistanceFillet => SolidCraftVersion::V0_58_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
@@ -766,6 +770,9 @@ impl SolidCraftVersion {
     /// First release whose point pick names the region beside a hole that touches the outer
     /// boundary from inside; 0.53 picks the region and the hole together.
     pub const V0_54_0: Self = Self([0, 54, 0]);
+
+    /// Oldest release checked to take a fillet with a setback on each face.
+    pub const V0_58_0: Self = Self([0, 58, 0]);
 
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.

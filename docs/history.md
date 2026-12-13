@@ -58,7 +58,8 @@ history, with no flattened-history warning.
   - constant-radius fillets and equal-setback chamfers, on edges proven on SolidCraft's own
     replay of the history before them (so they need `solidcraft-cli`); a Fusion fillet with a
     tangency weight of exactly 1 maps as a circular fillet, and a chord-length fillet maps as
-    SolidCraft's chord fillet.
+    SolidCraft's chord fillet. A two-offset (asymmetric) fillet on square faces maps as SolidCraft's
+    two-distance fillet on SolidCraft 0.58 or newer.
 
   The sections below have the detail, and what stops a history.
 - A blocker keeps the editable prefix and resolved sketches live in the part's timeline, then
@@ -319,7 +320,15 @@ face (the one facing up most) would put the cut elsewhere on that body. A chamfe
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
 cutting it elsewhere either way round are refused, saying which. Variable fillets lack a proven
 chain direction. Their radius positions need a binding to an ordered, directed input chain;
-carrier sample order alone does not establish that binding. A fillet with several radius
+carrier sample order alone does not establish that binding. A two-offset (asymmetric) fillet, with its
+own setback on each of the two faces and a tangency weight of 1, is written as SolidCraft's
+two-distance fillet (`type: two_distance`, SolidCraft 0.58 or newer), which has the same elliptical
+cross-section where the faces are square. Which face takes which offset is settled as for an
+unequal chamfer: the order that puts each offset's line on a planar face of the source's final
+body, then SolidCraft's own cut, flipped when needed. A curved input edge is accepted only where it
+runs on tangentially from a straight input edge (a full circle is proven from the final body's
+circles). Other tangency weights, faces that are not square, and offsets the final body does not
+show one way round stop the history, saying which. A fillet with several radius
 groups becomes one SolidCraft blend per group,
 in the source's order; a later group's straight edge may be shorter than the source edge where
 an earlier group rounded its end. Final-body edge selections never stand in for input geometry. A fillet whose decoder
