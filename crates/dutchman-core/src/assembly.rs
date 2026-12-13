@@ -1552,9 +1552,11 @@ fn joint_container_frames(
                     .and_then(|path| path.last())
                     .and_then(Value::as_str);
                 let Some(key) = key else { continue };
-                if !aliases
-                    .iter()
-                    .any(|(alias, _)| alias.rsplit('#').next() == Some(key))
+                let design_path = paths.contains_key(key);
+                if !design_path
+                    && !aliases
+                        .iter()
+                        .any(|(alias, _)| alias.rsplit('#').next() == Some(key))
                 {
                     continue;
                 }
@@ -1564,12 +1566,13 @@ fn joint_container_frames(
                     unresolved = true;
                     continue;
                 };
-                let bound = aliases.iter().any(|(alias, actual)| {
-                    alias.rsplit('#').next() == Some(key)
-                        && paths
-                            .get(actual.as_str())
-                            .is_some_and(|path| path.own == located.own)
-                });
+                let bound = paths.get(key).is_some_and(|path| path.own == located.own)
+                    || aliases.iter().any(|(alias, actual)| {
+                        alias.rsplit('#').next() == Some(key)
+                            && paths
+                                .get(actual.as_str())
+                                .is_some_and(|path| path.own == located.own)
+                    });
                 if !bound {
                     unresolved = true;
                     continue;
@@ -3360,11 +3363,15 @@ fn side_path(
                 let mut found = paths.iter().filter(|(nested, located)| {
                     nested.rsplit(['#', ':']).next() == Some(key) && within(located)
                 });
-                let nested = match (found.next(), found.next()) {
+                let exact = paths
+                    .get_key_value(key)
+                    .filter(|(_, located)| within(located))
+                    .map(|(id, _)| *id);
+                let nested = exact.or_else(|| match (found.next(), found.next()) {
                     (Some((nested, _)), None) => Some(*nested),
                     (None, None) => prefixed,
                     _ => None,
-                };
+                });
                 if let Some(nested) = nested {
                     named = nested;
                 }
@@ -4079,6 +4086,27 @@ pub(crate) fn geometry_only(
     slice(model, &slices, bodies, HistoryOwner::Unknown, name, false)
 }
 
+/// Whether any of `bodies` has a face.
+fn has_faces(model: &Model, bodies: &[&str]) -> bool {
+    let geometry = &model.ir.geometry;
+    let regions: BTreeSet<&str> = geometry
+        .regions
+        .iter()
+        .filter(|region| bodies.contains(&region.body.as_str()))
+        .map(|region| region.id.as_str())
+        .collect();
+    let shells: BTreeSet<&str> = geometry
+        .shells
+        .iter()
+        .filter(|shell| regions.contains(shell.region.as_str()))
+        .map(|shell| shell.id.as_str())
+        .collect();
+    geometry
+        .faces
+        .iter()
+        .any(|face| shells.contains(face.shell.as_str()))
+}
+
 /// [`only`] with its `history` or [`geometry_only`] without. A feature is the part's when
 /// its definition owns it, it makes one of `bodies`, or it builds a sketch the component
 /// owns. Referenced features come along, except those owned by another definition or making
@@ -4191,6 +4219,30 @@ fn slice(
             .is_some_and(|ids| !ids.is_empty())
             && !ours(row.get("outputs"))
     };
+    // A component holding others, whose own bodies are saved edges only, has no solid for a
+    // feature to build: keeping one would add bodies the components inside it already hold.
+    let saved_edges_only = !bodies.is_empty()
+        && definition.is_some_and(|id| {
+            wire.get("product_definitions")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter(|row| row.get("id").and_then(Value::as_str) == Some(id))
+                .any(|row| {
+                    row.get("occurrences")
+                        .and_then(Value::as_array)
+                        .is_some_and(|children| !children.is_empty())
+                })
+        })
+        && !has_faces(model, bodies);
+    let builds_solid = |row: &Value| {
+        saved_edges_only
+            && !matches!(
+                row.pointer("/definition/value/kind")
+                    .and_then(Value::as_str),
+                Some("sketch" | "spatial_sketch" | "datum")
+            )
+    };
     // Each sketch's features: a profile reaches its sketch, not the feature that builds it.
     let mut binders: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
     if history && !bodies.is_empty() {
@@ -4203,6 +4255,7 @@ fn slice(
                 binders.entry(sketch).or_default().push(id);
             }
             if (owned(row) || (ours(row.get("outputs")) && !foreign(row)))
+                && !builds_solid(row)
                 && keep.insert(id, ()).is_none()
             {
                 queue.push(id);
@@ -4269,7 +4322,8 @@ fn slice(
                     || (history
                         && !bodies.is_empty()
                         && entry.arena == "features"
-                        && !foreign(entry.row.value()?.as_ref()));
+                        && !foreign(entry.row.value()?.as_ref())
+                        && !builds_solid(entry.row.value()?.as_ref()));
                 if follow && keep.insert(id.as_str(), ()).is_none() {
                     queue.push(id.as_str());
                 }
@@ -4664,6 +4718,46 @@ mod tests {
         );
         let legacy = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
         assert_eq!(legacy, rows);
+    }
+
+    #[test]
+    fn nested_design_frames_use_full_occurrence_ids_and_compose_rotation_first() {
+        let paths = BTreeMap::from([
+            (
+                "assembly#parent",
+                Located {
+                    path: vec![0],
+                    own: vec![0],
+                    shared: None,
+                },
+            ),
+            (
+                "assembly#child",
+                Located {
+                    path: vec![0, 0],
+                    own: vec![0, 0],
+                    shared: None,
+                },
+            ),
+        ]);
+        let parent = at([100.0, 20.0, 0.0], std::f64::consts::FRAC_PI_2);
+        let local = at([10.0, 0.0, 0.0], 0.0);
+        let child = compose(&parent, &local);
+        let worlds = BTreeMap::from([("assembly#parent", parent), ("assembly#child", child)]);
+        let rows = vec![json!({"operands":{"kind":"pair","value":{"connectors":[{
+            "operand":{"container":{"kind":"occurrence","occurrence":"assembly#parent","occurrence_path":["assembly#child"]}},
+            "frame":at([3.0,0.0,0.0],0.0)
+        }]}}})];
+        let converted = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
+        let connector = &converted[0]["operands"]["value"]["connectors"][0];
+        let (located, container, leaf) =
+            side_path(&connector["operand"], &paths, &worlds, &BTreeMap::new()).unwrap();
+        assert_eq!(located.own, vec![0, 0]);
+        assert!(same(&leaf, &child));
+        assert!(same(
+            &compose(&container, &matrix(&connector["frame"]).unwrap()),
+            &compose(&child, &at([3.0, 0.0, 0.0], 0.0))
+        ));
     }
 
     #[test]
@@ -6128,7 +6222,7 @@ mod tests {
             .map(|entity| {
                 let mut geometry = entity["geometry"].clone();
                 let kind = geometry.as_object_mut().unwrap().remove("kind").unwrap();
-                json!({"id":entity["id"],"sketch":sketch,"construction":false,
+                json!({"id":entity["id"],"sketch":sketch,"roles":[],"native_options":{},"source_settings":{},
                 "definition":{"kind":"free","value":{"kind":kind,"value":geometry}}})
             })
             .collect::<Vec<_>>());
@@ -6585,6 +6679,40 @@ mod tests {
                 rows_of(1, 1)
             );
         }
+    }
+
+    #[test]
+    fn a_sub_assembly_with_only_saved_edges_builds_no_solid_of_its_own() {
+        use crate::design_history::tests as design;
+        let (part, mut wire) = nested_wire(true, None);
+        let source = design::design_only(
+            vec![design::feature(
+                1,
+                "Frame block",
+                design::extrude(1, Some(design::blind(5.0)), design::new_body()),
+            )],
+            vec![design::square_sketch(1, 1)],
+            None,
+        );
+        wire["design"] = crate::ir_wire::to_value(&source).unwrap()["design"].clone();
+        wire["design"]["features"][0]["component"] = json!("f3d:model:component#frame");
+        // The frame's own body is a body without faces, beside the block it holds.
+        let mut edges = wire["geometry"]["bodies"][0].clone();
+        edges["id"] = json!("synthetic:test:body#edges");
+        edges["kind"] = json!("wire");
+        wire["geometry"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(edges);
+        wire["model"]["product_definitions"][0]["bodies"] = json!(["synthetic:test:body#edges"]);
+        let model = Model {
+            ir: crate::test_products::read(&wire),
+            ..part
+        };
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let inner = assembly.parts[0].assembly.as_ref().unwrap();
+        let own = feature_ids(&inner.parts[inner.own_part.unwrap()]);
+        assert!(!own.contains(&rows_of(1, 1)[1]), "{own:?}");
     }
 
     #[test]

@@ -1,7 +1,7 @@
 # Working an Onshape issue with an AI agent
 
 For the Onshape sub-issues of [#891](https://github.com/dutchman-cad/dutchman/issues/891)
-(#892-#899). Read [AGENTS.md](../../AGENTS.md) first: it has the build, the checks and the
+(#892-#899). Read [AGENTS.md](../../AGENTS.md) first: it has the build, the checks, and the
 pull-request rules. This page adds what is specific to Onshape.
 
 ## Where the work splits
@@ -23,9 +23,9 @@ docs work (#897) are Dutchman's.
 
 ## Steps
 
-1. **Read the issue.** Its **Known**, **Unknown** and **How to verify** sections are the brief.
+1. **Read the issue.** Its **Known**, **Unknown**, and **How to verify** sections are the brief.
 2. **See what is read.** Convert a fixture with `--json` and read the `history.features` rows:
-   each has a `kind`, a `status` and a `reason`. `cadmpeg dump` and `cadmpeg check` show the
+   each has a `kind`, a `status`, and a `reason`. `cadmpeg dump` and `cadmpeg check` show the
    CADIR and its losses on the cadmpeg side.
 3. **Find the mapping.** Feature history mapping is in `crates/dutchman-solidcraft/src/history/`,
    one file per operation. Onshape features arrive as the same CADIR operations every format uses.

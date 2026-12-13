@@ -38,6 +38,7 @@ mod datum;
 mod dress_up;
 mod extent;
 mod helix;
+pub mod hidden;
 mod hole;
 mod json;
 mod loft;
@@ -45,6 +46,7 @@ mod ops;
 mod parameters;
 mod pattern;
 mod primitive;
+pub mod retention;
 mod sheet;
 mod sketch;
 mod spatial;
@@ -305,9 +307,42 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
         .members
         .iter()
         .filter(|id| plan.reads_input_topology(id))
-        .filter_map(|id| outputs_index.input_topology(id))
+        .filter_map(|id| {
+            if plan
+                .features
+                .get(id)
+                .and_then(|f| f.pointer("/definition/operation/kind"))
+                .and_then(Value::as_str)
+                == Some("pattern")
+            {
+                outputs_index.input_bodies(id)
+            } else {
+                outputs_index.input_topology(id)
+            }
+        })
+        .collect();
+    plan.result_topologies = ir
+        .design
+        .evaluations
+        .iter()
+        .filter_map(|evaluation| {
+            let cadmpeg_ir::design::refs::Evaluated::Tool(feature) = &evaluation.of else {
+                return None;
+            };
+            let records = outputs_index.records(evaluation.id.as_str())?;
+            Some(
+                json!({"id":evaluation.id,"output_of":feature,"members":records.bodies.iter()
+            .map(|body| json!({"kind":"body","id":body.id})).collect::<Vec<_>>()}),
+            )
+        })
         .collect();
     let mut out = Rows::default();
+    plan.result_topologies = plan.order.members.iter().filter_map(|id| {
+        let bodies = outputs_index.made_by(id);
+        if bodies.is_empty() { return None; }
+        Some(json!({"id":format!("design-result:{id}"),"output_of":id,
+            "members":bodies.iter().map(|body| json!({"kind":"body","id":body.id})).collect::<Vec<_>>()}))
+    }).collect();
     let sketches = sketch::Sketches::new(&design);
     let binder = parameters::Binder::new(&design);
     for id in &plan.order.members {
@@ -320,7 +355,16 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
             let mut outputs = outputs_index.final_outputs(id);
             if outputs.is_empty() {
                 outputs = outputs_index.named_outputs(id);
-                outputs.retain(|body| !bound.contains(body));
+                if plan
+                    .features
+                    .get(id)
+                    .and_then(|f| f.pointer("/definition/operation/kind"))
+                    .and_then(Value::as_str)
+                    != Some("transform_bodies")
+                {
+                    outputs
+                        .retain(|id| ir.geometry.bodies.iter().any(|body| body.id.as_str() == id));
+                }
             }
             if !outputs.is_empty() {
                 bound.extend(outputs.iter().cloned());
@@ -349,6 +393,7 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 struct Plan {
     design: Value,
     input_topologies: Vec<Value>,
+    result_topologies: Vec<Value>,
     order: timeline::Order,
     /// Design feature records by id.
     features: BTreeMap<String, Value>,
@@ -424,6 +469,7 @@ impl Plan {
         Ok(Self {
             design: design.clone(),
             input_topologies: Vec::new(),
+            result_topologies: Vec::new(),
             positions,
             order,
             features,
@@ -443,6 +489,8 @@ impl Plan {
                 matches!(
                     kind,
                     "extrude"
+                        | "sweep"
+                        | "loft"
                         | "revolve"
                         | "hole"
                         | "fillet"
@@ -454,6 +502,7 @@ impl Plan {
                         | "move_faces"
                         | "delete_faces"
                         | "split"
+                        | "pattern"
                 )
             })
     }
@@ -583,7 +632,20 @@ impl Plan {
         let built = match refusal {
             Some(reason) => Err(reason),
             None if kind(operation) == Some("datum") => {
-                datum::project(feature).map(|operation| (operation, Vec::new()))
+                datum::project(feature).map(|projected| {
+                    // Resolved constructions still depend on their picked helpers. Keep
+                    // those uses so an unresolved consumer cannot silently discard them.
+                    let mut references = Vec::new();
+                    crate::assembly::strings(operation, &mut references);
+                    let dependencies: BTreeSet<String> = references
+                        .into_iter()
+                        .filter(|reference| {
+                            *reference != id && self.features.contains_key(*reference)
+                        })
+                        .map(str::to_owned)
+                        .collect();
+                    (projected, dependencies.into_iter().collect())
+                })
             }
             None => ops::project(operation, id, self, sketches, binder),
         };
@@ -600,7 +662,11 @@ impl Plan {
             .and_then(|row| row.get_mut("source_properties"))
             .and_then(Value::as_object_mut)
         {
-            for key in ["historical_face_sketch", "historical_face_profiles"] {
+            for key in [
+                "historical_face_sketch",
+                "historical_face_profiles",
+                "affected_bodies",
+            ] {
                 if let Some(text) = operation
                     .pointer(&format!(
                         "/value/source_settings/dutchman:{key}/value/value"
@@ -874,6 +940,17 @@ impl Rows {
             Ok((definition, dependencies)) => {
                 let mut row = self.row(&header);
                 set_dependencies(&mut row, &dependencies);
+                if kind(operation) == Some("native") {
+                    if let Some(tag @ ("As-built" | "As-built Joint")) = operation
+                        .pointer("/value/kind")
+                        .and_then(Value::as_str)
+                        .and_then(|kind| kind.rsplit(':').next())
+                    {
+                        if let Some(fields) = row.as_object_mut() {
+                            fields.insert("source_tag".into(), json!(tag));
+                        }
+                    }
+                }
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
@@ -903,9 +980,9 @@ impl Rows {
         };
         let reason = match (kind(operation), payload(operation).get("kind").and_then(Value::as_str)) {
             (Some("native"), Some(name)) if name.ends_with(":sheet_metal_attached_plate") =>
-                "attached-plate attachment edges, thickness side, and paired bend correspondence are not supported yet in the design layer".to_owned(),
+                "attached plates are not supported yet: this native feature does not state profile, side, attachment, or a paired bend reference".to_owned(),
             (Some("native"), Some(name)) if name.ends_with(":sheet_metal_bend") =>
-                "attached-plate bend plate identity, attachment edges, relief, and transition correspondence are not supported yet in the design layer".to_owned(),
+                "attached-plate bends are not supported yet: this native feature does not state a bend-to-plate reference (plate), attachment, relief, or transition".to_owned(),
             _ => reason,
         };
         let native = match kind(operation) {
@@ -962,6 +1039,7 @@ impl Rows {
         let rows = json!({
             "sketch_constraints": constraints,
             "feature_input_topologies": plan.input_topologies,
+            "feature_result_topologies": plan.result_topologies,
             "features": self.features,
             "sketches": self.sketches,
             "sketch_entities": self.entities,
@@ -1023,3 +1101,115 @@ fn set_operation(row: &mut Value, operation: Value) {
         );
     }
 }
+
+/// Internal admission checks for the Solid Edge design-layer port.
+#[cfg(test)]
+mod solid_edge_admission {
+    use super::*;
+
+    fn project_solid_edge(
+        format: crate::Format,
+        ir: &CadIr,
+        report: &mut Report,
+    ) -> Result<Option<(Value, Projected)>, &'static str> {
+        match format {
+            crate::Format::SolidEdgePart | crate::Format::SolidEdgeSheetMetal => {
+                let result = project(ir, report);
+                if let Some((rows, projected)) = &result {
+                    if projected.unprojected > 0 {
+                        for feature in rows
+                            .get("features")
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                        {
+                            if feature
+                                .pointer("/definition/value/kind")
+                                .and_then(Value::as_str)
+                                == Some("native")
+                            {
+                                report.push_coded(
+                                    Severity::Degraded,
+                                    feature.get("name").and_then(Value::as_str).unwrap_or("Solid Edge feature"),
+                                    CODE_FEATURE,
+                                    "this Solid Edge design operation is not supported yet; kept the final geometry",
+                                );
+                            }
+                        }
+                    }
+                }
+                Ok(result)
+            }
+            _ => Err("design-port history for this document kind is not supported yet"),
+        }
+    }
+
+    #[test]
+    fn parts_match_shared_extrude_and_revolve_projection() {
+        for operation in [
+            tests::extrude(1, Some(tests::blind(10.0)), tests::new_body()),
+            tests::revolve(
+                1,
+                json!({"kind":"between","start":{"kind":"at_origin"},
+                    "end":{"kind":"amount","value":{"kind":"literal","value":std::f64::consts::TAU}}}),
+            ),
+        ] {
+            let ir = tests::design_only(
+                vec![tests::feature(1, "Feature", operation)],
+                vec![tests::square_sketch(1, 1)],
+                None,
+            );
+            for format in [
+                crate::Format::SolidEdgePart,
+                crate::Format::SolidEdgeSheetMetal,
+            ] {
+                let actual = project_solid_edge(format, &ir, &mut Report::default())
+                    .unwrap()
+                    .unwrap();
+                let expected = project(&ir, &mut Report::default()).unwrap();
+                assert_eq!(actual, expected);
+                assert_eq!(actual.1.unprojected, 0);
+            }
+        }
+    }
+
+    #[test]
+    fn parts_use_shared_projection_and_assemblies_are_refused_without_mutation() {
+        let ir = tests::design_only(
+            vec![tests::feature(
+                1,
+                "Unsupported hem",
+                tests::native("solid_edge:hem"),
+            )],
+            vec![],
+            None,
+        );
+        let before = crate::ir_wire::to_value(&ir).unwrap();
+        for format in [
+            crate::Format::SolidEdgePart,
+            crate::Format::SolidEdgeSheetMetal,
+        ] {
+            let mut report = Report::default();
+            let actual = project_solid_edge(format, &ir, &mut report)
+                .unwrap()
+                .unwrap();
+            let expected = project(&ir, &mut Report::default()).unwrap();
+            assert_eq!(actual, expected);
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("this Solid Edge design operation")));
+        }
+        let mut report = Report::default();
+        assert!(
+            project_solid_edge(crate::Format::SolidEdgeAssembly, &ir, &mut report)
+                .unwrap_err()
+                .contains("not supported yet")
+        );
+        assert!(report.losses().is_empty());
+        assert_eq!(before, crate::ir_wire::to_value(&ir).unwrap());
+    }
+}
+
+#[cfg(test)]
+mod visibility_retention_tests;

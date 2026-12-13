@@ -1864,3 +1864,95 @@ fn named_body_producers_bind_final_parts_without_stored_states() {
     assert_eq!(rows[2]["outputs"], json!([]));
     assert!(!codes(&report).contains(&super::CODE_UNBOUND_PARTS.to_owned()));
 }
+
+#[test]
+fn native_attached_plates_name_the_missing_design_data() {
+    for (kind, missing) in [
+        ("sheet_metal_attached_plate", "paired bend reference"),
+        ("sheet_metal_bend", "bend-to-plate reference"),
+    ] {
+        let mut ir = design_only(
+            vec![feature(
+                1,
+                "Attached sheet",
+                native(&format!("test:{kind}")),
+            )],
+            vec![],
+            None,
+        );
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        assert!(
+            report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("not supported yet")
+                    && loss.detail.contains(missing))
+        );
+        assert_eq!(operation(&rows(&ir)[0])["kind"], "native");
+    }
+}
+
+#[test]
+fn document_parameter_ordinals_restart_for_each_owner() {
+    let mut parameters = Vec::new();
+    for (id, owner, position) in [(1, 1, 0), (2, 2, 0), (3, 1, 1)] {
+        let mut parameter = length_parameter(id, &format!("Length {id}"), Some(10.0));
+        parameter["owner"] = json!({"kind":"feature", "value":feature_id(owner)});
+        parameter["position"] = json!(position);
+        parameters.push(parameter);
+    }
+    let ir = design_with_parameters(
+        vec![
+            feature(1, "First", native("test:base")),
+            feature(2, "Second", native("test:base")),
+        ],
+        Vec::new(),
+        None,
+        parameters,
+    );
+    let document = crate::ir_wire::to_value(&ir).unwrap();
+    let rows = document["model"]["parameters"].as_array().unwrap();
+    assert_eq!(rows.len(), 3);
+    for (id, ordinal) in [(1, 0), (2, 0), (3, 1)] {
+        let parameter = rows
+            .iter()
+            .find(|row| row["id"] == format!("test:design:parameter#{id}"))
+            .unwrap();
+        assert_eq!(parameter["ordinal"], ordinal);
+    }
+}
+
+#[test]
+fn native_assembly_helpers_keep_source_identity_after_projection() {
+    for source_kind in [
+        "fusion:JointOrigin",
+        "fusion:As-built",
+        "fusion:As-built Joint",
+    ] {
+        let ir = design_only(
+            vec![feature(1, "Renamed helper", native(source_kind))],
+            Vec::new(),
+            None,
+        );
+        let mut report = Report::default();
+        let (rows, _) = super::project(&ir, &mut report).unwrap();
+        let row = &rows["features"][0];
+        let tag = source_kind.rsplit(':').next().unwrap();
+        assert_eq!(row["definition"]["value"]["value"]["kind"], tag);
+        if tag != "JointOrigin" {
+            assert_eq!(row["source_tag"], tag);
+        }
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(CODE_DECLINED)));
+    }
+    let ir = design_only(
+        vec![feature(1, "As-built Joint", native("fusion:Other"))],
+        Vec::new(),
+        None,
+    );
+    let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
+    assert!(rows["features"][0].get("source_tag").is_none());
+}

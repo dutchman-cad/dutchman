@@ -59,10 +59,13 @@ fn parameter_history(ir: &CadIr, document: &mut Value) {
     let view = crate::ir_read::ReadView::from_document(document.clone());
     let mut parameters = crate::design_history::parameters_in(&view);
     parameters.sort_by_key(|parameter| positions.get(&parameter.id).copied().unwrap_or(0));
+    let mut ordinals = std::collections::BTreeMap::new();
     let rows: Vec<Value> = parameters
         .into_iter()
-        .enumerate()
-        .map(|(ordinal, parameter)| {
+        .map(|parameter| {
+            let next = ordinals.entry(parameter.owner.clone()).or_insert(0_u64);
+            let ordinal = *next;
+            *next = next.saturating_add(1);
             let (kind, value) = match parameter.entry.value {
                 Some(ParameterAmount::Number(value)) => match parameter.entry.unit {
                     Some("mm") => ("length", json!(value)),
@@ -106,7 +109,7 @@ fn onshape_history(document: &mut Value) {
         return;
     };
     for name in HISTORY_ARENAS {
-        if let (Some(rows), false) = (namespace.get(name), model.contains_key(name)) {
+        if let Some(rows) = namespace.get(name) {
             model.insert(name.to_owned(), rows.clone());
         }
     }
@@ -296,6 +299,26 @@ pub fn from_str(text: &str) -> Result<CadIr, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn onshape_rest_history_takes_precedence_over_step_snapshot_rows() {
+        let mut document = serde_json::json!({
+            "model": {"features": [{"id": "step-snapshot"}], "sketches": []},
+            "native": {"onshape": {
+                "features": [{"id": "studio-sketch", "ordinal": 0}],
+                "sketches": [{"id": "studio-profile"}]
+            }}
+        });
+        onshape_history(&mut document);
+        assert_eq!(
+            document["model"]["features"],
+            document["native"]["onshape"]["features"]
+        );
+        assert_eq!(
+            document["model"]["sketches"],
+            document["native"]["onshape"]["sketches"]
+        );
+    }
 
     #[test]
     fn scopes_sort_by_definition_without_reordering_timeline_members() {
