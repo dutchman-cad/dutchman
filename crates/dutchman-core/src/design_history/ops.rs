@@ -2178,6 +2178,10 @@ mod boolean_target_tests {
             .push(json!({"id":"input","input_of":"consumer",
             "bodies":["test:geometry:body#1"]}));
         assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "cut");
+        let mut output = output;
+        output["boolean"]["targets"]["picks"]["value"][0]["native"] =
+            json!({"codec":"test","value":{"kind":"text","value":"synthetic body annotation"}});
+        assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "cut");
         plan.input_topologies[0]["bodies"] =
             json!(["test:geometry:body#1", "test:geometry:body#2"]);
         assert!(extrude_op(&output, "consumer", &plan)

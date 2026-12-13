@@ -137,3 +137,45 @@ fn native_face_picks_keep_the_named_refusal() {
         "a native face reference is not supported yet"
     );
 }
+
+#[test]
+fn native_name_annotations_keep_typed_body_selection_semantics() {
+    let mut selected = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"body","value":"test:model:body#1"}],
+        "native":{"codec":"test","value":{"kind":"text","value":"synthetic body label"}}
+    }]}});
+    assert_eq!(selection(Some(&selected)).unwrap(), vec!["test:model:body#1"]);
+    selected["picks"]["value"][0]["context"] = json!("instance");
+    assert!(selection(Some(&selected)).is_err());
+    selected["picks"]["value"][0]
+        .as_object_mut()
+        .unwrap()
+        .remove("context");
+    selected["picks"]["value"][0]["native"] = json!({"codec":"test"});
+    assert!(selection(Some(&selected)).is_err());
+    selected["picks"]["value"][0]["native"] =
+        json!({"codec":"test","value":{"kind":"text","value":"synthetic body label"}});
+    selected["picks"]["value"][0]["target"] =
+        json!({"kind":"native","value":{"codec":"test","value":{"kind":"text","value":"opaque"}}});
+    assert!(selection(Some(&selected)).is_err());
+}
+
+#[test]
+fn annotated_historical_faces_still_require_input_membership() {
+    let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+    plan.input_topologies.push(json!({
+        "id":"test:model:state#input", "input_of":"consumer",
+        "faces":["test:model:face#1"]
+    }));
+    let selected = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"feature_result","value":"test:design:feature#1"},
+        "resolved":[{"kind":"face","value":"test:model:face#1"}],
+        "native":{"codec":"test","value":{"kind":"text","value":"synthetic face label"}}
+    }]}});
+    let face = historical(Some(&selected), "consumer", &plan).unwrap();
+    assert_eq!(face["value"]["faces"], json!(["test:model:face#1"]));
+    plan.input_topologies[0]["faces"] = json!(["test:model:face#other"]);
+    assert!(historical(Some(&selected), "consumer", &plan).is_err());
+}

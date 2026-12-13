@@ -273,3 +273,9 @@ Symmetric span projection accepts an explicitly stated whole amount as the total
 span, and a half amount as the distance on each side. The retained total/per_side
 spellings keep the same interpretation. Missing or unknown measures, nonpositive
 amounts and totals that overflow still decline; projection never guesses a measure.
+
+A typed input body or historical-face pick may retain a validated native-name
+annotation alongside its target and resolved identity. The annotation does not
+replace that identity: native-only targets still decline, historical faces must
+belong to the captured input state, and an extrusion's explicit Boolean targets
+must still equal its complete input-body set.

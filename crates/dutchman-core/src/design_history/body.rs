@@ -346,7 +346,15 @@ fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
-        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
+        super::ops::refuse_stated(pick, &["target", "resolved", "native"], &[])?;
+        // A NativeName annotates the pick; it does not replace its typed target
+        // or resolved identity. The caller still proves input-state membership.
+        if let Some(native) = pick.get("native").filter(|value| !value.is_null()) {
+            let _: cadmpeg_ir::design::names::NativeName =
+                serde_json::from_value(native.clone()).map_err(|error| {
+                    format!("its body pick annotation is not completely readable: {error}")
+                })?;
+        }
         let target = pick.get("target").ok_or("its body target is missing")?;
         if kind(target) == Some("native") {
             return Err(format!(
