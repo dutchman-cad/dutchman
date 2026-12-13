@@ -6222,7 +6222,7 @@ mod tests {
             .map(|entity| {
                 let mut geometry = entity["geometry"].clone();
                 let kind = geometry.as_object_mut().unwrap().remove("kind").unwrap();
-                json!({"id":entity["id"],"sketch":sketch,"construction":false,
+                json!({"id":entity["id"],"sketch":sketch,"roles":[],"native_options":{},"source_settings":{},
                 "definition":{"kind":"free","value":{"kind":kind,"value":geometry}}})
             })
             .collect::<Vec<_>>());

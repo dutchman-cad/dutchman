@@ -268,27 +268,76 @@ fn compressed_queries_are_bounded_and_truncation_never_panics() {
     }
 }
 
+// Region projection regressions use typed design records rather than compressed REST
+// queries. Query decoding belongs to cadmpeg; these tests cover the resulting history.
+fn design_regions(entities: Vec<Value>, regions: Vec<Value>) -> Value {
+    use crate::design_history::tests::{
+        blind, design_only, extrude, feature, new_body, sketch_id, square_sketch,
+    };
+    let (sketch, _) = square_sketch(1, 1);
+    let mut operation = extrude(1, Some(blind(5.0)), new_body());
+    operation["value"]["profile"] = json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":regions.into_iter().map(|region|
+            json!({"target":{"kind":"sketch_region","value":{"sketch":sketch_id(1),"region":region}}})
+        ).collect::<Vec<_>>()}});
+    let ir = design_only(
+        vec![
+            feature(1, "Sketch", json!({"kind":"sketch","value":sketch_id(1)})),
+            feature(2, "Extrude", operation),
+        ],
+        vec![(sketch, entities)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap()["model"].clone();
+    wire["features"]
+        .as_array_mut()
+        .unwrap()
+        .sort_by_key(|row| row["ordinal"].as_u64());
+    assert_eq!(kinds(&wire), ["sketch", "extrude"]);
+    wire
+}
+
+fn design_curve(name: &str, kind: &str, value: Value) -> Value {
+    json!({"id":format!("test:design:sketch-entity#{name}"),
+        "sketch":crate::design_history::tests::sketch_id(1),
+        "definition":{"kind":"free","value":{"kind":kind,"value":value}},
+        "roles":[],"native_options":{},"source_settings":{}})
+}
+
+fn design_edge(name: &str, reversed: bool) -> Value {
+    json!({"entity":format!("test:design:sketch-entity#{name}"),"reversed":reversed})
+}
+
+fn projected_regions(wire: &Value) -> &Vec<Value> {
+    wire["features"][1]["definition"]["value"]["value"]["profile"]["value"]["value"]["regions"]
+        .as_array()
+        .unwrap()
+}
+
+fn projected_boundary<'a>(wire: &'a Value, region: &Value) -> &'a Vec<Value> {
+    assert_eq!(region["kind"], "loops");
+    let index = usize::try_from(region["outer"].as_u64().unwrap()).unwrap();
+    wire["sketches"][0]["profiles"][index].as_array().unwrap()
+}
+
 #[test]
 fn a_selected_region_excludes_other_closed_geometry_of_its_sketch() {
-    let bytes = changed(|response| {
-        let mut other = response["features"][0]["entities"].as_array().unwrap()[..4].to_vec();
-        for entity in &mut other {
-            for field in ["entityId", "startPointId", "endPointId"] {
-                entity[field] = json!(format!("unused.{}", entity[field].as_str().unwrap()));
-            }
-            entity["geometry"]["pntX"] = json!(entity["geometry"]["pntX"].as_f64().unwrap() + 0.03);
+    let (_, mut entities) = crate::design_history::tests::square_sketch(1, 1);
+    let mut other = entities.clone();
+    for entity in &mut other {
+        entity["id"] = json!(format!("{}/unused", entity["id"].as_str().unwrap()));
+        for end in ["start", "end"] {
+            let point = &mut entity["definition"]["value"]["value"][end];
+            point["u"] = json!(point["u"].as_f64().unwrap() + 30.0);
         }
-        response["features"][0]["entities"]
-            .as_array_mut()
-            .unwrap()
-            .extend(other);
-    });
-    let (wire, report) = read(&bytes);
-    assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
-    let profile = &wire["features"][1]["definition"]["value"]["value"]["profile"]["value"];
-    let boundary = profile["value"]["regions"][0]["outer_boundary"]
-        .as_array()
-        .unwrap();
+    }
+    entities.extend(other);
+    let outer: Vec<_> = (0..4)
+        .map(|n| design_edge(&format!("1{n}"), false))
+        .collect();
+    let wire = design_regions(entities, vec![json!({"outer":outer,"holes":[]})]);
+    let boundary = projected_boundary(&wire, &projected_regions(&wire)[0]);
+    assert_eq!(wire["sketch_entities"].as_array().unwrap().len(), 8);
     assert_eq!(boundary.len(), 4);
     assert!(boundary
         .iter()
@@ -297,30 +346,32 @@ fn a_selected_region_excludes_other_closed_geometry_of_its_sketch() {
 
 #[test]
 fn a_region_can_keep_an_outer_circle_and_an_inner_hole() {
-    let bytes = changed(|response| {
-        response["features"][0]["entities"] = json!([
-            {"btType":"BTMSketchCurve-4", "entityId":"outer", "geometry":{"btType":"BTCurveGeometryCircle-115", "xCenter":0.01, "yCenter":0.01, "radius":0.01}},
-            {"btType":"BTMSketchCurve-4", "entityId":"inner", "geometry":{"btType":"BTCurveGeometryCircle-115", "xCenter":0.01, "yCenter":0.01, "radius":0.005}}
-        ]);
-        let query = selected(response);
-        let mut value = query::resolved(query).unwrap();
-        let mut boundary = value["disambiguationData"][0]["entities"][0].clone();
-        boundary[0]["derivedFrom"]["sketchEntityId"] = json!("outer");
-        let mut hole = boundary.clone();
-        hole[0]["derivedFrom"]["sketchEntityId"] = json!("inner");
-        hole[1] = json!(-1);
-        value["disambiguationData"][0]["entities"] = json!([hole, boundary]);
-        replace_query(query, &value);
-    });
-    let (wire, report) = read(&bytes);
-    assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
-    let region = &wire["features"][1]["definition"]["value"]["value"]["profile"]["value"]["value"]
-        ["regions"][0];
-    assert!(region["outer_boundary"][0]["entity"]
+    let entities = [("outer", 10.0), ("inner", 5.0)]
+        .into_iter()
+        .map(|(name, radius)| {
+            design_curve(
+                name,
+                "circle",
+                json!({"center":{"u":10.0,"v":10.0},"radius":radius}),
+            )
+        })
+        .collect();
+    let wire = design_regions(
+        entities,
+        vec![json!({
+        "outer":[design_edge("outer",false)],"holes":[[design_edge("inner",true)]]})],
+    );
+    let region = &projected_regions(&wire)[0];
+    assert!(projected_boundary(&wire, region)[0]["entity"]
         .as_str()
         .unwrap()
         .ends_with("outer"));
-    assert_eq!(region["hole_boundaries"].as_array().unwrap().len(), 1);
+    let holes = region["holes"].as_array().unwrap();
+    assert_eq!(holes.len(), 1);
+    let index = usize::try_from(holes[0].as_u64().unwrap()).unwrap();
+    let hole = &wire["sketches"][0]["profiles"][index];
+    assert!(hole[0]["entity"].as_str().unwrap().ends_with("inner"));
+    assert_eq!(hole[0]["reversed"], true);
 }
 
 #[test]
@@ -356,72 +407,43 @@ fn compressed_reference_expansion_has_a_budget_and_a_depth_limit() {
 
 #[test]
 fn adjacent_regions_keep_the_shared_edge_in_each_directed_boundary() {
-    let bytes = changed(|response| {
-        let line = |name: &str, x, y, dx, dy| {
-            json!({
-                "btType":"BTMSketchCurveSegment-155", "entityId":name,
-                "startParam":0.0, "endParam":0.01,
-                "geometry":{"btType":"BTCurveGeometryLine-117", "pntX":x, "pntY":y, "dirX":dx, "dirY":dy}
-            })
-        };
-        response["features"][0]["entities"] = json!([
-            line("bottom-left", 0.0, 0.0, 1.0, 0.0),
-            line("bottom-right", 0.01, 0.0, 1.0, 0.0),
-            line("right", 0.02, 0.0, 0.0, 1.0),
-            line("top-right", 0.02, 0.01, -1.0, 0.0),
-            line("top-left", 0.01, 0.01, -1.0, 0.0),
-            line("left", 0.0, 0.01, 0.0, -1.0),
-            line("divider", 0.01, 0.0, 0.0, 1.0)
-        ]);
-        let original = selected(response).clone();
-        let resolved = query::resolved(&original).unwrap();
-        let edge = resolved["disambiguationData"][0]["entities"][0].clone();
-        let mut queries = Vec::new();
-        for (i, names) in [
-            ["bottom-left", "divider", "top-left", "left"],
-            ["bottom-right", "right", "top-right", "divider"],
-        ]
-        .iter()
-        .enumerate()
-        {
-            let mut value = resolved.clone();
-            value["disambiguationData"][0]["entities"] = Value::Array(
-                names
-                    .iter()
-                    .map(|name| {
-                        let mut edge = edge.clone();
-                        edge[0]["derivedFrom"]["sketchEntityId"] = json!(name);
-                        if i == 1 && *name == "divider" {
-                            edge[1] = json!(-1);
-                        }
-                        edge
-                    })
-                    .collect(),
-            );
-            let mut query = original.clone();
-            query["deterministicIds"] = json!([format!("region-{i}")]);
-            replace_query(&mut query, &value);
-            queries.push(query);
-        }
-        response["features"][1]["parameters"][2]["queries"] = json!(queries);
-    });
-    let (wire, report) = read(&bytes);
-    assert_eq!(kinds(&wire), ["sketch", "extrude"], "{:?}", report.losses());
-    let regions = wire["features"][1]["definition"]["value"]["value"]["profile"]["value"]["value"]
-        ["regions"]
-        .as_array()
-        .unwrap();
+    let lines = [
+        ("bottom-left", [0., 0.], [10., 0.]),
+        ("bottom-right", [10., 0.], [20., 0.]),
+        ("right", [20., 0.], [20., 10.]),
+        ("top-right", [20., 10.], [10., 10.]),
+        ("top-left", [10., 10.], [0., 10.]),
+        ("left", [0., 10.], [0., 0.]),
+        ("divider", [10., 0.], [10., 10.]),
+    ];
+    let entities = lines
+        .into_iter()
+        .map(|(name, a, b)| {
+            design_curve(
+                name,
+                "line",
+                json!({"start":{"u":a[0],"v":a[1]},"end":{"u":b[0],"v":b[1]}}),
+            )
+        })
+        .collect();
+    let regions = [
+        ["bottom-left", "divider", "top-left", "left"],
+        ["bottom-right", "right", "top-right", "divider"],
+    ].into_iter().enumerate().map(|(index, names)| json!({
+        "outer":names.into_iter().map(|name| design_edge(name,index==1 && name=="divider")).collect::<Vec<_>>(),
+        "holes":[]})).collect();
+    let wire = design_regions(entities, regions);
+    let regions = projected_regions(&wire);
     assert_eq!(regions.len(), 2);
-    for region in regions {
-        let boundary = region["outer_boundary"].as_array().unwrap();
+    for (index, region) in regions.iter().enumerate() {
+        let boundary = projected_boundary(&wire, region);
         assert_eq!(boundary.len(), 4);
-        assert_eq!(
-            boundary
-                .iter()
-                .filter(|b| b["entity"].as_str().unwrap().ends_with("divider"))
-                .count(),
-            1
-        );
+        let shared: Vec<_> = boundary
+            .iter()
+            .filter(|b| b["entity"].as_str().unwrap().ends_with("divider"))
+            .collect();
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0]["reversed"], index == 1);
     }
 }
 
@@ -2310,6 +2332,37 @@ fn sketch_information_row_count_is_bounded() {
         && loss.detail.contains("row limit")));
 }
 
+// Source assets are part of the design reader's output. A changed source member
+// must differ byte-for-byte even when all projected geometry and history agree.
+fn take_source_asset(model: &mut Value, name: &str) -> Value {
+    let assets = model["assets"].as_array_mut().unwrap();
+    assert_eq!(
+        assets.iter().filter(|asset| asset["name"] == name).count(),
+        1
+    );
+    let index = assets
+        .iter()
+        .position(|asset| asset["name"] == name)
+        .unwrap();
+    assets.remove(index)
+}
+
+fn assert_embedded_source(asset: &Value, bundle: &[u8], name: &str) {
+    use base64::Engine;
+    let mut archive = zip::ZipArchive::new(Cursor::new(bundle)).unwrap();
+    let mut bytes = Vec::new();
+    archive
+        .by_name(name)
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(asset["content"]["kind"], "embedded");
+    let retained = base64::engine::general_purpose::STANDARD
+        .decode(asset["content"]["data"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(retained, bytes);
+}
+
 #[test]
 fn optional_sketch_information_preserves_existing_default_plane_output() {
     let baseline = super::review::decode(FIXTURE);
@@ -2327,10 +2380,23 @@ fn optional_sketch_information_preserves_existing_default_plane_output() {
         );
     });
     let updated = super::review::decode(&bytes);
+    let baseline_wire = super::review::wire(&baseline);
+    let mut updated_wire = super::review::wire(&updated);
+    let name = "partstudios/studio/sketches.json";
+    assert!(baseline_wire["model"]["assets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|asset| asset["name"] != name));
+    let added = take_source_asset(&mut updated_wire["model"], name);
+    assert_embedded_source(&added, &bytes, name);
     assert_eq!(
-        super::review::wire(&baseline),
-        super::review::wire(&updated)
+        added["id"],
+        "onshape:document:asset#partstudios/studio/sketches.json"
     );
+    assert_eq!(added["media_type"], "application/json");
+    assert_eq!(baseline_wire, updated_wire);
+    super::review::validate(baseline);
     super::review::validate(updated);
 }
 
@@ -2358,8 +2424,18 @@ fn with_schema(schema: &str) -> Vec<u8> {
 
 #[test]
 fn the_neutral_bundle_schema_opens_like_the_dutchman_spelling() {
-    let (old, _) = read(&with_schema("dutchman.onshape-bundle/1"));
-    let (neutral, _) = read(&with_schema("onshape-bundle/1"));
+    let old_bytes = with_schema("dutchman.onshape-bundle/1");
+    let neutral_bytes = with_schema("onshape-bundle/1");
+    let (mut old, _) = read(&old_bytes);
+    let (mut neutral, _) = read(&neutral_bytes);
+    let mut old_manifest = take_source_asset(&mut old, "manifest.json");
+    let mut neutral_manifest = take_source_asset(&mut neutral, "manifest.json");
+    assert_embedded_source(&old_manifest, &old_bytes, "manifest.json");
+    assert_embedded_source(&neutral_manifest, &neutral_bytes, "manifest.json");
+    // Only the manifest's schema spelling changes; retained asset metadata must agree.
+    old_manifest["content"]["data"] = Value::Null;
+    neutral_manifest["content"]["data"] = Value::Null;
+    assert_eq!(old_manifest, neutral_manifest);
     assert_eq!(old, neutral);
 }
 

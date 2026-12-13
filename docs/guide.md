@@ -269,7 +269,7 @@ If one part alone is too large, simplify it in the source application and conver
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.62 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.63 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
 
 ## Your first conversion
 
@@ -1739,6 +1739,12 @@ when intersections prove the stated fragment count and the boundary closes uniqu
 Unsupported intersection geometry or ambiguous cuts retain a named refusal. Trimmed
 boundaries then use the history writer's existing interior-point checks.
 
+Fragment-based sketch region recovery ignores standalone sketch points when computing
+carrier intersections and excludes construction entities from the profile arrangement.
+Points cannot divide a curve; a boundary that names a point
+still stays unsupported. Recovered boundaries retain the closure and interior-point
+checks before they can supply an editable profile.
+
 ### Review a completed batch
 
 The app groups completed results so you can review both successes and problems:
@@ -1761,3 +1767,17 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+Design history retains JointOrigin and As-built joint source identities, including when
+users rename them. These assembly helpers do not stop independent part feature history.
+
+A full circle in a 3D sketch keeps its source reference direction. Unread native curves
+remain named omissions alongside the solved curves; a sweep that selects an omitted curve
+stops at that curve. An explicitly empty base feature does not change earlier bodies.
+
+Selected sketch boundaries keep their winding and hole selections. Curves belonging only
+to unused loops remain construction geometry. A loft section that takes several separate
+loops is refused rather than choosing one of them.
+
+Curve identities recovered as candidates for an unresolved native profile still require
+confirmation against the stored body; they do not by themselves prove an exact selection.
