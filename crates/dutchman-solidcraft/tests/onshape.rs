@@ -339,22 +339,23 @@ fn custom_feature_without_a_proven_shape_blocks_later_topology_features() {
     let outcome = report.outcome().unwrap();
     assert_eq!(outcome.features[2].status, FeatureStatus::Blocked);
     assert_eq!(outcome.features[2].name.as_deref(), Some("Custom shape"));
-    // The format-neutral writer gives native rows a generic reason; the reader's
-    // named diagnostic must survive in the shared loss report.
+    // The typed reader retains the native operation; projection reports the
+    // missing recipe, rather than the retired REST reader's custom-feature loss.
+    let native = serde_json::to_value(&source.ir.design.features).unwrap();
+    assert!(native.as_array().unwrap().iter().any(|feature| {
+        feature.get("name").and_then(Value::as_str) == Some("Custom shape")
+            && feature.pointer("/definition/operation/kind").and_then(Value::as_str)
+                == Some("native")
+    }));
     let loss = report
         .losses()
         .iter()
         .find(|loss| {
             loss.subject == "Custom shape"
-                && loss.code.as_deref() == Some("onshape/history.not-supported")
+                && loss.code.as_deref() == Some(dutchman_core::design_history::CODE_FEATURE)
         })
         .unwrap();
-    assert!(loss
-        .detail
-        .contains("custom FeatureScript feature Custom shape"));
-    assert!(loss
-        .detail
-        .contains("lacks complete per-feature body geometry"));
+    assert!(loss.detail.contains("the source states only its own kind"));
     assert_eq!(loss.severity, dutchman_core::Severity::Degraded);
     // With no proven input edge the reader keeps the fillet as a native step.
     assert_eq!(outcome.features[3].kind, "native");

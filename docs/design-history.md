@@ -304,3 +304,8 @@ refused native pick can additionally resolve through its explicit neutral body
 identity when exactly one earlier stored feature result holds that identity.
 Missing, ambiguous, and forward identities remain refused; native expressions
 are not interpreted. This fallback preserves join, cut, intersection, and tool retention.
+
+FreeCAD construction binders retain their helper role when the typed operation
+uses its `fcstd:` qualified source kind. Only the two known ShapeBinder and
+SubShapeBinder classes receive that role. A used binder still needs proved
+source geometry; unrelated codec names do not gain a helper exemption.

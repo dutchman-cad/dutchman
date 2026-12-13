@@ -212,7 +212,10 @@ pub use report::{
 pub fn is_native_binder(kind: &str) -> bool {
     matches!(
         kind,
-        "PartDesign::SubShapeBinder" | "PartDesign::ShapeBinder"
+        "PartDesign::SubShapeBinder"
+            | "PartDesign::ShapeBinder"
+            | "fcstd:PartDesign::SubShapeBinder"
+            | "fcstd:PartDesign::ShapeBinder"
     )
 }
 

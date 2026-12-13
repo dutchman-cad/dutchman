@@ -440,4 +440,31 @@ mod clean_tests {
         assert_eq!(clean(12.5), "12.5");
         assert_eq!(clean(1234567.0), "1234567");
     }
+
+    #[test]
+    fn typed_native_binders_keep_used_geometry_proofs() {
+        for kind in [
+            "PartDesign::SubShapeBinder",
+            "PartDesign::ShapeBinder",
+            "fcstd:PartDesign::SubShapeBinder",
+            "fcstd:PartDesign::ShapeBinder",
+        ] {
+            let binder = helper(json!({"kind":"native","value":{"kind":kind}}));
+            assert!(is_helper(&binder), "{kind}");
+            let consumer = user(json!({"kind":"sketch","value":{
+                "sketch":{"kind":"planar","sketch":"test:model:sketch#1"}}}));
+            let wire = json!({"features":[binder.clone(),consumer]});
+            let error = map(&binder, &Context::testing(&wire), &mut Report::default())
+                .err()
+                .unwrap();
+            assert!(error.contains("a binder used by a later feature is not mapped yet"), "{error}");
+            let unused = json!({"features":[binder.clone()]});
+            assert!(map(&binder, &Context::testing(&unused), &mut Report::default()).is_ok());
+        }
+        for kind in ["other:PartDesign::ShapeBinder", "fcstd:UnknownShapeBinder"] {
+            let other = helper(json!({"kind":"native","value":{"kind":kind}}));
+            assert!(!is_helper(&other), "{kind}");
+        }
+    }
+
 }
