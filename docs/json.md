@@ -2604,3 +2604,8 @@ Sheet profile picks can retain proven sketch regions rather than expanding to th
 whole sketch. Unproven sheet boundaries produce a `blocked` feature with a reason;
 earlier editable sketches remain in partial history even when no earlier feature
 builds a solid. This adds no report fields.
+
+Decoded geometric sheet boundaries retain trimmed parameter ranges after bounded
+line/arc carrier and loop closure proofs. Failure remains a blocked feature with
+its reason; no report schema fields change. The developer-only sheet-profile
+probe emits anonymous structural counts separately from the conversion report.

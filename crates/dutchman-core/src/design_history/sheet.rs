@@ -429,9 +429,11 @@ fn profile(
             Some("sketch" | "sketch_region" | "sketch_entity")
         )
     }) {
-        return Err(
-            "its sheet profile boundary cannot be proven from one sketch's own curves yet".into(),
-        );
+        let selected = super::sheet_boundary::prove(value, sketches)?;
+        let sketch = selected.pointer("/value/sketch").and_then(Value::as_str)
+            .ok_or("its sheet boundary sketch is missing")?;
+        super::ops::carrier(sketch, feature, plan, sketches)?;
+        return Ok(selected);
     }
     // `profile` proves membership and availability, including owned stored-state
     // copies only when they have a preceding history carrier.

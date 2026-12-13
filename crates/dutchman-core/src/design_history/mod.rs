@@ -48,6 +48,7 @@ mod pattern;
 mod primitive;
 pub mod retention;
 mod sheet;
+pub mod sheet_boundary;
 mod sketch;
 mod spatial;
 mod spatial_profiles;

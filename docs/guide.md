@@ -1853,3 +1853,21 @@ ordered picks of its curves. Projected curves need solved geometry in the sketch
 a stored-state sketch copy needs its own curves and an earlier history carrier.
 An unsupported sheet operation stops rebuilding at that feature and retains the
 earlier editable history, including a prefix containing only sketches.
+
+For sheet profiles that carry a decoded geometric boundary and explicitly name
+its sketch, Dutchman proves each line or arc against a unique bounded carrier in
+that sketch (absolute tolerance 0.0000001 mm). Trimmed line segments and arc spans
+are retained as trimmed regions; the ordered outer loop and holes must close.
+This supports regions bounded by intersecting sketch lines without selecting the
+whole sketch. Missing, ambiguous, off-carrier, or open boundaries remain blocked.
+Opaque native profile identifiers still need decoded boundary data.
+
+For a private-file diagnosis, `lanejob/probe.sh <file>` builds the
+`sheet_profile_probe` example and writes `.lane/out/probe.counts.txt`. It reports
+only counts and fixed labels for the first sheet profile rejected by the old
+pick-kind gate: loops, edges and curve kinds, exact and tolerance matches, trimmed
+carrier matches, projected/reference matches, and matches in other sketches.
+Candidate counts compare local curve geometry; they do not prove placement or
+history availability. Zero loops with `native_boundary_decoded: false` means the
+profile has no JSON boundary to inspect, rather than a proven empty profile.
+The example reads decoded IR through Dutchman's reader, never native bytes.
