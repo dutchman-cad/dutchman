@@ -211,3 +211,8 @@ model-view row or matching native-reference text does not establish that design 
 Synthetic contour-flange travel is a signed design span relative to the solved sketch
 normal. For an opposite-normal source direction, negate the span's literal amount
 endpoints while keeping material side and travel magnitude independent.
+
+To reproduce ambiguous captured bodies, give each candidate its own synthetic body and
+topology identities in a typed tool evaluation, with explicit scope ownership. Repeating
+a wrapper around one body does not state two candidates. Build from an explicit historical
+B-rep rather than using final geometry as an earlier state.

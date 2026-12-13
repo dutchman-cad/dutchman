@@ -9646,6 +9646,47 @@ fn based_cube_changed_later_fixture(nested: bool) -> (Model, Value) {
     (model, wire)
 }
 
+// A second candidate needs a distinct body identity, not merely a second
+// wrapper around the same body. Use only the fixture's explicit captured B-rep.
+fn with_alternative_capture(model: &Model, producer: &Value, topology: &Value) -> Model {
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let scope = wire["design"]["scopes"][0]["definition"].clone();
+    let body = topology["body"]["id"].as_str().unwrap();
+    let prefix = format!("{}:", body.rsplit_once(':').unwrap().0);
+    let mut records: Value = serde_json::from_str(
+        &serde_json::to_string(topology)
+            .unwrap()
+            .replace(&prefix, "synthetic:alternative:"),
+    )
+    .unwrap();
+    let body = records["body"].take();
+    records.as_object_mut().unwrap().remove("body");
+    let id = body["id"].as_str().unwrap().to_owned();
+    records["bodies"] = json!([body]);
+    for arena in wire["geometry"].as_object().unwrap().keys() {
+        records
+            .as_object_mut()
+            .unwrap()
+            .entry(arena.clone())
+            .or_insert_with(|| json!([]));
+    }
+    let mut delta =
+        serde_json::to_value(cadmpeg_ir::design::evaluation::StateDelta::default()).unwrap();
+    delta["records"] = records;
+    delta["owners"][&id] = scope.clone();
+    let evaluations = wire["design"]["evaluations"].as_array_mut().unwrap();
+    evaluations.push(
+        json!({"id":"test:design:evaluation#alternative-captured", "scope":scope,
+        "of":{"kind":"tool","value":producer}, "status":"current",
+        "content":{"base":{"kind":"empty"},"delta":delta}}),
+    );
+    evaluations.sort_by_key(|row| row["id"].as_str().unwrap().to_owned());
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..model.clone()
+    }
+}
+
 #[test]
 fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
     let writer = SolidCraftWriter::new().verification(Verification::Off);
@@ -9688,14 +9729,12 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
     assert!(first.get("_step").is_none() && first.get("_bodies").is_none());
     // A second history body for the same base feature leaves it unclear which is its own.
     let mut doubled = based_cube_changed_later(true);
-    let mut wire = dutchman_core::ir_wire::to_value(&doubled.ir).unwrap();
-    let mut second = wire["model"]["history_bodies"][0].clone();
-    second["id"] = json!("synthetic:history-body:nest#h1");
-    wire["model"]["history_bodies"]
-        .as_array_mut()
-        .unwrap()
-        .push(second);
-    doubled.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+    let wire = dutchman_core::ir_wire::to_value(&doubled.ir).unwrap();
+    doubled = with_alternative_capture(
+        &doubled,
+        &wire["model"]["history_bodies"][0]["produced_by"],
+        &wire["model"]["history_bodies"][0]["topology"],
+    );
     let (_, report) = convert(&doubled, &writer);
     assert!(base(&report)
         .reason
@@ -15314,17 +15353,12 @@ fn a_split_reuses_a_base_import_selected_by_the_final_body_identity() {
 
 #[test]
 fn a_split_with_several_consumed_history_bodies_is_refused_by_name() {
-    let (model, mut wire) = split_of_a_consumed_cube_fixture(true);
-    let mut other = wire["model"]["history_bodies"][0].clone();
-    other["id"] = json!("synthetic:history-body:other#h1");
-    wire["model"]["history_bodies"]
-        .as_array_mut()
-        .unwrap()
-        .push(other);
-    let model = Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
-        ..model
-    };
+    let (model, wire) = split_of_a_consumed_cube_fixture(true);
+    let model = with_alternative_capture(
+        &model,
+        &wire["model"]["history_bodies"][0]["produced_by"],
+        &wire["model"]["history_bodies"][0]["topology"],
+    );
     let (document, report) = convert(&model, &split_writer());
     assert!(
         history_line(&report).contains("several consumed history bodies"),
