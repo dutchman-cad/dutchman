@@ -1140,3 +1140,8 @@ missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
+
+Design-history extrusions with explicit Boolean body targets can use the complete input
+body set when a unique stored input topology proves that set. A selection of only some
+input bodies is not supported yet. Symmetric amounts still require a stated total or
+per-side measure; an unstated measure is not guessed.

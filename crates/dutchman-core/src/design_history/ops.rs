@@ -296,6 +296,49 @@ fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str
     let Some(boolean) = output.get("boolean") else {
         return required_op(output);
     };
+    if kind(boolean) == Some("apply")
+        && boolean
+            .pointer("/targets/picks/kind")
+            .and_then(Value::as_str)
+            == Some("named")
+    {
+        let mut selection = boolean.get("targets").cloned().unwrap_or(Value::Null);
+        if let Some(fields) = selection.as_object_mut() {
+            if fields.get("kind").and_then(Value::as_str) == Some("selected") {
+                fields.remove("kind");
+            }
+        }
+        let selected = super::body::selection(Some(&selection))?;
+        let mut states = plan
+            .input_topologies
+            .iter()
+            .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
+        let state = states
+            .next()
+            .ok_or("its Boolean input topology is missing")?;
+        if states.next().is_some() {
+            return Err("its Boolean input topology is ambiguous".into());
+        }
+        let held = state
+            .get("bodies")
+            .and_then(Value::as_array)
+            .ok_or("its Boolean input bodies are missing")?;
+        // The mapper applies to every input body. This is equivalent only when
+        // the explicit selection names exactly that set, never a subset.
+        if held.len() != selected.len()
+            || !held.iter().all(|body| {
+                body.as_str()
+                    .is_some_and(|id| selected.iter().any(|s| s == id))
+            })
+        {
+            return Err("a Boolean targeting only some input bodies is not supported yet".into());
+        }
+        let mut unscoped = output.clone();
+        if let Some(fields) = unscoped.get_mut("boolean").and_then(Value::as_object_mut) {
+            fields.remove("targets");
+        }
+        return required_op(&unscoped);
+    }
     if kind(boolean) != Some("apply")
         || boolean.get("op").and_then(kind) != Some("join")
         || boolean
@@ -1526,5 +1569,38 @@ mod sheet_output_tests {
             super::solid(&serde_json::json!({"body":{"kind":"sheet"}})),
             Ok(Some(false))
         );
+    }
+}
+
+#[cfg(test)]
+mod boolean_target_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_targets_must_equal_the_complete_input_body_set() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"test:geometry:body#1"}}]}}}});
+        assert!(extrude_op(&output, "consumer", &plan)
+            .unwrap_err()
+            .contains("missing"));
+        plan.input_topologies
+            .push(json!({"id":"input","input_of":"consumer",
+            "bodies":["test:geometry:body#1"]}));
+        assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "cut");
+        plan.input_topologies[0]["bodies"] =
+            json!(["test:geometry:body#1", "test:geometry:body#2"]);
+        assert!(extrude_op(&output, "consumer", &plan)
+            .unwrap_err()
+            .contains("only some"));
+        plan.input_topologies[0]["bodies"] = json!(["test:geometry:body#2"]);
+        assert!(extrude_op(&output, "consumer", &plan).is_err());
+        plan.input_topologies[0]["bodies"] = json!(["test:geometry:body#1"]);
+        plan.input_topologies.push(plan.input_topologies[0].clone());
+        assert!(extrude_op(&output, "consumer", &plan)
+            .unwrap_err()
+            .contains("ambiguous"));
     }
 }
