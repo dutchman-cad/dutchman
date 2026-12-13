@@ -2557,7 +2557,7 @@ boundaries and recommend checking the source. They retain cadmpeg's fit evidence
 code, severity, stage, and JSON fields are unchanged; this is not a surface-faceting diagnosis.
 
 
-Design-history blend radii, chamfer distances and angles, and tangency weights use the
+Design-history blend radii, chamfer distances, chamfer angles, and tangency weights use the
 same parameter binding projection as extrusion and revolution dimensions, for every
 input format. A binding uses the parameter's resolved IR value (including a negated
 binding) and retains its source name in the projected row's existing
