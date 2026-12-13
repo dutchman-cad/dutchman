@@ -197,3 +197,9 @@ are not interchangeable with two design regions; create both curves before selec
 Synthetic attached plates use the design-layer `attached_bend` operation for their bend,
 and distinct generated-edge targets for multi-edge attachments. A single repeated producer
 target does not state separate input edges.
+
+To reproduce an unresolved sketch attachment with usable independent curves, state the
+unresolved attachment as a separate planar design record owned by the source feature.
+Retain solved planar/spatial records for consumers; an unused spatial reference also needs
+explicit ownership and bounded geometry. Do not erase a solved frame just to mark the
+feature attachment unresolved.

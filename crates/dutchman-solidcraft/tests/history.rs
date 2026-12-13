@@ -10064,17 +10064,32 @@ fn a_sketch_with_no_timeline_row_is_written_before_the_extrude_that_uses_it() {
 /// `model` with the sketch feature named `name` binding a sketch the source states no plane or
 /// 3D curves for, as a Fusion sketch on a non-planar face reads.
 fn with_unresolved_sketch(model: &Model, name: &str) -> Model {
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    let feature = wire["model"]["features"]
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let feature = wire["design"]["features"]
         .as_array_mut()
         .unwrap()
         .iter_mut()
         .find(|feature| feature["name"] == name)
         .unwrap();
-    feature["definition"] = json!({"kind": "operation", "value": {"kind": "sketch",
-        "value": {"sketch": {"kind": "unresolved"}}}});
+    let operation = feature["definition"]["operation"].clone();
+    let owner = feature["id"].clone();
+    assert!(matches!(
+        operation["kind"].as_str(),
+        Some("sketch" | "spatial_sketch")
+    ));
+    // Leave independently solved curves and placements intact for consumers.
+    // Only the feature's own attachment has no resolved plane.
+    let id = format!("test:design:sketch#unresolved-{}", name.replace(' ', "-"));
+    feature["definition"]["operation"] = json!({"kind":"sketch","value":id});
+    wire["design"]["sketches"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({
+        "id":id,"owner":owner,"name":name,
+        "plane":{"kind":"placed","inputs":[],"after":[],"resolved_in":{}},
+        "solve":{"status":"current"},"native_options":{},"source_settings":{}}));
     Model {
-        ir: common::legacy::from_str(&wire.to_string()).unwrap(),
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..model.clone()
     }
 }
@@ -10183,18 +10198,21 @@ fn before_0_44_a_sweep_along_an_unresolved_sketch_keeps_the_original_geometry() 
 #[test]
 fn an_unresolved_sketch_keeps_an_unused_3d_sketch_as_reference_geometry() {
     let mut model = with_unresolved_sketch(&spatial_sweep_history(|_, _| {}), "Rail sketch");
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
-    wire["model"]["spatial_sketches"]
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let mut guide = wire["design"]["spatial_sketches"][0].clone();
+    guide["id"] = json!("f3d:model:spatial-sketch#2");
+    guide["name"] = json!("Guide");
+    wire["design"]["spatial_sketches"]
         .as_array_mut()
         .unwrap()
-        .push(json!({"id": "f3d:model:spatial-sketch#2", "name": "Guide", "profiles": []}));
-    wire["model"]["spatial_sketch_entities"]
-        .as_array_mut()
-        .unwrap()
-        .push(json!({"id": "f3d:model:spatial-sketch-entity#9", "sketch": "f3d:model:spatial-sketch#2",
-            "construction": false, "endpoint_refs": [],
-            "geometry": {"kind": "line", "start": xyz([0.0, 0.0, 0.0]), "end": xyz([5.0, 5.0, 5.0])}}));
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        .push(guide);
+    let direction = 1.0 / 3.0_f64.sqrt();
+    wire["design"]["spatial_sketch_entities"].as_array_mut().unwrap().push(json!({
+        "id":"f3d:model:spatial-sketch-entity#9", "sketch":"f3d:model:spatial-sketch#2", "construction":false,
+        "definition":{"kind":"free","value":{"kind":"bounded","value":{
+            "carrier":{"kind":"line","origin":xyz([0.0,0.0,0.0]),"direction":xyz([direction;3])},
+            "range":[0.0,5.0*3.0_f64.sqrt()]}}}, "roles":[],"native_options":{},"source_settings":{}}));
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
     let (document, _) = convert(
         &model,
         &SolidCraftWriter::new()
