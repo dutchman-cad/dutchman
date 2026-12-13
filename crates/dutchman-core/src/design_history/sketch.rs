@@ -1046,21 +1046,31 @@ mod selection_tests {
         ]});
         let region = json!({"outer":[{"entity":"round"}],"holes":[]});
         let expected = Sketches::new(&design).resolve_region("s", &region).unwrap();
-        design["sketch_entities"].as_array_mut().unwrap().push(json!({
-            "id":"other","sketch":"s","construction":false,
-            "definition":{"kind":"free","value":{"kind":"unsupported_test_curve","value":{}}}
-        }));
+        design["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+                "id":"other","sketch":"s","construction":false,
+                "definition":{"kind":"free","value":{"kind":"unsupported_test_curve","value":{}}}
+            }));
         let sketches = Sketches::new(&design);
         assert_eq!(sketches.resolve_region("s", &region).unwrap(), expected);
         // A named unsupported operand must still decline.
-        assert!(sketches.resolve_region("s",
-            &json!({"outer":[{"entity":"other"}],"holes":[]})).is_err());
+        assert!(sketches
+            .resolve_region("s", &json!({"outer":[{"entity":"other"}],"holes":[]}))
+            .is_err());
         // Fragments still need the entire arrangement to prove their cut count.
-        assert!(sketches.resolve_region("s", &json!({"outer":[{
+        assert!(sketches
+            .resolve_region(
+                "s",
+                &json!({"outer":[{
             "entity":"round","fragment":{"index":0,"count":1}
-        }],"holes":[]})).is_err());
-        assert!(sketches.resolve_region("s",
-            &json!({"outer":[{"entity":"missing"}],"holes":[]})).is_err());
+        }],"holes":[]})
+            )
+            .is_err());
+        assert!(sketches
+            .resolve_region("s", &json!({"outer":[{"entity":"missing"}],"holes":[]}))
+            .is_err());
     }
 
     #[test]
