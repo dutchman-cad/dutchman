@@ -326,10 +326,17 @@ pub(crate) fn map(
     if definition.pointer("/start/kind").and_then(Value::as_str) == Some("from_face") {
         let start = definition.get("start").ok_or("its start is malformed")?;
         let slanted = crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version);
-        let evaluated = match super::faces::pick(ctx, feature, start.get("face"), sketch.normal, slanted) {
+        let evaluated = match super::faces::pick(
+            ctx,
+            feature,
+            start.get("face"),
+            sketch.normal,
+            slanted,
+        ) {
             Ok(pick) => (pick, false),
             Err(why) => {
-                let Some((point, normal)) = evaluated_plane(ctx, feature, start.get("face"))? else {
+                let Some((point, normal)) = evaluated_plane(ctx, feature, start.get("face"))?
+                else {
                     return Err(why);
                 };
                 if dot(normal, sketch.normal).abs() < ALONG_NORMAL {
@@ -929,16 +936,25 @@ fn evaluated_plane(
     feature: &Value,
     selection: Option<&Value>,
 ) -> Result<Option<([f64; 3], [f64; 3])>, String> {
-    let Some(selection) = selection else { return Ok(None) };
+    let Some(selection) = selection else {
+        return Ok(None);
+    };
     let surface = dutchman_core::extent_faces::surface(
-        ctx.design, ctx.arena("features"), feature, selection,
+        ctx.design,
+        ctx.arena("features"),
+        feature,
+        selection,
     )?;
-    let Some(surface) = surface else { return Ok(None) };
+    let Some(surface) = surface else {
+        return Ok(None);
+    };
     if surface.get("kind").and_then(Value::as_str) != Some("plane") {
         return Err("a nonplanar evaluated extent face is not supported yet".into());
     }
     let point = v3(surface.get("origin")).ok_or("its evaluated extent face origin is missing")?;
-    let normal = v3(surface.get("normal")).and_then(unit).ok_or("its evaluated extent face normal is missing")?;
+    let normal = v3(surface.get("normal"))
+        .and_then(unit)
+        .ok_or("its evaluated extent face normal is missing")?;
     Ok(Some((point, normal)))
 }
 
@@ -1436,7 +1452,8 @@ mod evaluated_extent_tests {
     fn case(later: bool) -> (Value, Value, Value) {
         let feature = json!({"id":"end", "ordinal":2});
         let selection = json!({"kind":"native", "value":"synthetic face pick"});
-        let model = json!({"features":[{"id":"seed","ordinal":1},feature,{"id":"later","ordinal":3}]});
+        let model =
+            json!({"features":[{"id":"seed","ordinal":1},feature,{"id":"later","ordinal":3}]});
         let design = json!({
             "scopes":[{"definition":"part"}],
             "features":[{"id":"end","definition":{"operation":{"kind":"extrude","value":{
@@ -1469,7 +1486,14 @@ mod evaluated_extent_tests {
             let mut termination = json!({"kind":kind,"offset":0.0});
             termination[key] = selection.clone();
             let extent = json!({"termination":termination});
-            let end = side(feature, Some(&extent), &mut ctx, [0.0,0.0,1.0], [0.0,0.0,1.0]).unwrap();
+            let end = side(
+                feature,
+                Some(&extent),
+                &mut ctx,
+                [0.0, 0.0, 1.0],
+                [0.0, 0.0, 1.0],
+            )
+            .unwrap();
             match end {
                 Side::ToPlane(point) => assert_eq!(point, [0.0, 0.0, 6.0]),
                 _ => panic!("the evaluated end must use its plane"),
@@ -1477,7 +1501,10 @@ mod evaluated_extent_tests {
         }
         let mut ctx = Context::testing(&model);
         ctx.design = &design;
-        assert_eq!(evaluated_plane(&ctx, feature, Some(&selection)).unwrap(), Some(([0.0,0.0,6.0], [0.0,0.0,1.0])));
+        assert_eq!(
+            evaluated_plane(&ctx, feature, Some(&selection)).unwrap(),
+            Some(([0.0, 0.0, 6.0], [0.0, 0.0, 1.0]))
+        );
     }
 
     #[test]
@@ -1486,7 +1513,13 @@ mod evaluated_extent_tests {
         let mut ctx = Context::testing(&model);
         ctx.design = &design;
         let extent = json!({"termination":{"kind":"to_face","face":selection}});
-        let why = match side(&model["features"][1], Some(&extent), &mut ctx, [0.0,0.0,1.0], [0.0,0.0,1.0]) {
+        let why = match side(
+            &model["features"][1],
+            Some(&extent),
+            &mut ctx,
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        ) {
             Err(why) => why,
             Ok(_) => panic!("a later face must not become an extent"),
         };
@@ -1500,22 +1533,40 @@ mod evaluated_extent_tests {
         let mut ctx = Context::testing(&model);
         ctx.design = &design;
         let extent = json!({"termination":{"kind":"to_face","face":selection}});
-        let result = side(&model["features"][1], Some(&extent), &mut ctx, [0.0,0.0,1.0], [0.0,0.0,1.0]);
-        assert!(result.err().unwrap().contains("a native face reference is not supported yet"));
+        let result = side(
+            &model["features"][1],
+            Some(&extent),
+            &mut ctx,
+            [0.0, 0.0, 1.0],
+            [0.0, 0.0, 1.0],
+        );
+        assert!(result
+            .err()
+            .unwrap()
+            .contains("a native face reference is not supported yet"));
     }
     #[test]
     fn latest_input_snapshot_cannot_resurrect_an_old_face() {
         let (mut model, mut design, selection) = case(false);
-        model["features"].as_array_mut().unwrap().push(json!({"id":"remove","ordinal":1}));
+        model["features"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"remove","ordinal":1}));
         let mut evaluation = design["evaluations"][0].clone();
         evaluation["id"] = json!("removed");
-        evaluation["of"]["value"] = json!({"kind":"before","value":{"kind":"feature","value":"end"}});
+        evaluation["of"]["value"] =
+            json!({"kind":"before","value":{"kind":"feature","value":"end"}});
         evaluation["content"]["delta"]["records"] = json!({});
-        design["evaluations"].as_array_mut().unwrap().push(evaluation);
+        design["evaluations"]
+            .as_array_mut()
+            .unwrap()
+            .push(evaluation);
         let mut ctx = Context::testing(&model);
         ctx.design = &design;
-        assert_eq!(evaluated_plane(&ctx, &model["features"][1], Some(&selection)).unwrap_err(),
-            "its selected face is absent from the latest input evaluation");
+        assert_eq!(
+            evaluated_plane(&ctx, &model["features"][1], Some(&selection)).unwrap_err(),
+            "its selected face is absent from the latest input evaluation"
+        );
     }
 
     #[test]
@@ -1523,14 +1574,28 @@ mod evaluated_extent_tests {
         let (model, mut design, selection) = case(false);
         let mut evaluation = design["evaluations"][0].clone();
         evaluation["id"] = json!("updated");
-        evaluation["of"]["value"] = json!({"kind":"before","value":{"kind":"feature","value":"end"}});
+        evaluation["of"]["value"] =
+            json!({"kind":"before","value":{"kind":"feature","value":"end"}});
         evaluation["content"]["base"] = json!({"kind":"evaluation","value":"snapshot"});
-        evaluation["content"]["delta"]["records"]["surfaces"][0]["geometry"]["value"]["origin"]["z"] = json!(8);
-        evaluation["content"]["delta"]["records"].as_object_mut().unwrap().remove("faces");
-        design["evaluations"].as_array_mut().unwrap().push(evaluation);
+        evaluation["content"]["delta"]["records"]["surfaces"][0]["geometry"]["value"]["origin"]
+            ["z"] = json!(8);
+        evaluation["content"]["delta"]["records"]
+            .as_object_mut()
+            .unwrap()
+            .remove("faces");
+        design["evaluations"]
+            .as_array_mut()
+            .unwrap()
+            .push(evaluation);
         let mut ctx = Context::testing(&model);
         ctx.design = &design;
-        assert_eq!(evaluated_plane(&ctx, &model["features"][1], Some(&selection)).unwrap().unwrap().0, [0.0,0.0,8.0]);
+        assert_eq!(
+            evaluated_plane(&ctx, &model["features"][1], Some(&selection))
+                .unwrap()
+                .unwrap()
+                .0,
+            [0.0, 0.0, 8.0]
+        );
     }
 
     #[test]
@@ -1539,7 +1604,11 @@ mod evaluated_extent_tests {
         selection["value"] = json!("different synthetic pick");
         let mut ctx = Context::testing(&model);
         ctx.design = &design;
-        assert!(evaluated_plane(&ctx, &model["features"][1], Some(&selection)).unwrap().is_none());
+        assert!(
+            evaluated_plane(&ctx, &model["features"][1], Some(&selection))
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -1552,16 +1621,19 @@ mod evaluated_extent_tests {
         for from in [false, true] {
             let mut ctx = Context::testing(&model);
             ctx.design = &design;
-            ctx.sketches.insert("profile".into(), super::super::sketch::Mapped {
-                feature: 1,
-                normal: [0.0, 0.0, 1.0],
-                origin: [0.0; 3],
-                x_dir: [1.0, 0.0, 0.0],
-                y_dir: [0.0, 1.0, 0.0],
-                points: Vec::new(),
-                point_displacement: 0.0,
-                shapes: Default::default(),
-            });
+            ctx.sketches.insert(
+                "profile".into(),
+                super::super::sketch::Mapped {
+                    feature: 1,
+                    normal: [0.0, 0.0, 1.0],
+                    origin: [0.0; 3],
+                    x_dir: [1.0, 0.0, 0.0],
+                    y_dir: [0.0, 1.0, 0.0],
+                    points: Vec::new(),
+                    point_displacement: 0.0,
+                    shapes: Default::default(),
+                },
+            );
             let mut definition = json!({
                 "profile":{"kind":"planar","value":{"kind":"sketch","value":"profile"}},
                 "direction":{"kind":"profile_normal"},
@@ -1572,7 +1644,8 @@ mod evaluated_extent_tests {
             if from {
                 definition["start"] = json!({"kind":"from_face","face":selection,"offset":0.5});
             } else {
-                definition["extent"]["side"]["termination"] = json!({"kind":"to_face","face":selection,"offset":0.5});
+                definition["extent"]["side"]["termination"] =
+                    json!({"kind":"to_face","face":selection,"offset":0.5});
             }
             let mapped = map(&model["features"][1], &definition, &mut ctx, &[]).unwrap();
             if from {
@@ -1585,5 +1658,4 @@ mod evaluated_extent_tests {
             }
         }
     }
-
 }
