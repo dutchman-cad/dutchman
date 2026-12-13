@@ -1895,52 +1895,58 @@ fn validate_decoded_inner(
     ctx.finish_session().map_err(|err| decode_error(&err))?;
     if !validation.is_ok() {
         if localize && depth == DecodeDepth::Design {
-            validation_diagnostics(ir, &validation.findings, report, "initial");
-            if let Some(mut candidate) = refuse_validation_features(ir, &validation.findings) {
-                // Never admit a document merely because an error mentioned a feature.
-                // Removing its recipe must leave a fully checked neutral document.
-                let mut candidate_report = Report::default();
-                if validate_decoded_inner(
-                    &mut candidate,
-                    depth,
-                    policy,
-                    input_bytes,
-                    &mut candidate_report,
-                    false,
-                )
-                .is_ok()
-                {
-                    *ir = candidate;
+            let attributed = attribute_validation(ir, &validation.findings);
+            validation_diagnostics(&attributed, report, "initial");
+            match refuse_validation_features(ir, &attributed) {
+                Ok(mut candidate) => {
+                    // Never admit a document merely because an error mentioned a feature.
+                    // Removing its recipe must leave a fully checked neutral document.
+                    let mut candidate_report = Report::default();
+                    if validate_decoded_inner(
+                        &mut candidate,
+                        depth,
+                        policy,
+                        input_bytes,
+                        &mut candidate_report,
+                        false,
+                    )
+                    .is_ok()
+                    {
+                        *ir = candidate;
+                        report.append(candidate_report);
+                        report.push_coded_at(
+                            Stage::Project,
+                            Severity::Info,
+                            "validation",
+                            "history/validation-recovery",
+                            "feature recipes refused; remaining document passes",
+                        );
+                        return Ok(());
+                    }
                     report.append(candidate_report);
                     report.push_coded_at(
                         Stage::Project,
                         Severity::Info,
                         "validation",
                         "history/validation-recovery",
-                        "feature recipes refused; remaining document passes",
+                        "candidate still fails neutral validation",
                     );
-                    return Ok(());
                 }
-                report.append(candidate_report);
-                report.push_coded_at(
+                Err(reason) => report.push_coded_at(
                     Stage::Project,
                     Severity::Info,
                     "validation",
                     "history/validation-recovery",
-                    "candidate still fails neutral validation",
-                );
-            } else {
-                report.push_coded_at(
-                    Stage::Project,
-                    Severity::Info,
-                    "validation",
-                    "history/validation-recovery",
-                    "feature ownership unavailable for one or more issues",
-                );
+                    reason,
+                ),
             }
         }
         if !localize && depth == DecodeDepth::Design {
-            validation_diagnostics(ir, &validation.findings, report, "candidate");
+            validation_diagnostics(
+                &attribute_validation(ir, &validation.findings),
+                report,
+                "candidate",
+            );
         }
         let first = validation
             .findings
@@ -2136,85 +2142,112 @@ impl ValidationOwners {
     }
 }
 
+/// One attribution result feeds both the anonymous report and the recovery transaction.
+struct AttributedValidation<'a> {
+    finding: &'a cadmpeg_ir::report::check::Finding,
+    owners: std::collections::BTreeSet<usize>,
+    explicit: bool,
+    ordinals: Vec<usize>,
+}
+
+fn attribute_validation<'a>(
+    ir: &cadmpeg_ir::CadIr,
+    findings: &'a [cadmpeg_ir::report::check::Finding],
+) -> Vec<AttributedValidation<'a>> {
+    let index = ValidationOwners::new(ir);
+    findings
+        .iter()
+        .map(|finding| {
+            let owners = index
+                .as_ref()
+                .map(|index| index.owners(finding))
+                .unwrap_or_default();
+            let ordinals = index
+                .as_ref()
+                .map(|index| {
+                    owners
+                        .iter()
+                        .filter_map(|owner| index.ordinals.get(owner).copied())
+                        .collect()
+                })
+                .unwrap_or_default();
+            AttributedValidation {
+                finding,
+                owners,
+                ordinals,
+                explicit: index
+                    .as_ref()
+                    .is_some_and(|index| !index.explicit_owners(finding).is_empty()),
+            }
+        })
+        .collect()
+}
+
 /// Replace only identified recipes. The caller revalidates the entire candidate.
+/// Keep ownership and representation failures distinct; neither may silently drop history.
 fn refuse_validation_features(
     ir: &cadmpeg_ir::CadIr,
-    findings: &[cadmpeg_ir::report::check::Finding],
-) -> Option<cadmpeg_ir::CadIr> {
+    attributed: &[AttributedValidation<'_>],
+) -> Result<cadmpeg_ir::CadIr, &'static str> {
     use serde_json::json;
     use std::collections::BTreeMap;
-    let index = ValidationOwners::new(ir)?;
-    let mut features = serde_json::to_value(&ir.design.features).ok()?;
-    let rows = features.as_array_mut()?;
+    let mut features = serde_json::to_value(&ir.design.features)
+        .map_err(|_| "cannot serialize feature recipes for validation recovery")?;
+    let rows = features
+        .as_array_mut()
+        .ok_or("feature recipes are unavailable for validation recovery")?;
     let mut reasons: BTreeMap<usize, Vec<String>> = BTreeMap::new();
-    for finding in findings
+    for issue in attributed
         .iter()
-        .filter(|f| f.severity >= CadmpegSeverity::Error)
+        .filter(|issue| issue.finding.severity >= CadmpegSeverity::Error)
     {
-        let owners = index.owners(finding);
-        if owners.is_empty() {
-            return None;
+        if issue.owners.is_empty() {
+            return Err("feature ownership unavailable for one or more issues");
         }
-        for owner in owners {
-            reasons
-                .entry(owner)
-                .or_default()
-                .push(finding.message.clone());
+        for owner in &issue.owners {
+            let messages = reasons.entry(*owner).or_default();
+            if !messages.contains(&issue.finding.message) {
+                messages.push(issue.finding.message.clone());
+            }
         }
     }
     if reasons.is_empty() {
-        return None;
+        return Err("no feature validation errors to refuse");
     }
     for (owner, messages) in reasons {
         let definition = rows
-            .get_mut(owner)?
-            .get_mut("definition")?
-            .as_object_mut()?;
+            .get_mut(owner)
+            .and_then(|row| row.get_mut("definition"))
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or("the owning feature has no recipe definition to refuse")?;
+        // Native kinds are namespaced identifiers, not a place to store diagnostic text.
         definition.insert(
             "operation".into(),
             json!({"kind":"native","value":{
-            "kind": format!("dutchman-validation: {}", messages.join("; ")),
-            "native_options":{},"source_settings":{}}}),
+            "kind":"dutchman:validation-refused", "native_options":{},
+            "source_settings":{"dutchman:validation_reason":{
+                "kind":"text","value":{"kind":"literal","value":messages.join("; ")}}}}}),
         );
     }
     let mut candidate = ir.clone();
-    candidate.design.features = serde_json::from_value(features).ok()?;
-    Some(candidate)
+    candidate.design.features = serde_json::from_value(features)
+        .map_err(|_| "cannot encode refused feature recipes for validation recovery")?;
+    Ok(candidate)
 }
 
 fn validation_diagnostics(
-    ir: &cadmpeg_ir::CadIr,
-    findings: &[cadmpeg_ir::report::check::Finding],
+    attributed: &[AttributedValidation<'_>],
     report: &mut Report,
     phase: &str,
 ) {
-    let index = ValidationOwners::new(ir);
-    for finding in findings {
-        let owners = index
-            .as_ref()
-            .map(|index| index.owners(finding))
-            .unwrap_or_default();
-        let ordinals: Vec<usize> = index
-            .as_ref()
-            .map(|index| {
-                owners
-                    .iter()
-                    .filter_map(|owner| index.ordinals.get(owner).copied())
-                    .collect()
-            })
-            .unwrap_or_default();
-        report.push_coded_at(
-            Stage::Project,
-            Severity::Info,
-            "validation",
-            "history/validation-issue",
+    for issue in attributed {
+        let finding = issue.finding;
+        report.push_coded_at(Stage::Project, Severity::Info, "validation", "history/validation-issue",
             serde_json::json!({
                 "phase":phase, "kind":finding.check.to_string(), "code":format!("{:?}", finding.rule),
                 "names_entity":finding.entity.is_some(), "related_count":finding.related.len(),
-                "names_feature_or_pick":index.as_ref().is_some_and(|index| !index.explicit_owners(finding).is_empty()), "owner_ordinals":ordinals,
-            })
-            .to_string(),
-        );
+                "names_feature_or_pick":issue.explicit, "owner_ordinals":issue.ordinals,
+            }).to_string());
     }
 }
 
@@ -2810,8 +2843,8 @@ mod tests {
             };
             let index = ValidationOwners::new(&ir).unwrap();
             assert_eq!(index.owners(&finding), [2].into_iter().collect());
-            let candidate =
-                refuse_validation_features(&ir, std::slice::from_ref(&finding)).unwrap();
+            let attributed = attribute_validation(&ir, std::slice::from_ref(&finding));
+            let candidate = refuse_validation_features(&ir, &attributed).unwrap();
             let (rows, _) =
                 crate::design_history::project(&candidate, &mut Report::default()).unwrap();
             let rows = rows["features"].as_array().unwrap();
@@ -2823,7 +2856,7 @@ mod tests {
                 );
             }
             let mut diagnostics = Report::default();
-            validation_diagnostics(&ir, &[finding], &mut diagnostics, "initial");
+            validation_diagnostics(&attributed, &mut diagnostics, "initial");
             let issue: serde_json::Value =
                 serde_json::from_str(&diagnostics.losses()[0].detail).unwrap();
             assert_eq!(issue["owner_ordinals"], json!([2]));
@@ -2853,6 +2886,85 @@ mod tests {
             .losses()
             .iter()
             .any(|loss| loss.code.as_deref() == Some(crate::report::HISTORY_LEFT_OUT)));
+    }
+
+    #[test]
+    fn several_resolved_pick_issues_share_reporting_and_recovery_ownership() {
+        use crate::design_history::tests::{
+            blind, design_only, extrude, feature, feature_id, new_body, square_sketch,
+        };
+        use serde_json::json;
+        let source = cadmpeg_ir::examples::unit_cube().unwrap();
+        let picks: Vec<_> = source
+            .geometry
+            .faces
+            .iter()
+            .take(3)
+            .map(|face| {
+                json!({
+            "target":{"kind":"face","value":face.id},
+            "resolved":[{"kind":"face","value":face.id}]})
+            })
+            .collect();
+        let features = (1..=6)
+            .map(|n| {
+                let mut operation = extrude(1, Some(blind(2.0)), new_body());
+                if n == 5 {
+                    operation["value"]["profile"] = json!({
+                    "at":{"kind":"pinned","value":{"kind":"after","value":{
+                        "kind":"feature","value":feature_id(4)}}},
+                    "picks":{"kind":"named","value":picks}});
+                }
+                feature(n, &format!("Step {n}"), operation)
+            })
+            .collect();
+        let mut ir = design_only(features, vec![square_sketch(1, 1)], None);
+        let arena = DecodeArena::new();
+        let decode_policy = policy();
+        let ctx = DecodeContext::for_loaded_input(&arena, &decode_policy, 0).unwrap();
+        let validation = validate_neutral_for_decode(&ctx, &ir).unwrap();
+        ctx.finish_session().unwrap();
+        let attributed = attribute_validation(&ir, &validation.findings);
+        let resolved: Vec<_> = attributed
+            .iter()
+            .filter(|issue| {
+                format!("{:?}", issue.finding.rule).contains("design.resolved-without-stored-state")
+            })
+            .collect();
+        assert!(resolved.len() >= 3, "{:?}", validation.findings);
+        for issue in &resolved {
+            assert_eq!(issue.owners, [4].into_iter().collect());
+            assert_eq!(issue.ordinals, [4]);
+        }
+        let mut report = Report::default();
+        validation_diagnostics(&attributed, &mut report, "initial");
+        for (issue, loss) in attributed.iter().zip(report.losses()) {
+            let diagnostic: serde_json::Value = serde_json::from_str(&loss.detail).unwrap();
+            assert_eq!(diagnostic["owner_ordinals"], json!(issue.ordinals));
+        }
+        let candidate = refuse_validation_features(&ir, &attributed).unwrap();
+        let (rows, _) = crate::design_history::project(&candidate, &mut Report::default()).unwrap();
+        let rows = rows["features"].as_array().unwrap();
+        for n in 1..=4 {
+            assert_eq!(
+                rows.iter().find(|row| row["id"] == feature_id(n)).unwrap()["definition"]["value"]
+                    ["kind"],
+                "extrude"
+            );
+        }
+        let refused =
+            &rows.iter().find(|row| row["id"] == feature_id(5)).unwrap()["definition"]["value"];
+        assert_eq!(refused["kind"], "native");
+        let reason = refused["value"]["projection_reason"].as_str().unwrap();
+        for issue in resolved {
+            assert!(reason.contains(issue.finding.message.as_str()));
+        }
+        with_fallback(&mut ir, &mut Report::default(), &decode_policy, 0).unwrap();
+        assert_eq!(ir.design.features.len(), 6);
+        assert_eq!(
+            serde_json::to_value(&ir.design.features).unwrap(),
+            serde_json::to_value(&candidate.design.features).unwrap()
+        );
     }
 
     #[test]

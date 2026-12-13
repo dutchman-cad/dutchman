@@ -2606,3 +2606,7 @@ or finding text occur in this diagnostic message. An owner may be inferred from 
 missing selection anchor even when `names_feature_or_pick` is false.
 `history/validation-recovery` distinguishes unavailable ownership, a failed
 candidate recheck, and accepted feature-local recovery.
+Recovery also distinguishes unavailable recipe definitions and failures to
+serialize or encode refusal recipes from missing ownership. These failures no
+longer report that feature ownership is unavailable. Diagnostic ownership and
+recovery use the same attributed issue records.

@@ -877,3 +877,7 @@ consumer. Dutchman follows that pick back to the owning feature. If the finding
 provides no usable identity, Dutchman locates topological selections whose anchor
 states are absent. This inference applies only to missing-anchor findings, and
 the resulting document must still pass neutral validation.
+
+Several validation issues on one feature share a single refusal recipe. Its
+reason retains each distinct issue text. Diagnostics and recovery consume the
+same attribution results, so the reported owning features are the ones refused.
