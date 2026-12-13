@@ -57,8 +57,11 @@ fn model(wire: &Value) -> Model {
         for (index, pick) in picks.iter_mut().enumerate() {
             if pick.pointer("/resolved/0/kind") == Some(&json!("edge")) {
                 let fields = pick.as_object_mut().unwrap();
-                fields.insert("target".into(), json!({"kind":"entity","value":{"kind":"generated","value":{
-                    "kind":"edge","feature":owner,"index":index}}}));
+                fields.insert(
+                    "target".into(),
+                    json!({"kind":"entity","value":{"kind":"generated","value":{
+                    "kind":"edge","feature":owner,"index":index}}}),
+                );
                 // The explicit sketch producer replaces the native-only name.
                 // Keep the resolved input edge, but do not mix identity forms.
                 fields.remove("native");
