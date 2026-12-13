@@ -1956,3 +1956,41 @@ fn native_assembly_helpers_keep_source_identity_after_projection() {
     let (rows, _) = super::project(&ir, &mut Report::default()).unwrap();
     assert!(rows["features"][0].get("source_tag").is_none());
 }
+
+#[test]
+fn explicit_point_coincidence_keeps_both_design_operands() {
+    let (sketch, mut entities) = square_sketch(1, 1);
+    let point_id = |n| format!("test:design:sketch-entity#point{n}");
+    for n in [1, 2] {
+        entities.push(json!({"id":point_id(n),"sketch":sketch_id(1),
+            "definition":{"kind":"free","value":{"kind":"point","value":{"u":0.,"v":0.}}},
+            "roles":[],"native_options":{},"source_settings":{}}));
+    }
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Sketch",
+            json!({"kind":"sketch","value":sketch_id(1)}),
+        )],
+        vec![(sketch, entities)],
+        None,
+    );
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["sketch_constraints"] = json!([{
+        "id":"test:design:sketch-constraint#coincidence","sketch":sketch_id(1),
+        "relation":{"kind":"coincident","value":{
+            "a":{"kind":"entity","value":point_id(1)},
+            "b":{"kind":"entity","value":point_id(2)}}},
+        "native_options":{},"source_settings":{}}]);
+    // Deserialize the complete typed document, not just a projection-shaped JSON row.
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let projected = crate::ir_wire::to_value(&ir).unwrap();
+    let constraints = projected["model"]["sketch_constraints"].as_array().unwrap();
+    assert_eq!(constraints.len(), 1);
+    assert_eq!(
+        constraints[0]["definition"],
+        json!({"kind":"coincident_loci",
+        "first":{"kind":"entity","value":point_id(1)},
+        "second":{"kind":"entity","value":point_id(2)}})
+    );
+}

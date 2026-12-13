@@ -80,3 +80,7 @@ endpoint records. Three midpoint carriers plus the source line and midpoint
 project as four lines and nine points, including eight line endpoints. Coverage
 keeps the admission-limit matrix and nine constraints, and checks the endpoint
 geometry after a typed design round-trip.
+
+Planar coincidence relations with two explicit entity operands retain both
+identities as neutral coincidence loci. Other operand forms retain the native
+fallback rather than guessing a local entity or dropping a constraint.
