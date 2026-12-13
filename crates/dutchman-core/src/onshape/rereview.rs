@@ -56,6 +56,26 @@ fn bundle(features: Vec<Value>, states: &[(usize, Value)]) -> Vec<u8> {
             .unwrap();
         zip.write_all(&serde_json::to_vec(&value).unwrap()).unwrap();
     }
+    // Body-detail snapshots are history witnesses, not final geometry. The design
+    // reader also needs a geometry export. Reuse only the STEP member of the public,
+    // synthetic plate fixture; the per-test history and snapshots stay independent.
+    let mut source = zip::ZipArchive::new(Cursor::new(
+        include_bytes!("../../tests/fixtures/onshape-default-plane-regions.onshape-bundle")
+            .as_slice(),
+    ))
+    .unwrap();
+    let mut step = Vec::new();
+    source
+        .by_name("partstudios/studio/export.step")
+        .unwrap()
+        .read_to_end(&mut step)
+        .unwrap();
+    zip.start_file(
+        "partstudios/studio/export.step",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(&step).unwrap();
     zip.finish().unwrap().into_inner()
 }
 fn selection(key: &str, selected: &str) -> Value {

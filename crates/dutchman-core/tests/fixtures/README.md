@@ -512,3 +512,8 @@ workspace pin: a 10 mm square pad and an independent resolved frame. The FreeCAD
 prefix regressions in `dutchman-freecad/src/tests.rs` give copied reference sketches
 their own design identities, owners and entities; their topology is the same generated
 example cube. These inputs contain no third-party design data.
+
+The code-built bundles in `src/onshape/rereview.rs` reuse only the STEP export
+from `onshape-default-plane-regions.onshape-bundle` as synthetic final geometry.
+Their feature responses and historical body-detail snapshots are built independently
+in code. The STEP member has the same synthetic origin documented above.

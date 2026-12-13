@@ -251,14 +251,14 @@ fn attached_bends_preserve_the_explicit_plate_pair_and_own_input_edges() {
     let d = design();
     let mut plan = Plan::new(&d).unwrap();
     plan.input_topologies
-        .push(json!({"id":"bend-input","input_of":feature_id(2),"edges":["edge"]}));
+        .push(json!({"id":"bend-input","input_of":feature_id(2),"edges":["test:geometry:edge#attachment"]}));
     for plate in [feature_id(1), feature_id(7)] {
         let value = sheet(
             "attached_bend",
             json!({"plate":plate,
             "attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
                 "target":{"kind":"feature_result","value":plate},
-                "resolved":[{"kind":"edge","value":"edge"}]}]}},
+                "resolved":[{"kind":"edge","value":"test:geometry:edge#attachment"}]}]}},
             "inside_radius":{"kind":"literal","value":2.0},
             "relief":{"form":"style_default","width":{"kind":"literal","value":1.0},"depth":{"kind":"literal","value":0.5},"minimum_remnant":{"kind":"literal","value":0.0},"seam_gap":{"kind":"literal","value":0.0}},
             "transition":{"form":"style_default","radius":{"kind":"literal","value":0.0}}}),
@@ -278,6 +278,10 @@ fn attached_bends_preserve_the_explicit_plate_pair_and_own_input_edges() {
         assert_eq!(row["value"]["plate"], plate);
         assert_eq!(row["value"]["inside_radius"], 2.0);
         assert_eq!(row["value"]["attachment"]["value"]["state"], "bend-input");
+        assert_eq!(
+            row["value"]["attachment"]["value"]["edges"],
+            json!(["test:geometry:edge#attachment"])
+        );
         assert_eq!(row["value"]["relief"]["width"], 1.0);
         assert_eq!(row["value"]["transition"]["radius"], 0.0);
     }
@@ -288,7 +292,7 @@ fn attached_plate_keeps_profile_side_and_sketch_dependency() {
     let d = design();
     let mut plan = Plan::new(&d).unwrap();
     plan.input_topologies
-        .push(json!({"id":"plate-input","input_of":feature_id(2),"edges":["edge"]}));
+        .push(json!({"id":"plate-input","input_of":feature_id(2),"edges":["test:geometry:edge#attachment"]}));
     let value = sheet(
         "attached_plate",
         json!({
@@ -296,7 +300,7 @@ fn attached_plate_keeps_profile_side_and_sketch_dependency() {
         "thickness":{"kind":"literal","value":1.0}, "side":"along",
         "attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
             "target":{"kind":"feature_result","value":feature_id(1)},
-            "resolved":[{"kind":"edge","value":"edge"}]}]}}}),
+            "resolved":[{"kind":"edge","value":"test:geometry:edge#attachment"}]}]}}}),
     );
     let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
         serde_json::from_value(value.clone()).unwrap();
@@ -311,6 +315,10 @@ fn attached_plate_keeps_profile_side_and_sketch_dependency() {
     assert_eq!(row["kind"], "sheet_metal_attached_plate");
     assert_eq!(row["value"]["profile"]["value"], sketch_id(1));
     assert_eq!(row["value"]["side"], "forward");
+    assert_eq!(
+        row["value"]["attachment"]["value"]["edges"],
+        json!(["test:geometry:edge#attachment"])
+    );
     assert_eq!(dependencies, vec![feature_id(1)]);
     assert!(run(sheet("bend", json!({})))
         .unwrap_err()
