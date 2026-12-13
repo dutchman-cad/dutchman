@@ -107,3 +107,11 @@ input topology in the model view for later fixture edits.
 Synthetic coordinate-system helpers use the design datum `frame` element, retaining
 the resolved origin and all three axes. Both legacy coordinate-system names and
 projected datum-frame names must translate to that element.
+
+For aggregate private-file diagnosis, `lanejob/planes.sh` retains every first-stop
+structure row, including block instances and sweeps, then appends a top-30
+`native_only_kinds_top_30` section to `.lane/out/planes.counts.txt` as `kind count`.
+Only complete ASCII-letter native type identifiers from the design operation are
+eligible; unsupported spellings become `other`. Feature display names are never
+used as types. Known operation families with unread inputs can remain unresolved:
+a native-only operation and an incomplete typed operation are different gaps.
