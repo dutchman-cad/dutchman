@@ -644,6 +644,8 @@ pub enum VersionGate {
     /// distance from the extrude's start to the plane. Blind extents predate the window; the
     /// gate starts at the oldest release of the support window.
     WorkPlaneExtent,
+    /// Corner Join (`sheet_corner_join`) between two edge flanges, first in SolidCraft 0.51.0.
+    CornerJoin,
 }
 
 impl VersionGate {
@@ -677,6 +679,7 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
+            Self::CornerJoin => SolidCraftVersion::V0_51_0,
         }
     }
 
@@ -770,6 +773,8 @@ impl SolidCraftVersion {
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
     pub const V0_52_0: Self = Self([0, 52, 0]);
+    /// First release with Corner Join between edge flanges.
+    pub const V0_51_0: Self = Self([0, 51, 0]);
     /// First release with inch Unified (UNC, UNF) thread designations.
     pub const V0_51_2: Self = Self([0, 51, 2]);
     pub const V0_50_0: Self = Self([0, 50, 0]);
@@ -2416,6 +2421,24 @@ fn match_complete_bodies(replayed: &[Measured], expected: &[Measured]) -> Outcom
     }
     match_bodies(replayed, expected)
 }
+
+/// How far a comparison got before it refused with `why`: the later the check that failed,
+/// the more of the candidate's measurements matched. Keep in step with [`match_bodies`].
+pub(crate) fn mismatch_stage(why: &str) -> u8 {
+    [
+        "from the original's position",
+        "box differs from the original's",
+        "a body's volume is",
+        "a body's area is",
+    ]
+    .iter()
+    .zip(1..)
+    .find_map(|(text, stage)| why.contains(text).then_some(stage))
+    .unwrap_or(0)
+}
+
+/// The stage of a candidate whose body measures all match but whose surface does not.
+pub(crate) const SURFACE_STAGE: u8 = 5;
 
 /// Whether two sets of bodies match, regardless of body order: in position and box,
 /// volume, and area, within what SolidCraft's measuring meshes can miss.

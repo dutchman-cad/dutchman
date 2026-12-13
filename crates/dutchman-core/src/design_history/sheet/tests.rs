@@ -85,20 +85,9 @@ fn flat_pattern_is_the_existing_noop() {
 }
 #[test]
 fn unsupported_kinds_keep_the_existing_reasons() {
-    for kind in [
-        "bend",
-        "unfold",
-        "refold",
-        "break_corner",
-        "closed_corner",
-        "hem",
-    ] {
+    for kind in ["unfold", "refold", "break_corner", "closed_corner", "hem"] {
         let reason = run(sheet(kind, json!({}))).unwrap_err();
-        assert!(reason.contains(if kind == "bend" {
-            "attached plate"
-        } else {
-            kind
-        }));
+        assert!(reason.contains(kind));
     }
 }
 #[test]
@@ -255,4 +244,81 @@ fn referenced_rule_keeps_neutral_factor_and_checks_conflicts() {
     assert!(rule(&data, &mut json!({}), &Plan::new(&d).unwrap())
         .unwrap_err()
         .contains("not supported yet"));
+}
+
+#[test]
+fn attached_bends_preserve_the_explicit_plate_pair_and_own_input_edges() {
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"bend-input","input_of":feature_id(2),"edges":["edge"]}));
+    for plate in [feature_id(1), feature_id(7)] {
+        let value = sheet(
+            "bend",
+            json!({"plate":plate,
+            "attachment":selection(json!({"kind":"edge","value":"edge"})),
+            "inside_radius":{"kind":"literal","value":2.0},
+            "relief":{"form":"style_default","width":{"kind":"literal","value":1.0},"depth":{"kind":"literal","value":0.5},"minimum_remnant":{"kind":"literal","value":0.0},"seam_gap":{"kind":"literal","value":0.0}},
+            "transition":{"form":"style_default","radius":{"kind":"literal","value":0.0}}}),
+        );
+        // Exercise the pinned wire type as well as the projection.
+        let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+            serde_json::from_value(value.clone()).unwrap();
+        let (row, _) = project(
+            &value,
+            &feature_id(2),
+            &plan,
+            &Sketches::new(&d),
+            &Binder::new(&Value::Null),
+        )
+        .unwrap();
+        assert_eq!(row["kind"], "sheet_metal_bend");
+        assert_eq!(row["value"]["plate"], plate);
+        assert_eq!(row["value"]["inside_radius"], 2.0);
+        assert_eq!(row["value"]["attachment"]["value"]["state"], "bend-input");
+        assert_eq!(row["value"]["relief"]["width"], 1.0);
+        assert_eq!(row["value"]["transition"]["radius"], 0.0);
+    }
+}
+
+#[test]
+fn attached_plate_keeps_profile_side_and_sketch_dependency() {
+    let d = design();
+    let mut plan = Plan::new(&d).unwrap();
+    plan.input_topologies
+        .push(json!({"id":"plate-input","input_of":feature_id(2),"edges":["edge"]}));
+    let value = sheet(
+        "attached_plate",
+        json!({
+        "profile":selection(json!({"kind":"sketch","value":sketch_id(1)})),
+        "thickness":{"kind":"literal","value":1.0}, "side":"along",
+        "attachment":selection(json!({"kind":"edge","value":"edge"}))}),
+    );
+    let _: cadmpeg_ir::design::ops::sheet_metal::SheetMetal =
+        serde_json::from_value(value.clone()).unwrap();
+    let (row, dependencies) = project(
+        &value,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null),
+    )
+    .unwrap();
+    assert_eq!(row["kind"], "sheet_metal_attached_plate");
+    assert_eq!(row["value"]["profile"]["value"], sketch_id(1));
+    assert_eq!(row["value"]["side"], "forward");
+    assert_eq!(dependencies, vec![feature_id(1)]);
+    assert!(run(sheet("bend", json!({})))
+        .unwrap_err()
+        .contains("plate reference is missing"));
+    plan.input_topologies[0]["input_of"] = json!(feature_id(1));
+    assert!(project(
+        &value,
+        &feature_id(2),
+        &plan,
+        &Sketches::new(&d),
+        &Binder::new(&Value::Null)
+    )
+    .unwrap_err()
+    .contains("input state"));
 }

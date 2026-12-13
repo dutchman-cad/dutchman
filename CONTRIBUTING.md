@@ -105,6 +105,16 @@ You need Rust 1.88 or newer.
 cargo build --release
 ```
 
+The optional `dutchman-multicall` package combines the CLI, MCP server, desktop app,
+Sync helper, and web server. Build it with
+`cargo build --release -p dutchman-multicall --bin dutchman`; the output shares the
+CLI binary's name, so build packages separately when collecting artifacts.
+Use `cargo build --release -p dutchman` for the standalone CLI and MCP server.
+The combined build needs the desktop app's platform dependencies. Its
+`--no-default-features` build includes only the CLI and MCP entry points.
+See [Building and packaging](docs/install.md#building-and-packaging) for dispatch names.
+Keep argument parsing in the library entry points so both kinds of executable behave alike.
+
 Before you open a pull request, run the checks CI runs (`.github/workflows/ci.yml`):
 
 ```sh

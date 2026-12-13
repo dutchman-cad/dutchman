@@ -3,6 +3,25 @@ use super::{lit, output, profile, resolved, whole_sketch};
 use serde_json::{json, Value};
 
 fn pick(value: &Value) -> Option<Value> {
+    let value = if value["kind"] == "planar" {
+        &value["value"]
+    } else {
+        value
+    };
+    // A face section keeps its picks, for the projector to prove at the loft's input.
+    if value["kind"] == "historical_faces" {
+        return super::body::selection(
+            &json!({"kind":"faces","value":value["value"]["faces"]}),
+            "face",
+        );
+    }
+    // Region boundaries are installed by sketches::translate once all entities exist.
+    if matches!(
+        value["kind"].as_str(),
+        Some("sketch_profiles" | "sketch_regions")
+    ) {
+        return Some(profile(value["value"]["sketch"].as_str()?));
+    }
     if let Some(sketch) = whole_sketch(value) {
         return Some(profile(&sketch));
     }
@@ -16,7 +35,12 @@ fn pick(value: &Value) -> Option<Value> {
         let edges = value.pointer("/value/edges")?.as_array()?;
         let picks: Vec<_> = edges
             .iter()
-            .map(|edge| json!({"target":{"kind":"edge","value":edge}}))
+            .enumerate()
+            .map(|(index, edge)| {
+                json!({"target":{"kind":"entity","value":{"kind":"generated","value":{
+                "kind":"edge","feature":super::super::feature_id(1),"index":index}}},
+                "resolved":[{"kind":"edge","value":edge}]})
+            })
             .collect();
         return Some(json!({"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}));
     }
@@ -214,7 +238,47 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
             }},"native_options":{},"source_settings":{}}}),
             );
         }
+        "sheet_metal_attached_plate" | "sheet_metal_bend" => {
+            let edges = v.pointer("/attachment/value/edges")?.as_array()?;
+            let picks: Vec<_> = edges
+                .iter()
+                .map(|edge| json!({"target":{"kind":"edge","value":edge}}))
+                .collect();
+            let mut data = json!({"attachment":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}}});
+            if kind == "sheet_metal_attached_plate" {
+                data["profile"] = pick(v.get("profile")?)?;
+                data["thickness"] = lit(v.get("thickness")?.clone());
+                data["side"] = json!(match v.get("side")?.as_str()? {
+                    "forward" => "along",
+                    "reverse" => "against",
+                    s => s,
+                });
+            } else {
+                data["plate"] = v.get("plate")?.clone();
+                data["inside_radius"] = lit(v.get("inside_radius")?.clone());
+                for key in ["relief", "transition"] {
+                    if let Some(value) = v.get(key) {
+                        let mut value = value.clone();
+                        for (name, operand) in value.as_object_mut()?.iter_mut() {
+                            if name != "form" {
+                                *operand = lit(operand.clone());
+                            }
+                        }
+                        data[key] = value;
+                    }
+                }
+            }
+            return Some(
+                json!({"kind":"sheet_metal","value":{"kind":{"kind":if kind == "sheet_metal_attached_plate" { "attached_plate" } else { "bend" },"value":data},"native_options":{},"source_settings":{}}}),
+            );
+        }
         "sheet_metal_edge_flange" => {
+            // Plain `edges` name the final body, so they are not picks at the input.
+            let at = if v.get("edges")?.get("kind")?.as_str()? == "edges" {
+                "current"
+            } else {
+                "input"
+            };
             let edges = v.get("edges")?.get("value")?;
             let edges = edges
                 .as_array()
@@ -223,7 +287,7 @@ pub(super) fn operation(kind: &str, v: &Value) -> Option<Value> {
                 .iter()
                 .map(|id| json!({"target":{"kind":"feature_result","value":super::super::feature_id(1)},"resolved":[{"kind":"edge","value":id}]}))
                 .collect();
-            let mut data = json!({"edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
+            let mut data = json!({"edges":{"at":{"kind":at},"picks":{"kind":"named","value":picks}},"bend":{"radius_side":"inside"}});
             if let Some(r) = v.get("bend_radius") {
                 data["bend"]["radius"] = lit(r.clone());
             }
@@ -399,6 +463,23 @@ fn spatial_curve(g: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_edge_rails_keep_resolved_identities_in_typed_picks() {
+        let selected = pick(&json!({"kind":"historical_edges","value":{"edges":[
+            "synthetic:geometry:edge#1","synthetic:geometry:edge#2"]}}))
+        .unwrap();
+        let _: cadmpeg_ir::design::selection::SetSelection =
+            serde_json::from_value(selected.clone()).unwrap();
+        assert_eq!(
+            selected["picks"]["value"][0]["resolved"][0]["value"],
+            "synthetic:geometry:edge#1"
+        );
+        assert_eq!(
+            selected["picks"]["value"][1]["resolved"][0]["value"],
+            "synthetic:geometry:edge#2"
+        );
+    }
 
     #[test]
     fn reversed_helix_places_its_axis_against_the_source_direction() {

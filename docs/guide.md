@@ -1,5 +1,12 @@
 # Getting started
 
+When editable history stops at an unsupported hem, fillet dimension, unresolved thread,
+or opaque edge pick, the conversion report names the missing construction or geometry.
+The original geometry remains available when that history cannot be replayed.
+
+Large-design conversion avoids temporary copies of STEP text and streams container
+JSON while writing. Decoder memory limits still apply; output is unchanged.
+
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
 
 Component catalogs follow assembly nesting, including repeated insertions.
@@ -239,6 +246,12 @@ The current release is v0.5.1. See the [v0.5.1 release notes](https://github.com
 
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
 
+SolidCraft also limits each STEP import to 512 MB (536,870,912 bytes), before compression.
+Dutchman stops a STEP restatement as soon as a write would exceed that limit, rather than
+building the whole oversized STEP. Convert parts separately with
+`dutchman convert FILE --part N`; `dutchman diagnose FILE` lists part numbers.
+If one part alone is too large, simplify it in the source application and convert again.
+
 ## Install
 
 - **Mac:** `brew install --cask dutchman-cad/tap/dutchman-convert` for the app, or
@@ -304,6 +317,10 @@ replaced: the design is written to the next free name (`part (2).sc`), and its r
 beside it carry the same number. `--replace` replaces it. Nothing is written when the
 conversion fails.
 
+The design-history path maps attached plates and their paired bends when cadmpeg states
+the plate profile, thickness side, attachment edges, and the bend’s explicit plate reference.
+Native features without these operands retain geometry with a named history reason.
+
 Inventor attached sheet-metal plates and their bends can keep editable history on an unchanged
 L-shaped or notched base. The plate must span one proven straight profile edge at 90 degrees;
 see [sheet-metal limits](history.md#sheet-metal). Unproven picks or base perimeters with curved,
@@ -349,6 +366,12 @@ end face survives in the stored model, the area of the region the extrude sweeps
 that face's area (within 1 mm² or 3%, which absorbs arcs measured as fine polygons); a mismatch blocks the extrude, and the history stops
 there. An extrude whose region cannot be checked this way stays kept and is marked
 `profile_unverified` in the JSON report (see [json.md](json.md)).
+
+When an inferred sketch region fails the source body comparison, the refusal includes
+its measured difference (such as area, volume, or face count) when available. If no
+candidate matches, the report gives the closest candidate's failure: the one that passed
+the most checks (body count, position, box, volume, area, then surface). This is
+diagnostic evidence, not proof that the other candidates failed the same check.
 
 Face extrusions on imported bases require a matching final source result after the
 input face is proved. An intermediate result, an unavailable check, or a measured
@@ -479,6 +502,22 @@ default material: the decoded model does not establish that no source appearance
 Appearance or attribute bindings for one placed instance or an evaluation state are
 left out with a specific loss: Dutchman has no per-occurrence override for them.
 Definition-level appearance bindings still color every placement of that definition.
+
+We retain resolved body and face base colors, alpha opacity, and appearance names as
+copied look labels. We carry an opaque PBR response only when the decoded appearance
+states all three neutral properties: `metallic` (0–1), `roughness` (0.045–1), and
+`dielectric_ior` (1–3). We do not invent missing values or clamp native source values. Parts-package parts
+and overlays keep their format defaults: IOR 1.5 and a minimum roughness of 0.045.
+Native shader properties, textures, library identities, and physical material tokens
+have no exact mapping yet; the appearance loss names the omitted fields. A library
+name is a label, not a request to substitute a similarly named SolidCraft recipe.
+We cannot create a physical material from an appearance without a stated density.
+The STEP loss describes the embedded geometry payload; resolved looks stored beside
+that payload can preserve more than STEP's base color.
+
+We retry unresolved face appearance points with a finer bounded surface-parameter grid,
+including thin rims around holes. We keep points on the exact surface and check them
+against the trim loops and boundary clearance; unresolved faces still report a loss.
 
 A Dropped definition-level appearance binding names its body or face target.
 “Its target is absent from the decoded model” means no decoded geometry can receive it; “its target exists in the decoded
@@ -869,7 +908,9 @@ Offset faces targeting SolidCraft 0.45 or newer bind their historical face point
 unique earlier named body in the part's history. Multiple source names for that same body
 count as one body. Circular boundaries use points clear of
 both outer trims and holes. An offset-face body blocker means ownership is not proven;
-selecting among several input bodies is not supported yet. The original geometry is kept.
+when a stored input holds several bodies, every selected face must have the same
+proven owner, and that owner must name an earlier written body. Otherwise the original
+geometry is kept.
 Older targets keep the previous point-only representation.
 
 Extrusions whose design span states through-all at both ends keep a symmetric
@@ -1665,3 +1706,30 @@ history conversion. Sections that mix sketches, or regions with holes, are not s
 Inferred partial-history profiles are checked against face counts in the stored design
 evaluation after their feature, when a unique stored body matches the source body id.
 A different face count keeps the original geometry with a named refusal reason.
+
+Sweep and loft input paths can resolve whole generated edges against the stored state
+before the consuming feature, including wire edges without adjacent faces. Missing or
+ambiguous edge resolutions retain a named refusal.
+Design history retains whole-loop profile selections, native picks of nested circles, and
+through-next extrusion limits. Through-next still requires stored input face geometry,
+a supported target release, and successful result replay before it is kept editable.
+
+### Design history body and path identities
+
+Design history keeps stored result body identities for later through-all cuts and shells.
+A path pattern keeps its selected sketch curves, and FreeCAD revolve construction settings
+retain the face-maker checks used by the history writer. Unsupported construction options
+keep the original geometry with a named reason.
+
+Sweep sections selected from sketch regions retain their selected boundaries when
+read through the design layer. Resolved coordinate frames remain construction
+helpers; datum construction dependencies remain available to helper checks.
+
+Generated body operands retain their producing feature during design-history projection.
+A pinned selection must refer to an earlier producer; ambiguous result inventories remain
+unsupported. Body patterns can also use the sole body of their stored input state.
+
+Design sketch region fragments on lines, arcs, and circles are reconstructed only
+when intersections prove the stated fragment count and the boundary closes uniquely.
+Unsupported intersection geometry or ambiguous cuts retain a named refusal. Trimmed
+boundaries then use the history writer's existing interior-point checks.

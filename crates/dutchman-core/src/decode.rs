@@ -5,10 +5,11 @@ use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 
 use cadmpeg_core::decode::{
-    DecodeArena, DecodeContext, DecodeDemand, DecodeDepth, DecodePolicy, ResourceLimits, View,
+    Companions, DecodeArena, DecodeContext, DecodeDemand, DecodeDepth, DecodePolicy,
+    ResourceLimits, View,
 };
 use cadmpeg_core::CodecError;
-use cadmpeg_ir::codec::{Codec, ContentDigest, DecodeFailure, DecodeOptions};
+use cadmpeg_ir::codec::{Codec, ContentDigest, DecodeFailure, DecodeOptions, DecodeResult};
 use cadmpeg_ir::report::Severity as CadmpegSeverity;
 use cadmpeg_ir::validate::validate_neutral_for_decode;
 use cadmpeg_registry::{
@@ -367,6 +368,15 @@ fn solid_edge_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut 
 /// Says in the report that an Alibre part's body arrives as geometry only, when cadmpeg's reader
 /// produced no feature rows for it. A part with history rows reports what stopped per feature.
 fn alibre_history_note(format: Format, ir: &cadmpeg_ir::CadIr, report: &mut Report) {
+    if format == Format::AlibreAssembly && ir.design.features.is_empty() {
+        report.push_coded(
+            Severity::Degraded,
+            "feature history",
+            "alibre/history.not-supported",
+            "the assembly's components are written with their placements, grounding, joints and configurations, and their bodies as geometry; writing the Alibre feature models of its parts as editable history, sketches and parameters is not supported yet. Edit the geometry in SolidCraft or keep the original Alibre files for history edits",
+        );
+        return;
+    }
     if format != Format::AlibrePart || !ir.design.features.is_empty() {
         return;
     }
@@ -385,6 +395,11 @@ pub(crate) fn no_geometry_message(format: Format) -> String {
     if format == Format::AlibrePart {
         message.push_str(
             "; no usable ACIS body was found. Export a STEP file from Alibre Design and convert that instead",
+        );
+    }
+    if format == Format::AlibreAssembly {
+        message.push_str(
+            "; neither the assembly nor its component files held a usable ACIS body. Keep the part files (.AD_PRT) in the assembly's folder, or export a STEP file from Alibre Design and convert that instead",
         );
     }
     if format == Format::CreoPart {
@@ -568,6 +583,23 @@ fn onshape_in_tree(
     Ok(model)
 }
 
+/// Decodes `bytes` in a session that can open the files beside the input, as cadmpeg's own
+/// command line does: the codec asks `companions` for the files the input names.
+fn decode_with_companions(
+    codec: &dyn Codec,
+    bytes: &[u8],
+    options: &DecodeOptions,
+    companions: &dyn Companions,
+) -> Result<DecodeResult, DecodeFailure> {
+    let arena = DecodeArena::new();
+    let (ctx, root) =
+        DecodeContext::from_root_bytes_at(bytes, &arena, &options.policy, options.demand)?;
+    let ctx = ctx.with_companions(companions);
+    let result = codec.decode_with_context(&ctx, root, &options.strictness, ContentDigest::Record);
+    ctx.finish_session()?;
+    result
+}
+
 #[allow(clippy::too_many_arguments)]
 fn decode_unguarded(
     format: Format,
@@ -635,7 +667,14 @@ fn decode_native(
         policy,
         strictness: cadmpeg_ir::report::strictness::Strictness::default(),
     };
-    let decode = || codec.decode(&mut Cursor::new(bytes), &options);
+    // An Alibre assembly names its component files; the codec opens them through the companion
+    // source, which the plain `decode` call does not have.
+    let companions =
+        (format == Format::AlibreAssembly).then(|| crate::alibre_companions::Beside::new(path));
+    let decode = || match &companions {
+        Some(companions) => decode_with_companions(codec, bytes, &options, companions),
+        None => codec.decode(&mut Cursor::new(bytes), &options),
+    };
     let members = progress.and_then(|p| p.members.clone()).map(|sink| {
         std::rc::Rc::new(Members {
             phase: std::cell::RefCell::new(Some(Phase::new(
@@ -1961,6 +2000,11 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
             "{cause}. The ACIS body could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
         ));
     }
+    if format == Format::AlibreAssembly {
+        return Error::Decode(format!(
+            "{cause}. The assembly could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
+        ));
+    }
     if recovery {
         Error::Decode(format!(
             "{cause}. The file may be incomplete or not a {} file; download or copy it again, \
@@ -2076,6 +2120,15 @@ mod tests {
         assert!(loss.detail.contains("feature history could not be read"));
         let refusal = super::no_geometry_message(crate::Format::AlibrePart);
         assert!(refusal.contains("ACIS body"));
+
+        let mut assembly = crate::Report::default();
+        super::alibre_history_note(crate::Format::AlibreAssembly, &ir, &mut assembly);
+        let loss = assembly.losses().first().unwrap();
+        assert_eq!(loss.code.as_deref(), Some("alibre/history.not-supported"));
+        assert!(loss.detail.contains("joints and configurations"));
+        assert!(
+            super::no_geometry_message(crate::Format::AlibreAssembly).contains("component files")
+        );
         assert!(refusal.contains("Export a STEP file from Alibre Design"));
     }
 
