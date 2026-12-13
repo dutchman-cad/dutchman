@@ -66,11 +66,24 @@ impl<'a> Sketches<'a> {
 
     /// The sketch a sketch entity belongs to.
     pub(super) fn sketch_of(&self, entity: &str) -> Option<&'a str> {
-        self.entities.iter().find_map(|(sketch, rows)| {
-            rows.iter()
-                .any(|row| text(row, "id") == Some(entity))
-                .then_some(*sketch)
-        })
+        let row = self.entity(entity)?;
+        text(row, "sketch")
+    }
+
+    /// Exact identities win; a member qualifier may be omitted only for a unique match.
+    fn entity(&self, id: &str) -> Option<&'a Value> {
+        let all = || self.entities.values().flatten().copied();
+        let mut exact = all().filter(|row| text(row, "id") == Some(id));
+        if let Some(row) = exact.next() {
+            return exact.next().is_none().then_some(row);
+        }
+        let wanted = super::parameters::unqualified(id);
+        let mut near = all().filter(|row| {
+            text(row, "id")
+                .is_some_and(|candidate| super::parameters::unqualified(candidate) == wanted)
+        });
+        let row = near.next()?;
+        near.next().is_none().then_some(row)
     }
 
     /// The name the design gives a sketch.
@@ -339,6 +352,10 @@ impl Sketches<'_> {
             }
             if let Some(row) = entity_row(entity, sketch)? {
                 if let (Some(id), Some(g)) = (text(entity, "id"), row.get("geometry")) {
+                    // A point has no parameter interval and cannot partition a region.
+                    if text(g, "kind") == Some("point") {
+                        continue;
+                    }
                     curves.insert(id.to_owned(), g.clone());
                 }
             }
@@ -420,24 +437,22 @@ impl Sketches<'_> {
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
-            .filter_map(|p| {
-                let target = p.get("target")?;
-                (kind(target) == Some("native"))
-                    .then(|| p.pointer("/native/value/value").and_then(Value::as_str))
-                    .flatten()
-            })
+            .filter_map(super::json::native_pick_text)
             .collect();
         if !native.is_empty() {
             return json!({"kind":"sketch_selection","value":{"sketch":sketch,"selections":native}});
         }
-        let entities: Vec<&Value> = selection
+        let entities: Vec<&str> = selection
             .pointer("/picks/value")
             .and_then(Value::as_array)
             .into_iter()
             .flatten()
             .filter_map(|pick| {
                 let target = pick.get("target")?;
-                (kind(target) == Some("sketch_entity")).then(|| payload(target))
+                if kind(target) != Some("sketch_entity") {
+                    return None;
+                }
+                text(self.entity(payload(target).as_str()?)?, "id")
             })
             .collect();
         if !entities.is_empty() {
@@ -661,6 +676,34 @@ mod curve_tests {
 
 #[cfg(test)]
 mod selection_tests {
+    #[test]
+    fn entity_lookup_preserves_stream_and_path_identity() {
+        for local in [
+            "model:sketch-entity#52:f3d%3ASynthetic/Design1/BulkStream.dat123",
+            "model:sketch-entity#52:f3d%3ASynthetic[path]@17",
+        ] {
+            let id = format!("f3d:{local}");
+            let qualified = format!("f3d:member.f3d@{local}");
+            let mut design = json!({"sketch_entities":[{"id":id,"sketch":"s"}]});
+            let sketches = Sketches::new(&design);
+            assert_eq!(sketches.sketch_of(&qualified), Some("s"));
+            let selection =
+                json!({"picks":{"value":[{"target":{"kind":"sketch_entity","value":qualified}}]}});
+            assert_eq!(
+                sketches.selected(&selection, "s")["value"]["entities"],
+                json!([id])
+            );
+            design["sketch_entities"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":format!("f3d:other.f3d@{local}"),"sketch":"other"}));
+            // Exact matches still win even when a second member has the same local identity.
+            assert_eq!(Sketches::new(&design).sketch_of(&id), Some("s"));
+            assert_eq!(Sketches::new(&design).sketch_of(&qualified), None);
+            assert_eq!(Sketches::new(&design).sketch_of(&format!("{id}9")), None);
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -676,6 +719,18 @@ mod selection_tests {
             {"entity":"b","fragment":{"index":0,"count":2}}],"holes":[]});
         let mut design = json!({"sketch_entities":[circle("a",0.,false),circle("b",1.,false)]});
         let expected = Sketches::new(&design).resolve_region("s", &region).unwrap();
+        design["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({
+            "id":"point","sketch":"s","construction":false,
+            "definition":{"kind":"free","value":{"kind":"point","value":{"u":0.,"v":0.}}}}));
+        assert_eq!(
+            Sketches::new(&design).resolve_region("s", &region).unwrap(),
+            expected
+        );
+        design["sketch_entities"].as_array_mut().unwrap().pop();
+
         design["sketch_entities"]
             .as_array_mut()
             .unwrap()

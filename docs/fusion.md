@@ -1140,3 +1140,8 @@ missing box does not discard a measured center, and a missing center does not
 discard measured bounds. A differing placement keeps the stored geometry visible
 instead of promoting the rebuilt result. This does not infer a missing component
 frame or establish that every offset reported in issue #924 is resolved.
+
+Design-history sketch projection preserves unique entity references when an assembly
+member qualifier is omitted. Stored stream paths remain part of the identity, and
+ambiguous references remain unsupported. Native region text on named sketch picks
+is retained for the profile mapper. Sketch points do not partition trimmed regions.

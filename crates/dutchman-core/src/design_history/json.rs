@@ -69,3 +69,19 @@ pub(super) fn vector(value: &Value) -> Option<[f64; 3]> {
 pub(super) fn xyz(v: [f64; 3]) -> Value {
     json!({"x": v[0], "y": v[1], "z": v[2]})
 }
+
+/// Native text on a named pick, in the current tagged target or the legacy annotation.
+pub(super) fn native_pick_text(pick: &Value) -> Option<&str> {
+    let target = pick.get("target")?;
+    if kind(target) != Some("native") {
+        return None;
+    }
+    let value = payload(target).get("value");
+    if let Some(value) = value.filter(|value| kind(value) == Some("text")) {
+        return payload(value).as_str();
+    }
+    let legacy = pick.pointer("/native/value")?;
+    (kind(legacy) == Some("text"))
+        .then(|| payload(legacy).as_str())
+        .flatten()
+}

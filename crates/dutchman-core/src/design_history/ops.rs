@@ -185,11 +185,7 @@ pub(super) fn profile<'a>(
                     == Some(sketch)
             }
             Some("native") => {
-                pick.pointer("/native/value/kind").and_then(Value::as_str) == Some("text")
-                    && pick
-                        .pointer("/native/value/value")
-                        .and_then(Value::as_str)
-                        .is_some()
+                super::json::native_pick_text(pick).is_some()
                     && named
                         .first()
                         .and_then(|p| p.pointer("/target/kind"))
@@ -1428,6 +1424,31 @@ mod face_extent_tests {
             swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
         assert_eq!(selected["value"]["entities"], json!([entity]));
         assert_eq!(dependencies, [feature_id(1)]);
+    }
+
+    #[test]
+    fn native_region_picks_use_the_tagged_target_text() {
+        let (sketch, entities) = square_sketch(1, 1);
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"revolve","value":{}}}}],
+            "sketches":[sketch],"sketch_entities":entities});
+        let plan = Plan::new(&d).unwrap();
+        let sketches = Sketches::new(&d);
+        let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch","value":sketch_id(1)}},
+            {"target":{"kind":"native","value":{"codec":"f3d","value":{"kind":"text","value":"synthetic-region"}}}}]}});
+        let (selected, dependencies) =
+            swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).unwrap();
+        assert_eq!(
+            selected,
+            json!({"kind":"sketch_selection","value":{"sketch":sketch_id(1),"selections":["synthetic-region"]}})
+        );
+        assert_eq!(dependencies, [feature_id(1)]);
+        selection["picks"]["value"][1]["target"]["value"]["value"]["kind"] = json!("bytes");
+        assert!(swept_profile(Some(&selection), &feature_id(2), &plan, &sketches).is_err());
     }
 
     #[test]

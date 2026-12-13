@@ -531,11 +531,13 @@ pub(super) struct Bound {
 /// The id without its member-document qualifier: `f3d:<document>@model:parameter#1` and
 /// `f3d:model:parameter#1` name the same parameter of a document read on its own and read as
 /// a member of an assembly.
-fn unqualified(id: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn unqualified(id: &str) -> std::borrow::Cow<'_, str> {
     match id.split_once(':') {
         Some((codec, rest)) => match rest.split_once('@') {
-            Some((_, local)) => std::borrow::Cow::Owned(format!("{codec}:{local}")),
-            None => std::borrow::Cow::Borrowed(id),
+            Some((member, local)) if !member.contains(':') => {
+                std::borrow::Cow::Owned(format!("{codec}:{local}"))
+            }
+            _ => std::borrow::Cow::Borrowed(id),
         },
         None => std::borrow::Cow::Borrowed(id),
     }
