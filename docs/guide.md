@@ -1728,3 +1728,8 @@ helpers; datum construction dependencies remain available to helper checks.
 Generated body operands retain their producing feature during design-history projection.
 A pinned selection must refer to an earlier producer; ambiguous result inventories remain
 unsupported. Body patterns can also use the sole body of their stored input state.
+
+Design sketch region fragments on lines, arcs, and circles are reconstructed only
+when intersections prove the stated fragment count and the boundary closes uniquely.
+Unsupported intersection geometry or ambiguous cuts retain a named refusal. Trimmed
+boundaries then use the history writer's existing interior-point checks.

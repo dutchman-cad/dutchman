@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
+#[path = "fragments.rs"]
+mod fragments;
+
 use super::json::{kind, payload, rows, text, vector, xyz};
 
 /// The planar sketches of a design, projected on demand.
@@ -314,6 +317,41 @@ fn curve(curve: &Value) -> Result<Value, String> {
 }
 
 impl Sketches<'_> {
+    fn resolve_region(&self, sketch: &str, region: &Value) -> Result<Value, String> {
+        if !region
+            .get("outer")
+            .into_iter()
+            .chain(rows(region, "holes"))
+            .flat_map(|r| r.as_array().into_iter().flatten())
+            .any(|e| e.get("fragment").is_some())
+        {
+            return Ok(region.clone());
+        }
+        let entities = self
+            .entities
+            .get(sketch)
+            .ok_or("the region sketch has no curves")?;
+        let mut curves = BTreeMap::new();
+        for entity in entities {
+            if let Some(row) = entity_row(entity, sketch)? {
+                if let (Some(id), Some(g)) = (text(entity, "id"), row.get("geometry")) {
+                    curves.insert(id.to_owned(), g.clone());
+                }
+            }
+        }
+        let mut result = region.clone();
+        let object = result.as_object_mut().ok_or("the region is not stated")?;
+        object.insert(
+            "outer".into(),
+            fragments::ring(region.get("outer").unwrap_or(&Value::Null), &curves)?,
+        );
+        let holes = rows(region, "holes")
+            .map(|r| fragments::ring(r, &curves))
+            .collect::<Result<Vec<_>, _>>()?;
+        object.insert("holes".into(), json!(holes));
+        Ok(result)
+    }
+
     fn boundaries(&self, sketch: &str) -> Vec<Value> {
         let mut boundaries = Vec::new();
         for region in self.regions.get(sketch).into_iter().flatten() {
@@ -326,10 +364,11 @@ impl Sketches<'_> {
             ) {
                 // A trimmed ring is a boundary of an arrangement region, not a
                 // loop of whole carrier curves. Keep it on the consumer only.
-                if ring
-                    .as_array()
-                    .is_some_and(|edges| edges.iter().any(|edge| edge.get("interval").is_some()))
-                {
+                if ring.as_array().is_some_and(|edges| {
+                    edges.iter().any(|edge| {
+                        edge.get("interval").is_some() || edge.get("fragment").is_some()
+                    })
+                }) {
                     continue;
                 }
                 let boundary = json!(ring
@@ -407,6 +446,11 @@ impl Sketches<'_> {
             .flatten()
             .filter_map(|pick| pick.pointer("/target/value/region"))
             .map(|region| {
+                let resolved = match self.resolve_region(sketch, region) {
+                    Ok(region) => region,
+                    Err(reason) => return json!({"kind":"unresolved", "reason":reason}),
+                };
+                let region = &resolved;
                 if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
                     let edges: Vec<_> = region.get("outer").into_iter().chain(
                         region.get("holes").and_then(Value::as_array).into_iter().flatten())

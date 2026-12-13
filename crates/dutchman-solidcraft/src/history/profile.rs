@@ -1134,6 +1134,13 @@ fn regions(
                 }
                 outers.push(outer);
             }
+            Some("unresolved") => {
+                return Err(region
+                    .get("reason")
+                    .and_then(Value::as_str)
+                    .unwrap_or("its selected region is not supported yet")
+                    .to_owned())
+            }
             _ => return Err("its profile regions are malformed".to_owned()),
         }
     }
