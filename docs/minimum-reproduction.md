@@ -160,3 +160,8 @@ Limit: Feature or sketch history is unavailable in the retained unit; stored geo
 
 Send only anonymous.json, and the small rebuilt file if it reproduces and you are free to share it. Never send the original file. Never send local-key.json.
 ```
+
+When turning a reproduction into an in-code history fixture, assemble its complete sketch
+geometry and profile loops before translating it to design records. A selection translated
+while its boundary curves are missing may become an unresolved operation; adding curves
+afterward does not restore that selection.

@@ -6819,8 +6819,7 @@ fn solidcraft_replays_a_native_annulus_with_its_hole() {
 fn panel_region() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
         "regions": [{"kind": "loops", "outer": 0, "holes": (2..22).rev().collect::<Vec<_>>()}]}});
-    let mut model = cube_with_history(10.0, profile, None);
-    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let mut wire = cube_wire_with_history(10.0, profile, None);
     let m = &mut wire["model"];
     m["sketch_constraints"] = json!([]);
     let mut entities = vec![
@@ -6862,8 +6861,7 @@ fn panel_region() -> Model {
     }
     m["sketch_entities"] = json!(entities);
     m["sketches"][0]["profiles"] = json!(profiles);
-    model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
-    model
+    cube_model(&wire)
 }
 
 #[test]
@@ -22359,9 +22357,12 @@ fn projected(model: Model) -> (Value, Report) {
         &model,
         &SolidCraftWriter::new().verification(Verification::Off),
     );
-    for loss in written.losses() {
-        report.push(loss.severity, loss.subject.clone(), loss.detail.clone());
+    // Report::append carries diagnostics and verification metadata, but deliberately
+    // does not replace an outcome. Keep the writer's outcome explicitly as well.
+    if let Some(outcome) = written.outcome() {
+        report.set_outcome(outcome.clone());
     }
+    report.append(written);
     (document, report)
 }
 
