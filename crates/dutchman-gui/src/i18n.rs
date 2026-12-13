@@ -47,6 +47,25 @@ macro_rules! texts {
 }
 
 texts! {
+    BatchPerfect => "batch.perfect" [count],
+    BatchOpen => "batch.open",
+    BatchProblems => "batch.problems" [count],
+    BatchNotes => "batch.notes" [count],
+    BatchNotesShape => "batch.notes_shape",
+    BatchSend => "batch.send" [count],
+    BatchConsent => "batch.consent",
+    BatchConfirm => "batch.confirm",
+    BatchCancel => "batch.cancel",
+    BatchPerfectActionOne => "batch.perfect_action_one",
+    BatchProblemsActionOne => "batch.problems_action_one",
+    BatchPerfectAction => "batch.perfect_action",
+    BatchProblemsAction => "batch.problems_action",
+    BatchReviewTitle => "batch.review_title",
+    BatchAttachedSource => "batch.attached_source" [size, limit],
+    BatchSummary => "batch.summary",
+    BatchUnsent => "batch.unsent",
+    BatchReady => "batch.ready",
+
     ExpectFusion => "expect.fusion",
     ExpectOnshape => "expect.onshape",
     ExpectFusionMore => "expect.fusion_more",
@@ -1076,6 +1095,23 @@ mod tests {
     use std::collections::BTreeSet;
 
     use super::*;
+
+    #[test]
+    fn batch_file_label_shows_size_and_limit_in_both_languages() {
+        for (locale, expected) in [
+            (Locale::En, "File: 47 B (limit 25 MiB)"),
+            (Locale::De, "Datei: 47 B (Limit 25 MiB)"),
+        ] {
+            assert_eq!(
+                format(
+                    locale,
+                    Text::BatchAttachedSource,
+                    &[("size", "47 B"), ("limit", "25 MiB")]
+                ),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn onshape_pacing_decimals_follow_the_language() {
