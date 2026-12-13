@@ -4,6 +4,9 @@ use std::collections::BTreeMap;
 
 use serde_json::{json, Value};
 
+#[path = "fragments.rs"]
+mod fragments;
+
 use super::json::{kind, payload, rows, text, vector, xyz};
 
 /// The planar sketches of a design, projected on demand.
@@ -314,6 +317,41 @@ fn curve(curve: &Value) -> Result<Value, String> {
 }
 
 impl Sketches<'_> {
+    fn resolve_region(&self, sketch: &str, region: &Value) -> Result<Value, String> {
+        if !region
+            .get("outer")
+            .into_iter()
+            .chain(rows(region, "holes"))
+            .flat_map(|r| r.as_array().into_iter().flatten())
+            .any(|e| e.get("fragment").is_some())
+        {
+            return Ok(region.clone());
+        }
+        let entities = self
+            .entities
+            .get(sketch)
+            .ok_or("the region sketch has no curves")?;
+        let mut curves = BTreeMap::new();
+        for entity in entities {
+            if let Some(row) = entity_row(entity, sketch)? {
+                if let (Some(id), Some(g)) = (text(entity, "id"), row.get("geometry")) {
+                    curves.insert(id.to_owned(), g.clone());
+                }
+            }
+        }
+        let mut result = region.clone();
+        let object = result.as_object_mut().ok_or("the region is not stated")?;
+        object.insert(
+            "outer".into(),
+            fragments::ring(region.get("outer").unwrap_or(&Value::Null), &curves)?,
+        );
+        let holes = rows(region, "holes")
+            .map(|r| fragments::ring(r, &curves))
+            .collect::<Result<Vec<_>, _>>()?;
+        object.insert("holes".into(), json!(holes));
+        Ok(result)
+    }
+
     fn boundaries(&self, sketch: &str) -> Vec<Value> {
         let mut boundaries = Vec::new();
         for region in self.regions.get(sketch).into_iter().flatten() {
@@ -324,6 +362,15 @@ impl Sketches<'_> {
                     .into_iter()
                     .flatten(),
             ) {
+                // A trimmed ring is a boundary of an arrangement region, not a
+                // loop of whole carrier curves. Keep it on the consumer only.
+                if ring.as_array().is_some_and(|edges| {
+                    edges.iter().any(|edge| {
+                        edge.get("interval").is_some() || edge.get("fragment").is_some()
+                    })
+                }) {
+                    continue;
+                }
                 let boundary = json!(ring
                     .as_array()
                     .into_iter()
@@ -332,6 +379,31 @@ impl Sketches<'_> {
                     .collect::<Vec<_>>());
                 if !boundaries.contains(&boundary) {
                     boundaries.push(boundary);
+                }
+            }
+        }
+        // A closed circle supplies its own whole boundary even when no consumer
+        // has a resolved region. The writer still proves nesting and uniqueness
+        // before interpreting a native selection as an even-odd region.
+        if boundaries.is_empty() {
+            let entities = self.entities.get(sketch).map_or(&[][..], Vec::as_slice);
+            if entities.len() > 2048 {
+                return boundaries;
+            }
+            for entity in entities {
+                if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+                    continue;
+                }
+                if entity_row(entity, sketch)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|row| {
+                        row.pointer("/geometry/kind").and_then(Value::as_str) == Some("circle")
+                    })
+                {
+                    boundaries.push(json!([{"entity":entity.get("id"),"reversed":false}]));
+                } else {
+                    return Vec::new();
                 }
             }
         }
@@ -347,11 +419,7 @@ impl Sketches<'_> {
             .filter_map(|p| {
                 let target = p.get("target")?;
                 (kind(target) == Some("native"))
-                    .then(|| {
-                        payload(target)
-                            .pointer("/value/value")
-                            .and_then(Value::as_str)
-                    })
+                    .then(|| p.pointer("/native/value/value").and_then(Value::as_str))
                     .flatten()
             })
             .collect();
@@ -378,6 +446,20 @@ impl Sketches<'_> {
             .flatten()
             .filter_map(|pick| pick.pointer("/target/value/region"))
             .map(|region| {
+                let resolved = match self.resolve_region(sketch, region) {
+                    Ok(region) => region,
+                    Err(reason) => return json!({"kind":"unresolved", "reason":reason}),
+                };
+                let region = &resolved;
+                if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
+                    let edges: Vec<_> = region.get("outer").into_iter().chain(
+                        region.get("holes").and_then(Value::as_array).into_iter().flatten())
+                        .filter_map(Value::as_array).flatten().collect();
+                    eprintln!("REGION_COUNTS design_edges={} fragments={} intervals={} directions={}",
+                        edges.len(), edges.iter().filter(|e| e.get("fragment").is_some()).count(),
+                        edges.iter().filter(|e| e.get("interval").is_some()).count(),
+                        edges.iter().filter(|e| e.get("reversed").is_some()).count());
+                }
                 // Keep each consumer's boundaries local to its selection. A different
                 // consumer may select a trimmed portion of the same sketch.
                 let ring = |boundary: &Value| {
@@ -400,7 +482,7 @@ impl Sketches<'_> {
                     let boundaries = self.boundaries(sketch);
                     let index = |ring: &Value| {
                         let value = json!(ring.as_array().into_iter().flatten().map(|edge|
-                            json!({"entity":edge.get("entity"),"reversed":false})).collect::<Vec<_>>());
+                            json!({"entity":edge.get("entity"),"reversed":edge.get("reversed").and_then(Value::as_bool).unwrap_or(false)})).collect::<Vec<_>>());
                         boundaries.iter().position(|candidate| *candidate == value)
                     };
                     return json!({"kind":"loops", "outer":region.get("outer").and_then(index),
@@ -590,6 +672,29 @@ mod selection_tests {
                 "s"
             ),
             json!({"kind":"sketch","value":"s"})
+        );
+    }
+}
+
+#[cfg(test)]
+mod trimmed_boundary_tests {
+    use super::*;
+
+    #[test]
+    fn trimmed_region_carriers_are_not_whole_sketch_loops() {
+        let region = json!({"outer":[{"entity":"a","interval":[0.,0.5]},
+            {"entity":"b","interval":[0.5,1.]}],"holes":[]});
+        let selection = json!({"picks":{"kind":"named","value":[{"target":{
+            "kind":"sketch_region","value":{"sketch":"s","region":region}}}]}});
+        let design = json!({"features":[{"definition":{"operation":{"value":{
+            "profile":selection}}}}]});
+        let sketches = Sketches::new(&design);
+        assert!(sketches.boundaries("s").is_empty());
+        assert_eq!(
+            sketches
+                .selected(&selection, "s")
+                .pointer("/value/regions/0/kind"),
+            Some(&json!("trimmed"))
         );
     }
 }

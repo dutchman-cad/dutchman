@@ -12,6 +12,20 @@ pub(super) fn project(
     topologies: &[Value],
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    let faces = match family {
+        "shell" => op.get("removed"),
+        "draft" => op.pointer("/sets/0/faces"),
+        _ => None,
+    };
+    if faces
+        .is_some_and(|faces| faces.pointer("/at/kind").and_then(Value::as_str) == Some("current"))
+    {
+        return Err(match family {
+            "shell" => "shell requires faces from its own input topology",
+            _ => "a draft requires faces from its own input topology",
+        }
+        .into());
+    }
     let mut states = topologies
         .iter()
         .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
