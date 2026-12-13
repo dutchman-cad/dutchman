@@ -437,9 +437,10 @@ pub(super) fn ring(
             let Some(other) = text(row, "entity").and_then(|id| curves.get(id)) else {
                 return false;
             };
-            let midpoint = row.get("interval").and_then(Value::as_array).and_then(|v| {
-                Some((v.first()?.as_f64()? + v.get(1)?.as_f64()?) / 2.)
-            });
+            let midpoint = row
+                .get("interval")
+                .and_then(Value::as_array)
+                .and_then(|v| Some((v.first()?.as_f64()? + v.get(1)?.as_f64()?) / 2.));
             c.same_carrier(*other)
                 && ((near(*start, c.at(a)) && near(*end, c.at(b)))
                     || (near(*end, c.at(a)) && near(*start, c.at(b))))
