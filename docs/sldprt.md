@@ -34,6 +34,12 @@ unresolved and reported. Sketch features now bind their sketch, so history stays
 up to the first feature that doesn't map yet; the [blockers below](#what-still-stops-history)
 name that feature for each kind.
 
+Built-in datum planes with a stated principal-plane reference retain their standard
+origin and axis directions even when cadmpeg leaves the resolved placement cache empty.
+Sketches placed on those datums can use the same frame when they have no stored
+transform. Stored resolved frames take precedence; unstated placements still stop
+editable history with a named reason.
+
 ## Parts (`.sldprt`)
 
 A solid region with closed internal voids goes through the STEP fallback as one solid with

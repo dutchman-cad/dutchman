@@ -1,5 +1,5 @@
 //! Datum features for the history projection. Stored resolved values are authoritative; this
-//! is not a construction solver.
+//! is not a construction solver. Unmodified principal-plane picks also state a placement.
 use serde_json::{json, Value};
 
 use super::json::{kind, payload};
@@ -81,14 +81,88 @@ fn row(feature: &Value) -> Result<Datum, String> {
             construction
                 .get("resolved")
                 .filter(|v| !v.is_null())
-                .ok_or("its plane origin is not resolved")?
-                .clone(),
+                .cloned()
+                .or_else(|| {
+                    (name == "plane")
+                        .then(|| principal_frame(construction))
+                        .flatten()
+                })
+                .ok_or("its plane origin is not resolved")?,
         );
     }
     Ok(Datum {
         element: name.to_owned(),
         resolved,
     })
+}
+
+/// A single unmodified coincidence reference; extra constraints or placement steps
+/// require a resolved value rather than a guessed construction result.
+pub(super) fn coincident_target(construction: &Value) -> Option<&Value> {
+    if !construction.get("after")?.as_array()?.is_empty()
+        || !construction.get("resolved_in")?.as_object()?.is_empty()
+        || ["solution", "mode"]
+            .iter()
+            .any(|key| construction.get(key).is_some_and(|v| !v.is_null()))
+    {
+        return None;
+    }
+    let [input] = construction.get("inputs")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if input.pointer("/role/subject")?.as_str()? != "whole"
+        || input.pointer("/role/relation/kind")?.as_str()? != "coincident"
+        || ["value", "reversed"]
+            .iter()
+            .any(|key| input.get(key).is_some_and(|v| !v.is_null()))
+    {
+        return None;
+    }
+    let reference = input.get("reference")?;
+    if kind(reference)? != "picks" {
+        return None;
+    }
+    let selection = payload(reference);
+    if selection.pointer("/at/kind")?.as_str()? != "input"
+        || selection.get("native").is_some_and(|v| !v.is_null())
+    {
+        return None;
+    }
+    let picks = selection.get("picks")?;
+    if kind(picks)? != "named" {
+        return None;
+    }
+    let [pick] = payload(picks).as_array()?.as_slice() else {
+        return None;
+    };
+    if ["context", "native", "domain", "witness", "resolved"]
+        .iter()
+        .any(|key| pick.get(key).is_some_and(|v| !v.is_null()))
+    {
+        return None;
+    }
+    pick.get("target")
+}
+
+/// Preserve the older SolidWorks principal datum frames, including their axis
+/// directions: Front/XY, Top/XZ and Right/YZ in the design reader's vocabulary.
+pub(super) fn principal_frame(construction: &Value) -> Option<Value> {
+    let target = coincident_target(construction)?;
+    if kind(target)? != "principal" {
+        return None;
+    }
+    let target = payload(target);
+    if target.get("container").is_some_and(|v| !v.is_null()) {
+        return None;
+    }
+    let (normal, x) = match target.get("entity")?.as_str()? {
+        "xy_plane" => ([0.0, -1.0, 0.0], [0.0, 0.0, -1.0]),
+        "xz_plane" => ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        "yz_plane" => ([1.0, 0.0, 0.0], [0.0, 0.0, -1.0]),
+        _ => return None,
+    };
+    Some(json!({"origin": super::json::xyz([0.0; 3]),
+        "normal": super::json::xyz(normal), "x_axis": super::json::xyz(x)}))
 }
 
 /// The model-history operation of a datum feature: a plane, an axis or a point, as the
@@ -164,7 +238,7 @@ fn bounded(value: &Value) -> Result<(), String> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
     fn feature(element: &str, resolved: Value) -> Value {
@@ -181,6 +255,63 @@ mod tests {
     fn plane() -> Value {
         json!({"origin":{"x":0.0,"y":0.0,"z":4.0},"normal":{"x":0.0,"y":0.0,"z":1.0},
             "x_axis":{"x":1.0,"y":0.0,"z":0.0}})
+    }
+
+    pub(crate) fn principal(entity: &str) -> Value {
+        let mut wire = feature("plane", Value::Null);
+        wire.pointer_mut("/definition/operation/value/element/value")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("resolved");
+        wire["definition"]["operation"]["value"]["element"]["value"]["inputs"] = json!([{
+            "role":{"subject":"whole","relation":{"kind":"coincident"}},
+            "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":{"kind":"principal",
+                    "value":{"entity":entity}}}]}}}
+        }]);
+        wire
+    }
+
+    #[test]
+    fn principal_planes_keep_the_older_main_axis_directions() {
+        for (entity, normal, x) in [
+            ("xy_plane", [0., -1., 0.], [0., 0., -1.]),
+            ("xz_plane", [0., 0., 1.], [1., 0., 0.]),
+            ("yz_plane", [1., 0., 0.], [0., 0., -1.]),
+        ] {
+            let projected = project(&principal(entity)).unwrap();
+            assert_eq!(
+                projected["value"]["frame"],
+                json!({
+                "origin":super::super::json::xyz([0.;3]),
+                "normal":super::super::json::xyz(normal),
+                "u_axis":super::super::json::xyz(x)})
+            );
+        }
+    }
+
+    #[test]
+    fn principal_inputs_do_not_replace_a_resolved_frame() {
+        let mut wire = principal("xy_plane");
+        wire["definition"]["operation"]["value"]["element"]["value"]["resolved"] = plane();
+        assert_eq!(row(&wire).unwrap().resolved, vec![plane()]);
+    }
+
+    #[test]
+    fn modified_or_nonlocal_principal_constructions_need_a_resolved_frame() {
+        let original = principal("xy_plane");
+        for (path, value) in [
+            ("/definition/operation/value/element/value/inputs/0/reversed", json!(true)),
+            ("/definition/operation/value/element/value/inputs/0/reference/value/picks/value/0/target/value/container", json!("other")),
+            ("/definition/operation/value/element/value/inputs/0/role/subject", json!("origin")),
+        ] {
+            let mut wire = original.clone();
+            // Optional fields are absent on the wire; insert them on their parent.
+            let (parent, key) = path.rsplit_once('/').unwrap();
+            wire.pointer_mut(parent).unwrap().as_object_mut().unwrap().insert(key.into(), value);
+            assert!(project(&wire).is_err());
+        }
     }
 
     #[test]
@@ -242,7 +373,14 @@ mod tests {
     #[test]
     fn an_unresolved_datum_is_declined() {
         let mut wire = feature("plane", plane());
-        wire["definition"]["operation"]["value"]["element"]["value"]["resolved"] = Value::Null;
-        assert!(row(&wire).is_err());
+        wire.pointer_mut("/definition/operation/value/element/value")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("resolved");
+        assert_eq!(
+            project(&wire).unwrap_err(),
+            "its plane origin is not resolved"
+        );
     }
 }

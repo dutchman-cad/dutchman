@@ -11,6 +11,7 @@ use super::json::{kind, payload, rows, text, vector, xyz};
 
 /// The planar sketches of a design, projected on demand.
 pub(super) struct Sketches<'a> {
+    planes: BTreeMap<&'a str, Value>,
     sketches: BTreeMap<&'a str, &'a Value>,
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
     entities: BTreeMap<&'a str, Vec<&'a Value>>,
@@ -57,10 +58,53 @@ impl<'a> Sketches<'a> {
                 }
             }
         }
+        let planes = rows(design, "features")
+            .filter_map(|feature| {
+                let construction = feature.pointer("/definition/operation/value/element")?;
+                if kind(construction)? != "plane" {
+                    return None;
+                }
+                // Only principal datums take this fallback; arbitrary plane coincidence
+                // does not establish a sketch's in-plane origin and axes.
+                super::datum::principal_frame(payload(construction))?;
+                let projected = super::datum::project(feature).ok()?;
+                Some((
+                    text(feature, "id")?,
+                    projected.pointer("/value/frame")?.clone(),
+                ))
+            })
+            .collect();
         Self {
+            planes,
             sketches,
             entities,
             regions,
+        }
+    }
+
+    fn placement(&self, sketch: &Value) -> Value {
+        let placed = placement(sketch);
+        if placed.get("kind").and_then(Value::as_str) == Some("resolved") {
+            return placed;
+        }
+        let fallback = || {
+            let plane = sketch.get("plane")?;
+            if kind(plane)? != "placed" || plane.get("resolved").is_some_and(|v| !v.is_null()) {
+                return None;
+            }
+            let target = super::datum::coincident_target(plane)?;
+            if kind(target)? != "datum" {
+                return None;
+            }
+            let target = payload(target);
+            if target.get("part").is_some_and(|v| !v.is_null()) {
+                return None;
+            }
+            self.planes.get(text(target, "feature")?).cloned()
+        };
+        match fallback() {
+            Some(frame) => json!({"kind":"resolved", "frame":frame}),
+            None => placed,
         }
     }
 
@@ -95,7 +139,7 @@ impl<'a> Sketches<'a> {
                 rows.push(row);
             }
         }
-        let mut row = json!({"id": sketch, "placement": placement(record), "profiles": self.boundaries(sketch)});
+        let mut row = json!({"id": sketch, "placement": self.placement(record), "profiles": self.boundaries(sketch)});
         if let (Some(name), Some(object)) = (text(record, "name"), row.as_object_mut()) {
             object.insert("name".to_owned(), json!(name));
         }
@@ -742,5 +786,48 @@ mod trimmed_boundary_tests {
                 .pointer("/value/regions/0/kind"),
             Some(&json!("trimmed"))
         );
+    }
+}
+
+#[cfg(test)]
+mod principal_placement_tests {
+    use super::*;
+
+    #[test]
+    fn sketches_on_principal_datums_keep_the_datum_frame() {
+        for entity in ["xy_plane", "xz_plane", "yz_plane"] {
+            let datum = super::super::datum::tests::principal(entity);
+            let expected = super::super::datum::project(&datum).unwrap()["value"]["frame"].clone();
+            let design = json!({"features":[datum], "sketches":[{"id":"s", "plane":{
+                "kind":"placed", "inputs":[{
+                    "role":{"subject":"whole","relation":{"kind":"coincident"}},
+                    "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                        "picks":{"kind":"named","value":[{"target":{
+                            "kind":"datum","value":{"feature":"p"}}}]}}}
+                }], "after":[], "resolved_in":{}
+            }}]});
+            let (row, _, _) = Sketches::new(&design).build("s").unwrap();
+            assert_eq!(
+                row["placement"],
+                json!({"kind":"resolved","frame":expected})
+            );
+
+            let mut unstated = design.clone();
+            unstated["sketches"][0]["plane"]["inputs"] = json!([]);
+            let (row, _, _) = Sketches::new(&unstated).build("s").unwrap();
+            assert_eq!(row["placement"]["kind"], "unresolved");
+
+            let mut transformed = design.clone();
+            transformed["sketches"][0]["plane"]["resolved"] = json!({
+                "origin":{"x":2.,"y":3.,"z":4.},
+                "x_axis":{"x":1.,"y":0.,"z":0.},
+                "y_axis":{"x":0.,"y":1.,"z":0.},
+                "z_axis":{"x":0.,"y":0.,"z":1.}});
+            let (row, _, _) = Sketches::new(&transformed).build("s").unwrap();
+            assert_eq!(
+                row["placement"]["frame"]["origin"],
+                json!({"x":2.,"y":3.,"z":4.})
+            );
+        }
     }
 }
