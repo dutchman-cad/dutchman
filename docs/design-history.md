@@ -141,3 +141,8 @@ editable.
 A linked plane datum uses its resolved plane or an earlier resolved source datum.
 A captured plane witness is used only with a current preceding evaluation. Its link
 remains a dependency; broken links and unresolved placements still stop history.
+
+Synthetic ownership fixtures use complete codec/namespace identities and the
+neutral expression grammar (`1[mm]`), with explicit unit declarations and resolved
+caches. Current body selections use typed feature-result picks plus resolved
+body identities so target-set checks reach the intended historical input state.

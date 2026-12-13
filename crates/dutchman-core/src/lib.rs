@@ -1384,16 +1384,16 @@ mod tests {
             let mut model = cube.clone();
             let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             let linked = |key: &str| {
-                json!({"id": format!("f3d:synthetic:definition#{key}"),
+                json!({"id": format!("f3d:synthetic:fixture:definition#{key}"),
                     "storage": {"kind": "external", "path": format!("{key}.f3d")},
                     "bom_properties": {}, "bodies": [], "occurrences": [], "instance_bodies": []})
             };
             wire["model"]["product_definitions"] = json!([
-                {"id": "synthetic:definition#file", "storage": {"kind": "file", "document": {}},
+                {"id": "synthetic:fixture:definition#file", "storage": {"kind": "file", "document": {}},
                     "bom_properties": {}, "bodies": [], "instance_bodies": [],
                     "occurrences": ["f3d:synthetic:occurrence#local",
                         "f3d:synthetic:occurrence#posed", "f3d:synthetic:occurrence#moved"]},
-                {"id": "synthetic:definition#local", "storage": {"kind": "embedded"},
+                {"id": "synthetic:fixture:definition#local", "storage": {"kind": "embedded"},
                     "bom_properties": {}, "bodies": [body], "occurrences": [],
                     "instance_bodies": []},
                 linked("posed"),
@@ -1403,13 +1403,23 @@ mod tests {
                 json!({"id": format!("f3d:synthetic:occurrence#{key}"), "name": name,
                     "prototype": definition, "transform": at(x), "overrides": []})
             };
-            let mut moved = placed("moved", "f3d:synthetic:definition#moved", "Moved", 20.0);
+            let mut moved = placed(
+                "moved",
+                "f3d:synthetic:fixture:definition#moved",
+                "Moved",
+                20.0,
+            );
             if !stated {
                 moved.as_object_mut().unwrap().remove("transform");
             }
             wire["model"]["occurrences"] = json!([
-                placed("local", "synthetic:definition#local", "Local", 0.0),
-                placed("posed", "f3d:synthetic:definition#posed", "Posed", 10.0),
+                placed("local", "synthetic:fixture:definition#local", "Local", 0.0),
+                placed(
+                    "posed",
+                    "f3d:synthetic:fixture:definition#posed",
+                    "Posed",
+                    10.0
+                ),
                 moved
             ]);
             wire["native"]["f3d"]["display_poses"] = json!([{

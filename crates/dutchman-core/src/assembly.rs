@@ -6469,8 +6469,10 @@ mod tests {
         wire["design"]["parameters"] = json!([{
             "id": "synthetic:model:parameter#length", "name": "length", "expression": "1 mm",
             "scope":"synthetic:fixture:definition#file", "position":0,
+            "unit":[{"symbol":"mm","power":1}],
+            "value":{"kind":"number","value":1.0},
             "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
-            "definition":{"kind":"expression","value":{"kind":"neutral","value":{"text":"1 mm","refs":[],"measures":[]}}}
+            "definition":{"kind":"expression","value":{"kind":"neutral","value":{"text":"1[mm]","refs":[],"measures":[]}}}
         }]);
         let with_loose = Model {
             ir: crate::ir_wire::from_value(wire).unwrap(),

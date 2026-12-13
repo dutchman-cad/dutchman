@@ -1195,6 +1195,9 @@ fn resolve_blend_edge<'a>(
     if kind(target) == Some("native") && pick.get("witness").is_none_or(Value::is_null) {
         return Err("its edge pick has no resolved input edge or witness".into());
     }
+    if members.is_empty() {
+        return Err("its selected edges are not in its historical input topology".into());
+    }
     let mut candidates = Vec::new();
     for id in members.iter().filter_map(Value::as_str) {
         let matches = match kind(target) {
@@ -1873,7 +1876,7 @@ mod boolean_target_tests {
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
         let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
             "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
-            "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"test:geometry:body#1"}}]}}}});
+            "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"test:design:feature#producer"},"resolved":[{"kind":"body","value":"test:geometry:body#1"}]}]}}}});
         assert!(extrude_op(&output, "consumer", &plan)
             .unwrap_err()
             .contains("missing"));
