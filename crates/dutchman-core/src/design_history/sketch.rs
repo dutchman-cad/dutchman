@@ -333,6 +333,10 @@ impl Sketches<'_> {
             .ok_or("the region sketch has no curves")?;
         let mut curves = BTreeMap::new();
         for entity in entities {
+            // Construction geometry does not partition a sketch's profile arrangement.
+            if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+                continue;
+            }
             if let Some(row) = entity_row(entity, sketch)? {
                 if let (Some(id), Some(g)) = (text(entity, "id"), row.get("geometry")) {
                     curves.insert(id.to_owned(), g.clone());
@@ -445,18 +449,35 @@ impl Sketches<'_> {
             .into_iter()
             .flatten()
             .filter_map(|pick| pick.pointer("/target/value/region"))
-            .map(|region| {
+            .enumerate()
+            .map(|(region_index, region)| {
                 let resolved = match self.resolve_region(sketch, region) {
                     Ok(region) => region,
-                    Err(reason) => return json!({"kind":"unresolved", "reason":reason}),
+                    Err(reason) => {
+                        if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
+                            let curve_kind = ["point", "reference_line", "ellipse", "elliptical_arc", "nurbs"]
+                                .into_iter().find(|kind| reason.contains(&format!("intersections with {kind} "))).unwrap_or("other");
+                            let check = if reason.contains("cut count mismatch") { "cut_count" }
+                                else if reason.contains("close uniquely") { "ambiguous_chain" }
+                                else if reason.contains("does not close") { "open_chain" }
+                                else if reason.contains("intersections with") { "curve_kind" }
+                                else if reason.contains("coincident") { "coincident_carriers" }
+                                else { "missing_or_unsupported_data" };
+                            let edges: Vec<_> = region.get("outer").into_iter().chain(rows(region, "holes"))
+                                .flat_map(|r| r.as_array().into_iter().flatten()).collect();
+                            eprintln!("REGION_COUNTS region={} rejected={} curve_kind={} edges={} fragments={}", region_index, check, curve_kind, edges.len(),
+                                edges.iter().filter(|e| e.get("fragment").is_some()).count());
+                        }
+                        return json!({"kind":"unresolved", "reason":reason});
+                    },
                 };
                 let region = &resolved;
                 if std::env::var_os("DUTCHMAN_REGION_COUNTS").is_some() {
                     let edges: Vec<_> = region.get("outer").into_iter().chain(
                         region.get("holes").and_then(Value::as_array).into_iter().flatten())
                         .filter_map(Value::as_array).flatten().collect();
-                    eprintln!("REGION_COUNTS design_edges={} fragments={} intervals={} directions={}",
-                        edges.len(), edges.iter().filter(|e| e.get("fragment").is_some()).count(),
+                    eprintln!("REGION_COUNTS region={} design_edges={} fragments={} intervals={} directions={}",
+                        region_index, edges.len(), edges.iter().filter(|e| e.get("fragment").is_some()).count(),
                         edges.iter().filter(|e| e.get("interval").is_some()).count(),
                         edges.iter().filter(|e| e.get("reversed").is_some()).count());
                 }
@@ -641,6 +662,31 @@ mod curve_tests {
 #[cfg(test)]
 mod selection_tests {
     use super::*;
+
+    #[test]
+    fn construction_curves_do_not_split_profile_fragments() {
+        let circle = |id: &str, x: f64, construction: bool| {
+            json!({
+            "id":id,"sketch":"s","construction":construction,
+            "definition":{"kind":"free","value":{"kind":"circle","value":{
+                "center":{"u":x,"v":0.},"radius":1.}}}})
+        };
+        let region = json!({"outer":[
+            {"entity":"a","fragment":{"index":1,"count":2}},
+            {"entity":"b","fragment":{"index":0,"count":2}}],"holes":[]});
+        let mut design = json!({"sketch_entities":[circle("a",0.,false),circle("b",1.,false)]});
+        let expected = Sketches::new(&design).resolve_region("s", &region).unwrap();
+        design["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(circle("guide", -1., true));
+        assert_eq!(
+            Sketches::new(&design).resolve_region("s", &region).unwrap(),
+            expected
+        );
+        design["sketch_entities"][2]["construction"] = json!(false);
+        assert!(Sketches::new(&design).resolve_region("s", &region).is_err());
+    }
 
     #[test]
     fn selected_regions_keep_holes_and_consumer_identity() {

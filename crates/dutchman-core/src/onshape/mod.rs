@@ -1062,6 +1062,11 @@ fn read_studio(
             );
         }
     }
+    if model.ir.geometry.bodies.is_empty() && history.sketches.is_empty() {
+        return Err(Error::Decode(
+            "this Onshape bundle has no final geometry or sketches to convert; fetch it again with its Part Studio history or STEP export".into(),
+        ));
+    }
     if let Err(reason) = history.install(&mut model.ir) {
         return Err(Error::Decode(format!(
             "the Onshape history could not be stated in the document: {reason}"
