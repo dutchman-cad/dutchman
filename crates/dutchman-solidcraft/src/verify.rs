@@ -735,9 +735,10 @@ pub fn solidcraft_status(target: SolidCraftVersion, found: Option<&str>) -> &'st
     let release = found;
     let [major, minor, _] = found;
     let found = [major, minor];
+    let [old_major, old_minor, _] = OLDEST_SOLIDCRAFT;
     if found > NEWEST_SOLIDCRAFT {
         "newer"
-    } else if release < OLDEST_SOLIDCRAFT {
+    } else if found < [old_major, old_minor] {
         "too_old"
     } else if release < target.0 {
         "older_than_target"
