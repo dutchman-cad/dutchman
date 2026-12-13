@@ -140,3 +140,8 @@ that a particular feature failed. Keep cadmpeg's reported severity: retaining
 STEP-backed synthetic test about unrelated history behavior, allow only this
 exact code alongside the expected diagnostics; keep checking every other loss.
 A test specifically proving pcurve fidelity must still require the witness.
+
+Shared writer loft fixtures can state a direct region reference or wrap it as a
+profile (optionally planar). Preserve the reference tag while translating both
+forms: selected regions must not become whole-sketch picks. Native sweep refusal
+tests assert the typed selection diagnostic, retaining the blocked-feature checks.

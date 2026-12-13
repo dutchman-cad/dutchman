@@ -874,7 +874,7 @@ fn sweeps_solidcraft_would_build_differently_flatten_the_history() {
         ),
         (
             json!({"path": {"kind": "native", "value": "n"}}),
-            "a path given by a native reference is not mapped yet",
+            "its path uses native selection records, which are not supported yet; select resolved sketch curves",
         ),
         (
             json!({"path": {"kind": "unresolved", "value": "n"}}),

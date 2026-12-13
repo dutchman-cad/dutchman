@@ -83,7 +83,13 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                         .flatten()
                         .filter(|s| s["kind"] != "point"),
                 ) {
-                    let profile = &original["value"];
+                    let profile = if original.get("kind").and_then(Value::as_str)
+                        == Some("profile")
+                    {
+                        original.get("value").unwrap_or(original)
+                    } else {
+                        original
+                    };
                     let profile = if profile["kind"] == "planar" {
                         &profile["value"]
                     } else {
@@ -757,20 +763,35 @@ mod loft_region_regressions {
                 [{"entity":"test:design:sketch-entity#2","reversed":true}]
             ]}]
         }});
-        let mut wire = json!({"design":{"sketch_entities":[],"features":[{
-            "id":"test:design:feature#1","definition":{"operation":{"kind":"loft",
-                "value":{"sections":[{"form":{"kind":"profile"}}]}}}
-        }]}});
-        translate(&source, &mut wire);
-        let selection = &wire["design"]["features"][0]["definition"]["operation"]["value"]
-            ["sections"][0]["form"];
-        // The loft form's enum tag wraps the ordered selection's fields.
-        let mut picks = selection.clone();
-        picks.as_object_mut().unwrap().remove("kind");
-        let _: cadmpeg_ir::design::selection::OrderedSelection =
-            serde_json::from_value(picks).unwrap();
-        let outer = &selection["picks"]["value"][0]["target"]["value"]["region"]["outer"];
-        assert_eq!(outer, &json!([{"entity":"test:design:sketch-entity#2"}]));
+        let section = source
+            .pointer("/model/features/0/definition/value/value/sections/0")
+            .unwrap()
+            .clone();
+        let profile = section.pointer("/value/value").unwrap().clone();
+        for section in [
+            section,
+            json!({"kind":"profile","value":profile.clone()}),
+            profile,
+        ] {
+            let mut case = source.clone();
+            *case
+                .pointer_mut("/model/features/0/definition/value/value/sections/0")
+                .unwrap() = section;
+            let mut wire = json!({"design":{"sketch_entities":[],"features":[{
+                "id":"test:design:feature#1","definition":{"operation":{"kind":"loft",
+                    "value":{"sections":[{"form":{"kind":"profile"}}]}}}
+            }]}});
+            translate(&case, &mut wire);
+            let selection = &wire["design"]["features"][0]["definition"]["operation"]["value"]
+                ["sections"][0]["form"];
+            // The loft form's enum tag wraps the ordered selection's fields.
+            let mut picks = selection.clone();
+            picks.as_object_mut().unwrap().remove("kind");
+            let _: cadmpeg_ir::design::selection::OrderedSelection =
+                serde_json::from_value(picks).unwrap();
+            let outer = &selection["picks"]["value"][0]["target"]["value"]["region"]["outer"];
+            assert_eq!(outer, &json!([{"entity":"test:design:sketch-entity#2"}]));
+        }
     }
 }
 
