@@ -3748,8 +3748,13 @@ fn a_hole_on_the_face_of_a_box_primitive_maps() {
 #[test]
 fn a_hole_on_a_face_the_box_primitive_lacks_still_refuses() {
     // The box stops at z = 8, so the face at z = 10 is not one of its faces.
-    let why = mapped_hole(&holed_box(8.0)).unwrap_err();
-    assert!(why.contains("SolidCraft's replay"), "{why}");
+    for (version, reason) in [
+        ("0.18.2", "not proven to exist before the hole"),
+        ("0.40.0", "SolidCraft's replay"),
+    ] {
+        let why = mapped_hole_at_version(&holed_box(8.0), Some(version)).unwrap_err();
+        assert!(why.contains(reason), "SolidCraft {version}: {why}");
+    }
 }
 
 #[test]
@@ -4524,10 +4529,18 @@ fn axis_through(origin: [f64; 3], axis: [f64; 3]) -> Value {
 }
 
 fn mapped_hole(model: &Model) -> Result<Value, String> {
-    let (document, report) = convert(
-        model,
-        &SolidCraftWriter::new().verification(Verification::Off),
-    );
+    mapped_hole_at_version(model, None)
+}
+
+fn mapped_hole_at_version(model: &Model, version: Option<&str>) -> Result<Value, String> {
+    let mut writer = SolidCraftWriter::new().verification(Verification::Off);
+    if let Some(version) = version {
+        // Exercise admission without depending on the installed CLI or replay result.
+        writer = writer
+            .target_version(Some(version.parse().unwrap()))
+            .replay(Verification::Off);
+    }
+    let (document, report) = convert(model, &writer);
     if history_line(&report).starts_with("4 of 4 features rebuilt") {
         Ok(document["features"][3].clone())
     } else {
@@ -4579,8 +4592,13 @@ fn a_hole_on_a_historical_plane_the_cube_never_had_is_refused() {
         ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
         ..model
     };
-    let why = mapped_hole(&model).unwrap_err();
-    assert!(why.contains("does not drill into its entry face"), "{why}");
+    for (version, reason) in [
+        ("0.18.2", "not proven to exist before the hole"),
+        ("0.40.0", "does not drill into its entry face"),
+    ] {
+        let why = mapped_hole_at_version(&model, Some(version)).unwrap_err();
+        assert!(why.contains(reason), "SolidCraft {version}: {why}");
+    }
 }
 
 /// A synthetic 10 mm box with a 2 mm fillet on its vertical origin edge, or
