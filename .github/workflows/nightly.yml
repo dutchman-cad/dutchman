@@ -298,6 +298,8 @@ jobs:
   # Each Mac target gets an Apple silicon runner; Intel stays cross-compiled. The Intel
   # build runs on a GitHub-hosted runner so the two targets never wait on one machine.
   macos-build:
+    env:
+      CARGO_BUILD_JOBS: 3
     needs: [changes, probe]
     if: needs.changes.outputs.build == 'true'
     strategy:

@@ -535,3 +535,17 @@ The candidate smoke check converts the synthetic `electronics-smoke.kicad_pcb` f
 the packaged Dutchman command and asserts a nonempty SolidCraft output. Intel macOS is
 cross-compiled; the universal app's command is checked on the Apple silicon runner.
 Release workflow changes need a green dry run from the branch before merge.
+
+### Release build latency
+
+The plan job only validates the tag/version. Full CI approval runs concurrently in
+`ci-gate` and still gates success; promotion independently checks CI on the exact SHA.
+Native programs link in separate jobs per target and binary, preserving the package
+feature union and release profile (thin LTO, 16 codegen units). A separate Windows
+native leg compiles the release updater harness. Packaging downloads these programs,
+restores Unix executable permissions, and runs the existing smoke and installer tests;
+Windows runs the precompiled updater harness. No shipped program is compiled by packaging.
+Native intermediate artifacts expire after three days; candidate release files retain
+thirty days. Warm dependency caches are required for the latency target; splitting links
+increases cold-cache runner work. Measure job/step timings and cache hits in a green full
+candidate dry run before merging workflow changes.
