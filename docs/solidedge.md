@@ -112,3 +112,5 @@ keeps an empty occurrence and reports the Solid Edge reference and folder search
 Selected join, cut and intersect targets can stay editable when they resolve to
 bodies made earlier in the history. Unread targets also work when the preceding
 plan proves there is exactly one body; ambiguous targets keep a named refusal.
+Each inferred single-body target also receives an info-level report note naming
+the feature and explaining the inference.

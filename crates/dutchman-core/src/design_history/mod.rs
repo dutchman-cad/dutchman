@@ -174,6 +174,8 @@ const SUBJECT: &str = "design history";
 pub const CODE_PROJECTED: &str = "design-history/projected";
 /// Final body identities that could not be attached to timeline producers.
 pub const CODE_UNBOUND_PARTS: &str = "design-history/parts-unbound";
+/// An unread Boolean target inferred from the only existing body.
+pub const CODE_INFERRED_TARGET: &str = "design-history/target-body-inferred";
 /// The loss code of a feature the projection leaves to the mapper as an unmapped feature.
 pub const CODE_FEATURE: &str = "design-history/feature-not-projected";
 /// The loss code of a history the projection declines as a whole.
@@ -905,6 +907,20 @@ impl Plan {
         let bound = binder.take();
         if built.is_ok() {
             header.bound = bound;
+            if matches!(kind(operation), Some("extrude" | "revolve"))
+                && ops::inferred_boolean_target(
+                    operation.pointer("/value/output").unwrap_or(&Value::Null),
+                    id,
+                    self,
+                )
+            {
+                report.push_coded(
+                    Severity::Info,
+                    header.name.clone(),
+                    CODE_INFERRED_TARGET,
+                    "its target body is not stated in the file; Dutchman used the only body that exists at this point in the history",
+                );
+            }
         }
         out.operation_feature(header, operation, built, report);
         if kind(operation) == Some("datum") {

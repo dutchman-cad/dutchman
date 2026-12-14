@@ -1530,8 +1530,23 @@ fn unread_join_targets_accept_one_proven_body_and_refuse_unknown_predecessors() 
             let op = operation(projected.last().unwrap());
             assert_eq!(op["kind"], "extrude");
             assert_eq!(op["value"]["op"], "join");
+            let notes: Vec<_> = report
+                .losses()
+                .iter()
+                .filter(|loss| loss.code.as_deref() == Some(super::CODE_INFERRED_TARGET))
+                .collect();
+            assert_eq!(notes.len(), 1);
+            assert_eq!(notes[0].severity, crate::Severity::Info);
+            assert_eq!(notes[0].subject, "Join");
+            assert!(notes[0]
+                .detail
+                .contains("only body that exists at this point"));
             continue;
         }
+        assert!(!report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some(super::CODE_INFERRED_TARGET)));
         assert_eq!(operation(rows(&ir).last().unwrap())["kind"], "native");
         assert!(report
             .losses()

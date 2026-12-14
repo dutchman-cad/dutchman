@@ -471,6 +471,17 @@ fn sole_earlier_body(feature: &str, plan: &Plan) -> bool {
     count == 1
 }
 
+/// The exact unread selection admitted as an existing single body, excluding
+/// the separate empty-part join that starts a new body.
+pub(super) fn inferred_boolean_target(output: &Value, feature: &str, plan: &Plan) -> bool {
+    output.pointer("/boolean/targets")
+        == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
+        && matches!(
+            extrude_op(output, feature, plan),
+            Ok("join" | "cut" | "intersect")
+        )
+}
+
 /// An unread selection needs a single-body proof, or a first join proven to
 /// start an empty part. Missing topology alone establishes neither.
 fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
