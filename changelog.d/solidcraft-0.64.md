@@ -1,4 +1,3 @@
 ### Command line and install
 
-- Convert for SolidCraft 0.64, the newest release.
-- See docs/history.md for compatibility and release notes.
+- Convert for SolidCraft 0.63 and 0.64; 0.64 is the newest release.
