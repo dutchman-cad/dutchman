@@ -79,9 +79,11 @@ a check that was replaced by a newer one, a server with no saved copy or a respo
 large, stay English for now.
 
 The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
-add-folder page and the reasons it gives when a folder can't be added or saved. The Onshape
-status, program names, and errors from the system, such as one from the start-at-login setting,
-stay English for now.
+add-folder page and the reasons it gives when a folder can't be added or saved. The first-screen heading, folder labels and dialogs, start-at-login control, notifications,
+relative check times and Onshape status also have German translations. Program names and
+errors from the system, such as one from the start-at-login setting, stay as supplied.
+The Sync screenshot test includes the German first screen at 1280×800, with bounds checks
+for its labels, buttons, and validation message.
 
 The **These files already exist** window, shown before a conversion that would replace files in
 the output folder, uses the catalogs for its heading, note, and buttons. The reason given for each
@@ -171,3 +173,11 @@ this override in an isolated child process.
 
 The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
 Program names come from the Electronics module and are not translated.
+
+The CI integration test `sync_window_german_screenshots` renders the Sync first screen
+at 1280×800 in English and German, in Day and Night themes, and checks every accessible
+label stays inside the window. Its `sync-window-german-first-screen-{en,de}-{Day,Night}.png`
+images and `sync-window-german-first-screen-en-de-{Day,Night}.png` comparisons use a distinct
+prefix from the Sync explanation screenshots. `sync-window-german-validation-de-{Day,Night}.png`
+shows the German message after Start is pressed without choosing a folder. These renders
+run in the screenshot workflow's `--test ui` target; the Sync unit tests remain in place.

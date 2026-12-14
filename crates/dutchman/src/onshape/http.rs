@@ -148,7 +148,7 @@ impl HttpClient for NetworkClient {
 }
 
 impl NetworkClient {
-    fn send_to(&self, request: &Request, origin: &str) -> Result<Response> {
+    pub(super) fn send_to(&self, request: &Request, origin: &str) -> Result<Response> {
         let query = if request.query.is_empty() {
             String::new()
         } else {
@@ -271,13 +271,32 @@ impl<C: HttpClient> Session<'_, C> {
                 error
             })?;
         }
-        for attempt in 0..=3 {
+        let mut refreshed = false;
+        let mut throttled = 0;
+        for attempt in 0..=4 {
             if self.calls >= self.max_calls {
                 return Err(self.error(ErrorKind::Budget, "Onshape call budget reached; raise it with --max-calls (MCP: max_calls) to continue using cached replies."));
             }
             if let Some(progress) = self.progress.as_mut() {
                 if progress.stop_requested() {
                     return Err(self.error(ErrorKind::Stopped, "Fetch stopped. What it fetched is kept; fetch the same link again to continue with only the missing calls."));
+                }
+            }
+            if attempt == 0 {
+                if let Auth::Managed(credential) = self.credentials {
+                    credential.prepare().map_err(|mut error| {
+                        error.calls = self.calls;
+                        error
+                    })?;
+                }
+            }
+            // A refresh can introduce secrets that the initial guard did not know.
+            if let Auth::Managed(_) = self.credentials {
+                for bytes in [path.as_bytes(), query.as_bytes(), body] {
+                    self.credentials.check_bytes(bytes).map_err(|mut error| {
+                        error.calls = self.calls;
+                        error
+                    })?;
                 }
             }
             self.client.before_request();
@@ -318,7 +337,7 @@ impl<C: HttpClient> Session<'_, C> {
                 return Err(self.error(ErrorKind::YearlyLimit, "Onshape's yearly API allowance is exhausted (HTTP 402); wait for renewal or contact Onshape about more calls."));
             }
             if response.status == 429 {
-                if attempt == 3 {
+                if throttled == 3 {
                     return Err(self.error(ErrorKind::Throttle, "Onshape is still throttling requests (HTTP 429) after three retries; retry later using the cache."));
                 }
                 let delay = response
@@ -344,8 +363,19 @@ impl<C: HttpClient> Session<'_, C> {
                 if self.calls >= self.max_calls {
                     return Err(self.error(ErrorKind::Budget, "Onshape call budget reached; raise it with --max-calls (MCP: max_calls) to retry the throttled request."));
                 }
+                throttled += 1;
                 self.client.sleep(delay);
                 continue;
+            }
+            if response.status == 401 && !refreshed {
+                if let Auth::Managed(credential) = self.credentials {
+                    credential.refresh().map_err(|mut error| {
+                        error.calls = self.calls;
+                        error
+                    })?;
+                    refreshed = true;
+                    continue;
+                }
             }
             if response.status == 401 || response.status == 403 {
                 return Err(self.error(ErrorKind::Auth, self.credentials.denied_message()));

@@ -836,3 +836,9 @@ rebuild features whose kernel results changed once on first open in 0.62.
 SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
 format 23, keeps the default target at 0.52, and preserves all existing writer
 settings and version gates.
+
+SolidCraft 0.64.0 lists no design-format change. Dutchman keeps design format 23,
+the default target at 0.52, and all existing writer settings and version gates.
+STEP import now places Onshape assembly parts where the file puts them and keeps
+part names; the release also fixes fillet, chamfer, shell, and Boolean kernel
+operations. These fixes do not relax Dutchman's existing history refusals.
