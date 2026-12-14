@@ -1387,10 +1387,23 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
                 state.get("selection_at").is_none()
             }
     };
-    // Keep the source topology proof when available. Otherwise preserve bounded
-    // face identities for proof against the writer's replayed input body.
-    if !topologies.iter().any(|state| matches_input(&state))
-        && selection.pointer("/at/kind").and_then(Value::as_str) == Some("input")
+    if topologies.len() > 10_000 {
+        return Err("its input topology exceeds the blend resolution limit".to_owned());
+    }
+    let mut inputs = topologies.iter().filter(matches_input);
+    let input = inputs.next();
+    if inputs.next().is_some() {
+        return Err("its historical input topology is ambiguous".to_owned());
+    }
+    // Evaluation deltas can retain input membership and symbolic names without
+    // legacy edge samples. Preserve bounded face picks for proof on the rebuilt
+    // body before this blend, rather than demanding absent legacy geometry.
+    if input.is_none_or(|state| {
+        state
+            .get("edge_geometry")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+    }) && selection.pointer("/at/kind").and_then(Value::as_str) == Some("input")
     {
         let bounded: Option<Vec<&Value>> = picks
             .iter()
@@ -1407,16 +1420,7 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
             return Ok(json!({"kind":"faces_edge","value":{"edges":edges}}));
         }
     }
-    if topologies.len() > 10_000 {
-        return Err("its input topology exceeds the blend resolution limit".to_owned());
-    }
-    let mut states = topologies.iter().filter(matches_input);
-    let state = states
-        .next()
-        .ok_or("its resolved historical input topology is missing")?;
-    if states.next().is_some() {
-        return Err("its historical input topology is ambiguous".to_owned());
-    }
+    let state = input.ok_or("its resolved historical input topology is missing")?;
     let members = state
         .get("edges")
         .and_then(Value::as_array)
@@ -1823,6 +1827,40 @@ mod blend_tests {
             &json!({"endpoints":witness["endpoints"]}),
             &sample
         ));
+    }
+
+    #[test]
+    fn bounded_blend_picks_survive_input_states_without_legacy_geometry() {
+        let face = |role| {
+            json!({"kind":"generated","value":{
+            "kind":"face","feature":"boss","role":{"kind":role}}})
+        };
+        let bounded = json!({"kind":"bounded","value":{
+            "faces":[face("start"),face("side")],"ends":[]}});
+        let pick = json!({"target":{"kind":"entity","value":bounded}});
+        let selection = json!({"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[pick]}});
+        let mut state = json!({"id":"before","input_of":"blend","edges":["e"]});
+        for geometry in [Value::Null, json!([])] {
+            state["edge_geometry"] = geometry;
+            let projected = blend_edges(&selection, "blend", &[state.clone()]).unwrap();
+            assert_eq!(projected["kind"], "faces_edge");
+            assert_eq!(projected["value"]["edges"], json!([bounded["value"]]));
+        }
+        assert!(
+            blend_edges(&selection, "blend", &[state.clone(), state.clone()])
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        // Stored samples remain authoritative when available.
+        state["edge_geometry"] = json!([{"edge":"e"}]);
+        assert!(blend_edges(&selection, "blend", &[state]).is_err());
+        let mut pinned = selection.clone();
+        pinned["at"] = json!({"kind":"pinned","value":"earlier"});
+        assert!(blend_edges(&pinned, "blend", &[]).is_err());
+        let mut scoped = selection;
+        scoped["picks"]["value"][0]["domain"] = json!({});
+        assert!(blend_edges(&scoped, "blend", &[]).is_err());
     }
 
     #[test]

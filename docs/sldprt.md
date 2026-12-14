@@ -289,3 +289,8 @@ curved faces against the source. Exact curved boundaries are not guaranteed. Thi
 is not proof that a surface was tessellated: planar faces can already be present in the
 stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
 analytic surfaces from those planes.
+
+Bounded generated-face picks for constant fillets and equal-distance chamfers can
+resolve against the rebuilt body before the blend even when the design input
+state has no legacy edge samples. See [SolidWorks blend picks](solidworks.md) for
+version requirements and refusal reasons.
