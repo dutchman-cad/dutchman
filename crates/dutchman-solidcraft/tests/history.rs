@@ -3239,6 +3239,47 @@ fn one_sided_revolves_follow_the_oriented_axis() {
 }
 
 #[test]
+fn negative_one_sided_revolves_reverse_the_proven_sweep() {
+    let mut emitted = Vec::new();
+    for sign in [1.0, -1.0] {
+        let model = ring_history(json!({"kind":"one_sided", "termination": {
+            "kind":"angle", "angle": sign * std::f64::consts::FRAC_PI_2}}));
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .target_version(Some("0.63.0".parse().unwrap()))
+                .verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{report:?}"
+        );
+        emitted.push(
+            document["features"][1]["angle"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches(" deg")
+                .parse::<f64>()
+                .unwrap(),
+        );
+    }
+    assert_eq!(emitted[0].abs(), 90.0);
+    assert_eq!(emitted[1], -emitted[0]);
+    let model = ring_history(json!({"kind":"one_sided", "termination": {
+        "kind":"angle", "angle": -std::f64::consts::FRAC_PI_2}}));
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .target_version(Some("0.54.0".parse().unwrap()))
+            .verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("before SolidCraft 0.63.0"),
+        "{report:?}"
+    );
+}
+
+#[test]
 fn one_sided_revolves_keep_selected_curves_and_a_sketch_axis() {
     for axis in [1.0, -1.0] {
         let mut model = ring_history(json!({"kind": "one_sided",

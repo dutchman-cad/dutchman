@@ -611,6 +611,8 @@ pub enum VersionGate {
     /// geometry. Every target before it already loses split-face history, so it adds no history
     /// notice.
     SquareFaceChamfer,
+    /// Negative source revolve angles composed with the proven sketch sweep side.
+    SignedRevolve,
     /// Extrude From and To Object on a flat face at a slant to the sketch.
     SlantedFaceExtent,
     /// Planar extrude face picks evaluated from circular or classified trims.
@@ -672,6 +674,7 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
+            Self::SignedRevolve => SolidCraftVersion([0, 63, 0]),
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,

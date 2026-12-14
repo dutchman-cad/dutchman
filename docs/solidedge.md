@@ -108,3 +108,8 @@ letter case), then searches the project and additional search folders with the u
 limits. Directories saved on another machine are not used. Keep linked files beside the
 assembly or provide their project/search folders. A missing or unreadable reference name
 keeps an empty occurrence and reports the Solid Edge reference and folder searched.
+
+For SolidCraft 0.63.0 or newer, resolved one-sided revolve history preserves literal negative angles by reversing the proven
+sweep direction. Zero angles, turns beyond a full revolution, and signed two-sided
+ends without a proven angular start retain the stored geometry. Chamfer reference
+faces and unordered Along stations remain unsupported.

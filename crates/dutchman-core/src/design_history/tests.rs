@@ -402,7 +402,12 @@ fn revolves_state_a_full_and_a_partial_turn() {
         json!({"kind": "between", "start": {"kind": "at_origin"},
             "end": {"kind": "amount", "value": lit(json!(v))}})
     };
-    for turn in [std::f64::consts::TAU, std::f64::consts::FRAC_PI_3] {
+    for turn in [
+        std::f64::consts::TAU,
+        std::f64::consts::FRAC_PI_3,
+        -std::f64::consts::FRAC_PI_3,
+        -std::f64::consts::TAU,
+    ] {
         let mut ir = design_only(
             vec![feature(1, "Ring", revolve(1, amount(turn)))],
             vec![square_sketch(1, 1)],
