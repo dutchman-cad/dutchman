@@ -223,6 +223,194 @@
     "source": "1 minute",
     "text": "1 Minute"
   },
+  "sync_window.title": {
+    "source": "Dutchman Sync",
+    "text": "Dutchman Sync"
+  },
+  "sync_window.add_folder": {
+    "source": "Add folder",
+    "text": "Ordner hinzufügen"
+  },
+  "sync_window.auto_update": {
+    "source": "Auto-update",
+    "text": "Automatisch aktualisieren"
+  },
+  "sync_window.pause": {
+    "source": "Pause",
+    "text": "Pausieren"
+  },
+  "sync_window.resume": {
+    "source": "Resume",
+    "text": "Fortsetzen"
+  },
+  "sync_window.last_checked": {
+    "source": "Last checked: {when}",
+    "text": "Zuletzt geprüft: {when}"
+  },
+  "sync_window.never": {
+    "source": "Never",
+    "text": "Nie"
+  },
+  "sync_window.seconds_ago": {
+    "source": "{count}s ago",
+    "text": "vor {count} s"
+  },
+  "sync_window.minutes_ago": {
+    "source": "{count}min ago",
+    "text": "vor {count} min"
+  },
+  "sync_window.hours_ago": {
+    "source": "{count}h ago",
+    "text": "vor {count} Std."
+  },
+  "sync_window.days_ago": {
+    "source": "{count}d ago",
+    "text": "vor {count} Tagen"
+  },
+  "sync_window.update_all": {
+    "source": "Update all changed",
+    "text": "Alle geänderten aktualisieren"
+  },
+  "sync_window.no_designs": {
+    "source": "No designs in this folder yet.",
+    "text": "Noch keine Konstruktionen in diesem Ordner."
+  },
+  "sync_window.column_design": {
+    "source": "Design",
+    "text": "Konstruktion"
+  },
+  "sync_window.column_program": {
+    "source": "Program",
+    "text": "Programm"
+  },
+  "sync_window.column_status": {
+    "source": "Status",
+    "text": "Status"
+  },
+  "sync_window.column_action": {
+    "source": "Action",
+    "text": "Aktion"
+  },
+  "sync_window.status_changed": {
+    "source": "Source changed",
+    "text": "Quelle geändert"
+  },
+  "sync_window.status_updating": {
+    "source": "Updating… {percent}%",
+    "text": "Wird aktualisiert… {percent}%"
+  },
+  "sync_window.status_failed": {
+    "source": "Update failed",
+    "text": "Aktualisierung fehlgeschlagen"
+  },
+  "sync_window.status_missing": {
+    "source": "Source missing",
+    "text": "Quelle fehlt"
+  },
+  "sync_window.status_up_to_date": {
+    "source": "Up to date",
+    "text": "Aktuell"
+  },
+  "sync_window.status_unchecked": {
+    "source": "Not checked yet",
+    "text": "Noch nicht geprüft"
+  },
+  "sync_window.fetch_again": {
+    "source": "Fetch again",
+    "text": "Erneut abrufen"
+  },
+  "sync_window.update": {
+    "source": "Update",
+    "text": "Aktualisieren"
+  },
+  "sync_window.why": {
+    "source": "Why?",
+    "text": "Warum?"
+  },
+  "sync_window.cannot_open_app": {
+    "source": "Could not open Dutchman: {reason}. Open the app and fetch the Onshape link again.",
+    "text": "Dutchman konnte nicht geöffnet werden: {reason}. Öffnen Sie die App und rufen Sie den Onshape-Link erneut ab."
+  },
+  "sync_window.back": {
+    "source": "Back",
+    "text": "Zurück"
+  },
+  "sync_window.heading": {
+    "source": "Choose a folder of CAD files to keep converted",
+    "text": "Wählen Sie einen CAD-Ordner zum automatischen Konvertieren"
+  },
+  "sync_window.source_folder": {
+    "source": "Source folder",
+    "text": "Quellordner"
+  },
+  "sync_window.source_dialog": {
+    "source": "Source folder",
+    "text": "Quellordner"
+  },
+  "sync_window.output_folder": {
+    "source": "Output folder",
+    "text": "Ausgabeordner"
+  },
+  "sync_window.output_dialog": {
+    "source": "Output folder",
+    "text": "Ausgabeordner"
+  },
+  "sync_window.choose": {
+    "source": "Choose…",
+    "text": "Wählen…"
+  },
+  "sync_window.start": {
+    "source": "Start",
+    "text": "Starten"
+  },
+  "sync_window.start_at_login": {
+    "source": "Start Dutchman Sync when I log in",
+    "text": "Dutchman Sync bei der Anmeldung starten"
+  },
+  "sync_window.cannot_save_setting": {
+    "source": "Sync could not save this setting: {reason}",
+    "text": "Sync konnte diese Einstellung nicht speichern: {reason}"
+  },
+  "sync_window.folders": {
+    "source": "Folders",
+    "text": "Ordner"
+  },
+  "sync_window.cannot_save_switch": {
+    "source": "Sync could not save this folder's switch: {reason}",
+    "text": "Sync konnte die Einstellung für diesen Ordner nicht speichern: {reason}"
+  },
+  "sync_window.choose_source": {
+    "source": "Choose the folder your CAD files are in.",
+    "text": "Wählen Sie den Ordner mit Ihren CAD-Dateien."
+  },
+  "sync_window.choose_output": {
+    "source": "Choose the folder the converted designs go in.",
+    "text": "Wählen Sie den Ordner für die konvertierten Konstruktionen."
+  },
+  "sync_window.not_a_folder": {
+    "source": "{folder} is not a folder.",
+    "text": "{folder} ist kein Ordner."
+  },
+  "sync_window.nested": {
+    "source": "Choose an output folder that is not inside the source folder, nor the other way round.",
+    "text": "Wählen Sie einen Ausgabeordner außerhalb des Quellordners. Der Quellordner darf auch nicht im Ausgabeordner liegen."
+  },
+  "sync_window.cannot_create": {
+    "source": "Cannot create {folder}: {reason}",
+    "text": "{folder} kann nicht erstellt werden: {reason}"
+  },
+  "sync_window.started_title": {
+    "source": "Dutchman Sync",
+    "text": "Dutchman Sync"
+  },
+  "sync_window.started_body": {
+    "source": "Dutchman Sync is keeping {folder} up to date",
+    "text": "Dutchman Sync hält {folder} aktuell"
+  },
+  "sync_window.status_onshape": {
+    "source": "Onshape source: refresh it by fetching again",
+    "text": "Onshape-Quelle: Zum Aktualisieren erneut abrufen"
+  },
   "batch.perfect_action": {
     "source": "Open them in SolidCraft",
     "text": "In SolidCraft öffnen"

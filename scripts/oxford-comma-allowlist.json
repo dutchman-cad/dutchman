@@ -291,11 +291,6 @@
   },
   {
     "path": "README.md",
-    "text": ", Alibre planes and ",
-    "reason": "This conjunction joins Alibre planes and parameter-driven extrusions within one item of a longer list of format-specific improvements."
-  },
-  {
-    "path": "README.md",
     "text": ", **Review and ",
     "reason": "Exact desktop button label: Review and send report."
   },
