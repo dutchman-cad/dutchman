@@ -57,6 +57,10 @@ macro_rules! design_arenas {
         pub(crate) fn design(source: &Design, keep: &dyn Fn(&str) -> bool) -> Design {
             let mut selected = Design::default();
             $(selected.$field = pick(&source.$field, keep);)*
+            // Evaluation IDs are cache identities, not the feature/body identities in
+            // the component keep set. Retain their scope cohort so predecessor/base
+            // references remain available to the bounded evaluation resolver.
+            selected.evaluations = evaluation_scope_closure(source,&selected,keep);
             selected.names = source.names
                     .entries()
                     .iter()
@@ -88,6 +92,29 @@ design_arenas!(
     publications,
     evaluations,
 );
+
+/// Keep complete scope cohorts: trimming cached topology by current body IDs
+/// would discard consumed bodies and historical versions of persistent identities.
+fn evaluation_scope_closure(source: &Design, selected: &Design, keep: &dyn Fn(&str)->bool)
+    -> Vec<cadmpeg_ir::design::evaluation::Evaluation> {
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let mut scopes: std::collections::BTreeSet<_> = selected.scopes.iter()
+        .map(|scope|scope.definition.as_str()).collect();
+    for evaluation in &source.evaluations {
+        let positioned = if let Evaluated::State(Position::After(Member::Feature(id))) = &evaluation.of {
+            keep(id.as_str())
+        } else if let Evaluated::Tool(id) = &evaluation.of {
+            keep(id.as_str())
+        } else if let Evaluated::State(Position::Start(id)) = &evaluation.of {
+            keep(id.as_str())
+        } else if let Evaluated::State(Position::After(Member::Container(id))) = &evaluation.of {
+            keep(id.as_str())
+        } else { false };
+        if positioned || keep(evaluation.id.as_str()) { scopes.insert(evaluation.scope.as_str()); }
+    }
+    source.evaluations.iter().filter(|evaluation| scopes.contains(evaluation.scope.as_str()))
+        .cloned().collect()
+}
 
 macro_rules! model_arenas {
     ($($field:ident),* $(,)?) => {

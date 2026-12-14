@@ -2572,3 +2572,11 @@ identifies `unchanged final bodies`. No evaluations plus no usable geometric or 
 selection witness produces the reason `this design stores no intermediate shapes to confirm
 the inferred profile`. Body identities without topology are not intermediate shapes. These
 changes add no conversion-report fields or schema versions.
+
+
+The anonymous profile probe includes `evaluation_inventory` (typed and snapshot totals plus
+per-scope counts), `part_evaluation_inventories` (retained component-cache counts), and
+per-feature `evaluation_counts` (document, scope, active scope, own-after and earlier counts).
+Numeric scope and part indices replace identities. Null snapshot counts mean that a snapshot
+was not inspected, rather than zero stored evaluations. These are development diagnostics,
+not additional fields in the versioned conversion report.

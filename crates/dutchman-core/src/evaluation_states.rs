@@ -363,6 +363,19 @@ pub fn around_in(
     Ok(summaries)
 }
 
+/// Counts of stored evaluation records for this feature's selected scope.
+/// Presence does not imply that cached geometry composes or passes verification.
+pub fn feature_counts(design: &Value, model: &Value, feature: &Value) -> Result<Value,String> {
+    let features = model.get("features").and_then(Value::as_array).map_or(&[][..],Vec::as_slice);
+    let index = Index::new(design,features,feature,model)?;
+    let evaluations = design.get("evaluations").and_then(Value::as_array).map_or(&[][..],Vec::as_slice);
+    Ok(json!({"document_evaluations":evaluations.len(),
+        "scope_evaluations":evaluations.iter().filter(|row|row.get("scope").and_then(Value::as_str)==Some(index.scope)).count(),
+        "active_scope_evaluations":index.ordered.len()+index.unpositioned.len(),
+        "own_after_evaluations":usize::from(index.ordered.contains_key(&(index.current,true))),
+        "earlier_evaluations":index.ordered.range(..=(index.current,false)).count()}))
+}
+
 /// Scope/timeline failure details and evaluation keys without source identities.
 pub fn scope_diagnostics(design: &Value, model: &Value, feature: &Value) -> Value {
     let mut report = scope::diagnostics(design, model, feature);
@@ -869,3 +882,29 @@ mod final_body_tests {
         assert!(unchanged_result_bodies(&model, &design, &first, &geometry).is_none());
     }
 }
+
+/// Compare the typed cadmpeg design arena with the snapshot supplied to readers.
+/// Scope labels are numeric indices; no evaluation, feature or scope identities escape.
+pub fn inventory(ir: &cadmpeg_ir::CadIr, design: &Value) -> Value {
+    let snapshot = design.get("evaluations").and_then(Value::as_array);
+    let mut indices = BTreeMap::new();
+    for scope in &ir.design.scopes {
+        let next = indices.len();
+        indices.entry(scope.definition.as_str()).or_insert(next);
+    }
+    for evaluation in &ir.design.evaluations {
+        let next = indices.len();
+        indices.entry(evaluation.scope.as_str()).or_insert(next);
+    }
+    let scopes: Vec<_> = indices.iter().map(|(id,index)| json!({
+        "scope":index,
+        "declared":ir.design.scopes.iter().any(|scope|scope.definition.as_str()==*id),
+        "typed_evaluations":ir.design.evaluations.iter().filter(|evaluation|evaluation.scope.as_str()==*id).count(),
+        "snapshot_evaluations":snapshot.map(|rows|rows.iter().filter(|row|row.get("scope").and_then(Value::as_str)==Some(*id)).count()),
+    })).collect();
+    json!({"fragment":ir.fragment,"typed_total_evaluations":ir.design.evaluations.len(),
+        "snapshot_available":snapshot.is_some(),"snapshot_total_evaluations":snapshot.map(Vec::len),"scope_count":ir.design.scopes.len(),"scopes":scopes})
+}
+
+#[cfg(test)]
+mod cache_tests;

@@ -549,14 +549,19 @@ pub(crate) fn probe(model: &dutchman_core::Model, check: &mut Check<'_>) -> Valu
         let evaluations = evaluation_read.as_ref().ok();
         let scope_diagnostics =
             dutchman_core::evaluation_states::scope_diagnostics(ctx.design, ctx.model, feature);
+        let evaluation_counts = dutchman_core::evaluation_states::feature_counts(ctx.design,ctx.model,feature).ok();
         let states = super::profile_evidence::states(feature, &ctx);
         rows.push(json!({"kind":kind,"candidate_regions":candidates.len(),"candidates":evidence,
-            "evaluations":evaluations,"evaluation_lookup":lookup,"scope_diagnostics":scope_diagnostics,"input_state":states.input.is_some(),
+            "evaluations":evaluations,"evaluation_lookup":lookup,"scope_diagnostics":scope_diagnostics,"evaluation_counts":evaluation_counts,"input_state":states.input.is_some(),
             "result_state":super::profile_evidence::result_basis(feature,&ctx),"final_unchanged":states.final_unchanged,
             "explicit_profile":super::profile_evidence::declared(feature,&ctx).is_some(),
             "source_gap":super::profile_evidence::no_intermediate_shapes(feature,&ctx)}));
     }
-    json!({"features":rows})
+    let parts: Vec<_> = model.assembly.as_ref().into_iter().flat_map(|assembly|assembly.parts.iter()).enumerate()
+        .map(|(index,part)|json!({"part":index,
+            "evaluation_inventory":dutchman_core::evaluation_states::inventory(&part.ir,&Value::Null)})).collect();
+    json!({"evaluation_inventory":dutchman_core::evaluation_states::inventory(&model.ir,ctx.design),
+        "part_evaluation_inventories":parts,"features":rows})
 }
 
 fn body_check_step(reason: &str) -> &'static str {

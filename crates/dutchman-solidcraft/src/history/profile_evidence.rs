@@ -113,7 +113,8 @@ pub(super) fn no_intermediate_shapes(feature: &Value, ctx: &Context) -> bool {
     }
     let evaluations = ctx.design.get("evaluations").and_then(Value::as_array);
     if evaluations.is_none_or(Vec::is_empty) {
-        return true;
+        // A missing view is not evidence that the decoded source lacks caches.
+        return ctx.source.is_none_or(|source| source.ir.design.evaluations.is_empty());
     }
     dutchman_core::evaluation_states::around_in(ctx.design, ctx.model, feature)
         .ok()

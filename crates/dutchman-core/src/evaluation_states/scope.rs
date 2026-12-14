@@ -402,5 +402,7 @@ pub(super) fn diagnostics(design: &Value, model: &Value, feature: &Value) -> Val
         "timelines_containing_feature":matches,"feature_found_in_timeline":matches.and_then(|count| if count>0 { Some(true) } else if items.as_ref().ok().is_some_and(|items|items.iter().all(|item|item.readable)) { Some(false) } else { None }),
         "scope_membership":membership,"selected_scope":selected_scope,"selection_reason":selection,
         "failure_reason":failure,"evaluations_exist":!evaluations.is_empty(),"evaluation_count":evaluations.len(),
+        "evaluation_arena_present":design.get("evaluations").is_some(),
+        "evaluation_arena_is_array":design.get("evaluations").is_some_and(Value::is_array),
         "evaluation_keys":keys,"evaluation_keys_truncated":evaluations.len()>LIMIT})
 }

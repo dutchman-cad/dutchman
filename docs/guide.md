@@ -1784,3 +1784,22 @@ The same command is available as `lanejob/compare-profiles.py`. It writes
 standard feature kinds and statuses. Source identities are used only for matching. Duplicate
 or unmatched keys are counted instead of guessed; names, identities and refusal text are
 never printed. A mapped-count total alone cannot identify which feature rows regressed.
+
+
+The profile probe now starts with `evaluation_inventory`. It counts cadmpeg's typed
+`ir.design.evaluations` before filtering and compares that count with the snapshot passed to
+the resolver, with totals per anonymous scope index. `part_evaluation_inventories` shows the
+retained typed counts for component fragments; its snapshot counts are null because those
+inventories do not serialize each part again. A missing snapshot array is distinct from an
+empty one. `evaluation_counts` on each feature gives the document total, selected-scope
+total, active-configuration total, own-after count and earlier-state count.
+
+Evaluations have their own cache IDs. Their scope is a product-definition identity, and
+`of` names a state position such as after a feature or at the start of a container. An input
+witness is the latest earlier state in the same scope and configuration; an own witness is
+the after-feature state. Scope, feature and evaluation IDs are compared exactly, without
+matching prefixes or display names. Component extraction retains the relevant evaluation
+scope cohorts, including predecessor/base evaluations and their complete historical topology,
+rather than filtering cache IDs as if they were kept feature or body IDs. The JSON snapshot
+bridge explicitly carries the typed evaluation arena in both its value and text paths.
+A zero snapshot count alone must not be described as a source gap when typed caches exist.

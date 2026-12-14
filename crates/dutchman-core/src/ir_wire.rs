@@ -50,6 +50,16 @@ fn state_definition_sketches(ir: &CadIr, rows: &mut [Value]) -> Result<(), serde
 /// `model`, each feature's `regeneration_parent`, and each product definition's `sketches`.
 pub fn to_value(ir: &CadIr) -> Result<Value, serde_json::Error> {
     let mut document = serde_json::to_value(ir)?;
+    // Cached evaluations have their own identities. Read the typed arena, not
+    // a projected model arena or a serializer's optional cache presentation.
+    if !ir.design.evaluations.is_empty() {
+        let top = document.as_object_mut().ok_or_else(||
+            <serde_json::Error as serde::ser::Error>::custom("CADIR document is not an object"))?;
+        let design = top.entry("design").or_insert_with(||Value::Object(Map::new()));
+        let fields = design.as_object_mut().ok_or_else(||
+            <serde_json::Error as serde::ser::Error>::custom("CADIR design is not an object"))?;
+        fields.insert("evaluations".to_owned(),serde_json::to_value(&ir.design.evaluations)?);
+    }
     let omitted = ir.model.omitted_arenas_value()?;
     let Some(model) = document.get_mut("model").and_then(Value::as_object_mut) else {
         return Ok(document);
@@ -95,8 +105,17 @@ impl Serialize for Merged<'_> {
 pub fn to_string(ir: &CadIr) -> Result<String, serde_json::Error> {
     let bare = serde_json::to_string(ir)?;
     let mut top: BTreeMap<&str, &RawValue> = serde_json::from_str(&bare)?;
+    let evaluated_design = if ir.design.evaluations.is_empty() { None } else {
+        let fields: BTreeMap<&str,&RawValue> = match top.get("design") {
+            Some(design) => serde_json::from_str(design.get())?,
+            None => BTreeMap::new(),
+        };
+        let stated = vec![("evaluations".to_owned(),serde_json::value::to_raw_value(&ir.design.evaluations)?)];
+        Some(serde_json::value::to_raw_value(&Merged {kept:&fields,stated:&stated})?)
+    };
+    if let Some(design) = evaluated_design.as_ref() { top.insert("design",design.as_ref()); }
     let Some(model_text) = top.get("model").copied() else {
-        return Ok(bare);
+        return serde_json::to_string(&top);
     };
     let model: BTreeMap<&str, &RawValue> = serde_json::from_str(model_text.get())?;
     let mut stated: Vec<(String, Box<RawValue>)> = Vec::new();
