@@ -1211,7 +1211,7 @@ fn blend(
             } else {
                 refuse_blend_stated(kind, set, &["edges", "size", "flip", "reference"], &[])?;
                 if set.get("reference").is_some() {
-                    return Err("its chamfer reference face is not supported yet".into());
+                    return Err("its chamfer reference face is not supported yet: SolidCraft has no reference-face selector for distance2 or angle; flip only switches the face facing most upward and the other face".into());
                 }
                 if let Some(value) = set.get("flip") {
                     if flip.as_ref().is_some_and(|previous| previous != value) {
@@ -2543,6 +2543,38 @@ mod profile_endpoint_point_tests {
                     assert_eq!(sketch["profiles"][0].as_array().unwrap().len(), 4);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod chamfer_reference_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_chamfer_reference_faces_name_the_missing_target_selector() {
+        let design = Value::Null;
+        let binder = Binder::new(&design);
+        for size in [
+            json!({"kind":"distances","value":{"first":{"kind":"literal","value":1.0},"second":{"kind":"literal","value":2.0}}}),
+            json!({"kind":"distance_angle","value":{"distance":{"kind":"literal","value":1.0},"angle":{"kind":"literal","value":0.6}}}),
+        ] {
+            let operation = json!({"sets":[{"edges":{},"size":size,
+                "reference":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                    "target":{"kind":"entity","value":"test:geometry:face#1"}}]}}}]});
+            let error = blend(
+                "chamfer",
+                &operation,
+                "test:design:feature#1",
+                &[],
+                false,
+                &binder,
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("no reference-face selector for distance2 or angle"),
+                "{error}"
+            );
         }
     }
 }
