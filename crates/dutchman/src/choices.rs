@@ -140,9 +140,9 @@ fn memory_text(estimate: Estimate, band: bool) -> String {
         "under 0.1 GB".to_owned()
     } else if band {
         format!(
-            "about {:.1} GB (±{:.0} %)",
-            gb(estimate.peak_bytes),
-            estimate.memory_band * 100.0
+            "{:.1} to {:.1} GB",
+            gb(estimate.peak_bytes) * (1.0 - estimate.memory_band).max(0.0),
+            gb(estimate.peak_bytes) * (1.0 + estimate.memory_band)
         )
     } else {
         format!("about {:.1} GB", gb(estimate.peak_bytes))
@@ -156,7 +156,13 @@ fn time_text(estimate: Estimate, band: bool) -> String {
     }
     let minutes = estimate.seconds.div_ceil(60);
     match estimate.time_band {
-        Some(time_band) if band => format!("about {minutes} min (±{:.0} %)", time_band * 100.0),
+        Some(time_band) if band => format!(
+            "{:.0} to {:.0} min",
+            (minutes as f64 * (1.0 - time_band).max(0.0))
+                .floor()
+                .max(1.0),
+            (minutes as f64 * (1.0 + time_band)).ceil()
+        ),
         Some(_) => format!("about {minutes} min"),
         None => format!("roughly {minutes} min"),
     }
@@ -454,8 +460,17 @@ pub struct DesktopEstimate {
 /// stage contributes its displayed upper bound and keeps the total an upper bound.
 /// Raw estimates and JSON retain fractional seconds and their usual rounding.
 pub fn desktop_estimate_text(parts: DesktopEstimate) -> String {
-    if parts.check.is_some() {
-        return estimate_text_for_options(parts.total, parts.check);
+    if let Some(check) = parts.check {
+        let estimate = if check.seconds == 0 || check.time_band.is_none() {
+            Estimate {
+                peak_bytes: parts.total.peak_bytes,
+                memory_band: parts.total.memory_band,
+                ..parts.conversion
+            }
+        } else {
+            parts.total
+        };
+        return estimate_text_for_options(estimate, parts.check);
     }
     let stages = match parts.split {
         Some(split) => [Some(split.read), Some(split.convert), parts.check],
@@ -1133,7 +1148,7 @@ mod tests {
         };
         assert_eq!(
             estimate_text_with_bands(measured),
-            "about 2.5 GB (±25 %), about 3 min (±20 %)"
+            "1.9 to 3.1 GB, 2 to 4 min"
         );
         let rough = Estimate {
             time_band: None,
@@ -1142,7 +1157,7 @@ mod tests {
         assert_eq!(estimate_text(rough), "about 2.5 GB, roughly 3 min");
         assert_eq!(
             estimate_text_with_bands(rough),
-            "about 2.5 GB (±25 %), roughly 3 min"
+            "1.9 to 3.1 GB, roughly 3 min"
         );
         let small = Estimate {
             peak_bytes: 1,
@@ -1243,8 +1258,9 @@ mod cached_estimate_tests {
                 total,
             };
             if check.is_some() {
-                assert!(desktop_estimate_text(parts)
-                    .contains("SolidCraft check duration cannot be estimated"));
+                let text = desktop_estimate_text(parts);
+                assert!(text.contains("SolidCraft check duration cannot be estimated"));
+                assert!(text.contains(&format!("conversion {}", time_text(conversion, true))));
             } else {
                 assert_eq!(desktop_estimate_text(parts), expected);
             }

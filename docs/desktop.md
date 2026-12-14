@@ -857,3 +857,8 @@ includes FreeCAD documents containing TechDraw pages.
 Update failure cards state what happened, with recovery actions on their buttons. The
 release-check headline is “Could not check for updates.”; its **Retry** and **Download page**
 buttons provide the next step. Standalone errors and logs retain recovery instructions.
+
+SolidCraft checking keeps the running progress bar below full until conversion finishes.
+Measured estimate uncertainty is displayed as a range. When checking time cannot be
+estimated, the conversion estimate excludes it: the check runs afterward and shows its
+elapsed time. Turn off **Check feature history in SolidCraft** to skip checking.

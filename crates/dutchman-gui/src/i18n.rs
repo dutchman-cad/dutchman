@@ -47,6 +47,12 @@ macro_rules! texts {
 }
 
 texts! {
+    ConvertRemove => "convert.remove",
+    ConvertClear => "convert.clear",
+    ConvertSaveTo => "convert.save_to",
+    ConvertEmpty => "convert.empty",
+    ConvertCheck => "convert.check",
+    EstimateRange => "estimate.range" [low, high],
     EstimateUnderMinute => "estimate.under_minute",
     EstimateAbout => "estimate.about" [value],
     EstimateUnder => "estimate.under" [value],
@@ -963,6 +969,10 @@ fn lookup<'a>(catalogs: &'a Catalogs, locale: Locale, id: &'a str) -> &'a str {
 }
 
 /// A string in `locale`, or in English when it has no current translation.
+pub(crate) fn current_text(id: Text) -> &'static str {
+    text(current_locale(), id)
+}
+
 pub(crate) fn text(locale: Locale, text: Text) -> &'static str {
     lookup(catalogs(), locale, text.id())
 }
@@ -1081,6 +1091,7 @@ fn check_text_in(locale: Locale, source: &str) -> String {
             .join("\n");
     }
     for id in [
+        Text::EstimateRange,
         Text::EstimateUnderMinute,
         Text::EstimateAbout,
         Text::EstimateUnder,
@@ -1142,7 +1153,7 @@ fn check_text_in(locale: Locale, source: &str) -> String {
                 )
             } else if key == "memory" || key == "time" {
                 check_text_in(locale, value)
-            } else if key == "value" {
+            } else if matches!(key, "value" | "low" | "high") {
                 // Only numeric estimate fragments reach this placeholder, never file names.
                 value.replace('.', ",")
             } else if matches!(key, "target" | "outcome") {
@@ -1210,14 +1221,14 @@ mod tests {
         let source = "Checking Still checking (rebuilt history) in SolidCraft: 1 min (--no-verify skips this step)";
         let translated = super::check_text_in(super::Locale::De, source);
         assert!(translated.contains("Still checking (rekonstruierter Verlauf)"));
-        assert_eq!(translated, "Prüfung von Still checking (rekonstruierter Verlauf) in SolidCraft: 1 min. Deaktivieren Sie „Check feature history in SolidCraft“, um diesen Schritt zu überspringen.");
+        assert_eq!(translated, "Prüfung von Still checking (rekonstruierter Verlauf) in SolidCraft: 1 min. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen.");
         assert_eq!(super::check_text_in(super::Locale::En, source), "Checking Still checking (rebuilt history) in SolidCraft: 1 min. Turn off \"Check feature history in SolidCraft\" to skip this step.");
-        let file = "Bracket.ipt needs about 0.9 GB (±100 %) of memory; converting takes under a minute. We can't estimate how long the SolidCraft check takes.";
+        let file = "Bracket.ipt needs 0.5 to 2 GB of memory; converting takes under a minute. The SolidCraft check runs afterward; its elapsed time appears while it runs.";
         let translated = super::check_text_in(super::Locale::De, file);
-        assert_eq!(translated, "Bracket.ipt benötigt etwa 0,9 GB (±100 %) Arbeitsspeicher; die Konvertierung dauert unter einer Minute. Die Dauer der SolidCraft-Prüfung lässt sich nicht schätzen.");
+        assert_eq!(translated, "Bracket.ipt benötigt 0,5 bis 2 GB Arbeitsspeicher; die Konvertierung dauert unter einer Minute. Die SolidCraft-Prüfung läuft anschließend; ihre verstrichene Zeit wird währenddessen angezeigt.");
         assert_eq!(super::check_text_in(super::Locale::En, file), file);
         for (source, expected) in [
-            ("about 3 min (±50 %)", "etwa 3 min (±50 %)"),
+            ("1 to 3 min", "1 bis 3 min"),
             ("under 0.1 GB", "unter 0,1 GB"),
             ("under 3 min", "unter 3 min"),
             ("roughly 2 min", "ungefähr 2 min"),

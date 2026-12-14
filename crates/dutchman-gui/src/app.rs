@@ -2217,7 +2217,7 @@ impl App {
                 details.strip_suffix("; SolidCraft check duration cannot be estimated")
             {
                 if let Some((memory, time)) = details.split_once(", conversion ") {
-                    sentences.push(format!("{} needs {memory} of memory; converting takes {time}. We can't estimate how long the SolidCraft check takes.", file_name(path)));
+                    sentences.push(format!("{} needs {memory} of memory; converting takes {time}. The SolidCraft check runs afterward; its elapsed time appears while it runs.", file_name(path)));
                 }
             } else {
                 let details = details.replacen(", ", " of memory and ", 1);
@@ -3700,7 +3700,12 @@ impl App {
                                     });
                                 },
                                 |ui| {
-                                    let button = egui::Button::new(RichText::new("Remove").small());
+                                    let button = egui::Button::new(
+                                        RichText::new(crate::i18n::current_text(
+                                            crate::i18n::Text::ConvertRemove,
+                                        ))
+                                        .small(),
+                                    );
                                     if ui.add_enabled(!running, button).clicked() {
                                         remove = Some(index);
                                     }
@@ -3740,8 +3745,13 @@ impl App {
                             ui.horizontal_wrapped(summary);
                         },
                         |ui| {
-                            let button =
-                                egui::Button::new(RichText::new("Clear").small()).frame(false);
+                            let button = egui::Button::new(
+                                RichText::new(crate::i18n::current_text(
+                                    crate::i18n::Text::ConvertClear,
+                                ))
+                                .small(),
+                            )
+                            .frame(false);
                             clear = ui.add_enabled(!self.running(), button).clicked();
                         },
                     );
@@ -4467,7 +4477,10 @@ impl App {
             let mut verify = !self.options.no_verify;
             ui.horizontal_wrapped(|ui| {
                 if ui
-                    .checkbox(&mut verify, "Check feature history in SolidCraft")
+                    .checkbox(
+                        &mut verify,
+                        crate::i18n::current_text(crate::i18n::Text::ConvertCheck),
+                    )
                     .changed()
                 {
                     self.options.no_verify = !verify;
@@ -4583,7 +4596,7 @@ impl App {
                         egui::vec2(LABEL_COLUMN, height),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            ui.label("Save to");
+                            ui.label(crate::i18n::current_text(crate::i18n::Text::ConvertSaveTo));
                         },
                     );
                     match self.out_dir.as_deref().map(display_home) {
@@ -5206,7 +5219,10 @@ impl App {
         if own_scroll && self.rows.is_empty() {
             panel(ui, &p, false, |ui| {
                 ui.set_min_height(theme::SPACE_8 * 3.0);
-                ui.label(RichText::new("Converted designs appear here.").color(p.tide));
+                ui.label(
+                    RichText::new(crate::i18n::current_text(crate::i18n::Text::ConvertEmpty))
+                        .color(p.tide),
+                );
             });
         }
         let mut cards = |ui: &mut egui::Ui| {
@@ -6164,11 +6180,14 @@ fn row_ui(
                         job.total
                     ));
                     ui.add(
-                        egui::ProgressBar::new(if job.work_total == 0 {
-                            1.0
-                        } else {
-                            job.work_done as f32 / job.work_total as f32
-                        })
+                        egui::ProgressBar::new(
+                            (if job.work_total == 0 {
+                                1.0
+                            } else {
+                                job.work_done as f32 / job.work_total as f32
+                            })
+                            .clamp(0.0, 0.95),
+                        )
                         .desired_width(ui.available_width()),
                     );
                 }
@@ -6178,11 +6197,14 @@ fn row_ui(
                         a.name, a.done, a.total
                     ));
                     ui.add(
-                        egui::ProgressBar::new(if a.total == 0 {
-                            1.0
-                        } else {
-                            a.done as f32 / a.total as f32
-                        })
+                        egui::ProgressBar::new(
+                            (if a.total == 0 {
+                                1.0
+                            } else {
+                                a.done as f32 / a.total as f32
+                            })
+                            .clamp(0.0, 0.95),
+                        )
                         .desired_width(ui.available_width()),
                     );
                 }
@@ -6218,7 +6240,7 @@ fn row_ui(
                 ui.scope(|ui| {
                     ui.visuals_mut().extreme_bg_color = p.surface_2;
                     ui.add(
-                        egui::ProgressBar::new((current as f32 / total as f32).clamp(0.0, 1.0))
+                        egui::ProgressBar::new((current as f32 / total as f32).clamp(0.0, 0.95))
                             .desired_width(ui.available_width()),
                     );
                 });

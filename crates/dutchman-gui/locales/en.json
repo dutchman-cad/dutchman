@@ -653,7 +653,7 @@
   "onshape.pace_second": "1 second",
   "onshape.pace_minute": "1 minute",
   "check.summary": "{count} designs need {memory} of memory at peak.",
-  "check.unknown": "{name} needs {memory} of memory; converting takes {time}. We can't estimate how long the SolidCraft check takes.",
+  "check.unknown": "{name} needs {memory} of memory; converting takes {time}. The SolidCraft check runs afterward; its elapsed time appears while it runs.",
   "check.included": "{memory}, about {minutes} minutes, including the SolidCraft check",
   "check.file": "{name} needs {details} to convert.",
   "check.running": "Checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
@@ -673,5 +673,11 @@
   "batch.summary": "Summary to send",
   "batch.unsent": "Ready; nothing sent yet",
   "batch.perfect_action_one": "Open it in SolidCraft",
-  "batch.problems_action_one": "Send it so Dutchman can fix it"
+  "batch.problems_action_one": "Send it so Dutchman can fix it",
+  "convert.remove": "Remove",
+  "convert.clear": "Clear",
+  "convert.save_to": "Save to",
+  "convert.empty": "Converted designs appear here.",
+  "convert.check": "Check feature history in SolidCraft",
+  "estimate.range": "{low} to {high}"
 }

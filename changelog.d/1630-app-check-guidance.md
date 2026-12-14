@@ -1,4 +1,5 @@
 ### Desktop app
 
-- Explain how to skip SolidCraft checks using the checkbox in English and German.
-- Keep multi-file check summaries focused on peak memory; update the examples in docs/desktop.md.
+- Name the translated setting for skipping SolidCraft checks and keep running progress below full.
+- Show estimate ranges and explain that unestimated checks run afterward with elapsed time.
+- Translate Remove, Clear, Save to, and the empty results pane into German.

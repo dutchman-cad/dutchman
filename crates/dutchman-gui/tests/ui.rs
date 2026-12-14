@@ -5293,12 +5293,12 @@ fn check_estimate_bilingual_screenshots() {
             h.run_steps(16);
             let expected = if language == "de" {
                 if count == 1 {
-                    "Die Dauer der SolidCraft-Prüfung lässt sich nicht schätzen."
+                    "Die SolidCraft-Prüfung läuft anschließend; ihre verstrichene Zeit wird währenddessen angezeigt."
                 } else {
                     "2 Konstruktionen benötigen etwa 0,9 GB Arbeitsspeicher in der Spitze."
                 }
             } else if count == 1 {
-                "We can't estimate how long the SolidCraft check takes."
+                "The SolidCraft check runs afterward; its elapsed time appears while it runs."
             } else {
                 "2 designs need about 0.9 GB of memory at peak."
             };
@@ -5355,7 +5355,7 @@ fn check_estimate_bilingual_screenshots() {
             });
         h.run_steps(8);
         let expected = if language == "de" {
-            "Prüfung läuft weiterhin für Bracket (rekonstruierter Verlauf) in SolidCraft: 1 min 1 s. Deaktivieren Sie „Check feature history in SolidCraft“, um diesen Schritt zu überspringen."
+            "Prüfung läuft weiterhin für Bracket (rekonstruierter Verlauf) in SolidCraft: 1 min 1 s. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
         } else {
             "Still checking Bracket (rebuilt history) in SolidCraft: 1 min 1 s. Turn off \"Check feature history in SolidCraft\" to skip this step."
         };

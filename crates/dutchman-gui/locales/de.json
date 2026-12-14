@@ -228,8 +228,8 @@
     "text": "{count} Konstruktionen benötigen {memory} Arbeitsspeicher in der Spitze."
   },
   "check.unknown": {
-    "source": "{name} needs {memory} of memory; converting takes {time}. We can't estimate how long the SolidCraft check takes.",
-    "text": "{name} benötigt {memory} Arbeitsspeicher; die Konvertierung dauert {time}. Die Dauer der SolidCraft-Prüfung lässt sich nicht schätzen."
+    "source": "{name} needs {memory} of memory; converting takes {time}. The SolidCraft check runs afterward; its elapsed time appears while it runs.",
+    "text": "{name} benötigt {memory} Arbeitsspeicher; die Konvertierung dauert {time}. Die SolidCraft-Prüfung läuft anschließend; ihre verstrichene Zeit wird währenddessen angezeigt."
   },
   "check.included": {
     "source": "{memory}, about {minutes} minutes, including the SolidCraft check",
@@ -241,11 +241,11 @@
   },
   "check.running": {
     "source": "Checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
-    "text": "Prüfung von {target} in SolidCraft: {elapsed}. Deaktivieren Sie „Check feature history in SolidCraft“, um diesen Schritt zu überspringen."
+    "text": "Prüfung von {target} in SolidCraft: {elapsed}. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
   },
   "check.still": {
     "source": "Still checking {target} in SolidCraft: {elapsed}. Turn off \"Check feature history in SolidCraft\" to skip this step.",
-    "text": "Prüfung läuft weiterhin für {target} in SolidCraft: {elapsed}. Deaktivieren Sie „Check feature history in SolidCraft“, um diesen Schritt zu überspringen."
+    "text": "Prüfung läuft weiterhin für {target} in SolidCraft: {elapsed}. Deaktivieren Sie „Feature-Verlauf in SolidCraft prüfen“, um diesen Schritt zu überspringen."
   },
   "check.history": {
     "source": "{name} (rebuilt history)",
@@ -498,5 +498,29 @@
   "batch.problems_action_one": {
     "source": "Send it so Dutchman can fix it",
     "text": "Senden Sie die Datei, damit Dutchman sie beheben kann"
+  },
+  "convert.remove": {
+    "source": "Remove",
+    "text": "Entfernen"
+  },
+  "convert.clear": {
+    "source": "Clear",
+    "text": "Leeren"
+  },
+  "convert.save_to": {
+    "source": "Save to",
+    "text": "Speichern unter"
+  },
+  "convert.empty": {
+    "source": "Converted designs appear here.",
+    "text": "Konvertierte Designs erscheinen hier."
+  },
+  "convert.check": {
+    "source": "Check feature history in SolidCraft",
+    "text": "Feature-Verlauf in SolidCraft prüfen"
+  },
+  "estimate.range": {
+    "source": "{low} to {high}",
+    "text": "{low} bis {high}"
   }
 }
