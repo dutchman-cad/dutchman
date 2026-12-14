@@ -23,6 +23,10 @@ pub(super) fn project(
         .pointer("/value/profile/value")
         .and_then(Value::as_str)
         .or_else(|| {
+            row.pointer("/value/profile/value/sketch")
+                .and_then(Value::as_str)
+        })
+        .or_else(|| {
             row.pointer("/value/construction/profile/value/sketch")
                 .and_then(Value::as_str)
         })
@@ -158,7 +162,11 @@ fn operation(
         }
         Some("wall") => {
             super::ops::refuse_stated(data, &["profile", "thickness", "side", "rule"], &[])?;
-            let profile = profile(data.get("profile").ok_or("its profile is missing")?)?;
+            let mut rule_operands = json!({});
+            rule(data, &mut rule_operands, plan)?;
+            super::ops::profile(data.get("profile"), feature, plan, sketches)?;
+            let (profile, _) =
+                super::ops::swept_profile(data.get("profile"), feature, plan, sketches)?;
             let mut row = json!({"profile":profile});
             if let Some(v) = data.get("thickness") {
                 if let Some(fields) = row.as_object_mut() {
@@ -567,3 +575,37 @@ fn unchanged_corner(data: &Value) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod profile_tests {
+    use super::super::tests::{feature_id, sketch_id, square_sketch};
+    use super::*;
+
+    #[test]
+    fn wall_keeps_a_proven_region_and_refuses_unknown_boundaries() {
+        let (sketch, entities) = square_sketch(1, 1);
+        let edges: Vec<_> = entities.iter().map(|e| json!({"entity":e["id"]})).collect();
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                {"kind":"feature","value":feature_id(1)}, {"kind":"feature","value":feature_id(2)}]}}],
+            "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                {"id":feature_id(2),"definition":{"operation":{"kind":"sheet_metal","value":{"kind":{"kind":"wall","value":{"profile":{"picks":{"value":[{"target":{"kind":"sketch_region","value":{"sketch":sketch_id(1),"region":{"outer":edges,"holes":[]}}}}]}}}}}}}}],
+            "sketches":[sketch],"sketch_entities":entities});
+        let plan = Plan::new(&d).unwrap();
+        let sketches = Sketches::new(&d);
+        let mut sheet = json!({"native_options":{},"source_settings":{},"kind":{"kind":"wall","value":{
+            "thickness":{"kind":"literal","value":1.0},"side":"along",
+            "profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":[
+                {"target":{"kind":"sketch_region","value":{"sketch":sketch_id(1),"region":{"outer":edges,"holes":[]}}}}]}}}}});
+        let binder = Binder::new(&d);
+        let (row, dependencies) =
+            project(&sheet, &feature_id(2), &plan, &sketches, &binder).unwrap();
+        assert_eq!(row["value"]["profile"]["kind"], "sketch_profiles");
+        assert_eq!(dependencies, [feature_id(1)]);
+        sheet["kind"]["value"]["profile"]["picks"]["value"][0]["target"]["value"]["region"]
+            ["outer"][0]["entity"] = json!("missing");
+        assert!(project(&sheet, &feature_id(2), &plan, &sketches, &binder).is_err());
+        sheet["kind"]["value"]["profile"]["at"]["kind"] = json!("output");
+        assert!(project(&sheet, &feature_id(2), &plan, &sketches, &binder).is_err());
+    }
+}

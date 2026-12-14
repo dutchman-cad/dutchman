@@ -260,3 +260,8 @@ oblique `along` vector (with its angle in degrees from the oriented sketch norma
 from another direction kind. For another kind, it lists the kind and the direction
 and payload field names, without operand values. Keep the original geometry when
 that direction is not supported yet.
+
+Sheet faces with named input sketch regions use the same boundary proof as extrusions:
+selected loops remain selected, and unresolved boundaries retain a named refusal.
+Extrusion modes whose SolidCraft equivalence is not established remain unsupported;
+the refusal names the stated mode rather than silently treating it as a solid extrusion.

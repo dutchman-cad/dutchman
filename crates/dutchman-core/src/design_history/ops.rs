@@ -826,6 +826,12 @@ fn extrude(
         }
     }
     let operation = &operation;
+    if let Some(mode) = operation.get("mode").filter(|v| !v.is_null()) {
+        let name = mode.as_str().or_else(|| kind(mode)).unwrap_or("unresolved");
+        return Err(format!(
+            "its extrusion mode {name:.80} is not supported yet; its equivalence to a SolidCraft extrusion is not established"
+        ));
+    }
     refuse_stated(
         operation,
         EXTRUDE_KEYS,
@@ -2150,6 +2156,25 @@ mod blend_tests {
 mod face_extent_tests {
     use super::super::tests::{feature_id, sketch_id, square_sketch};
     use super::*;
+
+    #[test]
+    fn stated_extrusion_modes_are_named_in_the_refusal() {
+        let d = json!({"scopes":[{"definition":"part","roots":["root"]}],"containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&d).unwrap();
+        let sketches = Sketches::new(&d);
+        for mode in [json!("surface"), json!({"kind":"native"}), json!({})] {
+            let why = extrude(
+                &json!({"mode":mode}),
+                "f",
+                &plan,
+                &sketches,
+                &Binder::new(&d),
+            )
+            .unwrap_err();
+            assert!(why.contains("extrusion mode"));
+            assert!(why.contains("not supported yet"));
+        }
+    }
 
     #[test]
     fn curve_profiles_keep_selected_entities_and_their_carrier() {
