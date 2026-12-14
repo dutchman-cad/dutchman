@@ -95,8 +95,8 @@ Release notes get a "Breaking changes" section whenever there is a breaking chan
    workspace `version` in `Cargo.toml` to `X.Y.Z` (and the `version` of the `dutchman-core` and
    `dutchman-solidcraft` workspace dependencies), and run `cargo build` so `Cargo.lock` follows.
    Candidates use final `X.Y.Z` everywhere: binary `BUILD_VERSION` (no
-   `DUTCHMAN_PRERELEASE`), plugin.json and Workshop ZIP names, macOS Info.plist,
-   MSI ProductVersion, archives and checksums. Only the candidate tag identifies the RC.
+   `DUTCHMAN_PRERELEASE`), plugin.json, Workshop ZIP names, macOS Info.plist,
+   MSI ProductVersion, archives, and checksums. Only the candidate tag identifies the RC.
    Candidate binaries therefore do not offer the same-version final as an update.
    The README uses version-less latest-release downloads.
 3. Write `release-notes/X.Y.Z.md` in a documentation-only pull request, before the tag: one
