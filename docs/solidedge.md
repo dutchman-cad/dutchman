@@ -108,3 +108,7 @@ letter case), then searches the project and additional search folders with the u
 limits. Directories saved on another machine are not used. Keep linked files beside the
 assembly or provide their project/search folders. A missing or unreadable reference name
 keeps an empty occurrence and reports the Solid Edge reference and folder searched.
+
+Selected join, cut and intersect targets can stay editable when they resolve to
+bodies made earlier in the history. Unread targets also work when the preceding
+plan proves there is exactly one body; ambiguous targets keep a named refusal.

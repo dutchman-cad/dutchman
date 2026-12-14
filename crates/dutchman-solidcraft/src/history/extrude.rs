@@ -6,6 +6,37 @@ use super::profile::profile;
 use super::sketch::{dot, number, unit, v3};
 use super::{name, Context};
 
+/// Apply only the bodies explicitly selected by the neutral design.
+pub(super) fn boolean_targets(
+    feature: &Value,
+    ctx: &Context,
+    out: &mut Value,
+) -> Result<(), String> {
+    let Some(encoded) = feature
+        .pointer("/source_properties/boolean_targets")
+        .and_then(Value::as_str)
+    else {
+        return Ok(());
+    };
+    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+        return Err("selected Boolean targets are not supported yet by this SolidCraft version; choose a newer target".into());
+    }
+    let selection: Value =
+        serde_json::from_str(encoded).map_err(|_| "its Boolean target selection cannot be read")?;
+    let direct = selection
+        .pointer("/value/bodies")
+        .map(|bodies| json!({"kind":"bodies","value":bodies}));
+    let names = direct
+        .as_ref()
+        .and_then(|direct| super::modify::body_names(feature, direct, ctx).ok())
+        .map(Ok)
+        .unwrap_or_else(|| super::modify::body_names(feature, &selection, ctx))?;
+    if let Some(fields) = out.as_object_mut() {
+        fields.insert("targets".into(), json!(names));
+    }
+    Ok(())
+}
+
 /// How close to the sketch normal (as a cosine) an explicit direction must be.
 const ALONG_NORMAL: f64 = 1.0 - 1e-9;
 
@@ -527,6 +558,7 @@ pub(crate) fn map(
     if let (Some(names), Some(fields)) = (body_names, out.as_object_mut()) {
         fields.insert("body_names".to_owned(), json!(names));
     }
+    boolean_targets(feature, ctx, &mut out)?;
     Ok(out)
 }
 
@@ -1372,5 +1404,27 @@ mod tests {
             assert_eq!(operation(Some(&json!(op))), Ok(op));
         }
         assert!(operation(Some(&json!("unresolved"))).is_err());
+    }
+}
+
+#[cfg(test)]
+mod selected_boolean_tests {
+    use super::*;
+
+    #[test]
+    fn selected_bodies_keep_exact_names_and_refuse_unknown_names() {
+        let model = json!({});
+        let mut ctx = Context::new(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_52_0;
+        ctx.named_bodies = vec![("a".into(), "First".into()), ("b".into(), "Second".into())];
+        let mut feature = json!({"source_properties":{"boolean_targets":json!({"kind":"bodies","value":["b"]}).to_string()}});
+        for operation in ["join", "cut", "intersect"] {
+            let mut out = json!({"operation":operation});
+            boolean_targets(&feature, &ctx, &mut out).unwrap();
+            assert_eq!(out["targets"], json!(["Second"]));
+        }
+        feature["source_properties"]["boolean_targets"] =
+            json!(json!({"kind":"bodies","value":["missing"]}).to_string());
+        assert!(boolean_targets(&feature, &ctx, &mut json!({})).is_err());
     }
 }

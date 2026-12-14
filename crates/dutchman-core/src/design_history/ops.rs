@@ -400,9 +400,79 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
     Ok(())
 }
 
-/// An unread join is unambiguous only before any possible body-producing feature.
-/// Unknown earlier operations count as possible bodies; never infer emptiness from
-/// a failed projection or from missing topology caches.
+/// Preserve the selected input bodies for the writer's scoped Boolean mapping.
+pub(super) fn boolean_targets(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<Option<Value>, String> {
+    let Some(targets) = output.pointer("/boolean/targets") else {
+        return Ok(None);
+    };
+    if targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
+        return Ok(None);
+    }
+    if kind(targets) != Some("selected") {
+        return Err("its Boolean target selection is not supported yet".into());
+    }
+    let mut selection = targets.clone();
+    if let Some(fields) = selection.as_object_mut() {
+        fields.remove("kind");
+    }
+    if plan
+        .input_topologies
+        .iter()
+        .any(|state| text(state, "input_of") == Some(feature))
+    {
+        super::body::input_bodies(&selection, feature, plan)?;
+    }
+    super::body::boolean_selection(&selection, feature, plan).map(|(selection, _)| Some(selection))
+}
+
+/// Count only operations whose body-count effect is known. Unknown operations
+/// cannot establish a single-body proof, even when they failed projection.
+fn sole_earlier_body(feature: &str, plan: &Plan) -> bool {
+    let Some(position) = plan.positions.get(feature) else {
+        return false;
+    };
+    let mut count = 0usize;
+    let mut earlier: Vec<_> = plan
+        .positions
+        .iter()
+        .filter(|(id, p)| *p < position && plan.owners.get(*id) == plan.owners.get(feature))
+        .collect();
+    earlier.sort_by_key(|(_, position)| **position);
+    for (id, _) in earlier {
+        if plan.features.get(id).is_some_and(|f| {
+            f.get("suppressed")
+                .is_some_and(|v| v != &Value::Bool(false))
+        }) {
+            return false;
+        }
+        let Some(operation) = plan
+            .features
+            .get(id)
+            .and_then(|f| f.pointer("/definition/operation"))
+        else {
+            return false;
+        };
+        match kind(operation) {
+            Some("sketch" | "datum") => continue,
+            Some("extrude" | "revolve") => {
+                match operation.pointer("/value/output/boolean").and_then(kind) {
+                    Some("new_body") => count += 1,
+                    Some("apply") if count == 1 => {}
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+    count == 1
+}
+
+/// An unread selection needs a single-body proof, or a first join proven to
+/// start an empty part. Missing topology alone establishes neither.
 fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
     let Some(boolean) = output.get("boolean") else {
         return required_op(output);
@@ -413,11 +483,7 @@ fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str
             .and_then(Value::as_str)
             == Some("named")
     {
-        all_input_bodies(
-            boolean.get("targets").unwrap_or(&Value::Null),
-            feature,
-            plan,
-        )?;
+        boolean_targets(output, feature, plan)?;
         let mut unscoped = output.clone();
         if let Some(fields) = unscoped.get_mut("boolean").and_then(Value::as_object_mut) {
             fields.remove("targets");
@@ -429,6 +495,18 @@ fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str
             if boolean.get("targets")
                 == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
             {
+                if sole_earlier_body(feature, plan)
+                    && !plan
+                        .input_topologies
+                        .iter()
+                        .any(|state| text(state, "input_of") == Some(feature))
+                {
+                    return Ok(match op {
+                        "join" => "join",
+                        "cut" => "cut",
+                        _ => "intersect",
+                    });
+                }
                 let mut inputs = plan
                     .input_topologies
                     .iter()
@@ -1046,7 +1124,7 @@ fn revolve(
         "construction".to_owned(),
         json!({"kind": if construction.get("profile").is_some_and(|p| kind(p) != Some("unresolved")) && construction.contains_key("axis") && construction.contains_key("extent") {"resolved"} else {"unresolved"}, "value": construction}),
     );
-    row.insert("op".to_owned(), json!(required_op(output)?));
+    row.insert("op".to_owned(), json!(extrude_op(output, feature, plan)?));
     Ok((json!({"kind": "revolve", "value": row}), dependencies))
 }
 
@@ -2259,6 +2337,30 @@ mod boolean_target_tests {
     use super::*;
 
     #[test]
+    fn unread_targets_require_one_known_body_owner_without_topology() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        plan.positions.insert("seed".into(), 0);
+        plan.positions.insert("consumer".into(), 1);
+        plan.features.insert("seed".into(), json!({"definition":{"operation":{"kind":"extrude","value":{"output":{"boolean":{"kind":"new_body"}}}}}}));
+        for op in ["join", "cut", "intersect"] {
+            let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":op},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
+            assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), op);
+            plan.positions.insert("other".into(), 0);
+            plan.features
+                .insert("other".into(), plan.features["seed"].clone());
+            assert!(extrude_op(&output, "consumer", &plan).is_err());
+            plan.positions.remove("other");
+            plan.features.remove("other");
+        }
+        plan.features.insert(
+            "seed".into(),
+            json!({"definition":{"operation":{"kind":"unknown"}}}),
+        );
+        assert!(!sole_earlier_body("consumer", &plan));
+    }
+
+    #[test]
     fn unread_join_has_one_target_only_with_one_proven_input_body() {
         let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
@@ -2275,24 +2377,26 @@ mod boolean_target_tests {
     }
 
     #[test]
-    fn explicit_targets_must_equal_the_complete_input_body_set() {
+    fn explicit_targets_preserve_a_subset_of_input_bodies() {
         let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
         let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
             "op":{"kind":"cut"},"targets":{"kind":"selected","at":{"kind":"input"},
             "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":"test:design:feature#producer"},"resolved":[{"kind":"body","value":"test:geometry:body#1"}]}]}}}});
-        assert!(extrude_op(&output, "consumer", &plan)
-            .unwrap_err()
-            .contains("missing"));
+        assert!(extrude_op(&output, "consumer", &plan).is_err());
         plan.input_topologies
             .push(json!({"id":"input","input_of":"consumer",
             "bodies":["test:geometry:body#1"]}));
         assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "cut");
         plan.input_topologies[0]["bodies"] =
             json!(["test:geometry:body#1", "test:geometry:body#2"]);
-        assert!(extrude_op(&output, "consumer", &plan)
-            .unwrap_err()
-            .contains("only some"));
+        assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), "cut");
+        assert_eq!(
+            boolean_targets(&output, "consumer", &plan)
+                .unwrap()
+                .unwrap()["value"]["bodies"],
+            json!(["test:geometry:body#1"])
+        );
         plan.input_topologies[0]["bodies"] = json!(["test:geometry:body#2"]);
         assert!(extrude_op(&output, "consumer", &plan).is_err());
         plan.input_topologies[0]["bodies"] = json!(["test:geometry:body#1"]);

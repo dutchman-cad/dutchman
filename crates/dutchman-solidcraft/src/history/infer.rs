@@ -860,7 +860,10 @@ fn unresolved(feature: &Value, ctx: &Context) -> Option<Vec<(String, Value)>> {
 /// outputs need not name every consumed input, so even resolved identities require replay
 /// against the source state before this candidate can be used. Never interpret native ids.
 fn body_scope(feature: &Value, ctx: &Context) -> Option<Vec<String>> {
-    if !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
+    if feature
+        .pointer("/source_properties/boolean_targets")
+        .is_some()
+        || !crate::VersionGate::ScopedBodies.supported(ctx.target_version)
         || super::operation_kind(feature) != Some("extrude")
         || !matches!(
             super::operation(feature).get("op").and_then(Value::as_str),

@@ -1509,11 +1509,12 @@ fn unread_join_targets_create_the_first_solid() {
 }
 
 #[test]
-fn unread_join_targets_after_a_possible_body_are_refused_by_name() {
+fn unread_join_targets_accept_one_proven_body_and_refuse_unknown_predecessors() {
     for preceding in [
         extrude(1, Some(blind(5.0)), new_body()),
         native("test:unknown"),
     ] {
+        let known_body = preceding["kind"] == "extrude";
         let mut ir = design_only(
             vec![
                 feature(1, "Earlier", preceding),
@@ -1524,6 +1525,13 @@ fn unread_join_targets_after_a_possible_body_are_refused_by_name() {
         );
         let mut report = Report::default();
         project(&mut ir, &mut report).unwrap();
+        if known_body {
+            let projected = rows(&ir);
+            let op = operation(projected.last().unwrap());
+            assert_eq!(op["kind"], "extrude");
+            assert_eq!(op["value"]["op"], "join");
+            continue;
+        }
         assert_eq!(operation(rows(&ir).last().unwrap())["kind"], "native");
         assert!(report
             .losses()

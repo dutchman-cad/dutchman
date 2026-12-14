@@ -780,10 +780,27 @@ mod tests;
 
 /// Bind combine operands to stored result identities, never to display names or
 /// a guessed single output. The downstream mapper proves the producer replayed.
-fn combine_selection(
+pub(super) fn combine_selection(
     value: Option<&Value>,
     feature: &str,
     plan: &Plan,
+) -> Result<(Value, Vec<String>), String> {
+    combine_selection_inner(value, feature, plan, true)
+}
+
+pub(super) fn boolean_selection(
+    value: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<(Value, Vec<String>), String> {
+    combine_selection_inner(Some(value), feature, plan, false)
+}
+
+fn combine_selection_inner(
+    value: Option<&Value>,
+    feature: &str,
+    plan: &Plan,
+    legacy: bool,
 ) -> Result<(Value, Vec<String>), String> {
     let refusal = "a named combine body has no unique earlier stored result";
     let value = value.ok_or(refusal)?;
@@ -794,8 +811,10 @@ fn combine_selection(
     // Preserve every operand accepted before named-body support was added.
     // In particular, final IDs and pinned producer selections keep their original
     // tool naming, retention and version gates in the SolidCraft mapper.
-    if let Ok(bodies) = selection(Some(value)) {
-        return Ok((json!({"kind":"bodies","value":bodies}), Vec::new()));
+    if legacy {
+        if let Ok(bodies) = selection(Some(value)) {
+            return Ok((json!({"kind":"bodies","value":bodies}), Vec::new()));
+        }
     }
     // Read the neutral resolved identities without replacing a native target with
     // a topology reference (topology references are not typed selection targets).

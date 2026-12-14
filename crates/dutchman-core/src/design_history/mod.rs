@@ -918,6 +918,13 @@ impl Plan {
             .and_then(|row| row.get_mut("source_properties"))
             .and_then(Value::as_object_mut)
         {
+            if let Ok(Some(targets)) = ops::boolean_targets(
+                operation.pointer("/value/output").unwrap_or(&Value::Null),
+                id,
+                self,
+            ) {
+                properties.insert("boolean_targets".into(), json!(targets.to_string()));
+            }
             for key in [
                 "historical_face_sketch",
                 "historical_face_profiles",

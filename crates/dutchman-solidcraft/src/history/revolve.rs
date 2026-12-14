@@ -177,6 +177,7 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
             fields.insert("body_names".to_owned(), json!(names));
         }
     }
+    super::extrude::boolean_targets(feature, ctx, &mut out)?;
     Ok(out)
 }
 
