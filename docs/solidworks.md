@@ -17,3 +17,8 @@ are reported at the consuming sweep. Existing coil version checks still apply.
 
 Wrap/emboss keeps the original geometry and reports that the SolidCraft writer
 has no matching surface-wrap command. It is not supported yet.
+
+Helix start operands use the design layer's `start` construction: `start.radius`
+is tagged as a radius or diameter (halved to obtain the radius), and `start.angle`
+is the angular offset in radians. The axis still requires `placement.resolved`;
+an absent defining placement remains a named refusal.

@@ -38,14 +38,7 @@ fn validate_curve(operation: &Value, binder: &Binder<'_>) -> Result<(), String> 
             ));
         }
     }
-    let radius = helix.get("radius").ok_or("its helix radius is missing")?;
-    if binder
-        .number(radius)
-        .map_err(|e| format!("its helix radius is unresolved: {e}"))?
-        <= 0.0
-    {
-        return Err("its helix radius must be positive".into());
-    }
+    start_values(helix, binder)?;
     let law = helix
         .pointer("/shape/value/law")
         .ok_or("its helix law values are missing")?;
@@ -64,6 +57,35 @@ fn validate_curve(operation: &Value, binder: &Binder<'_>) -> Result<(), String> 
             .map_err(|e| format!("its helix {key} is unresolved: {e}"))?;
     }
     Ok(())
+}
+
+/// `HelixStart::Radius` is internally tagged; its radial dimension is adjacently tagged.
+fn start_values(helix: &Value, binder: &Binder<'_>) -> Result<(f64, f64), String> {
+    let start = helix.get("start").ok_or("its helix start is missing")?;
+    if kind(start) != Some("radius") {
+        return Err("its helix start construction is not supported yet".into());
+    }
+    let radial = start.get("radius").ok_or("its helix radius is missing")?;
+    let scale = match kind(radial) {
+        Some("radius") => 1.0,
+        Some("diameter") => 0.5,
+        _ => return Err("its helix radial dimension is not supported yet".into()),
+    };
+    let radius = binder
+        .number(payload(radial))
+        .map_err(|e| format!("its helix radius is unresolved: {e}"))?
+        * scale;
+    if radius <= 0.0 {
+        return Err("its helix radius must be positive".into());
+    }
+    let angle = binder
+        .number(
+            start
+                .get("angle")
+                .ok_or("its helix start angle is missing")?,
+        )
+        .map_err(|e| format!("its helix start angle is unresolved: {e}"))?;
+    Ok((radius, angle))
 }
 
 /// Recognize only a single local whole-feature path, never a partial edge pick.
@@ -153,15 +175,7 @@ pub(super) fn sweep(
                 .ok_or("its curve definition is missing")?,
         )
         .clone();
-        if let Some(fields) = helix.as_object_mut() {
-            fields.remove("radius");
-        }
-        let start = match helix.get("start") {
-            Some(value) => binder
-                .number(value)
-                .map_err(|e| format!("its helix start angle is not supported yet: {e}"))?,
-            None => 0.0,
-        };
+        let (radius, start) = start_values(&helix, binder)?;
         let frame = helix
             .pointer("/placement/resolved")
             .ok_or("its helix placement.resolved is missing")?;
@@ -177,15 +191,6 @@ pub(super) fn sweep(
             .get("y_axis")
             .and_then(vector)
             .ok_or("its helix y_axis is missing")?;
-        let radius = binder.number(
-            payload(
-                curve
-                    .get("definition")
-                    .ok_or("its curve definition is missing")?,
-            )
-            .get("radius")
-            .ok_or("its helix radius is missing")?,
-        )?;
         let center = xyz(std::array::from_fn(|i| {
             origin.get(i).copied().unwrap_or(0.0)
                 + radius

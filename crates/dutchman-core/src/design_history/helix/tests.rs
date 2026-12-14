@@ -85,8 +85,8 @@ fn standalone_helix_names_missing_operands_and_never_becomes_a_solid() {
         .clone();
     assert!(validate_curve(&curve_op, &binder)
         .unwrap_err()
-        .contains("radius"));
-    curve_op["definition"]["value"]["radius"] = json!({"kind":"literal","value":9.0});
+        .contains("start"));
+    curve_op["definition"]["value"]["start"] = json!({"kind":"radius","radius":{"kind":"radius","value":{"kind":"literal","value":9.0}},"angle":{"kind":"literal","value":0.0}});
     assert!(validate_curve(&curve_op, &binder)
         .unwrap_err()
         .contains("law values"));
@@ -106,7 +106,7 @@ fn a_helix_path_and_sweep_share_the_existing_coil_projection() {
     let mut doc = document("pitch_height", "right");
     let mut helix =
         doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"].clone();
-    helix["radius"] = json!({"kind":"literal","value":8.0});
+    helix["start"] = json!({"kind":"radius","radius":{"kind":"diameter","value":{"kind":"literal","value":16.0}},"angle":{"kind":"literal","value":std::f64::consts::FRAC_PI_2}});
     let (sketch, entities) = square_sketch(1, 1);
     doc["design"]["sketches"] = json!([sketch]);
     doc["design"]["sketch_entities"] = json!(entities);
@@ -139,6 +139,14 @@ fn a_helix_path_and_sweep_share_the_existing_coil_projection() {
         assert_eq!(row["value"]["construction"]["pitch"], 5.0);
         assert_eq!(row["value"]["construction"]["turns"], 4.0);
         assert!(dependencies.contains(&feature_id(2)));
+        assert!(
+            row["value"]["construction"]["require_axis_plane"]["x"]
+                .as_f64()
+                .unwrap()
+                .abs()
+                < 1e-12
+        );
+        assert_eq!(row["value"]["construction"]["require_axis_plane"]["y"], 8.0);
     }
     operation["controls"]["twist"] = json!({"kind":"angle","value":{"kind":"literal","value":1.0}});
     assert!(sweep(&operation, &feature_id(3), &plan, &sketches, &binder)
@@ -155,4 +163,30 @@ fn an_unused_unresolved_helix_is_reference_geometry() {
     let (row, dependencies) = curve(&json!({"definition":{"kind":"helix","value":{}}})).unwrap();
     assert_eq!(row["kind"], "tree_node");
     assert!(dependencies.is_empty());
+}
+
+#[test]
+fn codec_start_radius_and_diameter_keep_the_angle_and_reject_missing_values() {
+    use cadmpeg_ir::design::ops::swept::HelixStart;
+    let binder = Binder::new(&Value::Null);
+    for (tag, size) in [("radius", 8.0), ("diameter", 16.0)] {
+        let start = json!({"kind":"radius","radius":{"kind":tag,"value":{"kind":"literal","value":size}},
+            "angle":{"kind":"literal","value":std::f64::consts::FRAC_PI_2}});
+        let _: HelixStart = serde_json::from_value(start.clone()).unwrap();
+        let helix = json!({"start":start});
+        assert_eq!(
+            start_values(&helix, &binder).unwrap(),
+            (8.0, std::f64::consts::FRAC_PI_2)
+        );
+        let mut missing = helix.clone();
+        missing["start"].as_object_mut().unwrap().remove("radius");
+        assert!(start_values(&missing, &binder)
+            .unwrap_err()
+            .contains("radius is missing"));
+        missing = helix.clone();
+        missing["start"].as_object_mut().unwrap().remove("angle");
+        assert!(start_values(&missing, &binder)
+            .unwrap_err()
+            .contains("angle is missing"));
+    }
 }
