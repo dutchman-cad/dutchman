@@ -776,6 +776,23 @@ fn extrude_draft(
     Ok(())
 }
 
+/// Normalize without overflowing or underflowing the source vector's length.
+fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
+    if !v.iter().all(|part| part.is_finite()) {
+        return Err("its extrusion vector or profile normal is not supported yet".into());
+    }
+    let scale = v
+        .iter()
+        .fold(0.0_f64, |largest, part| largest.max(part.abs()));
+    if scale == 0.0 {
+        return Err("its extrusion vector or profile normal is not supported yet".into());
+    }
+    let scaled = v.map(|part| part / scale);
+    let [x, y, z] = scaled;
+    let length = x.hypot(y).hypot(z);
+    Ok(scaled.map(|part| part / length))
+}
+
 fn extrude(
     operation: &Value,
     feature: &str,
@@ -826,28 +843,23 @@ fn extrude(
                 }
             }
         }
-        Some(direction) if kind(direction) == Some("vector") => {
-            // Resolve by sketch identity, using the frame the profile mapper uses.
-            // Do not infer an orientation from names, final geometry, or a dot-product
-            // tolerance: only the normal and its exact negation are supported.
+        Some(direction) if kind(direction) == Some("along") => {
+            // Resolve by sketch identity using the same frame as the profile mapper.
             let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
             let normal = sketches
                 .normal(sketch)
                 .ok_or("its profile normal is not resolved")?;
-            let construction = payload(direction);
-            let travel = construction
-                .get("resolved")
+            let travel = direction
+                .pointer("/direction/resolved")
                 .and_then(vector)
                 .ok_or("its extrusion vector is not resolved")?;
-            if !normal.iter().chain(travel.iter()).all(|v| v.is_finite())
-                || normal.iter().all(|v| *v == 0.0)
-            {
-                return Err("its extrusion vector or profile normal is not supported yet".into());
-            }
-            if travel == normal {
-                Some(false)
-            } else if travel == normal.map(|v| -v) {
-                Some(true)
+            let normal = extrusion_unit(normal)?;
+            let travel = extrusion_unit(travel)?;
+            let dot: f64 = normal.iter().zip(travel).map(|(a, b)| a * b).sum();
+            // The design projector has no shared angular tolerance. Permit only
+            // roundoff near parallel unit vectors, with a dot-product error of 1e-12.
+            if dot.abs() >= 1.0 - 1e-12 {
+                Some(dot < 0.0)
             } else {
                 return Err(
                     "its direction is not the profile normal, which is all that is projected yet"

@@ -3014,7 +3014,12 @@ fn public_projection_maps_whole_sketch_revolve_with_endpoint_points_and_datum_ax
 #[test]
 fn extrusion_vectors_follow_the_selected_sketch_normal_and_span_side() {
     for normal in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
-        for opposite in [false, true] {
+        for (opposite, noise, scale) in [
+            (false, 0.0, 1.0),
+            (false, 1e-13, 3.0),
+            (true, 0.0, 2.0),
+            (true, 1e-13, 1e200),
+        ] {
             for (span, against, symmetric) in [
                 (blind(5.0), false, false),
                 (blind(-5.0), true, false),
@@ -3024,9 +3029,10 @@ fn extrusion_vectors_follow_the_selected_sketch_normal_and_span_side() {
                     true,
                 ),
             ] {
-                let travel = normal.map(|v| if opposite { -v } else { v });
+                let mut travel = normal.map(|v| scale * if opposite { -v } else { v });
+                travel[0] = scale * noise;
                 let mut op = extrude(1, Some(span), new_body());
-                op["value"]["direction"] = json!({"kind":"vector", "value":{
+                op["value"]["direction"] = json!({"kind":"along", "direction":{
                     "inputs":[], "after":[], "resolved_in":{},
                     "resolved":{"x":travel[0], "y":travel[1], "z":travel[2]}}});
                 let (mut sketch, entities) = square_sketch(1, 1);
@@ -3060,13 +3066,17 @@ fn extrusion_vectors_follow_the_selected_sketch_normal_and_span_side() {
 #[test]
 fn oblique_and_unresolved_extrusion_vectors_remain_unprojected() {
     for resolved in [
-        json!({"x":0.001,"y":0.0,"z":1.0}),
-        Value::Null,
-        json!({"x":0.0,"y":0.0,"z":0.0}),
+        Some(json!({"x":0.001,"y":0.0,"z":1.0})),
+        Some(Value::Null),
+        None,
+        Some(json!({"x":0.0,"y":0.0,"z":0.0})),
     ] {
         let mut op = extrude(1, Some(blind(5.0)), new_body());
-        op["value"]["direction"] = json!({"kind":"vector", "value":{
-            "inputs":[], "after":[], "resolved_in":{}, "resolved":resolved}});
+        op["value"]["direction"] = json!({"kind":"along", "direction":{
+            "inputs":[], "after":[], "resolved_in":{}}});
+        if let Some(resolved) = resolved {
+            op["value"]["direction"]["direction"]["resolved"] = resolved;
+        }
         let mut ir = design_only(
             vec![feature(1, "Block", op)],
             vec![square_sketch(1, 1)],
