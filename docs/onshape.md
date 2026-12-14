@@ -709,7 +709,7 @@ Fetch now captures `partstudios/<eid>/featurescript.json` with one pinned
 FeatureScript evaluation, replacing the separate configuration, variables and
 sketch-information requests and part-creation rollback snapshots. It retains the
 raw typed REST result (snapshot schema 1): final entity IDs and geometry,
-`createdBy` IDs for each feature, variable values, and sketch planes. The checked-in
+`featureCreations` entity IDs for each feature, variable values, and sketch planes. The checked-in
 source is `crates/dutchman/src/onshape/snapshot.fs`. Only selections whose IDs
 are absent from the final state, or query forms that cannot be proven there,
 request rollback bodydetails. If the snapshot is unavailable, the fetch records a note
