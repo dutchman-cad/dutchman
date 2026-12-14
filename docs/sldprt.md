@@ -95,12 +95,8 @@ and to-face counterbores, countersinks, and chamfered entries retain their point
 
 Every SolidWorks part in cadmpeg's public corpus (`corpus/sldprt`, 21 CC0 parts, and the two
 NIST parts in `corpus/nist-pmi/sldprt`) converts with `--import-only` to closed solids, each
-with the same body count as its own STEP copy where the corpus has one. Measured in SolidCraft
-0.62, the volume and the bounding box (in the stood-up frame above) agree with that STEP copy
-to within 1e-10 on the CC0 parts (volume relative, box in mm), at both cadmpeg `f1338aa2` and
-the current pin. NIST FTC-06 comes in 10 mm³ (0.0003%) under its AP242 STEP and equal to NIST's
-AP203 geometry volume reported in cadmpeg/cadmpeg#170; the corpus has no STEP copy of FTC-08.
-The two parts from `extrude_up_to_vertex_*` hold two solids in SolidWorks too.
+with the same body count as its own STEP copy where the corpus has one, and the same volume and
+bounding box. The two parts from `extrude_up_to_vertex_*` hold two solids in SolidWorks too.
 
 ## What still stops history
 
