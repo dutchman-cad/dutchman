@@ -2602,7 +2602,7 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
 }
 
 /// A source that keeps only its final body stores no evaluations: a blend's witness carriers
-/// reach the writer, unless an earlier state exists or a pick has no carrier.
+/// reach the writer, unless a state of its scope exists or a pick has no carrier.
 #[test]
 fn blends_without_evaluations_keep_their_witness_carriers() {
     let line = json!({"kind":"line","origin":xyz([0.0,0.0,5.0]),"direction":xyz([1.0,0.0,0.0])});
@@ -2618,53 +2618,42 @@ fn blends_without_evaluations_keep_their_witness_carriers() {
         vec![square_sketch(1, 2)],
         None,
     );
-    // A stored state after the blend is no input of it: carriers still reach replay.
+    // A stored state after the blend is no input of it: the gap stays refused.
     let mut wire = serde_json::to_value(&ir).unwrap();
     wire["design"]["evaluations"] = json!([{
         "id":"test:design:evaluation#after-blend","scope":SCOPE,"status":"current",
         "of":{"kind":"state","value":{"kind":"after","value":{"kind":"feature","value":feature_id(2)}}},
         "content":{"base":{"kind":"empty"},"delta":{"records":wire["geometry"],
             "removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]}}}]);
-    let stored = crate::ir_wire::from_value(wire.clone()).unwrap();
-    wire["design"]["evaluations"][0]["of"]["value"]["value"]["value"] = json!(feature_id(1));
-    let input = crate::ir_wire::from_value(wire).unwrap();
-    for family in ["fillet", "chamfer"] {
-        for (ir, pick, projected) in [
-            (&ir, pick.clone(), true),
-            (&stored, pick.clone(), true),
-            (&input, pick.clone(), false),
-            (&ir, bare.clone(), false),
-        ] {
-            let mut design = serde_json::to_value(&ir.design).unwrap();
-            design["features"][1]["definition"]["operation"] = json!({"kind":family,"value":{"groups":[{
-            "edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick.clone()]}},
+    let stored = crate::ir_wire::from_value(wire).unwrap();
+    for (ir, pick, projected) in [
+        (&ir, pick.clone(), true),
+        (&stored, pick, false),
+        (&ir, bare, false),
+    ] {
+        let mut design = serde_json::to_value(&ir.design).unwrap();
+        design["features"][1]["definition"]["operation"] = json!({"kind":"fillet","value":{"groups":[{
+            "edges":{"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}},
             "radius":{"kind":"constant","radius":lit(json!(1.0))}}]}});
-            if family == "chamfer" {
-                let group =
-                    &mut design["features"][1]["definition"]["operation"]["value"]["groups"][0];
-                group.as_object_mut().unwrap().remove("radius");
-                group["spec"] = json!({"kind":"distance","distance":lit(json!(1.0))});
-            }
-            let (rows, _) = super::project_design(ir, &design, &mut Report::default()).unwrap();
-            let row = rows["features"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|row| row["id"] == feature_id(2))
-                .unwrap();
-            if projected {
-                assert_eq!(operation(row)["kind"], family);
-                assert_eq!(
-                    operation(row)["value"]["groups"][0]["edges"],
-                    json!({"kind":"carrier_edge","value":{"edges":[
+        let (rows, _) = super::project_design(ir, &design, &mut Report::default()).unwrap();
+        let row = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(2))
+            .unwrap();
+        if projected {
+            assert_eq!(operation(row)["kind"], "fillet");
+            assert_eq!(
+                operation(row)["value"]["groups"][0]["edges"],
+                json!({"kind":"carrier_edge","value":{"edges":[
                     {"curve":line,"feature":feature_id(1)}]}})
-                );
-            } else {
-                assert_eq!(operation(row)["kind"], "native");
-                assert!(operation(row)["value"]["projection_reason"]
-                    .as_str()
-                    .is_some_and(|reason| !reason.is_empty()));
-            }
+            );
+        } else {
+            assert_eq!(
+                operation(row)["value"]["projection_reason"],
+                "its resolved historical input topology is missing"
+            );
         }
     }
 }

@@ -261,7 +261,15 @@ from another direction kind. For another kind, it lists the kind and the directi
 and payload field names, without operand values. Keep the original geometry when
 that direction is not supported yet.
 
-Fillet and chamfer input witnesses can also be replayed when the only stored evaluation
-is after the blend. A whole-edge line or circle witness must match exactly one edge of
-the rebuilt input body; missing, ambiguous, or repeated matches stop that feature.
-Stored evaluations at or before the input remain authoritative.
+Through-all bore holes with placed positions and an unread target can use the one
+rebuilt input face containing every resolved position and facing against the
+stated drilling direction. Planar faces are considered first; a cylindrical face
+needs unique matching positions and two complete measured rims. Missing or
+ambiguous matches stop the feature. Parameter-bound placements use their stated
+resolved positions. A successful inference adds an informational report note:
+"its target face is not stated in the file; Dutchman used the one face at the hole positions".
+
+If the hole's body target is unread and its stored input state has one body,
+Dutchman uses that body only after replay confirms exactly one body still exists
+before the hole. Zero or several bodies stop the feature. The informational note
+is "its target body is not stated in the file; Dutchman used the only body at this point".

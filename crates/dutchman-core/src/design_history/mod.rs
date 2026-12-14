@@ -391,12 +391,12 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             }
         }
     }
-    // Only evaluations at or before the input can forbid witness recovery.
+    // Blends with neither a stored state of their scope nor one found elsewhere.
     plan.unevaluated_blends = plan
         .order
         .members
         .iter()
-        .filter(|id| !outputs_index.has_input_evaluation(id))
+        .filter(|id| !outputs_index.has_evaluations(id))
         .filter(|id| {
             !plan
                 .input_topologies

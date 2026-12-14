@@ -2465,6 +2465,7 @@ impl Writer for SolidCraftWriter {
                 None
             };
 
+            report.append(std::mem::take(&mut mapping.notes));
             report_sketches(&mapping.features, report);
             let flat = |reason: String| Outcome {
                 mode: Mode::Import,
