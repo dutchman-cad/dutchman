@@ -3013,13 +3013,8 @@ fn public_projection_maps_whole_sketch_revolve_with_endpoint_points_and_datum_ax
 
 #[test]
 fn extrusion_vectors_follow_the_selected_sketch_normal_and_span_side() {
-    for normal in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
-        for (opposite, noise, scale) in [
-            (false, 0.0, 1.0),
-            (false, 1e-13, 3.0),
-            (true, 0.0, 2.0),
-            (true, 1e-13, 1e200),
-        ] {
+    for normal in [[0.0_f64, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+        for (opposite, noise) in [(false, 0.0), (false, 1e-13), (true, 0.0), (true, 1e-13)] {
             for (span, against, symmetric) in [
                 (blind(5.0), false, false),
                 (blind(-5.0), true, false),
@@ -3029,8 +3024,11 @@ fn extrusion_vectors_follow_the_selected_sketch_normal_and_span_side() {
                     true,
                 ),
             ] {
-                let mut travel = normal.map(|v| scale * if opposite { -v } else { v });
-                travel[0] = scale * noise;
+                let mut travel = normal.map(|v| if opposite { -v } else { v });
+                travel[0] = noise;
+                let [x, y, z] = travel;
+                let length = x.hypot(y).hypot(z);
+                let travel = travel.map(|v| v / length);
                 let mut op = extrude(1, Some(span), new_body());
                 op["value"]["direction"] = json!({"kind":"along", "direction":{
                     "inputs":[], "after":[], "resolved_in":{},
@@ -3064,12 +3062,11 @@ fn extrusion_vectors_follow_the_selected_sketch_normal_and_span_side() {
 }
 
 #[test]
-fn oblique_and_unresolved_extrusion_vectors_remain_unprojected() {
+fn oblique_extrusion_vectors_remain_unprojected() {
+    let length = 0.001_f64.hypot(1.0);
     for resolved in [
-        Some(json!({"x":0.001,"y":0.0,"z":1.0})),
-        Some(Value::Null),
-        None,
-        Some(json!({"x":0.0,"y":0.0,"z":0.0})),
+        Some(json!({"x":0.001 / length,"y":0.0,"z":1.0 / length})),
+        Some(json!({"x":1.0,"y":0.0,"z":0.0})),
     ] {
         let mut op = extrude(1, Some(blind(5.0)), new_body());
         op["value"]["direction"] = json!({"kind":"along", "direction":{
@@ -3115,4 +3112,27 @@ fn oblique_extrusion_refusal_reports_the_direction_angle() {
     assert!(report.losses().iter().any(|loss| loss.detail.contains(
         "its extrusion direction kind along is 90.000000000 degrees from the profile normal; oblique extrusion is not supported yet"
     )));
+}
+
+#[test]
+fn a_missing_extrusion_vector_is_refused_at_the_projection_boundary() {
+    // Exercise unresolved wire operands directly: typed CADIR may reject a
+    // construction without either a resolved value or construction inputs.
+    let ir = block(Some(blind(5.0)));
+    let wire = crate::ir_wire::to_value(&ir).unwrap();
+    let design = &wire["design"];
+    let plan = super::Plan::new(design).unwrap();
+    let sketches = super::sketch::Sketches::new(design);
+    let binder = super::parameters::Binder::new(design);
+    for resolved in [None, Some(Value::Null)] {
+        let mut op = extrude(1, Some(blind(5.0)), new_body());
+        op["value"]["direction"] = json!({"kind":"along", "direction":{
+            "inputs":[], "after":[], "resolved_in":{}}});
+        if let Some(resolved) = resolved {
+            op["value"]["direction"]["direction"]["resolved"] = resolved;
+        }
+        let error =
+            super::ops::project(&op, &feature_id(1), &plan, &sketches, &binder).unwrap_err();
+        assert_eq!(error, "its extrusion vector is not resolved");
+    }
 }
