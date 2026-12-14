@@ -132,8 +132,7 @@ impl<'a> Sketches<'a> {
         }
         let wanted = reference_identity(id);
         let mut near = all().filter(|row| {
-            text(row, "id")
-                .is_some_and(|candidate| reference_identity(candidate) == wanted)
+            text(row, "id").is_some_and(|candidate| reference_identity(candidate) == wanted)
         });
         let row = near.next()?;
         near.next().is_none().then_some(row)
@@ -829,9 +828,11 @@ fn reference_identity(id: &str) -> String {
             if byte == b'%' {
                 let mut lookahead = bytes.clone();
                 let hex = |b: u8| char::from(b).to_digit(16);
-                if let Some(value) = lookahead.next().and_then(hex).and_then(|a| {
-                    lookahead.next().and_then(hex).map(|b| (a * 16 + b) as u8)
-                }) {
+                if let Some(value) = lookahead
+                    .next()
+                    .and_then(hex)
+                    .and_then(|a| lookahead.next().and_then(hex).map(|b| (a * 16 + b) as u8))
+                {
                     bytes = lookahead;
                     out.push(value);
                     continue;
@@ -1237,7 +1238,8 @@ mod selection_tests {
             reference_identity("f3d:model:sketch-entity#7:%GG%"),
             "f3d:model:sketch-entity#7:%GG%"
         );
-        let mut design = json!({"sketch_entities":[{"id":id,"sketch":"synthetic:design:sketch#1"}]});
+        let mut design =
+            json!({"sketch_entities":[{"id":id,"sketch":"synthetic:design:sketch#1"}]});
         assert_eq!(
             Sketches::new(&design).sketch_of(&double),
             Some("synthetic:design:sketch#1")
@@ -1245,8 +1247,8 @@ mod selection_tests {
         let selection = json!({"picks":{"value":[{"target":{
             "kind":"sketch_entity","value":double}}]}});
         assert_eq!(
-            Sketches::new(&design).selected(&selection, "synthetic:design:sketch#1")
-                ["value"]["entities"],
+            Sketches::new(&design).selected(&selection, "synthetic:design:sketch#1")["value"]
+                ["entities"],
             json!([id])
         );
         assert_eq!(
