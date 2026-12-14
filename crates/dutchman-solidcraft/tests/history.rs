@@ -7734,7 +7734,7 @@ fn later_patterns_can_select_a_whole_composite_mirror_result() {
 }
 
 #[test]
-fn unfinished_pattern_replays_keep_the_original_geometry() {
+fn unfinished_pattern_replays_abort_before_writing_geometry() {
     let Some(cli) = solidcraft() else { return };
     for layout in [
         json!({"kind": "circular_angles", "axis_origin": {"x": 0.0, "y": 0.0, "z": 0.0},
@@ -7744,38 +7744,16 @@ fn unfinished_pattern_replays_keep_the_original_geometry() {
             "plane_normal": {"x": 1.0, "y": 0.0, "z": 0.0}}},
             {"pattern": {"kind": "linear", "direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 30.0, "count": 2, "omitted_instances": [], "symmetric": false}}]}),
     ] {
-        let (document, report) = convert(
-            &patterned(layout),
-            &SolidCraftWriter::new()
-                .verification(Verification::With(cli.clone()))
-                .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1))
-                .timeout(std::time::Duration::ZERO),
-        );
-        // The features before the unverified pattern stay as partial history.
-        assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
-        assert!(
-            history_line(&report).contains("pattern instance set could not be verified"),
-            "{}",
-            history_line(&report)
-        );
-        assert!(history_line(&report).contains("timed out"));
-        // The unverified timeline (sketch, extrusion, then the pattern's mirror or pattern
-        // stages) stays hidden beside the visible original shape.
-        let kinds: Vec<String> = types(&document).into_iter().map(|(kind, _)| kind).collect();
-        assert_eq!(kinds[..2], ["sketch", "extrude"], "{kinds:?}");
-        assert_eq!(
-            kinds.last().map(String::as_str),
-            Some("import"),
-            "{kinds:?}"
-        );
-        let stages = &kinds[2..kinds.len() - 1];
-        assert!(!stages.is_empty(), "{kinds:?}");
-        assert!(
-            stages
-                .iter()
-                .all(|kind| kind == "mirror" || kind == "pattern"),
-            "{kinds:?}"
-        );
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::With(cli.clone()))
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1))
+            .timeout(std::time::Duration::ZERO);
+        let mut bytes = Vec::new();
+        let error = writer
+            .write(&patterned(layout), &mut bytes, &mut Report::default())
+            .unwrap_err();
+        assert!(error.to_string().contains("timed out"), "{error}");
+        assert!(bytes.is_empty());
     }
 }
 
@@ -16751,25 +16729,18 @@ fn blends_without_a_solidcraft_to_replay_the_history_are_refused() {
 
 #[cfg(unix)]
 #[test]
-fn a_replay_that_runs_out_of_time_refuses_the_blend() {
+fn a_replay_that_runs_out_of_time_aborts_the_conversion() {
     let cli = fake_cli(&[("unit cube", prism_edges(&SQUARE, 0.0, 10.0))], 5);
     let model = input_blend("fillet", json!({"kind": "constant", "radius": 1.0}), false);
     let started = std::time::Instant::now();
-    let (document, report) = convert(
-        &model,
-        &replaying(&cli.path).timeout(std::time::Duration::from_millis(300)),
-    );
+    let mut bytes = Vec::new();
+    let error = replaying(&cli.path)
+        .timeout(std::time::Duration::from_secs(1))
+        .write(&model, &mut bytes, &mut Report::default())
+        .unwrap_err();
     assert!(started.elapsed() < std::time::Duration::from_secs(4));
-    assert_partial(&document, &report, 1);
-    assert_eq!(
-        types(&document),
-        [
-            ("sketch".to_owned(), false),
-            ("extrude".to_owned(), true),
-            ("import".to_owned(), false)
-        ]
-    );
-    assert!(history_line(&report).contains("timed out"), "{report:?}");
+    assert!(error.to_string().contains("timed out"), "{error}");
+    assert!(bytes.is_empty());
 }
 
 #[cfg(unix)]
@@ -17923,19 +17894,21 @@ fn a_chord_length_fillet_maps_to_solidcraft_s_chord_style() {
 
 #[cfg(unix)]
 #[test]
-fn an_opening_check_that_runs_out_of_time_leaves_the_design_unverified() {
+fn an_opening_check_that_runs_out_of_time_aborts_without_writing() {
     let host = std::sync::Arc::new(RecordedEvaluator::default());
     let writer = SolidCraftWriter::new()
         .evaluator(host)
         .opening_timeout(std::time::Duration::ZERO);
-    let (_, report) = convert(&cube_with_history(10.0, first_profile(), None), &writer);
-    match &report.outcome().unwrap().check {
-        Check::Unverified(why) => assert!(
-            why.contains("SolidCraft didn't finish checking the written design"),
-            "{why}"
-        ),
-        other => panic!("expected unverified, got {other:?}"),
-    }
+    let mut bytes = Vec::new();
+    let error = writer
+        .write(
+            &cube_with_history(10.0, first_profile(), None),
+            &mut bytes,
+            &mut Report::default(),
+        )
+        .unwrap_err();
+    assert!(error.to_string().contains("timed out"), "{error}");
+    assert!(bytes.is_empty());
 }
 
 #[test]

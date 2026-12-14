@@ -1619,7 +1619,7 @@ mod external_tools {
     }
 
     #[test]
-    fn memory_skipping_launches_no_rebuild_and_forcing_really_checks() {
+    fn memory_stops_publish_nothing_and_forcing_really_checks() {
         let dir = tempfile::tempdir().unwrap();
         let cli = dir.path().join("solidcraft-cli");
         let marker = dir.path().join("replay-called");
@@ -1655,8 +1655,13 @@ exit 1
             ("DUTCHMAN_TEST_REPLAY_MARKER", marker.to_str().unwrap()),
         ];
         let skipped = dutchman_with(&args, &env);
-        assert!(skipped.status.success());
-        assert!(json_of(&skipped)["history_check_skipped"].is_object());
+        assert!(!skipped.status.success());
+        assert_eq!(json_of(&skipped)["ok"], false);
+        assert!(json_of(&skipped)["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("History check skipped"));
+        assert!(!output.exists());
         assert!(!marker.exists());
         // The old 3.15x resident-set reserve falsely skipped this case. A check
         // that fits its metadata-based allowance must actually launch replay.
@@ -2674,7 +2679,7 @@ fn an_estimate_above_free_memory_does_not_refuse() {
 
 #[cfg(all(debug_assertions, unix))]
 #[test]
-fn a_check_stopped_for_memory_keeps_the_design_unverified() {
+fn a_check_stopped_for_memory_aborts_without_a_design() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let cli = dir.path().join("solidcraft-cli");
@@ -2692,15 +2697,14 @@ fn a_check_stopped_for_memory_keeps_the_design_unverified() {
         .env("DUTCHMAN_TEST_CHECK_LOW_MEMORY", "1")
         .output()
         .unwrap();
-    assert!(out.status.success(), "{out:?}");
+    assert!(!out.status.success(), "{out:?}");
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(report["ok"], true);
-    assert_ne!(report["verification"]["status"], "verified", "{report}");
+    assert_eq!(report["ok"], false);
     assert!(
         report.to_string().contains("History check stopped"),
         "{report}"
     );
-    assert!(output.exists());
+    assert!(!output.exists());
     // Memory checks turned off leave the check alone: this one then runs out its own time.
     let forced = Command::new(env!("CARGO_BIN_EXE_dutchman"))
         .args(["convert", &input, output.to_str().unwrap(), "--json"])
@@ -2709,7 +2713,9 @@ fn a_check_stopped_for_memory_keeps_the_design_unverified() {
         .env("DUTCHMAN_TEST_CHECK_LOW_MEMORY", "1")
         .output()
         .unwrap();
-    assert!(forced.status.success(), "{forced:?}");
+    assert!(!forced.status.success(), "{forced:?}");
+    assert!(!output.exists());
+    assert!(String::from_utf8_lossy(&forced.stdout).contains("timed out"));
     assert!(
         !String::from_utf8_lossy(&forced.stdout).contains("History check stopped"),
         "{forced:?}"
@@ -3925,11 +3931,11 @@ fn folders_and_zips_convert_with_automatic_sibling_output_folders() {
 }
 
 #[test]
-fn history_check_skips_for_low_memory_but_off_and_force_remain_explicit() {
+fn history_check_aborts_for_low_memory_but_off_and_force_remain_explicit() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("cube.sc");
     let input = memory_budget_cube(dir.path());
-    let (memory, available) = memory_between_conversion_and_check(&input);
+    let (memory, _) = memory_between_conversion_and_check(&input);
     let env = [("DUTCHMAN_TEST_MEMORY", memory.as_str())];
     let args = [
         "convert",
@@ -3941,29 +3947,14 @@ fn history_check_skips_for_low_memory_but_off_and_force_remain_explicit() {
         "--json",
     ];
     let out = dutchman_with(&args, &env);
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(!out.status.success());
     let report = json_of(&out);
-    assert!(output.is_file());
-    let needed = dutchman::stop::history_check_bytes(
-        std::path::Path::new(&input),
-        &dutchman::ConvertOptions::default(),
-    )
-    .unwrap();
-    assert_eq!(report["history_check_skipped"]["needed_bytes"], needed);
-    assert_eq!(
-        report["history_check_skipped"]["available_bytes"],
-        available
-    );
-    let reason = report["history_check_skipped"]["reason"].as_str().unwrap();
-    assert_eq!(
-        reason,
-        dutchman::stop::history_check_message(needed, available)
-    );
-    assert!(dutchman::present::outcome(&report).contains(reason));
+    assert_eq!(report["ok"], false);
+    assert!(!output.exists());
+    assert!(report["error"]["message"]
+        .as_str()
+        .unwrap()
+        .contains("History check skipped"));
     for flags in [
         vec!["--no-verify"],
         vec!["--no-memory-check", "--no-verify"],
@@ -3975,7 +3966,7 @@ fn history_check_skips_for_low_memory_but_off_and_force_remain_explicit() {
         assert!(out.status.success());
         assert!(json_of(&out).get("history_check_skipped").is_none());
     }
-    // The shared batch path also skips each input independently.
+    // The shared batch path also refuses each input independently.
     let out = dutchman_with(
         &[
             "convert-all",
@@ -3988,17 +3979,14 @@ fn history_check_skips_for_low_memory_but_off_and_force_remain_explicit() {
         ],
         &env,
     );
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    assert!(json_of(&out)["results"][0]["history_check_skipped"].is_object());
+    let report = json_of(&out);
+    assert_eq!(report["results"][0]["ok"], false);
+    assert!(report.to_string().contains("History check skipped"));
 }
 
 #[test]
 #[cfg(feature = "freecad")]
-fn low_memory_keeps_editable_history_unverified_and_the_original_shape_visible() {
+fn low_memory_cannot_publish_a_different_editable_history() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("history.sc");
     let input = fixture("design_history.FCStd");
@@ -4019,30 +4007,14 @@ fn low_memory_keeps_editable_history_unverified_and_the_original_shape_visible()
         ],
         &[("DUTCHMAN_TEST_MEMORY", memory.as_str())],
     );
-    assert!(
-        out.status.success(),
-        "{:?}\n{}\n{}",
-        out.status.code(),
-        String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
-    );
+    assert!(!out.status.success());
     let report = json_of(&out);
-    assert_eq!(report["verification"]["status"], "unverified");
-    assert!(report["history_check_skipped"].is_object());
-    assert!(report["history"]["mapped"].as_u64().unwrap() > 0);
-    let mut zip = zip::ZipArchive::new(std::fs::File::open(output).unwrap()).unwrap();
-    let doc: serde_json::Value =
-        serde_json::from_reader(zip.by_name("document.json").unwrap()).unwrap();
-    assert!(doc.to_string().contains("Editable history (unverified)"));
-    assert!(doc["features"]
-        .as_array()
+    assert_eq!(report["ok"], false);
+    assert!(report["error"]["message"]
+        .as_str()
         .unwrap()
-        .iter()
-        .any(|feature| feature["type"] == "import" && feature["suppressed"] == false));
-    assert!(doc
-        .pointer("/visibility/hidden_occurrences")
-        .as_ref()
-        .is_some_and(|v| !v.as_array().unwrap().is_empty()));
+        .contains("History check skipped"));
+    assert!(!output.exists());
 }
 
 #[test]

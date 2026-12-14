@@ -1,4 +1,4 @@
-### Fixes
+### History
 
-- Give each retained historical profile candidate the same verification timeout.
-- docs/guide.md describes the seven-candidate limit and proof budgets.
+- Converting the same design twice gives the same result, however fast the computer is.
+- docs/guide.md explains counted proof limits and verification stops.

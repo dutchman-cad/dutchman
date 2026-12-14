@@ -89,29 +89,24 @@ impl SolidCraftEvaluator for CliEvaluator {
         {
             return self.evaluate(design, timeout, label);
         }
-        let started = dutchman_core::time::Instant::now();
         let command = serde_json::json!({"command":"document.inspect","params":{"measure":true}});
-        let measured = self
-            .run(
-                design,
-                &[command],
-                timeout.min(Duration::from_secs(30)),
-                label,
-            )
-            .ok()
+        let measured = match self.run(
+            design,
+            &[command],
+            timeout.min(Duration::from_secs(30)),
+            label,
+        ) {
+            Err(why) if transport_stop(&why) => return Err(why),
+            result => result.ok(),
+        };
+        let measured = measured
             .filter(|results| results.len() == 1)
             .and_then(|mut results| results.pop())
             .filter(crate::verify::measured_evaluation);
         if let Some(result) = measured {
             return Ok(result);
         }
-        let remaining = timeout.saturating_sub(started.elapsed());
-        if remaining.is_zero() {
-            return Err(
-                "SolidCraft measurements timed out; try a longer verification timeout".into(),
-            );
-        }
-        self.evaluate(design, remaining, label)
+        self.evaluate(design, timeout, label)
     }
 
     fn run(
@@ -286,12 +281,13 @@ mod tests {
     use crate::DEFAULT_TIMEOUT;
 }
 
-/// One inference candidate's remaining allowance, shared across all its engine calls.
+/// One inference candidate's counted work, shared across its evaluator calls.
 #[derive(Debug)]
 pub(crate) struct Budgeted {
     evaluator: std::sync::Arc<dyn SolidCraftEvaluator>,
-    started: dutchman_core::time::Instant,
+    work: crate::work::Budget,
     budget: Duration,
+    exhausted: std::sync::OnceLock<String>,
 }
 
 impl Budgeted {
@@ -301,18 +297,21 @@ impl Budgeted {
     ) -> Self {
         Self {
             evaluator,
-            started: dutchman_core::time::Instant::now(),
+            work: crate::work::Budget::calls(budget, "inference measurement"),
             budget,
+            exhausted: std::sync::OnceLock::new(),
         }
     }
 
     fn remaining(&self, timeout: Duration) -> Result<Duration, String> {
-        let remaining = timeout.min(self.budget.saturating_sub(self.started.elapsed()));
-        if remaining.is_zero() {
-            Err("the inference measurement time allowed has elapsed".to_owned())
-        } else {
-            Ok(remaining)
-        }
+        self.work.charge().inspect_err(|why| {
+            let _ = self.exhausted.set(why.clone());
+        })?;
+        Ok(timeout.min(self.budget))
+    }
+
+    pub(crate) fn refusal(&self) -> Option<String> {
+        self.exhausted.get().cloned()
     }
 }
 
@@ -322,19 +321,13 @@ impl SolidCraftEvaluator for Budgeted {
     }
 
     fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
-        let result = self
-            .evaluator
-            .evaluate(design, self.remaining(timeout)?, label)?;
-        self.remaining(timeout)?;
-        Ok(result)
+        self.evaluator
+            .evaluate(design, self.remaining(timeout)?, label)
     }
 
     fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
-        let result = self
-            .evaluator
-            .measure(design, self.remaining(timeout)?, label)?;
-        self.remaining(timeout)?;
-        Ok(result)
+        self.evaluator
+            .measure(design, self.remaining(timeout)?, label)
     }
 
     fn run(
@@ -344,11 +337,8 @@ impl SolidCraftEvaluator for Budgeted {
         timeout: Duration,
         label: &str,
     ) -> Result<Vec<Value>, String> {
-        let result = self
-            .evaluator
-            .run(design, commands, self.remaining(timeout)?, label)?;
-        self.remaining(timeout)?;
-        Ok(result)
+        self.evaluator
+            .run(design, commands, self.remaining(timeout)?, label)
     }
 }
 
@@ -358,10 +348,11 @@ mod budget_tests {
     use std::sync::{Arc, Mutex};
 
     #[derive(Debug, Default)]
-    struct Recording(Mutex<Vec<Duration>>);
+    struct Recording(Mutex<Vec<Duration>>, Duration);
 
     impl SolidCraftEvaluator for Recording {
         fn evaluate(&self, _: &[u8], timeout: Duration, _: &str) -> Result<Value, String> {
+            std::thread::sleep(self.1);
             self.0.lock().unwrap().push(timeout);
             Ok(Value::Null)
         }
@@ -373,34 +364,32 @@ mod budget_tests {
             timeout: Duration,
             _: &str,
         ) -> Result<Vec<Value>, String> {
+            std::thread::sleep(self.1);
             self.0.lock().unwrap().push(timeout);
             Ok(Vec::new())
         }
     }
 
     #[test]
-    fn engine_calls_share_the_remaining_inference_budget() {
-        let host = Arc::new(Recording::default());
-        let budget = Duration::from_secs(120);
-        let limited = Budgeted::new(host.clone(), budget);
-        limited
-            .evaluate(&[], Duration::from_secs(300), "original")
-            .unwrap();
-        limited
-            .measure(&[], Duration::from_secs(300), "measurements")
-            .unwrap();
-        limited
-            .run(&[], &[], Duration::from_secs(300), "distance")
-            .unwrap();
-        let timeouts = host.0.lock().unwrap();
-        assert_eq!(timeouts.len(), 3);
-        assert!(timeouts.windows(2).all(|pair| pair[1] <= pair[0]) && timeouts[0] <= budget);
-        drop(timeouts);
-        let expired = Budgeted::new(host.clone(), Duration::ZERO);
-        assert!(expired.evaluate(&[], budget, "original").is_err());
-        assert!(expired.measure(&[], budget, "measurements").is_err());
-        assert!(expired.run(&[], &[], budget, "distance").is_err());
-        assert_eq!(host.0.lock().unwrap().len(), 3);
+    fn engine_calls_share_counted_work_independent_of_delay() {
+        for delay in [Duration::ZERO, Duration::from_millis(2)] {
+            for _ in 0..4 {
+                let host = Arc::new(Recording(Mutex::default(), delay));
+                // 1500 ms / fixed 500 ms call cost = exactly three calls.
+                let budget = Duration::from_millis(1500);
+                let limited = Budgeted::new(host.clone(), budget);
+                limited.evaluate(&[], budget, "original").unwrap();
+                limited.measure(&[], budget, "measurements").unwrap();
+                limited.run(&[], &[], budget, "distance").unwrap();
+                let why = "inference measurement exhausted its work budget of 3 proof steps";
+                assert_eq!(
+                    limited.evaluate(&[], budget, "one too many"),
+                    Err(why.to_owned())
+                );
+                assert_eq!(limited.refusal().as_deref(), Some(why));
+                assert_eq!(*host.0.lock().unwrap(), vec![budget; 3]);
+            }
+        }
     }
 }
 
@@ -599,5 +588,126 @@ mod reuse_tests {
         }
         assert_eq!(first.calls.lock().unwrap().len(), 4);
         assert_eq!(second.calls.lock().unwrap().len(), 1);
+    }
+}
+
+fn transport_stop(why: &str) -> bool {
+    let text = why.to_ascii_lowercase();
+    text.contains("timed out")
+        || text.contains("timeout")
+        || text.contains("time limit")
+        || text.contains("time allowed")
+        || text.contains("low on memory")
+}
+
+/// A transport deadline or memory stop aborts this conversion, never one feature.
+#[derive(Debug)]
+pub(crate) struct Guarded {
+    pub(crate) evaluator: std::sync::Arc<dyn SolidCraftEvaluator>,
+    pub(crate) abort: std::sync::Arc<std::sync::OnceLock<String>>,
+}
+
+impl Guarded {
+    fn ready(&self, timeout: Duration) -> Result<(), String> {
+        if let Some(why) = self.abort.get() {
+            return Err(why.clone());
+        }
+        if timeout.is_zero() {
+            return self.checked(Err(
+                "SolidCraft verification timed out before starting".to_owned()
+            ));
+        }
+        Ok(())
+    }
+
+    fn checked<T>(&self, result: Result<T, String>) -> Result<T, String> {
+        if let Err(why) = &result {
+            if transport_stop(why) {
+                let _ = self.abort.set(format!("Conversion stopped during verification: {why}. Retry with more time or memory."));
+            }
+        }
+        result
+    }
+}
+
+impl SolidCraftEvaluator for Guarded {
+    fn supports_measured_rollbacks(&self) -> bool {
+        self.evaluator.supports_measured_rollbacks()
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.ready(timeout)?;
+        self.checked(self.evaluator.evaluate(design, timeout, label))
+    }
+    fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.ready(timeout)?;
+        self.checked(self.evaluator.measure(design, timeout, label))
+    }
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.ready(timeout)?;
+        self.checked(self.evaluator.run(design, commands, timeout, label))
+    }
+}
+
+/// Counts actual evaluator calls when a proof borrows its host.
+#[derive(Debug)]
+pub(crate) struct Counted<'a, E: ?Sized> {
+    pub(crate) evaluator: &'a E,
+    pub(crate) work: &'a crate::work::Budget,
+}
+impl<E: SolidCraftEvaluator + ?Sized> SolidCraftEvaluator for Counted<'_, E> {
+    fn supports_measured_rollbacks(&self) -> bool {
+        self.evaluator.supports_measured_rollbacks()
+    }
+    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.work.charge()?;
+        self.evaluator.evaluate(design, timeout, label)
+    }
+    fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
+        self.work.charge()?;
+        self.evaluator.measure(design, timeout, label)
+    }
+    fn run(
+        &self,
+        design: &[u8],
+        commands: &[Value],
+        timeout: Duration,
+        label: &str,
+    ) -> Result<Vec<Value>, String> {
+        self.work.charge()?;
+        self.evaluator.run(design, commands, timeout, label)
+    }
+}
+
+/// Publishes an already checked archive only if this conversion has not aborted.
+pub(crate) struct Output<'a> {
+    pub(crate) out: &'a mut dyn std::io::Write,
+    pub(crate) abort: std::sync::Arc<std::sync::OnceLock<String>>,
+}
+impl Output<'_> {
+    fn ready(&self) -> std::io::Result<()> {
+        match self.abort.get() {
+            Some(why) => Err(std::io::Error::other(why.clone())),
+            None => Ok(()),
+        }
+    }
+}
+impl std::io::Write for Output<'_> {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.ready()?;
+        self.out.write(bytes)
+    }
+    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        self.ready()?;
+        self.out.write_all(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.ready()?;
+        self.out.flush()
     }
 }
