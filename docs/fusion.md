@@ -1149,3 +1149,16 @@ Ambiguous, stale, failed, missing, or unresolvable states keep the existing fall
 A face extrude on an imported base can also use its current stored after-state
 as a checkpoint: the replay must match its bodies, area, volume, and surfaces
 before the feature is retained in editable history.
+
+Sketch mapping now refuses duplicate resolved entity identities and arcs with zero or
+multiple-turn sweeps (including full turns that need a circle). Nonpositive circle and
+arc radii are refused too. Reports name endpoint sharing that moves defining points,
+and datum-anchor placement corrections; check
+those sketches' closed regions and placement before editing. Resolved projected, included,
+intersected, linked, and offset curves use their solved neutral sketch-space geometry;
+unsupported references remain reported. Closed-region count and area equivalence is not
+yet independently verified for every sketch.
+
+Infinite reference lines and retained construction curves remain available as dimension
+anchors and do not count as lost profile curves. Unresolved curves that are actually
+left out still report a loss, or stop profile mapping.
