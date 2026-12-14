@@ -743,6 +743,7 @@ texts! {
     SyncWindowColumnProgram => "sync_window.column_program",
     SyncWindowColumnStatus => "sync_window.column_status",
     SyncWindowColumnAction => "sync_window.column_action",
+    SyncWindowStatusOnshape => "sync_window.status_onshape",
     SyncWindowStatusChanged => "sync_window.status_changed",
     SyncWindowStatusUpdating => "sync_window.status_updating" [percent],
     SyncWindowStatusFailed => "sync_window.status_failed",

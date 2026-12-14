@@ -251,11 +251,12 @@ fn token_file_error() -> Error {
         "Could not read the Onshape bearer token file; use a regular UTF-8 file of at most 16 KiB, owned by you and readable only by you (mode 600 on Unix), without a symbolic link, and retry.")
 }
 
-/// Fetch authentication. API keys remain the default; tokens are never saved by login.
+/// Fetch authentication: API keys, external bearer tokens, or managed browser sign-in.
 #[derive(Debug)]
 pub enum FetchAuth {
     ApiKeys(Credentials),
     Bearer(BearerToken),
+    OAuth(super::oauth::Credential),
 }
 
 impl FetchAuth {
@@ -278,6 +279,15 @@ impl FetchAuth {
             Some(path) => Some(BearerToken::from_file(path)?),
             None => token_env.map(BearerToken::new).transpose()?,
         };
+        if store.oauth
+            && token.is_none()
+            && (store.env)("ONSHAPE_ACCESS_KEY").is_none()
+            && (store.env)("ONSHAPE_SECRET_KEY").is_none()
+        {
+            if let Some(credential) = super::oauth::TokenStore::system().load()? {
+                return Ok(Some(Self::OAuth(credential)));
+            }
+        }
         let keys = store.find()?;
         match (token, keys) {
             (Some(_), Some(_)) => Err(auth_conflict()),
@@ -288,13 +298,14 @@ impl FetchAuth {
     }
 
     pub fn is_bearer(&self) -> bool {
-        matches!(self, Self::Bearer(_))
+        matches!(self, Self::Bearer(_) | Self::OAuth(_))
     }
 
     pub(super) fn as_auth(&self) -> Auth<'_> {
         match self {
             Self::ApiKeys(keys) => Auth::ApiKeys(keys),
             Self::Bearer(token) => Auth::Bearer(token),
+            Self::OAuth(token) => Auth::Managed(token),
         }
     }
 }
@@ -308,6 +319,7 @@ fn auth_conflict() -> Error {
 pub(super) enum Auth<'a> {
     ApiKeys(&'a Credentials),
     Bearer(&'a BearerToken),
+    Managed(&'a super::oauth::Credential),
 }
 
 impl Auth<'_> {
@@ -322,12 +334,14 @@ impl Auth<'_> {
         match self {
             Self::ApiKeys(keys) => keys.authorization(method, path, query, date, nonce),
             Self::Bearer(token) => format!("Bearer {}", token.0),
+            Self::Managed(token) => token.authorization(),
         }
     }
 
     pub fn denied_message(self) -> &'static str {
         match self {
             Self::ApiKeys(_) => "Onshape denied access; check that your API keys can read your own document.",
+            Self::Managed(_) => "Onshape sign-in expired. Use API keys with `dutchman onshape login` and retry.",
             Self::Bearer(_) => "The Onshape bearer token expired or lacks access to this document. Obtain a fresh token with read access, replace the token file or DUTCHMAN_ONSHAPE_BEARER_TOKEN, and retry.",
         }
     }
@@ -335,6 +349,7 @@ impl Auth<'_> {
     pub fn scope(self) -> String {
         match self {
             Self::ApiKeys(keys) => keys.scope(),
+            Self::Managed(token) => token.scope(),
             Self::Bearer(token) => super::hash(format!("bearer:{}", token.0).as_bytes()),
         }
     }
@@ -342,6 +357,7 @@ impl Auth<'_> {
     pub fn check_bytes(self, bytes: &[u8]) -> Result<()> {
         match self {
             Self::ApiKeys(keys) => keys.check_bytes(bytes),
+            Self::Managed(token) => token.check_bytes(bytes),
             Self::Bearer(token) => {
                 if bytes
                     .windows(token.0.len())
@@ -471,5 +487,36 @@ mod token_file_tests {
                 ErrorKind::Auth
             );
         }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod managed_defaults_tests {
+    use super::*;
+
+    #[test]
+    fn constructors_leave_managed_discovery_off() {
+        assert!(!super::super::Store::system().oauth);
+        let store = super::super::Store::new(|_| None, None, None);
+        assert!(!store.oauth);
+        assert!(FetchAuth::find(&store, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn api_keys_keep_precedence_with_discovery_off() {
+        let store = super::super::Store::new(
+            |name| match name {
+                "ONSHAPE_ACCESS_KEY" => Some("synthetic-access".into()),
+                "ONSHAPE_SECRET_KEY" => Some("synthetic-secret".into()),
+                _ => None,
+            },
+            None,
+            None,
+        );
+        assert!(matches!(
+            FetchAuth::find(&store, None).unwrap(),
+            Some(FetchAuth::ApiKeys(_))
+        ));
     }
 }

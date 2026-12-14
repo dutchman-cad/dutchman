@@ -1429,12 +1429,12 @@ fn screenshots() {
         );
         for (found, case, update, width) in [
             (Some("0.50.9"), "current", false, 1120.0),
-            (Some("0.64.0"), "newer", false, 1120.0),
-            (Some("0.64.0"), "newer-update", true, 1120.0),
+            (Some("0.65.0"), "newer", false, 1120.0),
+            (Some("0.65.0"), "newer-update", true, 1120.0),
             (Some("0.17.9"), "too-old", false, 1120.0),
             (Some("0.24.0"), "older-history", false, 1120.0),
             (None, "none-found", false, 1120.0),
-            (Some("0.64.0"), "narrow", true, 760.0),
+            (Some("0.65.0"), "narrow", true, 760.0),
         ] {
             let mut preview = Harness::builder()
                 .with_size(egui::vec2(width, 680.0))
@@ -1902,7 +1902,7 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
         return;
     }
     for (found, expected) in [
-        (Some("0.64.0"), "is newer than this Dutchman knows"),
+        (Some("0.65.0"), "is newer than this Dutchman knows"),
         (Some("0.17.9"), "is too old to open Dutchman's designs"),
         (
             Some("0.24.0"),
@@ -9839,6 +9839,102 @@ fn onshape_pacing_screenshots() {
                 "onshape-{}-{language}.png",
                 if batch { "batch" } else { "pacing" }
             )))
+            .unwrap();
+    }
+}
+
+/// Runs in the screenshots workflow's integration target, alongside the other GPU renders.
+#[cfg(feature = "test-support")]
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn sync_window_german_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let size = egui::vec2(1280.0, 800.0);
+    let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+    for (theme, name) in [("light", "Day"), ("dark", "Night")] {
+        for (german, language) in [(false, "en"), (true, "de")] {
+            let work = tempfile::tempdir().unwrap();
+            let file = work.path().join(dutchman::sync_state::FILE_NAME);
+            dutchman::sync_state::update_at(&file, |state| {
+                state.theme = theme.to_owned();
+            })
+            .unwrap();
+            let mut harness = Harness::builder().with_size(size).build_eframe(move |cc| {
+                dutchman_gui::sync_helper::window::first_screen_for_test(cc, file, german)
+            });
+            harness.run_steps(8);
+            let labels = if german {
+                [
+                    "Wählen Sie einen CAD-Ordner zum automatischen Konvertieren",
+                    "Quellordner",
+                    "Ausgabeordner",
+                    "Starten",
+                    "Dutchman Sync bei der Anmeldung starten",
+                ]
+            } else {
+                [
+                    "Choose a folder of CAD files to keep converted",
+                    "Source folder",
+                    "Output folder",
+                    "Start",
+                    "Start Dutchman Sync when I log in",
+                ]
+            };
+            for label in labels {
+                assert!(
+                    bounds.contains_rect(harness.get_by_label(label).rect()),
+                    "{label}"
+                );
+            }
+            let choose = if german { "Wählen…" } else { "Choose…" };
+            assert_eq!(harness.query_all_by_label(choose).count(), 2);
+            for button in harness.query_all_by_label(choose) {
+                assert!(bounds.contains_rect(button.rect()));
+            }
+            // Check every accessible label as well as the expected controls above.
+            for node in harness.query_all_by_label_contains("") {
+                assert!(
+                    bounds.contains_rect(node.rect()),
+                    "label outside {language} {name}"
+                );
+            }
+            harness
+                .render()
+                .unwrap()
+                .save(dir.join(format!(
+                    "sync-window-german-first-screen-{language}-{name}.png"
+                )))
+                .unwrap();
+            if german {
+                harness.get_by_label("Starten").click();
+                harness.run_steps(8);
+                assert!(bounds.contains_rect(
+                    harness
+                        .get_by_label("Wählen Sie den Ordner mit Ihren CAD-Dateien.")
+                        .rect()
+                ));
+                for node in harness.query_all_by_label_contains("") {
+                    assert!(bounds.contains_rect(node.rect()));
+                }
+                harness
+                    .render()
+                    .unwrap()
+                    .save(dir.join(format!("sync-window-german-validation-de-{name}.png")))
+                    .unwrap();
+            }
+        }
+        // Use the same side-by-side composition as onshape_panel_screenshots.
+        let en = image::open(dir.join(format!("sync-window-german-first-screen-en-{name}.png")))
+            .unwrap()
+            .to_rgba8();
+        let de = image::open(dir.join(format!("sync-window-german-first-screen-de-{name}.png")))
+            .unwrap()
+            .to_rgba8();
+        let mut pair = image::RgbaImage::new(2560, 800);
+        image::imageops::replace(&mut pair, &en, 0, 0);
+        image::imageops::replace(&mut pair, &de, 1280, 0);
+        pair.save(dir.join(format!("sync-window-german-first-screen-en-de-{name}.png")))
             .unwrap();
     }
 }

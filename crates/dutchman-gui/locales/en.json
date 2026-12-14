@@ -393,6 +393,7 @@
   "sync_window.column_program": "Program",
   "sync_window.column_status": "Status",
   "sync_window.column_action": "Action",
+  "sync_window.status_onshape": "Onshape source: refresh it by fetching again",
   "sync_window.status_changed": "Source changed",
   "sync_window.status_updating": "Updating… {percent}%",
   "sync_window.status_failed": "Update failed",
