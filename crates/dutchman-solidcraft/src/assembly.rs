@@ -1557,20 +1557,18 @@ impl Builder<'_> {
                 let payloads = self
                     .container
                     .add_imports(part, &step, step::MAX_STEP_BYTES)?;
+                let first = payloads
+                    .first()
+                    .map(|payload| payload.0.clone())
+                    .ok_or_else(|| Error::Encode("the STEP import has no payload".into()))?;
                 let id = self.id();
                 let (label, suppressed) = match &replayed {
                     Replay::BesideOriginal => (ORIGINAL.to_owned(), true),
                     Replay::Rest(label) => (label.clone(), false),
                     _ => (feature_name(part), false),
                 };
-                let mut imported = import_feature(
-                    part,
-                    id,
-                    &label,
-                    Some(component),
-                    suppressed,
-                    &payloads[0].0,
-                );
+                let mut imported =
+                    import_feature(part, id, &label, Some(component), suppressed, &first);
                 if matches!(replayed, Replay::None | Replay::Rest(_)) {
                     let mut looks =
                         history::imported_restated(part, &step, self.report, self.has_appearances)?;

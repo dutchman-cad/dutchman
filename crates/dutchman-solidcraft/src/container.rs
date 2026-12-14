@@ -339,9 +339,12 @@ pub(crate) fn split_import(
     let mut split = Vec::new();
     for (index, (blob, count)) in parts.iter().enumerate() {
         let mut part = feature.clone();
-        part["step_blob"] = Value::String(blob.clone());
+        let fields = part
+            .as_object_mut()
+            .ok_or_else(|| encode("an import feature is not an object"))?;
+        fields.insert("step_blob".to_owned(), Value::String(blob.clone()));
         if index > 0 {
-            part["id"] = Value::from(next_id()?);
+            fields.insert("id".to_owned(), Value::from(next_id()?));
         }
         if let Some(names) = names {
             let end = offset
@@ -350,7 +353,7 @@ pub(crate) fn split_import(
             let names = names
                 .get(offset..end)
                 .ok_or_else(|| encode("split STEP bodies cannot be matched to their names"))?;
-            part["body_names"] = Value::Array(names.to_vec());
+            fields.insert("body_names".to_owned(), Value::Array(names.to_vec()));
             offset = end;
         }
         split.push(part);
