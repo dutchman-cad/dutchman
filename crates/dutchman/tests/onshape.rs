@@ -1920,6 +1920,78 @@ fn featurescript_snapshot_is_captured_verbatim_with_manifest_and_source_record()
     }
 }
 
+// All six fields returned by snapshot.fs, including feature-to-entity provenance.
+// snapshot_with encodes every map key and value and every array as FS values, so
+// privacy must inspect the decoded result rather than just the REST envelope.
+fn full_snapshot_fields() -> Value {
+    let fields = json!({
+        "schemaVersion":1,
+        "entityIds":["body"],
+        "entities":[{"ids":["body"],"entityType":"BODY","name":"Synthetic body",
+            "box":{"minCorner":[0,0,0],"maxCorner":[1,1,1]}}],
+        "featureCreations":{"sketch":[],"extrude":["body"],"fillet":[]},
+        "variables":{"length":1},
+        "sketchPlanes":{"sketch":null,"extrude":null,"fillet":null}
+    });
+    // Couple the fixture to the emitted script's table names: renaming a table
+    // must update this regression too, rather than silently testing another shape.
+    let script = include_str!("../src/onshape/snapshot.fs");
+    for key in fields.as_object().unwrap().keys() {
+        assert!(script.contains(&format!("\"{key}\" :")), "{key}");
+    }
+    fields
+}
+
+#[test]
+fn full_featurescript_snapshot_fetches_without_account_field_false_positive() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = partstudio_mock(MID, "1");
+    let reply = snapshot_with(full_snapshot_fields());
+    let raw = reply.body.clone();
+    mock.replies[2] = reply;
+    run(&mut mock, &dir, PS, 50).unwrap();
+    let mut zip = open_bundle(&dir);
+    let mut bytes = Vec::new();
+    zip.by_name(&format!("partstudios/{PS}/featurescript.json"))
+        .unwrap()
+        .read_to_end(&mut bytes)
+        .unwrap();
+    assert_eq!(bytes, raw);
+}
+
+#[test]
+fn full_featurescript_snapshot_refuses_account_fields_at_any_depth() {
+    for pointer in [
+        "",
+        "/entities/0",
+        "/entities/0/box",
+        "/featureCreations",
+        "/variables",
+        "/sketchPlanes",
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut mock = partstudio_mock(MID, "1");
+        let mut fields = full_snapshot_fields();
+        fields.pointer_mut(pointer).unwrap()["owner"] =
+            json!({"email":"private-person@example.test"});
+        mock.replies[2] = snapshot_with(fields);
+        let error = run(&mut mock, &dir, PS, 50).err().unwrap();
+        assert_eq!(error.kind, ErrorKind::Privacy, "{pointer}");
+        assert_eq!(error.calls, 3);
+        assert!(!dir.path().join("test.onshape-bundle").exists());
+    }
+    // The old provenance spelling remains forbidden as an account field.
+    let dir = tempfile::tempdir().unwrap();
+    let mut mock = partstudio_mock(MID, "1");
+    let mut fields = full_snapshot_fields();
+    fields["createdBy"] = json!({"email":"private-person@example.test"});
+    mock.replies[2] = snapshot_with(fields);
+    assert_eq!(
+        run(&mut mock, &dir, PS, 50).err().unwrap().kind,
+        ErrorKind::Privacy
+    );
+}
+
 #[test]
 fn unavailable_featurescript_snapshot_uses_rollback_and_reports_note() {
     for reply in [

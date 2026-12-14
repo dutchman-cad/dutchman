@@ -552,7 +552,7 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 63];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 64];
 
 /// The minor targeted when no CLI or explicit target says otherwise.
 pub const DEFAULT_SOLIDCRAFT: [u64; 2] = [0, 60];
@@ -735,10 +735,9 @@ pub fn solidcraft_status(target: SolidCraftVersion, found: Option<&str>) -> &'st
     let release = found;
     let [major, minor, _] = found;
     let found = [major, minor];
-    let [old_major, old_minor, _] = OLDEST_SOLIDCRAFT;
     if found > NEWEST_SOLIDCRAFT {
         "newer"
-    } else if found < [old_major, old_minor] {
+    } else if release < OLDEST_SOLIDCRAFT {
         "too_old"
     } else if release < target.0 {
         "older_than_target"
@@ -5978,6 +5977,32 @@ mod version_tests {
     }
 
     #[test]
+    fn target_064_keeps_063_writer_capabilities() {
+        // SolidCraft 0.64 lists no design-format change; writer gates stay unchanged.
+        let target: SolidCraftVersion = "0.64.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.63.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         for (found, status) in [
             ("0.27.0", "older_than_target"),
@@ -6037,7 +6062,10 @@ mod version_tests {
             ("0.63.0", "current"),
             ("0.63.1", "current"),
             ("0.63.9", "current"),
-            ("0.64.0", "newer"),
+            ("0.64.0", "current"),
+            ("0.64.1", "current"),
+            ("0.64.9", "current"),
+            ("0.65.0", "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(
