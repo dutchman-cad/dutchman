@@ -27,9 +27,13 @@ class PluginPackage(unittest.TestCase):
         matches = [name for name in assets
                    if name in (f"{manifest['id']}.zip", f"{manifest['id']}-{version}.zip")]
         self.assertEqual(matches, [f"dutchman-{version}.zip"])
-        upload = workflow.split("name: dutchman-plugin", 1)[1].split("  publish:", 1)[0]
-        self.assertIn("plugin-out/dutchman-${{ needs.find.outputs.version }}.zip\n", upload)
-        self.assertIn("plugin-out/dutchman-${{ needs.find.outputs.version }}.zip.sha256", upload)
+        # The candidate build packages the plugin; the release promotes that artifact.
+        build = (ROOT / ".github/workflows/release-build.yml").read_text()
+        upload = build.split("name: dutchman-plugin", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("plugin-out/dutchman-${{ env.VERSION }}.zip\n", upload)
+        self.assertIn("plugin-out/dutchman-${{ env.VERSION }}.zip.sha256", upload)
+        download = workflow.split("name: dutchman-plugin", 1)[1].split("\n\n", 1)[0]
+        self.assertIn("path: artifacts/plugin", download)
         self.assertIn('! -f "$file.sha256"', workflow)
         self.assertIn('m.get("updates", {}).get("github")', workflow)
 

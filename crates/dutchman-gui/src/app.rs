@@ -6381,47 +6381,61 @@ fn row_ui(
         }
         if !view.components.is_empty() {
             let components = &view.components;
-            egui::CollapsingHeader::new(RichText::new(&view.loss_summary).color(p.tide))
-                .id_salt(("losses", index))
-                .show(ui, |ui| {
-                    // One component: its losses. Several: each in its own section, most that
-                    // matters first.
-                    if let [only] = components.as_slice() {
-                        for loss in &only.lines {
-                            loss_line(ui, p, loss);
-                        }
-                        return;
+            egui::CollapsingHeader::new(
+                RichText::new(crate::i18n::result_summary(&view.loss_summary)).color(p.tide),
+            )
+            .id_salt(("losses", index))
+            .show(ui, |ui| {
+                // One component: its losses. Several: each in its own section, most that
+                // matters first.
+                if let [only] = components.as_slice() {
+                    for loss in &only.lines {
+                        loss_line(ui, p, loss);
                     }
-                    for (n, component) in components.iter().enumerate() {
-                        let colour = match component.severity_rank {
-                            0 => p.danger,
-                            1 => p.lantern_text,
-                            _ => p.tide,
-                        };
-                        egui::CollapsingHeader::new(wrapped_heading(
-                            ui,
-                            &component.heading,
-                            colour,
-                        ))
+                    return;
+                }
+                for (n, component) in components.iter().enumerate() {
+                    let colour = match component.severity_rank {
+                        0 => p.danger,
+                        1 => p.lantern_text,
+                        _ => p.tide,
+                    };
+                    egui::CollapsingHeader::new(wrapped_heading(ui, &component.heading, colour))
                         .id_salt(("component", index, n))
                         .show(ui, |ui| {
                             for loss in &component.lines {
                                 loss_line(ui, p, loss);
                             }
                         });
-                    }
-                });
+                }
+            });
         }
         if !view.details.is_empty() {
             // The raw subject, code and message of the notes above that lead with a plain
             // sentence. Notes that change nothing are only in the saved full log.
-            egui::CollapsingHeader::new(RichText::new("Details").color(p.tide))
-                .id_salt(("details", index))
-                .show(ui, |ui| {
-                    for loss in &view.details {
-                        loss_line(ui, p, loss);
-                    }
-                });
+            egui::CollapsingHeader::new(
+                RichText::new(crate::i18n::board_text("Details")).color(p.tide),
+            )
+            .id_salt(("details", index))
+            .show(ui, |ui| {
+                for loss in &view.details {
+                    loss_line(ui, p, loss);
+                }
+            });
+        }
+        if !view.developer_details.is_empty() {
+            egui::CollapsingHeader::new(format!(
+                "{} ({})",
+                crate::i18n::board_text("Developer details"),
+                view.developer_details.len()
+            ))
+            .id_salt(("developer-details", index))
+            .default_open(false)
+            .show(ui, |ui| {
+                for loss in &view.developer_details {
+                    loss_line(ui, p, loss);
+                }
+            });
         }
         theme::control_row(ui, |ui| {
             if view.has_log && ui.button("Save the full log…").clicked() {
@@ -8735,7 +8749,8 @@ mod tests {
         };
         let view = row.view();
         let lines = &view.components[0].lines;
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(view.developer_details.len(), 1);
         for width in [520.0, 1000.0] {
             let mut installed = false;
             let mut harness = egui_kittest::Harness::builder()

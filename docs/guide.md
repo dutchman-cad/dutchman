@@ -237,9 +237,9 @@ The current release is v0.5.1. See the [v0.5.1 release notes](https://github.com
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
 
 SolidCraft also limits each STEP import to 512 MB (536,870,912 bytes), before compression.
-Dutchman stops a STEP restatement as soon as a write would exceed that limit, rather than
-building the whole oversized STEP. Convert parts separately with
-`dutchman convert FILE --part N`; `dutchman diagnose FILE` lists part numbers.
+A restatement over that limit is stored as one import per body in the same design; smaller
+restatements are stored as a single import. Splitting does not reduce the memory a conversion
+uses. A single body over the limit is refused with its name and STEP size.
 If one part alone is too large, simplify it in the source application and convert again.
 
 ## Install
@@ -1667,6 +1667,17 @@ sketch planes whose origin is outside the length range (including negative and n
 coordinates) are omitted with a history loss reason.
 
 Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.64. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.64 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+### Reading body conversion notes
+
+In the desktop report, browser HTML report, saved text report, and command-line summary,
+missing or open bodies come first in each body's component section, with the reason each
+could not be carried over as a solid. Changes naming a body or feature remain visible.
+Changed notes naming only internal face, edge, or decoder identities are collected at the end
+as **Developer details (N)**. This group starts collapsed in the desktop app and HTML;
+text reports and CLI summaries show one count line. Expand the group for the individual
+notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
+
+Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
 
 ### Review a completed batch
 

@@ -299,6 +299,30 @@
     "source": "Update Dutchman",
     "text": "Dutchman aktualisieren"
   },
+  "result.losses": {
+    "source": "Losses",
+    "text": "Verluste"
+  },
+  "result.details": {
+    "source": "Details",
+    "text": "Einzelheiten"
+  },
+  "result.developer": {
+    "source": "Developer details",
+    "text": "Entwicklerdetails"
+  },
+  "result.info": {
+    "source": "Info",
+    "text": "Hinweise"
+  },
+  "result.degraded": {
+    "source": "Degraded",
+    "text": "Beeinträchtigt"
+  },
+  "result.dropped": {
+    "source": "Dropped",
+    "text": "Weggelassen"
+  },
   "sync_window.title": {
     "source": "Dutchman Sync",
     "text": "Dutchman Sync"

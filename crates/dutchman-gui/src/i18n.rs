@@ -66,6 +66,13 @@ texts! {
     SolidCraftInstalled => "solidcraft_panel.installed" [version],
     SolidCraftAppOnly => "solidcraft_panel.app_only",
     SolidCraftUpdate => "solidcraft_panel.update",
+    ResultLosses => "result.losses",
+    ResultDetails => "result.details",
+    ResultDeveloper => "result.developer",
+    ResultInfo => "result.info",
+    ResultDegraded => "result.degraded",
+    ResultDropped => "result.dropped",
+
     BatchPerfect => "batch.perfect" [count],
     BatchOpen => "batch.open",
     BatchProblems => "batch.problems" [count],
@@ -1078,6 +1085,12 @@ pub(crate) fn board_text(source: &str) -> String {
 
 fn board_text_in(locale: Locale, source: &str) -> String {
     let ids = [
+        Text::ResultLosses,
+        Text::ResultDetails,
+        Text::ResultDeveloper,
+        Text::ResultInfo,
+        Text::ResultDegraded,
+        Text::ResultDropped,
         Text::BoardLeftOutMany,
         Text::BoardLeftOutOne,
         Text::BoardFromFile,
@@ -1106,6 +1119,18 @@ fn board_text_in(locale: Locale, source: &str) -> String {
     ids.iter()
         .find_map(|id| (text(Locale::En, *id) == source).then(|| text(locale, *id).to_owned()))
         .unwrap_or_else(|| source.to_owned())
+}
+
+/// Translate the shared report's count summary at the desktop boundary.
+pub(crate) fn result_summary(source: &str) -> String {
+    source
+        .split(' ')
+        .map(|word| {
+            let bare = word.trim_end_matches([',', ':']);
+            format!("{}{}", board_text(bare), &word[bare.len()..])
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]
