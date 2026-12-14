@@ -211,11 +211,12 @@ pub(super) fn profile<'a>(
                 .sketch_of(id)
                 .ok_or("its profile entity does not resolve to one sketch")?
         }
-        _ => {
-            return Err(
-                "its profile target is not a sketch, sketch region, or sketch entity".into(),
-            )
+        Some(other) => {
+            return Err(format!(
+                "its profile target kind {other} is not supported yet as a sketch profile"
+            ));
         }
+        None => return Err("its profile target does not state its kind".into()),
     };
     let entity_profile = named
         .iter()
@@ -2485,5 +2486,28 @@ mod profile_endpoint_point_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod unsupported_profile_target_tests {
+    use super::*;
+
+    #[test]
+    fn refusal_names_the_target_kind_without_inferring_a_sketch() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&design).unwrap();
+        let sketches = Sketches::new(&design);
+        for target_kind in ["entity", "feature_result", "native", "datum", "future_kind"] {
+            let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                "target":{"kind":target_kind,"value":"synthetic-target"}}]}});
+            let reason = profile(Some(&selection), "consumer", &plan, &sketches).unwrap_err();
+            assert_eq!(reason, format!(
+                "its profile target kind {target_kind} is not supported yet as a sketch profile"));
+        }
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{}}]}});
+        assert_eq!(profile(Some(&selection), "consumer", &plan, &sketches).unwrap_err(),
+            "its profile target does not state its kind");
     }
 }

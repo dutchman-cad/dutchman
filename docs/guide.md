@@ -3,6 +3,8 @@
 When editable history stops at an unsupported hem, fillet dimension, unresolved thread,
 or opaque edge pick, the conversion report names the missing construction or geometry.
 The original geometry remains available when that history cannot be replayed.
+Unsupported sketch-profile targets name their design item kind in the report;
+a target without a kind is reported separately.
 
 Large-design conversion avoids temporary copies of STEP text and streams container
 JSON while writing. Decoder memory limits still apply; output is unchanged.
