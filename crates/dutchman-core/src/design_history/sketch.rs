@@ -7,6 +7,9 @@ use serde_json::{json, Value};
 #[path = "fragments.rs"]
 mod fragments;
 
+#[path = "native_regions.rs"]
+mod native_regions;
+
 #[path = "sketch_loci.rs"]
 mod loci;
 

@@ -1215,3 +1215,10 @@ Whole selected design-layer profile boundaries read only their named carriers.
 An unrelated curve does not block that boundary's projection. Fragment selections
 still require the sketch's complete nonconstruction arrangement to prove their
 cut counts; unsupported intersections and ambiguous chains remain unsupported.
+
+Native profile picks that explicitly identify their containing sketch can use
+its complete geometry when it proves one convex polygon of lines or disjoint
+circles. Without a point witness, exactly one region must exist. A point witness
+must lie strictly inside one region in the resolved sketch plane. The sketch
+must precede the consuming feature. Open curves, overlapping or nested circles,
+mixed carriers, and unsupported witnesses remain reported rather than guessed.

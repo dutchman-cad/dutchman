@@ -794,9 +794,8 @@ fn combine_selection(
     // Preserve every operand accepted before named-body support was added.
     // In particular, final IDs and pinned producer selections keep their original
     // tool naming, retention and version gates in the SolidCraft mapper.
-    match selection(Some(value)) {
-        Ok(bodies) => return Ok((json!({"kind":"bodies","value":bodies}), Vec::new())),
-        Err(_) => {}
+    if let Ok(bodies) = selection(Some(value)) {
+        return Ok((json!({"kind":"bodies","value":bodies}), Vec::new()));
     }
     // Read the neutral resolved identities without replacing a native target with
     // a topology reference (topology references are not typed selection targets).
