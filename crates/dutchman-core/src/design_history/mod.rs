@@ -419,8 +419,9 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     if let Some(features) = design.get_mut("features").and_then(Value::as_array_mut) {
         for feature in features {
             if feature
-                .pointer("/definition/operation/value/link")
-                .is_none()
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
+                != Some("datum")
             {
                 continue;
             }

@@ -2287,6 +2287,7 @@ fn linked_planes_use_resolved_source_or_current_input_witness() {
     for mode in [
         "resolved",
         "source",
+        "coincident",
         "pinned",
         "witness",
         "surface",
@@ -2322,6 +2323,17 @@ fn linked_planes_use_resolved_source_or_current_input_witness() {
                 .as_object_mut()
                 .unwrap()
                 .remove("resolved");
+        }
+        if mode == "coincident" {
+            let selection = linked["definition"]["operation"]["value"]
+                .as_object_mut()
+                .unwrap()
+                .remove("link")
+                .unwrap()["source"]
+                .clone();
+            linked["definition"]["operation"]["value"]["element"]["value"]["inputs"] = json!([{
+                "role":{"subject":"whole","relation":{"kind":"coincident"}},
+                "reference":{"kind":"picks","value":selection}}]);
         }
         let mut ir = design_only(vec![source, linked], vec![], None);
         if matches!(mode, "witness" | "surface" | "stale") {

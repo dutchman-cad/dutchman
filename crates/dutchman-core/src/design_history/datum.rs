@@ -98,7 +98,7 @@ fn row(feature: &Value) -> Result<Datum, String> {
                 .filter(|v| !v.is_null())
                 .cloned()
                 .or_else(|| match name {
-                    "plane" => principal_frame(construction),
+                    "plane" => stored_plane(construction).or_else(|| principal_frame(construction)),
                     "points" => principal_origin(construction),
                     _ => None,
                 })
@@ -116,6 +116,41 @@ fn row(feature: &Value) -> Result<Datum, String> {
         element: name.to_owned(),
         resolved,
     })
+}
+
+/// A built plane is already resolved geometry, not a request to solve its
+/// constraints. Only an unmodified whole-plane coincidence can reuse it.
+fn stored_plane(construction: &Value) -> Option<Value> {
+    if !construction.get("after")?.as_array()?.is_empty()
+        || !construction.get("resolved_in")?.as_object()?.is_empty()
+        || ["solution", "mode"]
+            .iter()
+            .any(|key| construction.get(key).is_some_and(|v| !v.is_null()))
+    {
+        return None;
+    }
+    let [input] = construction.get("inputs")?.as_array()?.as_slice() else {
+        return None;
+    };
+    if input.get("role")? != &json!({"subject":"whole","relation":{"kind":"coincident"}})
+        || ["value", "reversed"]
+            .iter()
+            .any(|key| input.get(key).is_some_and(|v| !v.is_null()))
+    {
+        return None;
+    }
+    let reference = input.get("reference")?;
+    if kind(reference)? != "built" {
+        return None;
+    }
+    let built = payload(reference);
+    if kind(built)? != "plane" || !built.get("resolved_in")?.as_object()?.is_empty() {
+        return None;
+    }
+    let plane = built.get("resolved")?.clone();
+    let _: cadmpeg_ir::design::construction::PlaneValue =
+        serde_json::from_value(plane.clone()).ok()?;
+    Some(plane)
 }
 
 /// A single unmodified coincidence reference; extra constraints or placement steps
@@ -207,8 +242,21 @@ pub(super) fn principal_frame(construction: &Value) -> Option<Value> {
 /// Captured witnesses are usable only with a current preceding evaluation.
 pub(super) fn project_in(feature: &Value, plan: &super::Plan) -> Result<Value, String> {
     bounded(feature)?;
-    let Some(link) = feature.pointer("/definition/operation/value/link") else {
-        return project(feature);
+    let unlinked = json!({});
+    let link = match feature.pointer("/definition/operation/value/link") {
+        Some(link) => link,
+        None => {
+            if project(feature).is_ok() {
+                return project(feature);
+            }
+            let target = feature
+                .pointer("/definition/operation/value/element/value")
+                .and_then(coincident_target);
+            if target.and_then(kind) != Some("datum") {
+                return project(feature);
+            }
+            &unlinked
+        }
     };
     let _: cadmpeg_ir::design::ops::datum::Datum = serde_json::from_value(
         feature
@@ -219,7 +267,7 @@ pub(super) fn project_in(feature: &Value, plan: &super::Plan) -> Result<Value, S
     .map_err(|error| format!("the linked datum is not completely readable: {error}"))?;
     if feature
         .pointer("/definition/operation/value/element/value/resolved")
-        .is_some()
+        .is_some_and(|value| !value.is_null())
     {
         return project(feature);
     }
@@ -448,6 +496,21 @@ pub(super) mod tests {
                     "value":{"entity":entity}}}]}}}
         }]);
         wire
+    }
+
+    #[test]
+    fn built_plane_preserves_stored_frame_without_solving() {
+        let mut wire = principal("xy_plane");
+        let path = "/definition/operation/value/element/value";
+        wire.pointer_mut(path).unwrap()["inputs"][0]["reference"] = json!({
+            "kind":"built","value":{"kind":"plane","inputs":[],"after":[],
+                "resolved_in":{},"resolved":plane()}});
+        assert_eq!(
+            project(&wire).unwrap()["value"]["frame"]["origin"],
+            plane()["origin"]
+        );
+        wire.pointer_mut(path).unwrap()["after"] = json!([{"kind":"native"}]);
+        assert!(project(&wire).is_err());
     }
 
     #[test]

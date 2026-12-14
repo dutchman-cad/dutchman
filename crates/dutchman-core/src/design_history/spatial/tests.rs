@@ -105,3 +105,30 @@ fn an_unread_native_curve_keeps_its_identity_and_the_solved_neighbors() {
         json!({"kind":"native","native_kind":"Helix"})
     );
 }
+
+#[test]
+fn only_native_reference_kinds_supply_missing_construction() {
+    for native in [
+        "RefPlane",
+        "RefAxis",
+        "RefPoint",
+        "ProfileFeature",
+        "3DProfileFeature",
+        "Helix",
+    ] {
+        let mut design = design();
+        let entity = &mut design["spatial_sketch_entities"][0];
+        entity["construction"] = Value::Null;
+        entity["name"] = json!("RefPlane");
+        entity["definition"] = json!({"kind":"defined","value":{
+            "form":{"kind":"native","value":native}}});
+        if native == "Helix" {
+            assert!(project(&design, "s").is_err());
+        } else {
+            let (_, rows, _) = project(&design, "s").unwrap();
+            assert_eq!(rows[0]["construction"], true);
+            design["spatial_sketch_entities"][0]["construction"] = json!(false);
+            assert_eq!(project(&design, "s").unwrap().1[0]["construction"], false);
+        }
+    }
+}

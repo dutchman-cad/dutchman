@@ -45,6 +45,19 @@ fn entity_row(entity: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result
     let construction = entity
         .get("construction")
         .and_then(Value::as_bool)
+        .or_else(|| {
+            // Native reference entities do not contribute profile geometry. Do not
+            // infer this from a display name or apply it to ordinary native curves.
+            let form = entity.pointer("/definition/value/form")?;
+            (kind(form) == Some("native")
+                && matches!(
+                    payload(form).as_str(),
+                    Some(
+                        "RefPlane" | "RefAxis" | "RefPoint" | "ProfileFeature" | "3DProfileFeature"
+                    )
+                ))
+            .then_some(true)
+        })
         .ok_or("a spatial entity's construction state is unknown")?;
     let roles = entity
         .get("roles")

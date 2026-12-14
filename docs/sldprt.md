@@ -289,3 +289,9 @@ curved faces against the source. Exact curved boundaries are not guaranteed. Thi
 is not proof that a surface was tessellated: planar faces can already be present in the
 stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
 analytic surfaces from those planes.
+
+Reference spatial entities with the native kinds `RefPlane`, `RefAxis`, `RefPoint`,
+`ProfileFeature`, or `3DProfileFeature` retain construction status when the design
+record omits that flag. Other spatial curves still require an explicit status.
+Datum planes can reuse a stored built-plane frame or an unmodified coincidence
+reference to a preceding resolved datum; unresolved constructions remain unsupported.
