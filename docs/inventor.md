@@ -265,3 +265,8 @@ Sheet faces with named input sketch regions use the same boundary proof as extru
 selected loops remain selected, and unresolved boundaries retain a named refusal.
 Extrusion modes whose SolidCraft equivalence is not established remain unsupported;
 the refusal names the stated mode rather than silently treating it as a solid extrusion.
+Sheet-metal thicknesses, distances, angles, and rule dimensions bound to a parameter
+use its stated resolved value. Missing resolved values keep a refusal naming the
+parameter. Edge-flange height, angle, and radius retain an unambiguous bound
+parameter as an expression; numeric sheet-rule values retain the resolved value
+and the source binding in the report.
