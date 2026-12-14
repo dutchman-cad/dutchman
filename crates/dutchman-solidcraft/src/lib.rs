@@ -1542,7 +1542,6 @@ impl SolidCraftWriter {
         if !VersionGate::HistoricalProfileRecovery.supported(self.resolved_version()) {
             return None;
         }
-        let started = dutchman_core::time::Instant::now();
         let budget = self.timeout.min(Duration::from_secs(120));
         let mut found = None;
         let mut measured_count = 0usize;
@@ -1562,7 +1561,9 @@ impl SolidCraftWriter {
                 .get_mut(index)?
                 .evaluation
                 .edit(|current, _| *current = definition);
-            let remaining = budget.saturating_sub(started.elapsed());
+            // Candidate count is bounded to seven by historical_profiles::readings.
+            // Give each proof the same timeout, independent of earlier candidates.
+            let remaining = budget;
             if remaining.is_zero() {
                 return None;
             }
@@ -1599,7 +1600,7 @@ impl SolidCraftWriter {
             let written = writer
                 .history_design(model, history, step, Live::History, false)
                 .ok()?;
-            writer.timeout = budget.saturating_sub(started.elapsed());
+            writer.timeout = budget;
             if writer.timeout.is_zero() {
                 return None;
             }
@@ -1623,9 +1624,6 @@ impl SolidCraftWriter {
                 verify::Outcome::Differs(_) => {}
                 verify::Outcome::Unverified(_) => return None,
             }
-        }
-        if started.elapsed() >= budget {
-            return None;
         }
         let (mut mapping, notes, source_id) = found?;
         let outcome = mapping
