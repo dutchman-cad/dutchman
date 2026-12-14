@@ -442,6 +442,29 @@ impl<'a> StateIndex<'a> {
             local
         }
     }
+    /// Exact, current states on both sides of a feature, without later checkpoints.
+    pub(super) fn symmetric_states(&self, feature: &str) -> Option<(Value, Value)> {
+        let place = self.outputs.places.get(feature)?;
+        let read = |position: &Position| {
+            let (kind, id) = position_key(position);
+            let mut candidates = self
+                .evaluations
+                .states
+                .get(&(place.scope.definition.as_str(), kind, id))?
+                .iter()
+                .copied()
+                .filter(|e| e.configuration == place.scope.active_configuration);
+            let evaluation = candidates.next()?;
+            if candidates.next().is_some()
+                || evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+            {
+                return None;
+            }
+            serde_json::to_value(self.resolve(evaluation)?.records.as_ref()).ok()
+        };
+        Some((read(&place.before)?, read(&place.after)?))
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;

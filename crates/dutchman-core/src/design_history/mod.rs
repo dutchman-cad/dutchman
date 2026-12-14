@@ -53,6 +53,7 @@ mod spatial;
 mod spatial_profiles;
 pub mod states;
 mod sweep;
+mod symmetric;
 pub(crate) mod timeline;
 
 #[cfg(test)]
@@ -441,6 +442,14 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                     json!({"origin":frame.get("origin"),
                     "normal":frame.get("normal"),"x_axis":frame.get("u_axis")}),
                 );
+            }
+        }
+    }
+    symmetric::resolve(&mut design, &outputs_index);
+    for feature in json::rows(&design, "features") {
+        if let Some(id) = feature.get("id").and_then(Value::as_str) {
+            if let Some(planned) = plan.features.get_mut(id) {
+                *planned = feature.clone();
             }
         }
     }
