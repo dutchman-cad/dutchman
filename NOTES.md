@@ -52,7 +52,7 @@ the ignored .lane/measure.sh was not copied to the worker. The corrected job
 (1796967300.139786-e43b834d) passed the script inline, requested the private input
 with --needs, and stayed queued for the full 90-minute wait. Aurora repeatedly
 reported insufficient memory commitment headroom (for example, 75 + 36 GB
-against a 76 GB cap). It was cancelled while still waiting after that limit.
+against a 76 GB cap). It was canceled while still waiting after that limit.
 
 The corrected batch requested:
 - cargo build -p dutchman --release -j 2 --locked --config profile.release.lto=false --config profile.release.codegen-units=16
