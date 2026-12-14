@@ -50,7 +50,7 @@ fn frame(origin: [f64; 3], normal: [f64; 3], x: [f64; 3]) -> Value {
 pub(crate) fn square_sketch(n: u32, owner: u32) -> (Value, Vec<Value>) {
     let sketch = json!({"id": sketch_id(n), "owner": feature_id(owner), "name": format!("Sketch {n}"),
         "plane": frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
-        "solve": {"status": "current"}, "native_options": {}, "source_settings": {}});
+        "loops": [], "solve": {"status": "current"}, "native_options": {}, "source_settings": {}});
     let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
     let entities = (0..4)
         .map(|k| {
@@ -107,6 +107,11 @@ pub(crate) fn revolve(sketch: u32, span: Value) -> Value {
 }
 
 pub(crate) fn native(kind: &str) -> Value {
+    let kind = if kind.contains(':') {
+        kind.to_owned()
+    } else {
+        format!("test:{kind}")
+    };
     json!({"kind": "native", "value": {"kind": kind, "native_options": {}, "source_settings": {}}})
 }
 
@@ -156,6 +161,16 @@ pub(crate) fn design_with_parameters(
         "occurrences": {}, "current": [], "unproduced": []}]);
     design["containers"] = json!([{"kind": "ordered", "value": {"id": TIMELINE, "kind": "timeline",
         "members": members, "folders": [], "rollback": rollback}}]);
+    // An explicit sketch feature owns its name; the sketch row cannot duplicate it.
+    let mut sketches = sketches;
+    for (sketch, _) in &mut sketches {
+        if features.iter().any(|feature| {
+            feature["id"] == sketch["owner"]
+                && feature.pointer("/definition/operation/kind") == Some(&json!("sketch"))
+        }) {
+            sketch.as_object_mut().unwrap().remove("name");
+        }
+    }
     design["features"] = Value::Array(features);
     design["parameters"] = Value::Array(parameters);
     design["sketches"] = Value::Array(sketches.iter().map(|(s, _)| s.clone()).collect());
@@ -269,8 +284,8 @@ fn a_sketch_and_a_blind_extrude_become_two_rows_in_order() {
 }
 
 #[test]
-fn symmetric_measure_spellings_preserve_the_resolved_total() {
-    for (measure, amount) in [("whole", 8.0), ("half", 4.0)] {
+fn symmetric_measures_preserve_the_resolved_total() {
+    for (measure, amount) in [("total", 8.0), ("per_side", 4.0)] {
         let mut ir = block(Some(json!({
             "kind":"symmetric", "measure":measure, "amount":lit(json!(amount))
         })));
@@ -388,11 +403,10 @@ fn a_revolve_keeps_its_picked_region_with_a_later_feature() {
     project(&mut ir, &mut Report::default()).unwrap();
     let projected = rows(&ir);
     let profile = &operation(&projected[1])["value"]["construction"]["value"]["profile"];
-    assert_eq!(profile["kind"], "sketch_regions");
-    assert_eq!(
-        profile["value"]["regions"],
-        json!([{"kind":"loops","outer":0,"holes":[]}])
-    );
+    // A single hole-free selected region is the canonical profile 0 of the
+    // sketch copy; this preserves the selected middle loop without adding its neighbours.
+    assert_eq!(profile["kind"], "sketch_profiles");
+    assert_eq!(profile["value"]["profiles"], json!([0]));
     assert_eq!(operation(&projected[2])["kind"], "extrude");
 }
 
@@ -402,7 +416,12 @@ fn revolves_state_a_full_and_a_partial_turn() {
         json!({"kind": "between", "start": {"kind": "at_origin"},
             "end": {"kind": "amount", "value": lit(json!(v))}})
     };
-    for turn in [std::f64::consts::TAU, std::f64::consts::FRAC_PI_3] {
+    for turn in [
+        std::f64::consts::TAU,
+        std::f64::consts::FRAC_PI_3,
+        -std::f64::consts::FRAC_PI_3,
+        -std::f64::consts::TAU,
+    ] {
         let mut ir = design_only(
             vec![feature(1, "Ring", revolve(1, amount(turn)))],
             vec![square_sketch(1, 1)],
@@ -1245,7 +1264,7 @@ fn an_unordered_group_at_the_root_projects_its_features_in_listed_order() {
 }
 
 #[test]
-fn an_unordered_group_that_is_not_the_root_is_still_declined() {
+fn an_unordered_group_inside_a_timeline_keeps_its_refused_feature() {
     let ir = design_only(vec![feature(1, "First", native("test:a"))], vec![], None);
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["containers"] = json!([
@@ -1256,8 +1275,11 @@ fn an_unordered_group_that_is_not_the_root_is_still_declined() {
             "members": [{"kind": "feature", "value": feature_id(1)}]}}]);
     let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
     let mut report = Report::default();
-    assert!(project(&mut ir, &mut report).is_none());
-    assert!(codes(&report).contains(&CODE_DECLINED.to_owned()));
+    // The source orders the enclosing timeline, so keep the member as a blocked
+    // native row naming its unordered group instead of discarding the whole history.
+    let projected = project(&mut ir, &mut report).unwrap();
+    assert_eq!(projected.unprojected, 1);
+    assert!(codes(&report).contains(&CODE_FEATURE.to_owned()));
 }
 const OTHER_SCOPE: &str = "test:design:product-definition#2";
 
@@ -2562,16 +2584,19 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
         ),
     ] {
         let mut operands = json!({
-            "groups": [{
+            "sets": [{"kind":"edges",
                 "edges": {"at":{"kind":"input"},"picks":{"kind":"named","value":[
-                    {"target":{"kind":"edge","value":"test:geometry:edge#1"}}
+                    {"target":{"kind":"native","value":{}},"resolved":[{"kind":"edge","value":"test:geometry:edge#1"}]}
                 ]}},
-                "radius": {"kind":"constant","radius":lit(json!(2.0))}
+                "section": {"size":{"kind":"radius","value":lit(json!(2.0))}}, "hold":[null,null]
             }],
+            "controls":{"corners":[],"limits":[],"transitions":[]},
             "native_options":{}, "source_settings":{}
         });
         if let Some(style) = style {
-            operands["corner_style"] = style;
+            if !style.is_null() {
+                operands["controls"]["corner_style"] = style;
+            }
         }
         let ir = design_only(
             vec![feature(
@@ -2587,7 +2612,10 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
         assert_eq!(written.features, 1);
         assert_eq!(written.unprojected, 1);
         let operation = &rows["features"][0]["definition"]["value"];
-        assert_eq!(operation["kind"], "fillet");
+        // Without an input state no editable fillet is proven; retain its family
+        // and refusal in the native row, as for every unprojected operation.
+        assert_eq!(operation["kind"], "native");
+        assert_eq!(operation["value"]["kind"], "fillet");
         assert_eq!(operation["value"]["projection_reason"], reason);
         let refusals: Vec<_> = report
             .losses()
@@ -2668,7 +2696,7 @@ fn nested_blend_corner_styles_pass_the_full_projection_field_gates() {
         None,
     );
     let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
-        {"target":{"kind":"edge","value":"test:geometry:edge#1"}}
+        {"target":{"kind":"native","value":{}},"resolved":[{"kind":"edge","value":"test:geometry:edge#1"}]}
     ]}});
     for (family, operands, locations) in [
         (
@@ -2881,13 +2909,16 @@ fn non_origin_taper_neutral_planes_remain_refused() {
 
 #[test]
 fn synthetic_history_scope_has_a_real_product_definition() {
+    let (mut sketch, entities) = square_sketch(1, 1);
+    // The explicit sketch feature owns the name in the current design schema.
+    sketch.as_object_mut().unwrap().remove("name");
     let ir = design_with_parameters(
         vec![feature(
             1,
             "Sketch",
             json!({"kind":"sketch","value":sketch_id(1)}),
         )],
-        vec![square_sketch(1, 1)],
+        vec![(sketch, entities)],
         None,
         vec![length_parameter(1, "width", Some(10.0))],
     );
@@ -2902,6 +2933,9 @@ fn synthetic_history_scope_has_a_real_product_definition() {
         "{}",
         crate::design_history::tests::validation_failure_summary(&validation)
     );
+    // The name stays on the owning feature; the sketch row need not duplicate it.
+    let projected = crate::ir_wire::to_value(&ir).unwrap();
+    assert_eq!(projected["model"]["features"][0]["name"], "Sketch");
 }
 
 /// A schema-checked synthetic planar carrier for focused region resolver tests.
@@ -2917,7 +2951,7 @@ pub(crate) fn typed_region_carrier(sketch: &str, id: &str, kind: &str, value: Va
 
 /// Put validation rules before the potentially very large arena census in CI output.
 pub(crate) fn validation_failure_summary(report: &impl std::fmt::Debug) -> String {
-    let full = format!("{report:#?}");
+    let full = format!("{report:?}");
     let Some(field) = full.find("entity_counts:") else {
         return full;
     };
@@ -3008,5 +3042,131 @@ fn public_projection_maps_whole_sketch_revolve_with_endpoint_points_and_datum_ax
         for edge in boundary.as_array().unwrap() {
             assert!(!edge["entity"].as_str().unwrap().contains("endpoint"));
         }
+    }
+}
+
+#[test]
+fn extrusion_vectors_follow_the_selected_sketch_normal_and_span_side() {
+    for normal in [[0.0_f64, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+        for (opposite, noise) in [(false, 0.0), (false, 1e-13), (true, 0.0), (true, 1e-13)] {
+            for (span, against, symmetric) in [
+                (blind(5.0), false, false),
+                (blind(-5.0), true, false),
+                (
+                    json!({"kind":"symmetric", "amount":lit(json!(8.0)), "measure":"total"}),
+                    false,
+                    true,
+                ),
+            ] {
+                let mut travel = normal.map(|v| if opposite { -v } else { v });
+                travel[0] = noise;
+                let [x, y, z] = travel;
+                let length = x.hypot(y).hypot(z);
+                let travel = travel.map(|v| v / length);
+                let mut op = extrude(1, Some(span), new_body());
+                op["value"]["direction"] = json!({"kind":"along", "direction":{
+                    "inputs":[], "after":[], "resolved_in":{},
+                    "resolved":{"x":travel[0], "y":travel[1], "z":travel[2]}}});
+                let (mut sketch, entities) = square_sketch(1, 1);
+                sketch["plane"] = frame([0.0; 3], normal, [1.0, 0.0, 0.0]);
+                let mut ir = design_only(
+                    vec![feature(1, "Block", op)],
+                    vec![(sketch, entities)],
+                    None,
+                );
+                let projected = project(&mut ir, &mut Report::default()).unwrap();
+                assert_eq!(projected.unprojected, 0);
+                let rows = rows(&ir);
+                let value = &operation(&rows[1])["value"];
+                assert_eq!(
+                    value["direction"]["kind"],
+                    if opposite ^ against {
+                        "reversed_profile_normal"
+                    } else {
+                        "profile_normal"
+                    }
+                );
+                assert_eq!(
+                    value["extent"]["kind"],
+                    if symmetric { "symmetric" } else { "one_sided" }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn oblique_extrusion_vectors_remain_unprojected() {
+    let length = 0.001_f64.hypot(1.0);
+    for resolved in [
+        Some(json!({"x":0.001 / length,"y":0.0,"z":1.0 / length})),
+        Some(json!({"x":1.0,"y":0.0,"z":0.0})),
+    ] {
+        let mut op = extrude(1, Some(blind(5.0)), new_body());
+        op["value"]["direction"] = json!({"kind":"along", "direction":{
+            "inputs":[], "after":[], "resolved_in":{}}});
+        if let Some(resolved) = resolved {
+            op["value"]["direction"]["direction"]["resolved"] = resolved;
+        }
+        let mut ir = design_only(
+            vec![feature(1, "Block", op)],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let projected = project(&mut ir, &mut Report::default()).unwrap();
+        assert_eq!(projected.unprojected, 1);
+    }
+}
+
+#[test]
+fn unsupported_extrusion_direction_names_only_kind_and_field_names() {
+    let direction = json!({"kind":"synthetic_axis", "value":{
+        "reference":"private operand", "resolved":{"x":0.0,"y":0.0,"z":1.0}
+    }});
+    assert_eq!(super::ops::extrusion_direction_refusal(&direction),
+        "its extrusion direction kind synthetic_axis is not supported yet (fields: [kind, value]; payload fields: [reference, resolved])");
+    assert_eq!(super::ops::extrusion_direction_refusal(&Value::Null),
+        "its extrusion direction kind unstated is not supported yet (fields: []; payload fields: [])");
+}
+
+#[test]
+fn oblique_extrusion_refusal_reports_the_direction_angle() {
+    let mut op = extrude(1, Some(blind(5.0)), new_body());
+    op["value"]["direction"] = json!({"kind":"along", "direction":{
+        "inputs":[], "after":[], "resolved_in":{},
+        "resolved":{"x":1.0,"y":0.0,"z":0.0}}});
+    let mut ir = design_only(
+        vec![feature(1, "Block", op)],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut report = Report::default();
+    let projected = project(&mut ir, &mut report).unwrap();
+    assert_eq!(projected.unprojected, 1);
+    assert!(report.losses().iter().any(|loss| loss.detail.contains(
+        "its extrusion direction kind along is 90.000000000 degrees from the profile normal; oblique extrusion is not supported yet"
+    )));
+}
+
+#[test]
+fn a_missing_extrusion_vector_is_refused_at_the_projection_boundary() {
+    // Exercise unresolved wire operands directly: typed CADIR may reject a
+    // construction without either a resolved value or construction inputs.
+    let ir = block(Some(blind(5.0)));
+    let wire = crate::ir_wire::to_value(&ir).unwrap();
+    let design = &wire["design"];
+    let plan = super::Plan::new(design).unwrap();
+    let sketches = super::sketch::Sketches::new(design);
+    let binder = super::parameters::Binder::new(design);
+    for resolved in [None, Some(Value::Null)] {
+        let mut op = extrude(1, Some(blind(5.0)), new_body());
+        op["value"]["direction"] = json!({"kind":"along", "direction":{
+            "inputs":[], "after":[], "resolved_in":{}}});
+        if let Some(resolved) = resolved {
+            op["value"]["direction"]["direction"]["resolved"] = resolved;
+        }
+        let error =
+            super::ops::project(&op, &feature_id(1), &plan, &sketches, &binder).unwrap_err();
+        assert_eq!(error, "its extrusion vector is not resolved");
     }
 }

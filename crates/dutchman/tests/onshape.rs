@@ -1670,10 +1670,14 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
         .map(|e| e["geometry"]["kind"].as_str().unwrap().to_owned())
         .collect();
     kinds.sort();
-    // Four sides, the midpoint's construction carrier, and one of each other kind.
+    // The design now states ten curve endpoint identities as point entities,
+    // in addition to the independent point and the original curve carriers.
     assert_eq!(
         kinds,
-        ["arc", "circle", "line", "line", "line", "line", "line", "nurbs", "point"]
+        [
+            "arc", "circle", "line", "line", "line", "line", "line", "nurbs", "point", "point",
+            "point", "point", "point", "point", "point", "point", "point", "point", "point"
+        ]
     );
     let nurbs = wire["sketch_entities"]
         .as_array()
@@ -3290,6 +3294,7 @@ fn snapshot_with(mut fields: Value) -> Response {
     for (key, value) in [
         ("entities", json!([])),
         ("variables", json!({})),
+        ("createdBy", json!({})),
         ("sketchPlanes", json!({})),
     ] {
         if fields.get(key).is_none() {

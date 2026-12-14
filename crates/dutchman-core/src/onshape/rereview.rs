@@ -593,7 +593,22 @@ fn created_body_scope_survives_modification_but_refuses_contradictions_and_id_re
             assert_eq!(
                 kind(&output, 4),
                 "hole",
-                "{case}: {:?}",
+                "{case}: evaluations={:?}; input_topologies={}; losses={:?}",
+                result
+                    .ir()
+                    .design
+                    .evaluations
+                    .iter()
+                    .map(|evaluation| (
+                        evaluation.id.as_str(),
+                        evaluation.scope.as_str(),
+                        &evaluation.of,
+                        evaluation.content.is_some()
+                    ))
+                    .collect::<Vec<_>>(),
+                output["model"]["feature_input_topologies"]
+                    .as_array()
+                    .map_or(0, Vec::len),
                 result.report().losses()
             );
             assert_eq!(

@@ -810,8 +810,7 @@ fn combine_selection(
             Vec::new(),
         ));
     }
-    let bodies = named_with_resolved_native(Some(value), "body", true)
-        .map_err(|_| "a native body reference is not supported yet: no resolved body in an earlier evaluation".to_owned())?;
+    let bodies = named_with_resolved_native(Some(value), "body", true)?;
     let consumer = plan.positions.get(feature).ok_or(refusal)?;
     let mut references = Vec::new();
     let mut dependencies = Vec::new();

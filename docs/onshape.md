@@ -656,7 +656,9 @@ Fetch only documents you own. This command does not search, scrape, or enumerate
 public documents. Its requests go directly to the link’s Onshape host; nothing is sent to
 Dutchman or uploaded to us. Keys are used in memory for signing and are never
 printed, logged, or added to a bundle. Known credential/account fields and responses
-echoing either key are refused. Raw document metadata containing owners or account
+echoing either key are refused. The snapshot’s `createdBy` table contains
+feature-to-entity identities, not account metadata; only that root table is admitted
+when every entry is an array of identity strings. Raw document metadata containing owners or account
 information is not cached or bundled. Bundles and caches contain private design
 names, identifiers, and geometry; review them before sharing.
 

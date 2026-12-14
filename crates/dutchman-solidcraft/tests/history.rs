@@ -3239,6 +3239,54 @@ fn one_sided_revolves_follow_the_oriented_axis() {
 }
 
 #[test]
+fn negative_one_sided_revolves_reverse_the_proven_sweep() {
+    let mut emitted = Vec::new();
+    for (target, sign) in [
+        ("0.53.0", 1.0),
+        ("0.53.0", -1.0),
+        ("0.63.0", 1.0),
+        ("0.63.0", -1.0),
+    ] {
+        let model = ring_history(json!({"kind":"one_sided", "termination": {
+            "kind":"angle", "angle": sign * std::f64::consts::FRAC_PI_2}}));
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .target_version(Some(target.parse().unwrap()))
+                .verification(Verification::Off),
+        );
+        assert!(
+            history_line(&report).starts_with("2 of 2 features rebuilt"),
+            "{report:?}"
+        );
+        emitted.push(
+            document["features"][1]["angle"]
+                .as_str()
+                .unwrap()
+                .trim_end_matches(" deg")
+                .parse::<f64>()
+                .unwrap(),
+        );
+    }
+    assert_eq!(emitted[0].abs(), 90.0);
+    assert_eq!(emitted[1], -emitted[0]);
+    assert_eq!(emitted[2], emitted[0]);
+    assert_eq!(emitted[3], emitted[1]);
+    let model = ring_history(json!({"kind":"one_sided", "termination": {
+        "kind":"angle", "angle": -std::f64::consts::FRAC_PI_2}}));
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .target_version(Some("0.52.0".parse().unwrap()))
+            .verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("before SolidCraft 0.53.0"),
+        "{report:?}"
+    );
+}
+
+#[test]
 fn one_sided_revolves_keep_selected_curves_and_a_sketch_axis() {
     for axis in [1.0, -1.0] {
         let mut model = ring_history(json!({"kind": "one_sided",
@@ -10188,7 +10236,7 @@ fn with_unresolved_sketch(model: &Model, name: &str) -> Model {
         .push(json!({
         "id":id,"owner":owner,"name":name,
         "plane":{"kind":"placed","inputs":[],"after":[],"resolved_in":{}},
-        "solve":{"status":"current"},"native_options":{},"source_settings":{}}));
+        "loops":[],"solve":{"status":"current"},"native_options":{},"source_settings":{}}));
     Model {
         ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..model.clone()
@@ -22786,7 +22834,7 @@ fn design_cube(features: Vec<Value>, sketches: &[(u32, u32)], rollback: Option<u
                     "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
                     "y_axis": {"x": 0.0, "y": 1.0, "z": 0.0},
                     "z_axis": {"x": 0.0, "y": 0.0, "z": 1.0}}},
-            "solve": {"status": "current"}, "native_options": {}, "source_settings": {}}),
+            "loops": [], "solve": {"status": "current"}, "native_options": {}, "source_settings": {}}),
         );
         let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
         for k in 0..4 {

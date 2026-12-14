@@ -2817,7 +2817,9 @@ mod tests {
                 if n == 3 {
                     let source = cadmpeg_ir::examples::unit_cube().unwrap();
                     operation["value"]["profile"]["picks"]["value"][0]["target"] =
-                        json!({"kind":"face","value":source.geometry.faces[0].id});
+                        json!({"kind":"native","value":{}});
+                    operation["value"]["profile"]["picks"]["value"][0]["resolved"] =
+                        json!([{"kind":"face","value":source.geometry.faces[0].id}]);
                     operation["value"]["profile"]["at"] = json!({"kind":"pinned","value":{
                     "kind":"after","value":{"kind":"feature","value":feature_id(2)}}});
                 }
@@ -2900,9 +2902,10 @@ mod tests {
             .faces
             .iter()
             .take(3)
-            .map(|face| {
+            .enumerate()
+            .map(|(index, face)| {
                 json!({
-            "target":{"kind":"face","value":face.id},
+            "target":{"kind":"entity","value":{"kind":"generated","value":{"kind":"face","feature":feature_id(1),"index":index}}},
             "resolved":[{"kind":"face","value":face.id}]})
             })
             .collect();

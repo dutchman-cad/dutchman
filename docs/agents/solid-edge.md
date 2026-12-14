@@ -56,3 +56,7 @@ sampled vertices/tangent and the captured curve carrier and parameter range.
 Projected design input states retain those carriers: moving only the samples
 leaves contradictory geometry and should fail the writer's edge proof. Keep
 that proof and the older-target refusals enabled.
+
+## Synthetic design fixtures
+
+Planar sketch fixtures state an empty `loops` inventory when their operations select entities directly. A sketch owned by an explicit sketch feature leaves its name on that feature, as the current design schema requires.

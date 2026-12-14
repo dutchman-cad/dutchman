@@ -1406,7 +1406,7 @@ impl<C: HttpClient> Fetcher<'_, '_, C> {
             Ok(snapshot) => snapshot,
             Err(_) => return Ok(self.snapshot_unavailable(None)),
         };
-        privacy(&snapshot)?;
+        snapshot_privacy(&snapshot)?;
         self.session.credentials.check_json(&snapshot)?;
         if snapshot.get("schemaVersion").and_then(Value::as_f64) != Some(1.0)
             || snapshot
@@ -2813,10 +2813,33 @@ fn references(
     Ok(())
 }
 
+// Only the decoded snapshot's root creation table names feature-to-entity IDs.
+// A personal createdBy record, or a nested account field, remains forbidden.
+fn snapshot_privacy(value: &Value) -> Result<()> {
+    let creation_table = value.get("schemaVersion").and_then(Value::as_f64) == Some(1.0)
+        && value
+            .get("createdBy")
+            .and_then(Value::as_object)
+            .is_some_and(|table| {
+                table.values().all(|ids| {
+                    ids.as_array()
+                        .is_some_and(|ids| ids.iter().all(Value::is_string))
+                })
+            });
+    privacy_fields(value, creation_table)
+}
+
 fn privacy(value: &Value) -> Result<()> {
+    privacy_fields(value, false)
+}
+
+fn privacy_fields(value: &Value, creation_table: bool) -> Result<()> {
     match value {
         Value::Object(map) => {
             for (key, value) in map {
+                if creation_table && key == "createdBy" {
+                    continue;
+                }
                 if [
                     "accesskey",
                     "secretkey",
@@ -3255,5 +3278,35 @@ mod reference_queue_tests {
             "The Onshape assembly uses more than 1,000 elements of its document; fetch a smaller assembly."
         );
         assert_eq!(queue.len(), MAX_ELEMENTS - 1);
+    }
+}
+
+#[cfg(test)]
+mod snapshot_privacy_tests {
+    use super::*;
+
+    #[test]
+    fn creation_tables_do_not_exempt_account_or_credential_fields() {
+        let snapshot = serde_json::json!({"schemaVersion":1,"createdBy":{"feature":["body"]}});
+        assert!(snapshot_privacy(&snapshot).is_ok());
+        assert!(privacy(&snapshot).is_err());
+        for account in [
+            serde_json::json!({"id":"account"}),
+            serde_json::json!("person"),
+            serde_json::json!({"feature":[{"email":"person"}]}),
+        ] {
+            let mut unsafe_snapshot = snapshot.clone();
+            unsafe_snapshot["createdBy"] = account;
+            assert!(snapshot_privacy(&unsafe_snapshot).is_err());
+        }
+        for (key, value) in [
+            ("owner", serde_json::json!("person")),
+            ("variables", serde_json::json!({"email":"person"})),
+            ("entities", serde_json::json!([{"token":"secret"}])),
+        ] {
+            let mut unsafe_snapshot = snapshot.clone();
+            unsafe_snapshot[key] = value;
+            assert!(snapshot_privacy(&unsafe_snapshot).is_err());
+        }
     }
 }

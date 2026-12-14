@@ -421,12 +421,10 @@ pub(super) fn extrude_selected(
 /// proves which side that is, so a negative angle is not projected.
 pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String> {
     let angle = |amount: f64| -> Result<Value, String> {
-        if amount > 0.0 {
+        if amount.is_finite() && amount != 0.0 {
             Ok(json!({"kind": "angle", "angle": amount}))
-        } else if amount < 0.0 {
-            Err("a negative revolve angle is not supported yet; kept the final geometry".to_owned())
         } else {
-            Err("an angle that is not positive is not projected".to_owned())
+            Err("a zero or non-finite angle is not projected".to_owned())
         }
     };
     if kind(span) == Some("symmetric") {
@@ -437,7 +435,14 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
     }
     let termination = |limit: &Value| -> Result<Value, String> {
         match kind(limit) {
-            Some("amount") => angle(binder.number(payload(limit))?),
+            Some("amount") => {
+                let value = payload(limit);
+                let amount = binder.number(value)?;
+                if amount < 0.0 && kind(value) != Some("literal") {
+                    return Err("a parameter-bound negative revolve angle is not supported yet; kept the final geometry".to_owned());
+                }
+                angle(amount)
+            }
             Some("through_all") => Ok(json!({"kind":"through_all"})),
             Some("unread") => Ok(json!({"kind":"unresolved"})),
             Some("next") => Ok(json!({"kind":"to_first"})),

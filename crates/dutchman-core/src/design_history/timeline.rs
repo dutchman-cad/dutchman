@@ -108,7 +108,16 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                     rolled_back.extend(flat.members.iter().skip(first + start).cloned());
                 }
                 for id in groups {
+                    let group_start = flat.members.len();
                     group(&containers, id, &mut flat)?;
+                    if flat
+                        .members
+                        .iter()
+                        .skip(group_start)
+                        .any(|member| !flat.sketches.contains(member))
+                    {
+                        return Err(format!("the root group {id} contains dependent features whose order beside the timeline is not supported yet"));
+                    }
                 }
             }
             _ => {
