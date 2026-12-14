@@ -6,7 +6,7 @@ fn document(law: &str, hand: &str) -> Value {
     let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
     json!({"design":{
         "scopes":[{"definition":"part","roots":["root"]}],
-        "containers":[{"kind":"ordered","value":{"id":"root","members":[{"kind":"feature","value":"sketch-owner"},{"kind":"feature","value":"coil"}]}}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[{"kind":"feature","value":"sketch-owner"},{"kind":"feature","value":"coil"}]}}],
         "sketches":[{"id":"test:model:sketch#s","owner":"sketch-owner"}],
         "features":[{"id":"sketch-owner","definition":{"operation":{"kind":"sketch"}}},
             {"id":"coil","name":"Helix","suppressed":false,"definition":{"operation":{"kind":"helical_sweep","value":{
@@ -77,24 +77,82 @@ fn parameter_laws_keep_the_binding_as_well_as_the_resolved_number() {
 fn standalone_helix_names_missing_operands_and_never_becomes_a_solid() {
     let binder = Binder::new(&Value::Null);
     let mut curve_op = json!({"definition":{"kind":"helix","value":{}}});
-    assert!(curve(&curve_op, &binder)
+    assert!(validate_curve(&curve_op, &binder)
         .unwrap_err()
         .contains("placement.resolved"));
     curve_op["definition"]["value"]["placement"] = document("pitch_height", "right")["design"]
         ["features"][1]["definition"]["operation"]["value"]["helix"]["placement"]
         .clone();
-    assert!(curve(&curve_op, &binder).unwrap_err().contains("radius"));
+    assert!(validate_curve(&curve_op, &binder)
+        .unwrap_err()
+        .contains("radius"));
     curve_op["definition"]["value"]["radius"] = json!({"kind":"literal","value":9.0});
-    assert!(curve(&curve_op, &binder)
+    assert!(validate_curve(&curve_op, &binder)
         .unwrap_err()
         .contains("law values"));
     curve_op["definition"]["value"]["shape"] = json!({"kind":"helix","value":{"law":{"kind":"pitch_turns","value":{"pitch":{"kind":"literal","value":3.0}}}}});
-    assert!(curve(&curve_op, &binder)
+    assert!(validate_curve(&curve_op, &binder)
         .unwrap_err()
         .contains("turns is missing"));
     curve_op["definition"]["value"]["shape"]["value"]["law"]["value"]["turns"] =
         json!({"kind":"literal","value":2.0});
-    assert!(curve(&curve_op, &binder)
+    assert!(validate_curve(&curve_op, &binder).is_ok());
+    assert_eq!(curve(&curve_op).unwrap().0["kind"], "tree_node");
+}
+
+#[test]
+fn a_helix_path_and_sweep_share_the_existing_coil_projection() {
+    use super::super::tests::{feature_id, sketch_id, square_sketch};
+    let mut doc = document("pitch_height", "right");
+    let mut helix =
+        doc["design"]["features"][1]["definition"]["operation"]["value"]["helix"].clone();
+    helix["radius"] = json!({"kind":"literal","value":8.0});
+    let (sketch, entities) = square_sketch(1, 1);
+    doc["design"]["sketches"] = json!([sketch]);
+    doc["design"]["sketch_entities"] = json!(entities);
+    doc["design"]["features"] = json!([
+        {"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+        {"id":feature_id(2),"definition":{"operation":{"kind":"curve","value":{"definition":{"kind":"helix","value":helix}}}}},
+        {"id":feature_id(3),"definition":{"operation":{"kind":"sweep","value":{}}}}
+    ]);
+    doc["design"]["containers"][0]["value"]["members"] = json!([
+        {"kind":"feature","value":feature_id(1)},
+        {"kind":"feature","value":feature_id(2)},
+        {"kind":"feature","value":feature_id(3)}]);
+    let design = &doc["design"];
+    let plan = Plan::new(design).unwrap();
+    let sketches = Sketches::new(design);
+    let binder = Binder::new(design);
+    let mut operation = json!({"section":{"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":sketch_id(1)}}]}},
+        "path":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":feature_id(2)}}]}},
+        "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}},
+        "controls":{},"guides":[],"limits":{},"native_options":{},"source_settings":{}});
+    for boolean in [
+        json!({"kind":"new_body"}),
+        json!({"kind":"apply","op":{"kind":"cut"}}),
+    ] {
+        operation["output"]["boolean"] = boolean;
+        let (row, dependencies) = sweep(&operation, &feature_id(3), &plan, &sketches, &binder)
+            .unwrap()
+            .unwrap();
+        assert_eq!(row["kind"], "helical_sweep");
+        assert_eq!(row["value"]["construction"]["pitch"], 5.0);
+        assert_eq!(row["value"]["construction"]["turns"], 4.0);
+        assert!(dependencies.contains(&feature_id(2)));
+    }
+    operation["controls"]["twist"] = json!({"kind":"angle","value":{"kind":"literal","value":1.0}});
+    assert!(sweep(&operation, &feature_id(3), &plan, &sketches, &binder)
+        .unwrap()
         .unwrap_err()
-        .contains("standalone helix curves are not supported yet"));
+        .contains("twist"));
+    operation["controls"] = json!({});
+    operation["path"]["at"] = json!({"kind":"current"});
+    assert!(sweep(&operation, &feature_id(3), &plan, &sketches, &binder).is_none());
+}
+
+#[test]
+fn an_unused_unresolved_helix_is_reference_geometry() {
+    let (row, dependencies) = curve(&json!({"definition":{"kind":"helix","value":{}}})).unwrap();
+    assert_eq!(row["kind"], "tree_node");
+    assert!(dependencies.is_empty());
 }

@@ -37,7 +37,7 @@ pub(super) fn project(
             .to_owned());
     }
     match kind(operation) {
-        Some("curve") => super::helix::curve(payload(operation), binder),
+        Some("curve") => super::helix::curve(payload(operation)),
         Some("emboss") => Err("Wrap/emboss is not supported yet: the SolidCraft writer has no matching surface-wrap command".into()),
         Some("sweep") => super::sweep::project(payload(operation), feature, plan, sketches, binder),
         Some("loft") => super::loft::project(payload(operation), feature, plan, sketches, binder),

@@ -66,6 +66,51 @@ pub(crate) fn map(
         .get(&sketch_id)
         .ok_or("its helix profile is not an earlier mapped sketch")?
         .clone();
+    if feature
+        .pointer("/source_properties/helix_sweep")
+        .and_then(Value::as_str)
+        .is_some()
+        && (dot(mapped.normal, signed_axis).abs() > 1e-9
+            || dot(
+                mapped.normal,
+                std::array::from_fn(|i| {
+                    mapped.origin.get(i).copied().unwrap_or(0.0)
+                        - base.get(i).copied().unwrap_or(0.0)
+                }),
+            )
+            .abs()
+                > 1e-7)
+    {
+        return Err("helix sweep section is not supported yet: its profile must lie in a plane containing the helix axis".into());
+    }
+    if let Some(expected) = feature
+        .pointer("/source_properties/helix_sweep")
+        .and_then(Value::as_str)
+    {
+        let expected: Value =
+            serde_json::from_str(expected).map_err(|_| "its helix start point is unreadable")?;
+        let expected = v3(Some(&expected)).ok_or("its helix start point is missing")?;
+        let entities: Vec<_> = super::profile::sketch_entities(ctx, &sketch_id)
+            .into_iter()
+            .filter(|e| e.get("construction").and_then(Value::as_bool) != Some(true))
+            .collect();
+        let geometry = entities.first().filter(|_| entities.len() == 1).and_then(|e| e.get("geometry"))
+            .filter(|g| g.get("kind").and_then(Value::as_str) == Some("circle"))
+            .ok_or("helix sweep section is not supported yet: a single circular profile is required to prove its radius and start angle")?;
+        let [u, v] = p2(geometry.get("center")).ok_or("its helix section center is missing")?;
+        let center: V3 = std::array::from_fn(|i| {
+            mapped.origin.get(i).copied().unwrap_or(0.0)
+                + u * mapped.x_dir.get(i).copied().unwrap_or(0.0)
+                + v * mapped.y_dir.get(i).copied().unwrap_or(0.0)
+        });
+        if center
+            .iter()
+            .zip(expected)
+            .any(|(a, b)| (a - b).abs() > 1e-7)
+        {
+            return Err("helix sweep section is not supported yet: its center does not match the helix radius and start angle".into());
+        }
+    }
     let (sketch, moved) = axial_sketch(
         &sketch_id,
         &mapped,
@@ -366,4 +411,59 @@ fn dimension(
         }
     }
     format!("{value}{suffix}")
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod path_tests {
+    use super::*;
+
+    #[test]
+    fn consumed_path_keeps_coil_law_and_refuses_incompatible_sections() {
+        let model = json!({"sketch_entities":[{"id":"circle","sketch":"section","construction":false,
+            "geometry":{"kind":"circle","center":{"u":8.0,"v":0.0},"radius":1.0}}]});
+        let mut ctx = Context::new(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_54_1;
+        ctx.sketches.insert(
+            "section".into(),
+            Mapped {
+                feature: 1,
+                normal: [0.0, 1.0, 0.0],
+                origin: [0.0; 3],
+                x_dir: [1.0, 0.0, 0.0],
+                y_dir: [0.0, 0.0, 1.0],
+                points: vec![],
+                point_displacement: 0.0,
+                shapes: Default::default(),
+            },
+        );
+        let mut feature = json!({"id":"sweep","name":"Sweep","source_properties":{"helix_sweep":json!({"x":8.0,"y":0.0,"z":0.0}).to_string()}});
+        let mut definition = json!({"op":"new_body","construction":{
+            "profile":{"kind":"sketch","value":"section"},"axis_origin":{"x":0.0,"y":0.0,"z":0.0},
+            "axis_direction":{"x":0.0,"y":0.0,"z":1.0},"pitch":5.0,"turns":4.0,
+            "travel":{"kind":"axial","height":20.0},"cone_angle":0.0,
+            "left_handed":true,"reversed":false,"law":"pitch_turns_angle"}});
+        let mut report = Report::default();
+        for op in ["new_body", "cut"] {
+            definition["op"] = json!(op);
+            let mapped = map(&feature, &definition, &mut ctx, &mut report, &mut []).unwrap();
+            assert_eq!(mapped["type"], "coil");
+            assert_eq!(mapped["operation"], op);
+            assert_eq!(mapped["clockwise"], true);
+            assert_eq!(mapped["pitch"], "5 mm");
+        }
+        feature["source_properties"]["helix_sweep"] =
+            json!(json!({"x":0.0,"y":8.0,"z":0.0}).to_string());
+        assert!(map(&feature, &definition, &mut ctx, &mut report, &mut [])
+            .unwrap_err()
+            .contains("start angle"));
+        ctx.sketches.get_mut("section").unwrap().normal = [0.0, 0.0, 1.0];
+        assert!(map(&feature, &definition, &mut ctx, &mut report, &mut [])
+            .unwrap_err()
+            .contains("plane containing"));
+        ctx.target_version = crate::SolidCraftVersion::V0_24_1;
+        assert!(map(&feature, &definition, &mut ctx, &mut report, &mut [])
+            .unwrap_err()
+            .contains("needs SolidCraft"));
+    }
 }
