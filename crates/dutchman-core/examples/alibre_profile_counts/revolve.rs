@@ -150,7 +150,7 @@ pub fn counts(design: &Value, operation: &Value) -> Value {
         .flat_map(|r| rows(r, "outer"))
         .filter_map(|e| e.get("entity").and_then(Value::as_str))
         .collect();
-    let boundary: Vec<_> = entities
+    let raw_boundary: Vec<_> = entities
         .iter()
         .copied()
         .filter(|e| {
@@ -161,15 +161,60 @@ pub fn counts(design: &Value, operation: &Value) -> Value {
                     && e.get("construction").and_then(Value::as_bool) != Some(true))
         })
         .collect();
-    let without_axis: Vec<_> = boundary
+    let is_point =
+        |e: &&Value| e.pointer("/definition/value/kind").and_then(Value::as_str) == Some("point");
+    let boundary: Vec<_> = raw_boundary
         .iter()
         .copied()
-        .filter(|e| {
-            !e.get("id")
-                .and_then(Value::as_str)
-                .is_some_and(|id| axis_ids.contains(&id))
-        })
+        .filter(|e| !is_point(e))
         .collect();
+    let point_count = raw_boundary.len().saturating_sub(boundary.len());
+    let isolated_count = raw_boundary
+        .iter()
+        .filter(|e| is_point(e))
+        .filter(|e| {
+            let position = e
+                .pointer("/definition/value/value")
+                .and_then(|v| point(Some(v)));
+            let linked = rows(e, "roles").any(|r| {
+                matches!(
+                    r.pointer("/role/kind").and_then(Value::as_str),
+                    Some("start" | "end")
+                ) && r.get("of").and_then(Value::as_str).is_some_and(|id| {
+                    boundary
+                        .iter()
+                        .any(|c| c.get("id").and_then(Value::as_str) == Some(id))
+                })
+            });
+            !linked
+                && !position.is_some_and(|p| {
+                    boundary
+                        .iter()
+                        .filter_map(|c| ends(c))
+                        .any(|(a, b)| near(p, a) || near(p, b))
+                })
+        })
+        .count();
+    let on_axis = |e: &&Value| {
+        if e.get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| axis_ids.contains(&id))
+        {
+            return true;
+        }
+        let Some(([ax, ay], [bx, by])) = axis else {
+            return false;
+        };
+        let Some((c, d)) = ends(e) else {
+            return false;
+        };
+        let length = (bx - ax).hypot(by - ay);
+        length > 1e-7
+            && [c, d].into_iter().all(|[px, py]| {
+                ((bx - ax) * (py - ay) - (by - ay) * (px - ax)).abs() / length <= 1e-7
+            })
+    };
+    let without_axis: Vec<_> = boundary.iter().copied().filter(|e| !on_axis(e)).collect();
     let axis_edge = boundary.len() != without_axis.len();
     let relation = if axis_edge {
         "boundary edge"
@@ -198,6 +243,8 @@ pub fn counts(design: &Value, operation: &Value) -> Value {
     };
     json!({"curve_kinds":kinds,
         "profile_pick_count":picks.len(),
+        "profile_target_kind":picks.first().and_then(|p| p.pointer("/target/kind")).and_then(Value::as_str).map(|k| match k { "sketch"|"sketch_region"|"sketch_entity"|"feature_result"|"native" => k, _ => "other" }),
+        "boundary_endpoint_point_count":point_count,"isolated_point_count":boundary.iter().all(|e| ends(e).is_some()).then_some(isolated_count),
         "profile_has_native_annotation":operation.pointer("/value/profile/native").is_some(),
         "axis_pick_count":axis_ids.len(),
         "boundary_construction_count":boundary.iter().filter(|e| e.get("construction").and_then(Value::as_bool)==Some(true)).count(),"construction_count":entities.iter().filter(|e| e.get("construction").and_then(Value::as_bool)==Some(true)).count(),

@@ -139,6 +139,152 @@ impl<'a> Sketches<'a> {
         near.next().is_none().then_some(row)
     }
 
+    /// Remove only endpoint annotations from a named boundary. Isolated points
+    /// cannot define an area and must not silently change a source selection.
+    fn curve_boundary(&self, sketch: &str, boundary: &Value) -> Result<Value, String> {
+        let edges = boundary
+            .as_array()
+            .ok_or("the selected boundary is not stated")?;
+        if edges.len() > 4096 {
+            return Err("the selected boundary exceeds the supported size".into());
+        }
+        let mut curves = Vec::new();
+        let mut points = Vec::new();
+        for edge in edges {
+            let id = text(edge, "entity").ok_or("a boundary entity is not stated")?;
+            let entity = self
+                .entity(id)
+                .filter(|e| text(e, "sketch") == Some(sketch))
+                .ok_or("a region boundary entity is not in its sketch")?;
+            let row = entity_row(entity, sketch)?
+                .ok_or("a region boundary entity has no solved geometry")?;
+            if row.pointer("/geometry/kind").and_then(Value::as_str) == Some("point") {
+                if edge
+                    .as_object()
+                    .is_none_or(|e| e.keys().any(|k| k != "entity" && k != "reversed"))
+                {
+                    return Err("a profile point with a curve interval is not supported yet".into());
+                }
+                points.push((entity, row));
+            } else {
+                curves.push((edge, row));
+            }
+        }
+        for (point, row) in points {
+            let linked = rows(point, "roles").any(|role| {
+                matches!(role.get("role").and_then(kind), Some("start" | "end"))
+                    && text(role, "of").is_some_and(|id| {
+                        curves
+                            .iter()
+                            .any(|(_, curve)| text(curve, "id") == Some(id))
+                    })
+            });
+            let coincident = row.pointer("/geometry/position").is_some_and(|position| {
+                curves.iter().any(|(_, curve)| {
+                    curve
+                        .get("geometry")
+                        .is_some_and(|g| fragments::is_endpoint(position, g))
+                })
+            });
+            if !linked && !coincident {
+                return Err("its profile contains an isolated point that is not a boundary endpoint; this is not supported yet".into());
+            }
+        }
+        Ok(json!(curves
+            .into_iter()
+            .map(|(edge, _)| edge)
+            .collect::<Vec<_>>()))
+    }
+
+    pub(super) fn profile_selection(
+        &self,
+        selection: &Value,
+        sketch: &str,
+    ) -> Result<Value, String> {
+        let mut selected = selection.clone();
+        let Some(picks) = selected
+            .pointer_mut("/picks/value")
+            .and_then(Value::as_array_mut)
+        else {
+            return Ok(selected);
+        };
+        let entity_picks = picks
+            .iter()
+            .all(|p| p.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_entity"));
+        if entity_picks && !picks.is_empty() {
+            let boundary = json!(picks
+                .iter()
+                .map(|p| json!({"entity":p.pointer("/target/value")}))
+                .collect::<Vec<_>>());
+            let filtered = self.curve_boundary(sketch, &boundary)?;
+            if filtered.as_array().map(Vec::len) != Some(picks.len()) {
+                self.prove_curve_boundary(sketch, &filtered)?;
+                picks.retain(|pick| {
+                    filtered
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .any(|edge| edge.get("entity") == pick.pointer("/target/value"))
+                });
+            }
+        }
+        for pick in picks {
+            if let Some(region) = pick.pointer_mut("/target/value/region") {
+                self.clean_region(sketch, region)?;
+            } else if pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch") {
+                let boundary = self.solid_boundary(sketch);
+                let filtered = self.curve_boundary(sketch, &boundary)?;
+                if filtered.as_array().map(Vec::len) != boundary.as_array().map(Vec::len) {
+                    self.prove_curve_boundary(sketch, &filtered)?;
+                }
+            }
+        }
+        Ok(selected)
+    }
+
+    fn prove_curve_boundary(&self, sketch: &str, boundary: &Value) -> Result<Value, String> {
+        let mut geometries = BTreeMap::new();
+        for edge in boundary.as_array().into_iter().flatten() {
+            let id = text(edge, "entity").ok_or("a boundary entity is not stated")?;
+            let row = entity_row(
+                self.entity(id).ok_or("a boundary curve is missing")?,
+                sketch,
+            )?
+            .ok_or("a boundary curve has no solved geometry")?;
+            geometries.insert(
+                id.to_owned(),
+                row.get("geometry")
+                    .cloned()
+                    .ok_or("a boundary curve has no geometry")?,
+            );
+        }
+        fragments::whole_ring(boundary, &geometries, false)
+    }
+
+    fn solid_boundary(&self, sketch: &str) -> Value {
+        json!(self
+            .entities
+            .get(sketch)
+            .into_iter()
+            .flatten()
+            .filter(|e| e.get("construction").and_then(Value::as_bool) != Some(true))
+            .take(4097)
+            .map(|e| json!({"entity":e.get("id")}))
+            .collect::<Vec<_>>())
+    }
+
+    fn clean_region(&self, sketch: &str, region: &mut Value) -> Result<(), String> {
+        if let Some(outer) = region.get_mut("outer") {
+            *outer = self.curve_boundary(sketch, outer)?;
+        }
+        if let Some(holes) = region.get_mut("holes").and_then(Value::as_array_mut) {
+            for hole in holes {
+                *hole = self.curve_boundary(sketch, hole)?;
+            }
+        }
+        Ok(())
+    }
+
     /// The name the design gives a sketch.
     pub(super) fn name(&self, sketch: &str) -> Option<&'a str> {
         text(self.sketches.get(sketch)?, "name")
@@ -403,6 +549,9 @@ fn curve(curve: &Value) -> Result<Value, String> {
 
 impl Sketches<'_> {
     fn resolve_region(&self, sketch: &str, region: &Value) -> Result<Value, String> {
+        let mut cleaned = region.clone();
+        self.clean_region(sketch, &mut cleaned)?;
+        let region = &cleaned;
         let fragmented = region
             .get("outer")
             .into_iter()
@@ -543,6 +692,22 @@ impl Sketches<'_> {
                     boundaries.push(boundary);
                 }
             }
+        }
+        if boundaries.is_empty()
+            && self.entities.get(sketch).into_iter().flatten().any(|e| {
+                e.get("construction").and_then(Value::as_bool) != Some(true)
+                    && entity_row(e, sketch).ok().flatten().is_some_and(|row| {
+                        row.pointer("/geometry/kind").and_then(Value::as_str) == Some("point")
+                    })
+            })
+        {
+            let boundary = self.solid_boundary(sketch);
+            if let Ok(filtered) = self.curve_boundary(sketch, &boundary) {
+                if let Ok(ring) = self.prove_curve_boundary(sketch, &filtered) {
+                    boundaries.push(ring);
+                }
+            }
+            return boundaries;
         }
         // A closed curve supplies its own whole boundary even when no consumer
         // has a resolved region. The writer still proves nesting and uniqueness
@@ -1272,5 +1437,39 @@ mod legacy_loop_tests {
         assert_eq!(whole_loops_as_profiles(trimmed.clone()), trimmed);
         let holed = json!({"kind":"sketch_regions","value":{"sketch":"s","regions":[{"kind":"loops","outer":0,"holes":[1]}]}});
         assert_eq!(whole_loops_as_profiles(holed.clone()), holed);
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod endpoint_annotation_tests {
+    use super::*;
+    #[test]
+    fn endpoint_identity_and_existing_tolerance_prove_point_annotations() {
+        let (sketch, entities) = super::super::tests::square_sketch(1, 1);
+        let curve = entities.first().unwrap().get("id").unwrap().clone();
+        let mut point = json!({"id":"test:design:sketch-entity#annotation",
+            "sketch":super::super::tests::sketch_id(1),"construction":false,
+            "definition":{"kind":"free","value":{"kind":"point","value":{"u":0.00000005,"v":0.0}}},"roles":[]});
+        for linked in [false, true] {
+            if linked {
+                point["definition"]["value"]["value"] = json!({"u":41.0,"v":37.0});
+                point["roles"] = json!([{"of":curve,"role":{"kind":"start"}}]);
+            }
+            let mut all = entities.clone();
+            all.push(point.clone());
+            let design = json!({"sketches":[sketch],"sketch_entities":all});
+            let sketches = Sketches::new(&design);
+            let boundary = sketches.solid_boundary(&super::super::tests::sketch_id(1));
+            assert_eq!(
+                sketches
+                    .curve_boundary(&super::super::tests::sketch_id(1), &boundary)
+                    .unwrap()
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                4
+            );
+        }
     }
 }

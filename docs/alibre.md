@@ -45,3 +45,9 @@ edge would open the region and change what is revolved. A separate construction
 centerline stays outside the selected boundary. The design projection checks the
 named boundary through `Sketches::resolve_region` and `fragments::whole_ring` /
 `fragments::ring`; the writer still checks nesting and the revolve sweep side.
+
+Sketch point entities that annotate selected curve endpoints do not become
+profile edges. Dutchman checks endpoint identity links first, then coordinates
+within the sketch tolerance. An isolated point in a profile stops conversion with
+a named reason. This applies to both extrudes and revolves; the remaining curves
+must still prove a closed boundary.

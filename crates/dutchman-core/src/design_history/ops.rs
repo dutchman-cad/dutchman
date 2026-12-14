@@ -242,6 +242,7 @@ pub(super) fn profile<'a>(
             return Err("its profile picks are not boundaries of one sketch".to_owned());
         }
     }
+    sketches.profile_selection(selection, sketch)?;
     let carrier = carrier(sketch, feature, plan, sketches)?;
     let (sketch, _) = plan
         .sketch_features
@@ -654,7 +655,8 @@ pub(super) fn swept_profile(
         ));
     }
     let (sketch, carrier) = profile(selection, feature, plan, sketches)?;
-    let mut selected = sketches.selected(selection.unwrap_or(&Value::Null), sketch);
+    let selection = sketches.profile_selection(selection.unwrap_or(&Value::Null), sketch)?;
+    let mut selected = sketches.selected(&selection, sketch);
     // A failed boundary proof is not an editable sweep operand. Retain its
     // specific refusal instead of counting the feature as successfully projected.
     if let Some(region) = selected
@@ -2384,6 +2386,80 @@ mod revolve_axis_boundary_tests {
                 )
                 .unwrap_err()
                 .contains("does not close"));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod profile_endpoint_point_tests {
+    use super::super::tests::{feature_id, sketch_id, square_sketch};
+    use super::*;
+
+    #[test]
+    fn extrudes_and_revolves_keep_corner_points_out_of_closed_boundaries() {
+        for family in ["extrude", "revolve"] {
+            for selection_kind in ["sketch", "sketch_entity", "sketch_region"] {
+                for isolated in [false, true] {
+                    let (sketch, mut entities) = square_sketch(1, 1);
+                    let mut points = Vec::new();
+                    for (i, entity) in entities.iter().enumerate() {
+                        points.push(json!({"id":format!("test:design:sketch-entity#point{i}"),"sketch":sketch_id(1),
+                            "definition":{"kind":"free","value":{"kind":"point","value":entity.pointer("/definition/value/value/start")}},
+                            "roles":[],"construction":false}));
+                    }
+                    if isolated {
+                        points.push(json!({"id":"test:design:sketch-entity#isolated","sketch":sketch_id(1),
+                            "definition":{"kind":"free","value":{"kind":"point","value":{"u":31.0,"v":27.0}}},"roles":[],"construction":false}));
+                    }
+                    entities.extend(points);
+                    let edges: Vec<_> =
+                        entities.iter().map(|e| json!({"entity":e["id"]})).collect();
+                    let picks = match selection_kind {
+                        "sketch" => json!([{"target":{"kind":"sketch","value":sketch_id(1)}}]),
+                        "sketch_entity" => json!(entities
+                            .iter()
+                            .rev()
+                            .map(|e| json!({"target":{"kind":"sketch_entity","value":e["id"]}}))
+                            .collect::<Vec<_>>()),
+                        _ => {
+                            json!([{"target":{"kind":"sketch_region","value":{"sketch":sketch_id(1),"region":{"outer":edges,"holes":[]}}}}])
+                        }
+                    };
+                    let operation = json!({"profile":{"at":{"kind":"input"},"picks":{"kind":"named","value":picks}},
+                        "axis":{"inputs":[],"resolved":{"origin":{"x":0.0,"y":0.0,"z":0.0},"direction":{"x":0.0,"y":1.0,"z":0.0}}},
+                        "output":{"body":{"kind":"solid"},"boolean":{"kind":"new_body"}}});
+                    let mut operation = operation;
+                    if family == "extrude" {
+                        operation.as_object_mut().unwrap().remove("axis");
+                    }
+                    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+                        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
+                            {"kind":"feature","value":feature_id(1)},{"kind":"feature","value":feature_id(2)}]}}],
+                        "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+                            {"id":feature_id(2),"definition":{"operation":{"kind":family,"value":operation}}}],
+                        "sketches":[sketch],"sketch_entities":entities});
+                    let plan = Plan::new(&design).unwrap();
+                    let sketches = Sketches::new(&design);
+                    let binder = Binder::new(&Value::Null);
+                    let result = if family == "extrude" {
+                        extrude(&operation, &feature_id(2), &plan, &sketches, &binder)
+                    } else {
+                        revolve(&operation, &feature_id(2), &plan, &sketches, &binder)
+                    };
+                    if isolated {
+                        assert!(
+                            result.unwrap_err().contains("isolated point"),
+                            "{family} {selection_kind}"
+                        );
+                    } else {
+                        let (_, dependencies) = result.unwrap();
+                        assert_eq!(dependencies, [feature_id(1)]);
+                        let (sketch, _, _) = sketches.build(&sketch_id(1)).unwrap();
+                        assert_eq!(sketch["profiles"][0].as_array().unwrap().len(), 4);
+                    }
+                }
             }
         }
     }
