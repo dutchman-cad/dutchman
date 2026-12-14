@@ -1851,3 +1851,9 @@ geometry still require the existing source-body confirmation.
 
 Native body operand limits and diagnostic scripts are described in
 [native body operands](native-body-reference.md).
+
+Native coordinate-system, canvas and flat-pattern records retain their source record
+class when projecting design history. Canvases and flat patterns need no body feature;
+coordinate systems use the existing checks that their consumers carry resolved placement.
+An editable feature name or an unresolved operation family alone never proves that a
+feature can be skipped.

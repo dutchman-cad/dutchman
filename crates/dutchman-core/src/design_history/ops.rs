@@ -142,6 +142,23 @@ pub(super) fn project(
         }
         Some("native")
             if matches!(
+                text(payload(operation), "kind"),
+                Some(
+                    "f3d:CoordinateSystem" | "f3d:Canvas"
+                    | "inventor:FlatPattern" | "inventor:FlatPatternDefinition"
+                )
+            ) =>
+        {
+            // Preserve the legacy mapper's record-class evidence. Coordinate systems
+            // still pass its consumer checks; canvases and flat patterns build no solid.
+            // Do not infer this role from a display name or an unresolved family.
+            let source_kind = text(payload(operation), "kind")
+                .and_then(|kind| kind.rsplit(':').next())
+                .ok_or("the source operation kind is not stated")?;
+            Ok((json!({"kind":"native","value":{"kind":source_kind,"parameters":{}}}), Vec::new()))
+        }
+        Some("native")
+            if matches!(
                 text(payload(operation), "kind").and_then(|kind| kind.rsplit(':').next()),
                 Some("JointOrigin" | "As-built" | "As-built Joint")
             ) =>

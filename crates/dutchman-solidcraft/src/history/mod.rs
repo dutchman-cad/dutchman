@@ -5845,7 +5845,7 @@ mod tests {
             cube(),
             vec![
                 datum(1),
-                design::native(2, "Reference", "Canvas"),
+                design::native(2, "Reference", "f3d:Canvas"),
                 opaque(3, "Later"),
             ],
             Vec::new(),
@@ -5855,15 +5855,14 @@ mod tests {
             &mut Report::default(),
             crate::SolidCraftVersion::default(),
         );
-        // This synthetic native row has no proven no-op transition. The
-        // plain-language refusal names the feature once, without a codec tag.
+        // Record identity proves the canvas builds no solid; the next unknown stops history.
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Reference\": the source states only its own kind"
+            "feature \"Later\": the source states only its own kind"
         );
         assert_eq!(
             mapping.features.get(1).map(|f| f.status),
-            Some(FeatureStatus::Blocked)
+            Some(FeatureStatus::NotNeeded)
         );
 
         // A display name alone must never exempt an unknown geometry operation.
@@ -5923,14 +5922,13 @@ mod tests {
     }
 
     #[test]
-    fn inventor_flat_patterns_stop_the_history() {
-        // Without a proven no-op transition, this synthetic native flat-pattern
-        // row stops history and names the feature in its plain-language refusal.
+    fn inventor_flat_patterns_are_not_needed_and_history_continues() {
+        // The native record class proves this row changes no solid.
         let model = with(
             cube(),
             vec![
                 datum(1),
-                design::native(2, "Flat Pattern", "FlatPattern"),
+                design::native(2, "Flat Pattern", "inventor:FlatPattern"),
                 opaque(3, "Later"),
             ],
             Vec::new(),
@@ -5942,10 +5940,10 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Flat Pattern\": the source states only its own kind"
+            "feature \"Later\": the source states only its own kind"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
-        assert_eq!(statuses.get(1), Some(&FeatureStatus::Blocked));
+        assert_eq!(statuses.get(1), Some(&FeatureStatus::NotNeeded));
     }
 
     #[test]

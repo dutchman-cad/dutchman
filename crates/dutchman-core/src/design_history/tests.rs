@@ -1885,6 +1885,11 @@ fn only_exact_fusion_timeline_native_kinds_are_non_geometric() {
         "other:Position",
         "f3d:PositionExtra",
         "f3d:NewComponentExtra",
+        "other:CoordinateSystem",
+        "other:Canvas",
+        "other:FlatPattern",
+        "f3d:CanvasExtra",
+        "inventor:FlatPatternExtra",
     ] {
         let mut ir = design_only(
             vec![feature(1, "Other native", native(kind))],
@@ -3008,5 +3013,29 @@ fn public_projection_maps_whole_sketch_revolve_with_endpoint_points_and_datum_ax
         for edge in boundary.as_array().unwrap() {
             assert!(!edge["entity"].as_str().unwrap().contains("endpoint"));
         }
+    }
+}
+
+#[test]
+fn legacy_non_body_record_classes_keep_their_identity() {
+    for (source, projected) in [
+        ("f3d:CoordinateSystem", "CoordinateSystem"),
+        ("f3d:Canvas", "Canvas"),
+        ("inventor:FlatPattern", "FlatPattern"),
+        ("inventor:FlatPatternDefinition", "FlatPatternDefinition"),
+    ] {
+        let mut ir = design_only(
+            vec![
+                feature(1, "Generic helper", native(source)),
+                feature(2, "Later body", extrude(1, Some(blind(4.0)), new_body())),
+            ],
+            vec![square_sketch(1, 2)],
+            None,
+        );
+        let written = project(&mut ir, &mut Report::default()).unwrap();
+        assert_eq!(written.unprojected, 0, "{source}");
+        let features = rows(&ir);
+        assert_eq!(operation(&features[0])["value"]["kind"], projected);
+        assert_eq!(operation(features.last().unwrap())["kind"], "extrude");
     }
 }
