@@ -3086,3 +3086,33 @@ fn oblique_and_unresolved_extrusion_vectors_remain_unprojected() {
         assert_eq!(projected.unprojected, 1);
     }
 }
+
+#[test]
+fn unsupported_extrusion_direction_names_only_kind_and_field_names() {
+    let direction = json!({"kind":"synthetic_axis", "value":{
+        "reference":"private operand", "resolved":{"x":0.0,"y":0.0,"z":1.0}
+    }});
+    assert_eq!(super::ops::extrusion_direction_refusal(&direction),
+        "its extrusion direction kind synthetic_axis is not supported yet (fields: [kind, value]; payload fields: [reference, resolved])");
+    assert_eq!(super::ops::extrusion_direction_refusal(&Value::Null),
+        "its extrusion direction kind unstated is not supported yet (fields: []; payload fields: [])");
+}
+
+#[test]
+fn oblique_extrusion_refusal_reports_the_direction_angle() {
+    let mut op = extrude(1, Some(blind(5.0)), new_body());
+    op["value"]["direction"] = json!({"kind":"along", "direction":{
+        "inputs":[], "after":[], "resolved_in":{},
+        "resolved":{"x":1.0,"y":0.0,"z":0.0}}});
+    let mut ir = design_only(
+        vec![feature(1, "Block", op)],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut report = Report::default();
+    let projected = project(&mut ir, &mut report).unwrap();
+    assert_eq!(projected.unprojected, 1);
+    assert!(report.losses().iter().any(|loss| loss.detail.contains(
+        "its extrusion direction kind along is 90.000000000 degrees from the profile normal; oblique extrusion is not supported yet"
+    )));
+}

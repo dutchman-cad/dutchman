@@ -776,6 +776,24 @@ fn extrude_draft(
     Ok(())
 }
 
+/// Name the unsupported wire variant and schema fields, without operand values.
+pub(super) fn extrusion_direction_refusal(direction: &Value) -> String {
+    let fields = |value: &Value| {
+        let mut names = value
+            .as_object()
+            .map(|fields| fields.keys().map(String::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        names.sort_unstable();
+        names.join(", ")
+    };
+    format!(
+        "its extrusion direction kind {} is not supported yet (fields: [{}]; payload fields: [{}])",
+        kind(direction).unwrap_or("unstated"),
+        fields(direction),
+        fields(payload(direction)),
+    )
+}
+
 /// Normalize without overflowing or underflowing the source vector's length.
 fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
     if !v.iter().all(|part| part.is_finite()) {
@@ -861,18 +879,13 @@ fn extrude(
             if dot.abs() >= 1.0 - 1e-12 {
                 Some(dot < 0.0)
             } else {
-                return Err(
-                    "its direction is not the profile normal, which is all that is projected yet"
-                        .into(),
-                );
+                let angle = dot.clamp(-1.0, 1.0).acos().to_degrees();
+                return Err(format!(
+                    "its extrusion direction kind along is {angle:.9} degrees from the profile normal; oblique extrusion is not supported yet"
+                ));
             }
         }
-        Some(_) => {
-            return Err(
-                "its direction is not the profile normal, which is all that is projected yet"
-                    .to_owned(),
-            )
-        }
+        Some(direction) => return Err(extrusion_direction_refusal(direction)),
     };
     match operation.get("origin") {
         None => {}

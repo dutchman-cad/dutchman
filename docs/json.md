@@ -2614,3 +2614,9 @@ Recovery also distinguishes unavailable recipe definitions and failures to
 serialize or encode refusal recipes from missing ownership. These failures no
 longer report that feature ownership is unavailable. Diagnostic ownership and
 recovery use the same attributed issue records.
+
+Extrusion direction refusal text distinguishes an oblique `along` vector by its
+angle in degrees from the oriented profile normal, and unsupported direction kinds
+by their kind and direction/payload field names. Operand values are omitted from
+the kind diagnostic. These reasons use existing history and loss fields; report
+schemas are unchanged.
