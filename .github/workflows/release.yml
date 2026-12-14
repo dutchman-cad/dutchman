@@ -1,21 +1,7 @@
 name: Release
 
-# Cuts a draft release from a tag `vX.Y.Z`. Nothing is built here: pushing the tag also starts
-# the tag's own full build (release-build.yml), whose programs carry no candidate label and so
-# report X.Y.Z. This waits for that build, downloads its release files, checks every SHA-256,
-# the exact file set and that the programs print exactly that version, and creates the draft
-# release from them. A candidate's build (vX.Y.Z-rc.N) is never shipped: its programs call
-# themselves X.Y.Z-rc.N, which sorts below X.Y.Z, so the release would offer itself as an update.
-#
-# If the tag's build failed, re-run its failed jobs, then run this again by hand
-# (gh workflow run release.yml -f tag=vX.Y.Z).
-#
-# A tag named v0.0.0-dryrun<anything> is a dry run: it accepts a v0.0.0-rc.dryrun<anything>
-# candidate run for its commit, does everything except create the release, checks the version
-# against Cargo.toml instead of the tag, and logs the elapsed time from the start of the run.
-# Delete the tags afterwards (git push origin :refs/tags/<name>).
-#
-# The container image is published only when the draft is published (release-image.yml).
+# Promote a successful candidate build from the exact release commit, without compiling.
+# Dry-run tags exercise download and verification without publishing.
 
 on:
   push:
@@ -91,34 +77,10 @@ jobs:
           DRY: ${{ steps.version.outputs.dry }}
         run: |
           set -uo pipefail
-          if [[ "$DRY" != true ]]; then
-            # A release ships its own tag's build: candidate builds call themselves X.Y.Z-rc.N,
-            # and a release whose programs said that would offer itself as an update forever.
-            # Pushing the tag starts that build (release-build.yml); wait for it, up to 4 hours.
-            for _ in $(seq 240); do
-              if id=$(.release-tools/scripts/find-release-run.sh "$SHA" "$VERSION" "$TAG" 2>/dev/null); then
-                echo "run_id=$id" >> "$GITHUB_OUTPUT"
-                echo "Using the release files of $TAG's own build, run $id: https://github.com/$GITHUB_REPOSITORY/actions/runs/$id"
-                exit 0
-              fi
-              state=$(gh api "repos/$REPO/actions/workflows/release-build.yml/runs?head_sha=$SHA&event=push&per_page=100" \
-                --jq "[.workflow_runs[] | select(.head_branch == \"$TAG\")] | sort_by(.created_at) | last | (.status + \" \" + (.conclusion // \"\"))")
-              state=${state% }
-              case "$state" in
-                completed*|"") break ;;
-              esac
-              sleep 60
-            done
-            .release-tools/scripts/find-release-run.sh "$SHA" "$VERSION" "$TAG" || true
-            echo "::error title=No release build for $TAG::No successful release-build.yml run of $TAG exists for commit $SHA (state: ${state:-none}). Re-run its failed jobs, or push the tag's build again, then: gh workflow run release.yml -f tag=$TAG."
-            exit 1
-          fi
-          # A dry run reuses candidate builds: v0.0.0-rc.dryrun* for this commit, else the real
-          # candidate's, proving the release path without another full build.
           prefix="v0.0.0-rc.dryrun"
           # A dry run creates nothing, so it may also reuse the real candidate's builds of the
           # same commit, proving the release path without another full candidate build.
-          if ! .release-tools/scripts/find-release-run.sh "$SHA" "$VERSION" "$prefix" >/dev/null 2>&1; then
+          if [[ "$DRY" != true ]] || ! .release-tools/scripts/find-release-run.sh "$SHA" "$VERSION" "$prefix" >/dev/null 2>&1; then
             prefix="v$VERSION-rc."
           fi
           if id=$(.release-tools/scripts/find-release-run.sh "$SHA" "$VERSION" "$prefix"); then
@@ -130,52 +92,8 @@ jobs:
           echo "::error title=No release candidate for $TAG::No successful release-candidate build exists for commit $SHA. Tag that commit $rc (git tag $rc $SHA && git push origin $rc), wait for release-build.yml to pass, then run this again: gh workflow run release.yml -f tag=$TAG."
           exit 1
 
-  # The SolidCraft plugin is built here, from the release tag's own commit: the candidate
-  # builds (release-build.yml) don't make it. A dispatched run takes this file from main and
-  # still builds the tagged commit's plugin.
-  plugin:
-    needs: find
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    env:
-      VERSION: ${{ needs.find.outputs.version }}
-      # Two compile jobs keep the wasm release build inside the runner's memory (a full-width
-      # build ran out on the 16 GB runner); the profile, and so the plugin's bytes, are unchanged.
-      CARGO_BUILD_JOBS: 2
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: refs/tags/${{ needs.find.outputs.tag }}
-      # The wasm build compiles every crate with fat LTO and one codegen unit (.cargo/config.toml),
-      # which ran out of the runner's 16 GB of memory even at two jobs. Swap keeps it alive;
-      # the build settings, and so the plugin's bytes, are unchanged.
-      - name: Add swap for the plugin build
-        run: |
-          sudo fallocate -l 20G /plugin-swap
-          sudo chmod 600 /plugin-swap
-          sudo mkswap /plugin-swap
-          sudo swapon /plugin-swap
-          free -h
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - name: Install wasm-tools
-        run: cargo install --locked wasm-tools --version 1.263.0
-      - name: Build and package the plugin
-        run: |
-          bash scripts/build-shipping-plugin.sh
-      - uses: actions/upload-artifact@v7
-        with:
-          name: dutchman-plugin
-          path: |
-            plugin-out/dutchman-plugin-${{ needs.find.outputs.version }}.zip
-            plugin-out/dutchman-plugin-${{ needs.find.outputs.version }}.zip.sha256
-            plugin-out/dutchman-${{ needs.find.outputs.version }}.zip
-            plugin-out/dutchman-${{ needs.find.outputs.version }}.zip.sha256
-          if-no-files-found: error
-
   draft-release:
-    needs: [find, plugin]
+    needs: find
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -203,6 +121,9 @@ jobs:
         with:
           name: dutchman-plugin
           path: artifacts/plugin
+          run-id: ${{ needs.find.outputs.run_id }}
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
       # Promotion retains the module pinned in the candidate's packaging/electronics.lock.
       - name: Flatten artifacts and check checksums and version
         shell: bash
@@ -267,12 +188,13 @@ jobs:
           tar xzf "dutchman-$VERSION-x86_64-unknown-linux-gnu.tar.gz" -C ../check
           reported=$("../check/dutchman-$VERSION-x86_64-unknown-linux-gnu/dutchman" --version)
           echo "dutchman --version: $reported"
-          # Exactly the version: a candidate build reports X.Y.Z-rc.N and must not ship as X.Y.Z.
-          # (A dry run may reuse a real candidate's build, so it also accepts that label.)
-          if [[ "$reported" != "dutchman $VERSION" ]] && ! [[ "$DRY" == true && "$reported" == "dutchman $VERSION-rc."* ]]; then
+          # Reject legacy candidates that embedded a prerelease version.
+          if [[ "$reported" != "dutchman $VERSION" ]]; then
             echo "dutchman reports \"$reported\", not \"dutchman $VERSION\"." >&2
             exit 1
           fi
+          # Regenerate the published checksum files after verification.
+          for file in "${expected[@]}"; do sha256sum "$file" > "$file.sha256"; done
           # Version-less copies, so the README's releases/latest/download links always name the
           # latest published release (dutchman-<version>-<target> -> dutchman-<target>).
           for file in dutchman-"$VERSION"-*; do

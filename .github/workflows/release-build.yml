@@ -11,27 +11,27 @@ name: Release builds
 # desktop app and holds the command line programs, with the .zsync that delta updates read.
 #
 # A release candidate is a tag `vX.Y.Z-rc.N` on the commit that may become the release. Pushing
-# it runs this workflow. Pushing the stable tag runs the full checks and builds again, while
+# it runs this workflow. Stable tags skip this build, and
 # release.yml still promotes the candidate's files from that exact commit into the draft.
-# Candidates keep Cargo.toml, the archives and the MSI at X.Y.Z, but the programs report
-# X.Y.Z-rc.N (DUTCHMAN_PRERELEASE, set from the tag below), so an rc tester is offered the final. The MSI allows same-version upgrades,
+# Candidates use final X.Y.Z in binaries, manifests and installers. Only the tag marks an RC.
+# The MSI allows same-version upgrades,
 # so rc.2 installs over rc.1. The files are kept as the artifacts dutchman-<version>-<target>
 # (archive, MSI, checksums) and dutchman-<version>-macos (universal archive, disk image,
 # per-chip archives), for 30 days.
 #
 # The `plan` job enables the full builds for explicit CI dispatches, candidate and
-# stable tags, and manual runs. PRs run only ci.yml fast checks; dispatch ci.yml on a PR branch
+# manual runs. PRs run only ci.yml fast checks; dispatch ci.yml on a PR branch
 # to exercise the full queue matrix; add release-builds=true for packaging.
 #
 # Each compile job restores the release Rust cache main's nightly saves for its target
 # (nightly.yml, shared-key release-<target>), so a candidate starts with its dependencies
 # built. These builds only restore it and never save: what a tag writes can't reach main's
 # cache. Workspace crates are not in the cache, so Dutchman itself is always compiled here.
-# A newer candidate tag cancels the candidate build in progress.
+# Each candidate tag keeps its own build.
 
 on:
   push:
-    tags: ["v*"]
+    tags: ["v*-rc.*"]
   workflow_dispatch:
     inputs:
       # Build just the Linux x86_64 tarball for measurements.
@@ -155,16 +155,10 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       # Restore only: main's nightly saves this cache (see the note at the top).
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.3
         with:
           shared-key: release-${{ matrix.target }}
           save-if: false
-      - name: Name the candidate
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(rc\.[0-9]+)$ ]]; then
-            echo "DUTCHMAN_PRERELEASE=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
-          fi
       - name: Build archive programs
         env:
           DUTCHMAN_RELEASE_BUILD: "1"
@@ -272,16 +266,10 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       # Restore only: main's nightly saves this cache (see the note at the top).
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.3
         with:
           shared-key: release-${{ matrix.target }}
           save-if: false
-      - name: Name the candidate
-        shell: bash
-        run: |
-          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-(rc\.[0-9]+)$ ]]; then
-            echo "DUTCHMAN_PRERELEASE=${BASH_REMATCH[1]}" >> "$GITHUB_ENV"
-          fi
       - name: Build archive programs
         env:
           DUTCHMAN_RELEASE_BUILD: "1"
@@ -347,6 +335,53 @@ jobs:
             dist/*.dmg
             dist/*.dmg.sha256
           retention-days: 30
+
+  plugin:
+    needs: plan
+    if: needs.plan.outputs.full == 'true' && inputs.targets != 'linux-x86_64'
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      # Two compile jobs keep the wasm release build inside the runner's memory (a full-width
+      # build ran out on the 16 GB runner); the profile, and so the plugin's bytes, are unchanged.
+      CARGO_BUILD_JOBS: 2
+    steps:
+      - uses: actions/checkout@v7
+      # The wasm build compiles every crate with fat LTO and one codegen unit (.cargo/config.toml),
+      # which ran out of the runner's 16 GB of memory even at two jobs. Swap keeps it alive;
+      # the build settings, and so the plugin's bytes, are unchanged.
+      - name: Add swap for the plugin build
+        run: |
+          sudo fallocate -l 20G /plugin-swap
+          sudo chmod 600 /plugin-swap
+          sudo mkswap /plugin-swap
+          sudo swapon /plugin-swap
+          free -h
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.3
+        with:
+          shared-key: release-wasm32-unknown-unknown
+          save-if: false
+      - name: Read package version
+        run: |
+          echo "VERSION=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["version"])')" >> "$GITHUB_ENV"
+      - name: Install wasm-tools
+        run: cargo install --locked wasm-tools --version 1.263.0
+      - name: Build and package the plugin
+        run: |
+          bash scripts/build-shipping-plugin.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: dutchman-plugin
+          retention-days: 30
+          path: |
+            plugin-out/dutchman-plugin-${{ env.VERSION }}.zip
+            plugin-out/dutchman-plugin-${{ env.VERSION }}.zip.sha256
+            plugin-out/dutchman-${{ env.VERSION }}.zip
+            plugin-out/dutchman-${{ env.VERSION }}.zip.sha256
+          if-no-files-found: error
 
   image-check:
     needs: build

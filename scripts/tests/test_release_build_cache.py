@@ -9,7 +9,7 @@ RELEASE = ROOT / ".github/workflows/release-build.yml"
 NIGHTLY = ROOT / ".github/workflows/nightly.yml"
 # Swatinem/rust-cache hashes every variable with these prefixes into its key.
 HASHED = ("CARGO", "CC", "CFLAGS", "CXX", "CMAKE", "RUST")
-CACHE = re.compile(r"^      - uses: Swatinem/rust-cache@v2\n        with:\n((?:          .*\n)+)", re.M)
+CACHE = re.compile(r"^      - uses: Swatinem/rust-cache@[0-9a-f]{40}[^\n]*\n        with:\n((?:          .*\n)+)", re.M)
 
 
 def jobs(path):
