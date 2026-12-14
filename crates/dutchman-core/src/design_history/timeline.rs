@@ -98,14 +98,32 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                 let (groups, timelines): (Vec<&str>, Vec<&str>) = ids
                     .into_iter()
                     .partition(|id| is_group(containers.get(id).copied()));
-                let [only] = timelines.as_slice() else {
-                    return Err(format!(
+                let features: BTreeMap<&str, &Value> = rows(design, "features")
+                    .filter_map(|feature| Some((text(feature, "id")?, feature)))
+                    .collect();
+                let mut modelling = Vec::new();
+                for id in &timelines {
+                    if !side_root(&containers, &features, id, 0, &mut BTreeSet::new())? {
+                        modelling.push(*id);
+                    }
+                }
+                let only = match modelling.as_slice() {
+                    [only] => *only,
+                    [] => *timelines.first().ok_or_else(|| format!(
                         "the scope has {} root containers and only one timeline is projected",
                         roots.len()
-                    ));
+                    ))?,
+                    [_, extra, ..] => return Err(format!(
+                        "the extra root {extra} carries body-producing or unsupported features; multiple modelling timelines are not supported yet"
+                    )),
                 };
                 if let Some(start) = timeline(&containers, only, 0, &mut flat)? {
                     rolled_back.extend(flat.members.iter().skip(first + start).cloned());
+                }
+                for id in timelines.into_iter().filter(|id| *id != only) {
+                    if timeline(&containers, id, 0, &mut flat)?.is_some() {
+                        return Err(format!("the side root {id} is rolled back"));
+                    }
                 }
                 for id in groups {
                     group(&containers, id, &mut flat)?;
@@ -128,6 +146,45 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
     order.members = flat.members;
     order.refusals = flat.refusals;
     Ok(order)
+}
+
+/// Prove that a second ordered root cannot change the folded model. Unknown operations
+/// remain modelling candidates; display names never establish that a root is harmless.
+fn side_root(
+    containers: &BTreeMap<&str, &Value>,
+    features: &BTreeMap<&str, &Value>,
+    id: &str,
+    depth: usize,
+    seen: &mut BTreeSet<String>,
+) -> Result<bool, String> {
+    if depth > MAX_DEPTH || !seen.insert(id.to_owned()) {
+        return Err(format!(
+            "the side root container {id} is repeated, cyclic or nested too deeply"
+        ));
+    }
+    let container = containers
+        .get(id)
+        .ok_or_else(|| format!("the container {id} is not stated"))?;
+    let mut independent = true;
+    for entry in rows(payload(container), "members") {
+        let (what, target) =
+            member(entry).ok_or_else(|| format!("a member of {id} is malformed"))?;
+        independent &= match what {
+            "container" => side_root(containers, features, target, depth + 1, seen)?,
+            "feature" => features.get(target).is_some_and(|feature| {
+                let operation = feature.pointer("/definition/operation");
+                independent_group_feature(feature)
+                    || operation.is_some_and(|operation| {
+                        kind(operation) == Some("datum")
+                            || (kind(operation) == Some("sheet_metal")
+                                && kind(payload(operation).get("kind").unwrap_or(&Value::Null))
+                                    == Some("flat_pattern"))
+                    })
+            }),
+            _ => false,
+        };
+    }
+    Ok(independent)
 }
 
 #[derive(Default)]

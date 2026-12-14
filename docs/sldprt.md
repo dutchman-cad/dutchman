@@ -1,5 +1,7 @@
 # SolidWorks: what converts today, and what stands in the way
 
+See [history roots](solidworks.md) for parts with separate flat-pattern and cut-list trees.
+
 ## Compare placement with STEP
 
 By default, Dutchman rotates SolidWorks parts and assemblies +90° about X to

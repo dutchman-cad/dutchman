@@ -1707,19 +1707,19 @@ fn a_timeline_beside_a_group_of_sections_projects_the_timeline_then_the_sections
 }
 
 #[test]
-fn two_timelines_in_one_scope_are_still_declined() {
+fn two_modelling_timelines_in_one_scope_are_declined() {
     let ir = timeline_beside_section_group(Vec::new());
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["containers"][1] = json!({"kind": "ordered", "value": {"id": SECTIONS,
         "kind": "timeline", "members": [{"kind": "feature", "value": feature_id(2)}],
         "folders": [], "rollback": {"kind": "end"}}});
-    let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
-    let mut report = Report::default();
-    assert!(project(&mut ir, &mut report).is_none());
-    assert!(report
-        .losses()
-        .iter()
-        .any(|loss| loss.detail.contains("only one timeline is projected")));
+    wire["design"]["features"][0]["definition"]["operation"] =
+        json!({"kind": "extrude", "value": {}});
+    wire["design"]["features"][1]["definition"]["operation"] =
+        json!({"kind": "extrude", "value": {}});
+    let error = super::timeline::order(&wire["design"]).err().unwrap();
+    assert!(error.contains(SECTIONS), "{error}");
+    assert!(error.contains("extra root"), "{error}");
 }
 
 fn defined_entity(n: u32, form: Value, solved: Option<Value>) -> Value {
@@ -3140,4 +3140,37 @@ fn a_missing_extrusion_vector_is_refused_at_the_projection_boundary() {
             super::ops::project(&op, &feature_id(1), &plan, &sketches, &binder).unwrap_err();
         assert_eq!(error, "its extrusion vector is not resolved");
     }
+}
+
+#[test]
+fn sheet_metal_side_roots_keep_the_main_timeline() {
+    let mut design = ordered_with(
+        json!([{"kind":"feature","value":"base"}]),
+        vec![
+            json!({"kind":"ordered","value":{"id":"flat","kind":"timeline",
+                "members":[{"kind":"feature","value":"flat-feature"}]}}),
+            json!({"kind":"ordered","value":{"id":"cut-list","kind":"timeline",
+                "members":[{"kind":"feature","value":"folder"}]}}),
+        ],
+    );
+    // The main timeline need not be the first root.
+    design["scopes"][0]["roots"] = json!(["flat", "root", "cut-list"]);
+    design["features"].as_array_mut().unwrap().extend([
+        json!({"id":"flat-feature","definition":{"operation":{"kind":"sheet_metal",
+            "value":{"kind":{"kind":"flat_pattern","value":{}}}}}}),
+        json!({"id":"folder","definition":{"operation":native("sldprt:tree_node")}}),
+    ]);
+    let order = super::timeline::order(&design).unwrap();
+    assert_eq!(order.members, ["base", "flat-feature", "folder"]);
+    assert!(order.refusals.is_empty());
+
+    // A modelling operation hidden beneath an innocuous root name is not skipped.
+    design["features"]
+        .as_array_mut()
+        .unwrap()
+        .last_mut()
+        .unwrap()["definition"]["operation"] = json!({"kind":"extrude","value":{}});
+    let error = super::timeline::order(&design).err().unwrap();
+    assert!(error.contains("cut-list"), "{error}");
+    assert!(error.contains("body-producing"), "{error}");
 }
