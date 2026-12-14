@@ -54,10 +54,10 @@ use serde_json::{json, Value};
 
 pub use verify::{
     cached_solidcraft_version, chosen_cli, discover, find_cli, flatpak_app_of, search_report,
-    solidcraft_minor, solidcraft_status, solidcraft_version, target_loses_history, usable_cli,
-    version_timed_out, Discovery, NoCli, Place, SolidCraftVersion, Verification, VersionGate,
-    CLI_ENV, DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT,
-    VOLUME_TOLERANCE, WINDOW_OLDEST,
+    solidcraft_minor, solidcraft_status, solidcraft_version, target_loses_history,
+    target_version_notice, usable_cli, version_timed_out, Discovery, NoCli, Place,
+    SolidCraftVersion, Verification, VersionGate, CLI_ENV, DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT,
+    NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE, WINDOW_OLDEST,
 };
 
 #[cfg(not(target_family = "wasm"))]
@@ -205,6 +205,12 @@ impl SolidCraftWriter {
             } else {
                 verify::usable_cli(verification)?
             };
+            if let Some(found) = verify::solidcraft_version(verification) {
+                if let Some(notice) = verify::target_version_notice(self.resolved_version(), &found)
+                {
+                    eprintln!("{notice}");
+                }
+            }
             Ok(self.guard_evaluator(std::sync::Arc::new(CliEvaluator::new(path))))
         }
         #[cfg(target_family = "wasm")]

@@ -47,6 +47,25 @@ macro_rules! texts {
 }
 
 texts! {
+    SolidCraftTitle => "solidcraft_panel.title",
+    SolidCraftMissing => "solidcraft_panel.missing",
+    SolidCraftPlaces => "solidcraft_panel.places",
+    SolidCraftHelp => "solidcraft_panel.help",
+    SolidCraftUnset => "solidcraft_panel.unset",
+    SolidCraftMissingFile => "solidcraft_panel.missing_file",
+    SolidCraftNotFound => "solidcraft_panel.not_found",
+    SolidCraftFound => "solidcraft_panel.found",
+    SolidCraftTarget => "solidcraft_panel.target" [version],
+    SolidCraftAutomatic => "solidcraft_panel.automatic" [version],
+    SolidCraftDefault => "solidcraft_panel.default" [version],
+    SolidCraftNewest => "solidcraft_panel.newest" [version],
+    SolidCraftLegacy => "solidcraft_panel.legacy",
+    SolidCraftChoose => "solidcraft_panel.choose",
+    SolidCraftDownload => "solidcraft_panel.download",
+    SolidCraftFind => "solidcraft_panel.find",
+    SolidCraftInstalled => "solidcraft_panel.installed" [version],
+    SolidCraftAppOnly => "solidcraft_panel.app_only",
+    SolidCraftUpdate => "solidcraft_panel.update",
     ResultLosses => "result.losses",
     ResultDetails => "result.details",
     ResultDeveloper => "result.developer",
@@ -879,6 +898,16 @@ texts! {
     SendToAppConvertAgain => "send_to_app.convert_again",
     SendToAppReport => "send_to_app.report",
     SendToAppClose => "send_to_app.close",
+    /// One sentence under the heading of Dutchman Sync's first screen.
+    SyncWindowExplain => "sync_window.explain",
+    /// The line under a finished conversion offering Dutchman Sync.
+    SyncOfferNote => "sync_offer.note",
+    /// The button beside that line; it opens Dutchman Sync with the folders filled in.
+    SyncOfferButton => "sync_offer.button",
+    /// `{reason}` is the system's message, in English.
+    SyncOfferCannotOpen => "sync_offer.cannot_open" [reason],
+    /// The link beside the keep-up-to-date switch; opens the Dutchman Sync page of the guide.
+    HelpMenuAboutSync => "help_menu.about_sync",
 }
 
 /// A language the app has a catalog for.
