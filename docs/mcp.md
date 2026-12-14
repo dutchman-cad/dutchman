@@ -376,11 +376,13 @@ Geometry-only conversion also checks the converted shape by default, using a sep
 calibrated check allowance; `verify: false` keeps either kind of checking off.
 A report whose history check ran also carries `verification_tolerances`: the numbers that
 check used, the same as the CLI's `--json` ([json.md](json.md)).
-If it cannot fit, conversion fails before writing a design, with an error containing
-`History check skipped: needs about N GB, M GB free`. A transport timeout also stops the
-conversion instead of retaining a different prefix. This applies to `convert` and each
-`convert_all` result, as in the CLI, desktop, and web. The `history_check_skipped` object in
-older successful reports remains readable. `verify: false` always keeps checking
+If it cannot fit, the built file is still written and checking ends with incomplete
+verification and `History check skipped: needs about N GB, M GB free`. A transport timeout
+also ends only checking, with its step and time-limit reason. Written feature IDs and
+geometry stay unchanged; features after the checking cut are `not_checked`, not refused.
+This applies to `convert` and each `convert_all` result, as in the CLI, desktop, and web.
+See the `saved_design_replay` entry in `verification_checks` for completed checkpoint
+batches and remaining features. `verify: false` always keeps checking
 off; `no_memory_check: true` forces requested checks. Automatic part work uses at most two
 workers and budgets each detailed part's temporary peak and the retained preparation queue.
 

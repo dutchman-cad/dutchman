@@ -9,6 +9,8 @@ use serde_json::Value;
 /// `Err` means no answer (for example a timeout); an evaluated refusal is returned as
 /// `{"evaluation_failed": "reason"}`, and timeline and body errors remain in the result JSON.
 /// Implementations must respect `timeout`, bound output sizes, and isolate concurrent calls.
+/// `Duration::MAX` denotes counted construction work with no verification deadline.
+/// Finite deadlines are used for report-only verification of the finished archive.
 /// `label` identifies the request for diagnostics; it is not a path supplied by the user.
 /// Hosts that serialize engine access may use a lock. On wasm calls run serially.
 /// Keep the engine version and evaluation options fixed during a conversion: final
@@ -93,7 +95,11 @@ impl SolidCraftEvaluator for CliEvaluator {
         let measured = match self.run(
             design,
             &[command],
-            timeout.min(Duration::from_secs(30)),
+            if timeout == Duration::MAX {
+                timeout
+            } else {
+                timeout.min(Duration::from_secs(30))
+            },
             label,
         ) {
             Err(why) if transport_stop(&why) => return Err(why),
@@ -116,12 +122,12 @@ impl SolidCraftEvaluator for CliEvaluator {
         timeout: Duration,
         label: &str,
     ) -> Result<Vec<Value>, String> {
-        let deadline = std::time::Instant::now() + timeout;
+        let deadline = std::time::Instant::now().checked_add(timeout);
         let dir = tempfile::tempdir().map_err(|err| format!("no scratch folder: {err}"))?;
         let extension = crate::verify::evaluator_extension(design);
         let input = dir.path().join(format!("history.{extension}"));
         std::fs::write(&input, design).map_err(|err| format!("cannot stage the design: {err}"))?;
-        crate::verify::run_script(&self.path, deadline, dir.path(), label, &input, commands)
+        crate::verify::run_script_until(&self.path, deadline, dir.path(), label, &input, commands)
     }
 }
 
@@ -600,57 +606,58 @@ fn transport_stop(why: &str) -> bool {
         || text.contains("low on memory")
 }
 
-/// A transport deadline or memory stop aborts this conversion, never one feature.
+/// Geometry decisions are counted construction work, not deadline-limited verification.
+/// Finishing these requests is necessary to choose the same profiles and repairs on
+/// every machine. The separate saved-archive check owns time and memory limits.
 #[derive(Debug)]
-pub(crate) struct Guarded {
+pub(crate) struct Proof {
     pub(crate) evaluator: std::sync::Arc<dyn SolidCraftEvaluator>,
-    pub(crate) abort: std::sync::Arc<std::sync::OnceLock<String>>,
+    pub(crate) failed: std::sync::Arc<std::sync::OnceLock<String>>,
 }
-
-impl Guarded {
-    fn ready(&self, timeout: Duration) -> Result<(), String> {
-        if let Some(why) = self.abort.get() {
+impl Proof {
+    fn checked<T>(
+        &self,
+        label: &str,
+        run: impl FnOnce() -> Result<T, String>,
+    ) -> Result<T, String> {
+        if let Some(why) = self.failed.get() {
             return Err(why.clone());
         }
-        if timeout.is_zero() {
-            return self.checked(Err(
-                "SolidCraft verification timed out before starting".to_owned()
-            ));
-        }
-        Ok(())
-    }
-
-    fn checked<T>(&self, result: Result<T, String>) -> Result<T, String> {
+        let result = crate::verify::construction(run);
         if let Err(why) = &result {
-            if transport_stop(why) {
-                let _ = self.abort.set(format!("Conversion stopped during verification: {why}. Retry with more time or memory."));
+            if transport_stop(why) || why.contains("signal: 9") {
+                let _ = self.failed.set(format!(
+                    "Geometry construction proof stopped at {label}: {why}"
+                ));
             }
         }
         result
     }
 }
-
-impl SolidCraftEvaluator for Guarded {
+impl SolidCraftEvaluator for Proof {
     fn supports_measured_rollbacks(&self) -> bool {
         self.evaluator.supports_measured_rollbacks()
     }
-    fn evaluate(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
-        self.ready(timeout)?;
-        self.checked(self.evaluator.evaluate(design, timeout, label))
+    fn evaluate(&self, design: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+        self.checked(label, || {
+            self.evaluator.evaluate(design, Duration::MAX, label)
+        })
     }
-    fn measure(&self, design: &[u8], timeout: Duration, label: &str) -> Result<Value, String> {
-        self.ready(timeout)?;
-        self.checked(self.evaluator.measure(design, timeout, label))
+    fn measure(&self, design: &[u8], _: Duration, label: &str) -> Result<Value, String> {
+        self.checked(label, || {
+            self.evaluator.measure(design, Duration::MAX, label)
+        })
     }
     fn run(
         &self,
         design: &[u8],
         commands: &[Value],
-        timeout: Duration,
+        _: Duration,
         label: &str,
     ) -> Result<Vec<Value>, String> {
-        self.ready(timeout)?;
-        self.checked(self.evaluator.run(design, commands, timeout, label))
+        self.checked(label, || {
+            self.evaluator.run(design, commands, Duration::MAX, label)
+        })
     }
 }
 
@@ -681,33 +688,5 @@ impl<E: SolidCraftEvaluator + ?Sized> SolidCraftEvaluator for Counted<'_, E> {
     ) -> Result<Vec<Value>, String> {
         self.work.charge()?;
         self.evaluator.run(design, commands, timeout, label)
-    }
-}
-
-/// Publishes an already checked archive only if this conversion has not aborted.
-pub(crate) struct Output<'a> {
-    pub(crate) out: &'a mut dyn std::io::Write,
-    pub(crate) abort: std::sync::Arc<std::sync::OnceLock<String>>,
-}
-impl Output<'_> {
-    fn ready(&self) -> std::io::Result<()> {
-        match self.abort.get() {
-            Some(why) => Err(std::io::Error::other(why.clone())),
-            None => Ok(()),
-        }
-    }
-}
-impl std::io::Write for Output<'_> {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        self.ready()?;
-        self.out.write(bytes)
-    }
-    fn write_all(&mut self, bytes: &[u8]) -> std::io::Result<()> {
-        self.ready()?;
-        self.out.write_all(bytes)
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.ready()?;
-        self.out.flush()
     }
 }

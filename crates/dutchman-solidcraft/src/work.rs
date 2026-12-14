@@ -8,7 +8,8 @@ use std::time::Duration;
 /// These are fixed policy numbers, never recalibrated on the user's machine.
 pub(crate) const CALL_COST_MS: u128 = 500;
 
-pub(crate) const TRANSPORT_STOP: &str = "conversion stopped, and no output design was written";
+pub(crate) const TRANSPORT_STOP: &str =
+    "verification stopped; the built design is kept and remaining features are not checked";
 
 #[derive(Debug)]
 pub(crate) struct Budget {

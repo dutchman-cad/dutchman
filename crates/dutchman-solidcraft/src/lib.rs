@@ -24,6 +24,7 @@ mod opening;
 mod openscad;
 mod output_links;
 mod work;
+mod written_verification;
 #[cfg(not(target_family = "wasm"))]
 pub use evaluator::CliEvaluator;
 pub use evaluator::SolidCraftEvaluator;
@@ -101,14 +102,16 @@ const GEOMETRY: &str = "geometry";
 /// What the report says turned history off, unless a front end names its own choice.
 const IMPORT_ONLY_REASON: &str = "--import-only";
 
-/// The least time the final opening check gets: a large assembly takes minutes to open.
+/// Legacy construction-repair allowance. Saved-archive verification now uses
+/// `timeout` or the explicit `opening_timeout`, independently of construction work.
 pub const OPENING_CHECK_FLOOR: Duration = Duration::from_secs(15 * 60);
 
 /// Writes `.sc` designs.
 #[derive(Clone, Debug)]
 pub struct SolidCraftWriter {
     evaluator: Option<std::sync::Arc<dyn SolidCraftEvaluator>>,
-    conversion_abort: Option<std::sync::Arc<OnceLock<String>>>,
+    construction: bool,
+    construction_failure: std::sync::Arc<OnceLock<String>>,
     threads: usize,
     #[cfg(test)]
     reuse_evaluations: bool,
@@ -141,7 +144,8 @@ impl Default for SolidCraftWriter {
     fn default() -> Self {
         SolidCraftWriter {
             evaluator: None,
-            conversion_abort: None,
+            construction: false,
+            construction_failure: std::sync::Arc::new(OnceLock::new()),
             threads: 0,
             #[cfg(test)]
             reuse_evaluations: true,
@@ -196,14 +200,11 @@ impl SolidCraftWriter {
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            let path = verify::usable_cli(verification)?;
-            if verify::version_timed_out(verification) {
-                let why = "SolidCraft version probe timed out; retry verification".to_owned();
-                if let Some(abort) = &self.conversion_abort {
-                    let _ = abort.set(why.clone());
-                }
-                return Err(NoCli::Blocked(why));
-            }
+            let path = if self.construction {
+                verify::construction(|| verify::usable_cli(verification))?
+            } else {
+                verify::usable_cli(verification)?
+            };
             Ok(self.guard_evaluator(std::sync::Arc::new(CliEvaluator::new(path))))
         }
         #[cfg(target_family = "wasm")]
@@ -223,12 +224,13 @@ impl SolidCraftWriter {
         &self,
         host: std::sync::Arc<dyn SolidCraftEvaluator>,
     ) -> std::sync::Arc<dyn SolidCraftEvaluator> {
-        match &self.conversion_abort {
-            Some(abort) => std::sync::Arc::new(evaluator::Guarded {
+        if self.construction {
+            std::sync::Arc::new(evaluator::Proof {
                 evaluator: host,
-                abort: abort.clone(),
-            }),
-            None => host,
+                failed: self.construction_failure.clone(),
+            })
+        } else {
+            host
         }
     }
 
@@ -305,13 +307,11 @@ impl SolidCraftWriter {
                 if self.evaluator.is_some() {
                     SolidCraftVersion::default()
                 } else {
-                    let version = SolidCraftVersion::detected(&self.verification);
-                    if verify::version_timed_out(&self.verification) {
-                        if let Some(abort) = &self.conversion_abort {
-                            let _ = abort.set("Conversion stopped: SolidCraft version probe timed out; retry verification".to_owned());
-                        }
+                    if self.construction {
+                        verify::construction(|| SolidCraftVersion::detected(&self.verification))
+                    } else {
+                        SolidCraftVersion::detected(&self.verification)
                     }
-                    version
                 }
             })
         })
@@ -447,6 +447,9 @@ impl SolidCraftWriter {
     }
 
     fn memory_refusal(&self) -> Option<String> {
+        if self.construction {
+            return None;
+        }
         let needed = self.memory_budget?;
         if self.memory_skip.get().is_none() {
             let available = dutchman_core::available_memory()?;
@@ -461,11 +464,6 @@ impl SolidCraftWriter {
                 *needed as f64 / 1_000_000_000.0,
                 *available as f64 / 1_000_000_000.0,
             );
-            if let Some(abort) = &self.conversion_abort {
-                let _ = abort.set(format!(
-                    "Conversion stopped: {why}. Retry with more memory."
-                ));
-            }
             why
         })
     }
@@ -486,14 +484,15 @@ impl SolidCraftWriter {
         self.keep_unverified_hidden() || history.topological_replay_required
     }
 
-    /// How long each SolidCraft evaluation may run before the check gives up.
+    /// The time available for report-only verification of the completed archive.
+    /// Reaching it keeps the built file and reports incomplete verification.
     pub fn timeout(mut self, timeout: Duration) -> Self {
         self.timeout = timeout;
         self
     }
 
-    /// The whole time the final opening check of the written design may take. By default it is
-    /// its own budget, at least [`OPENING_CHECK_FLOOR`], never what the replay checks left over.
+    /// Override the saved-archive verification budget (otherwise `timeout`).
+    /// This limits checking only; it never changes the construction work allowance.
     pub fn opening_timeout(mut self, timeout: Duration) -> Self {
         self.opening_timeout = Some(timeout);
         self
@@ -2338,19 +2337,20 @@ impl SolidCraftWriter {
     fn write_design(
         &self,
         model: &Model,
-        out: &mut dyn std::io::Write,
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
-    ) -> Result<(), Error> {
+    ) -> Result<Vec<u8>, Error> {
         if self.import_only {
             report.mark_history_not_asked();
         }
         if let Some(document) = &model.openscad {
-            return self.write_openscad(model, document, out, report);
+            let mut bytes = Vec::new();
+            self.write_openscad(model, document, &mut bytes, report)?;
+            return Ok(bytes);
         }
         if self.stands_up.is_none() {
             let writer = self.oriented(report);
-            return writer.write_with_progress(model, out, report, progress);
+            return writer.write_design(model, report, progress);
         }
         document::report_scoped_attributes(model, report);
         let _preparing = progress
@@ -2362,7 +2362,7 @@ impl SolidCraftWriter {
         }
         if let Some(flat) = flattened_assembly(model) {
             report.push(Severity::Degraded, GEOMETRY, FLATTENED_ASSEMBLY);
-            return self.write_with_progress(&flat, out, report, progress);
+            return self.write_design(&flat, report, progress);
         }
         report.set_threads(self.threads, 1);
         if empty_assembly(model) {
@@ -2375,9 +2375,7 @@ impl SolidCraftWriter {
                 container::Container::empty().finish(&document::parameters_design(model, &[]))?;
             report.set_outcome(empty_outcome());
             let bytes = self.with_thumbnail(bytes, report);
-            return out
-                .write_all(&bytes)
-                .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
+            return Ok(bytes);
         }
         let final_evaluator = self.final_evaluator();
         if let Some(assembly) = &model.assembly {
@@ -2406,17 +2404,11 @@ impl SolidCraftWriter {
                 final_evaluator.as_ref(),
             );
             let bytes = self.with_thumbnail(bytes, report);
-            let result = out
-                .write_all(&bytes)
-                .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
             if let Some(p) = progress {
-                // Keep the root design outstanding through final checks and output writing.
-                if result.is_ok() {
-                    p.finish_work((model.ir.model.features.len() as u64).max(1));
-                }
+                p.finish_work((model.ir.model.features.len() as u64).max(1));
                 p.end_assembly();
             }
-            return result;
+            return Ok(bytes);
         }
         if mesh::only(model, self.resolved_version()) {
             let bodies = mesh::bodies(model, self.resolved_version());
@@ -2438,9 +2430,7 @@ impl SolidCraftWriter {
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
             let bytes = self.with_thumbnail(bytes, report);
-            return out
-                .write_all(&bytes)
-                .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
+            return Ok(bytes);
         }
         if parameters_only(model) {
             let (params, _) = history::params::map(model, report);
@@ -2456,9 +2446,7 @@ impl SolidCraftWriter {
                 .finish(&document::parameters_design(model, &params))?;
             report.set_outcome(parameters_outcome(model));
             let bytes = self.with_thumbnail(bytes, report);
-            return out
-                .write_all(&bytes)
-                .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
+            return Ok(bytes);
         }
         if sketches_only(model) {
             if self.import_only || !self.sketches {
@@ -2502,9 +2490,7 @@ impl SolidCraftWriter {
             });
             let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
             let bytes = self.with_thumbnail(bytes, report);
-            return out
-                .write_all(&bytes)
-                .map_err(|err| Error::Encode(format!("cannot write the design: {err}")));
+            return Ok(bytes);
         }
         let step = match &model.source_step {
             // A STEP input goes to SolidCraft as it is: restating it would only lose detail.
@@ -2786,8 +2772,7 @@ impl SolidCraftWriter {
         };
         let bytes = self.check_opening(bytes, report, final_evaluator.as_ref())?;
         let bytes = self.with_thumbnail(bytes, report);
-        out.write_all(&bytes)
-            .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))
+        Ok(bytes)
     }
 }
 
@@ -2822,30 +2807,33 @@ impl Writer for SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
-        if self.conversion_abort.is_some() {
-            return self.write_design(model, out, report, progress);
-        }
-        let mut writer = self.clone();
-        let abort = std::sync::Arc::new(OnceLock::new());
-        writer.conversion_abort = Some(abort.clone());
-        writer.detected_version = OnceLock::new();
-        // Keep the caller's explicit preflight decision. Dynamic memory failures
-        // belong to this write, never a previous use of the writer.
-        writer.memory_skip = std::sync::Arc::new(OnceLock::new());
-        if let Some(initial) = self.memory_skip.get() {
-            let _ = writer.memory_skip.set(*initial);
-        }
-        // Every archive is checked before its final write. Gate that write without
-        // allocating a second archive-sized buffer, and retain the original failure.
-        let mut checked = evaluator::Output {
-            out,
-            abort: abort.clone(),
+        let mut builder = self.clone();
+        builder.construction = true;
+        // Verification settings must not change candidate/proof work or archive bytes.
+        // Keep the established construction work limits; finite timeouts belong
+        // only to verify_written after the archive has been completed.
+        builder.timeout = DEFAULT_TIMEOUT;
+        builder.opening_timeout = None;
+        builder.construction_failure = std::sync::Arc::new(OnceLock::new());
+        builder.detected_version = OnceLock::new();
+        builder.memory_skip = std::sync::Arc::new(OnceLock::new());
+        let built = verify::construction(|| builder.write_design(model, report, progress));
+        // A completed fallback archive is still useful even if a construction
+        // proof was unavailable. Fail only when no archive could be built.
+        let bytes = match built {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                return Err(builder
+                    .construction_failure
+                    .get()
+                    .map_or(error, |why| Error::Encode(why.clone())))
+            }
         };
-        let result = writer.write_design(model, &mut checked, report, progress);
-        if let Some(why) = abort.get() {
-            return Err(Error::Encode(why.clone()));
+        if !self.construction {
+            self.verify_written(model, &bytes, report, progress);
         }
-        result
+        out.write_all(&bytes)
+            .map_err(|err| Error::Encode(format!("cannot write the design: {err}")))
     }
 }
 

@@ -1619,7 +1619,7 @@ mod external_tools {
     }
 
     #[test]
-    fn memory_stops_publish_nothing_and_forcing_really_checks() {
+    fn memory_limits_skip_saved_design_checks_and_forcing_really_checks() {
         let dir = tempfile::tempdir().unwrap();
         let cli = dir.path().join("solidcraft-cli");
         let marker = dir.path().join("replay-called");
@@ -1630,7 +1630,7 @@ if [ "$1" = "--version" ]; then
     printf 'solidcraft-cli 0.53.2\n'
     exit 0
 fi
-printf 'replay\n' >> "$DUTCHMAN_TEST_REPLAY_MARKER"
+case "$*" in *"saved design"*) printf 'replay\n' >> "$DUTCHMAN_TEST_REPLAY_MARKER";; esac
 exit 1
 "#,
             )
@@ -1655,13 +1655,8 @@ exit 1
             ("DUTCHMAN_TEST_REPLAY_MARKER", marker.to_str().unwrap()),
         ];
         let skipped = dutchman_with(&args, &env);
-        assert!(!skipped.status.success());
-        assert_eq!(json_of(&skipped)["ok"], false);
-        assert!(json_of(&skipped)["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("History check skipped"));
-        assert!(!output.exists());
+        assert!(skipped.status.success());
+        assert!(json_of(&skipped)["history_check_skipped"].is_object());
         assert!(!marker.exists());
         // The old 3.15x resident-set reserve falsely skipped this case. A check
         // that fits its metadata-based allowance must actually launch replay.
@@ -2679,13 +2674,13 @@ fn an_estimate_above_free_memory_does_not_refuse() {
 
 #[cfg(all(debug_assertions, unix))]
 #[test]
-fn a_check_stopped_for_memory_aborts_without_a_design() {
+fn a_check_stopped_for_memory_keeps_the_design_unverified() {
     use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let cli = dir.path().join("solidcraft-cli");
     std::fs::write(
         &cli,
-        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli 0.53.2'; exit 0; fi\nsleep 30\n",
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 'solidcraft-cli 0.53.2'; exit 0; fi\nsleep 2\n",
     )
     .unwrap();
     std::fs::set_permissions(&cli, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -2697,14 +2692,15 @@ fn a_check_stopped_for_memory_aborts_without_a_design() {
         .env("DUTCHMAN_TEST_CHECK_LOW_MEMORY", "1")
         .output()
         .unwrap();
-    assert!(!out.status.success(), "{out:?}");
+    assert!(out.status.success(), "{out:?}");
     let report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
-    assert_eq!(report["ok"], false);
+    assert_eq!(report["ok"], true);
+    assert_ne!(report["verification"]["status"], "verified", "{report}");
     assert!(
         report.to_string().contains("History check stopped"),
         "{report}"
     );
-    assert!(!output.exists());
+    assert!(output.exists());
     // Memory checks turned off leave the check alone: this one then runs out its own time.
     let forced = Command::new(env!("CARGO_BIN_EXE_dutchman"))
         .args(["convert", &input, output.to_str().unwrap(), "--json"])
@@ -2713,9 +2709,7 @@ fn a_check_stopped_for_memory_aborts_without_a_design() {
         .env("DUTCHMAN_TEST_CHECK_LOW_MEMORY", "1")
         .output()
         .unwrap();
-    assert!(!forced.status.success(), "{forced:?}");
-    assert!(!output.exists());
-    assert!(String::from_utf8_lossy(&forced.stdout).contains("timed out"));
+    assert!(forced.status.success(), "{forced:?}");
     assert!(
         !String::from_utf8_lossy(&forced.stdout).contains("History check stopped"),
         "{forced:?}"
@@ -3931,11 +3925,11 @@ fn folders_and_zips_convert_with_automatic_sibling_output_folders() {
 }
 
 #[test]
-fn history_check_aborts_for_low_memory_but_off_and_force_remain_explicit() {
+fn history_check_skips_for_low_memory_but_off_and_force_remain_explicit() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("cube.sc");
     let input = memory_budget_cube(dir.path());
-    let (memory, _) = memory_between_conversion_and_check(&input);
+    let (memory, available) = memory_between_conversion_and_check(&input);
     let env = [("DUTCHMAN_TEST_MEMORY", memory.as_str())];
     let args = [
         "convert",
@@ -3947,14 +3941,29 @@ fn history_check_aborts_for_low_memory_but_off_and_force_remain_explicit() {
         "--json",
     ];
     let out = dutchman_with(&args, &env);
-    assert!(!out.status.success());
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     let report = json_of(&out);
-    assert_eq!(report["ok"], false);
-    assert!(!output.exists());
-    assert!(report["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("History check skipped"));
+    assert!(output.is_file());
+    let needed = dutchman::stop::history_check_bytes(
+        std::path::Path::new(&input),
+        &dutchman::ConvertOptions::default(),
+    )
+    .unwrap();
+    assert_eq!(report["history_check_skipped"]["needed_bytes"], needed);
+    assert_eq!(
+        report["history_check_skipped"]["available_bytes"],
+        available
+    );
+    let reason = report["history_check_skipped"]["reason"].as_str().unwrap();
+    assert_eq!(
+        reason,
+        dutchman::stop::history_check_message(needed, available)
+    );
+    assert!(dutchman::present::outcome(&report).contains(reason));
     for flags in [
         vec!["--no-verify"],
         vec!["--no-memory-check", "--no-verify"],
@@ -3966,7 +3975,7 @@ fn history_check_aborts_for_low_memory_but_off_and_force_remain_explicit() {
         assert!(out.status.success());
         assert!(json_of(&out).get("history_check_skipped").is_none());
     }
-    // The shared batch path also refuses each input independently.
+    // The shared batch path also skips each input independently.
     let out = dutchman_with(
         &[
             "convert-all",
@@ -3979,14 +3988,17 @@ fn history_check_aborts_for_low_memory_but_off_and_force_remain_explicit() {
         ],
         &env,
     );
-    let report = json_of(&out);
-    assert_eq!(report["results"][0]["ok"], false);
-    assert!(report.to_string().contains("History check skipped"));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(json_of(&out)["results"][0]["history_check_skipped"].is_object());
 }
 
 #[test]
 #[cfg(feature = "freecad")]
-fn low_memory_cannot_publish_a_different_editable_history() {
+fn verification_memory_limits_do_not_change_the_editable_archive() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("history.sc");
     let input = fixture("design_history.FCStd");
@@ -4007,14 +4019,43 @@ fn low_memory_cannot_publish_a_different_editable_history() {
         ],
         &[("DUTCHMAN_TEST_MEMORY", memory.as_str())],
     );
-    assert!(!out.status.success());
+    assert!(
+        out.status.success(),
+        "{:?}\n{}\n{}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
     let report = json_of(&out);
-    assert_eq!(report["ok"], false);
-    assert!(report["error"]["message"]
-        .as_str()
-        .unwrap()
-        .contains("History check skipped"));
-    assert!(!output.exists());
+    assert_eq!(report["verification"]["status"], "unverified");
+    assert!(report["history_check_skipped"].is_object());
+    assert!(report["history"]["mapped"].as_u64().unwrap() > 0);
+    let ample = dir.path().join("ample.sc");
+    let checked = dutchman_with(
+        &[
+            "convert",
+            &input,
+            "-o",
+            ample.to_str().unwrap(),
+            "--solidcraft-version",
+            "0.53.2",
+            "--part",
+            "1",
+            "--stop-at-feature",
+            "3",
+            "--json",
+        ],
+        &[("DUTCHMAN_TEST_MEMORY", "64000000000,64000000000")],
+    );
+    assert!(
+        checked.status.success(),
+        "{}",
+        String::from_utf8_lossy(&checked.stderr)
+    );
+    assert_eq!(
+        std::fs::read(&output).unwrap(),
+        std::fs::read(&ample).unwrap()
+    );
 }
 
 #[test]

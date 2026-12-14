@@ -3174,10 +3174,22 @@ fn edge_fields(row: &Value) -> Option<ReplayedEdge> {
 }
 
 /// Runs `script` on `design` with the CLI and returns its per-command results.
-#[cfg(not(target_family = "wasm"))]
+#[cfg(all(test, not(target_family = "wasm")))]
 pub(crate) fn run_script(
     cli: &Path,
     deadline: Instant,
+    dir: &Path,
+    name: &str,
+    design: &Path,
+    script: &[Value],
+) -> Result<Vec<Value>, String> {
+    run_script_until(cli, Some(deadline), dir, name, design, script)
+}
+
+#[cfg(not(target_family = "wasm"))]
+pub(crate) fn run_script_until(
+    cli: &Path,
+    deadline: Option<Instant>,
     dir: &Path,
     name: &str,
     design: &Path,
@@ -3252,7 +3264,7 @@ pub(crate) fn run_and_save(
             .stderr(Stdio::null());
     })
     .map_err(|err| launch_failure(cli, err))?;
-    let status = wait(&mut child, cli, deadline)?;
+    let status = wait(&mut child, cli, Some(deadline))?;
     let text = std::fs::read_to_string(&output);
     match text {
         Ok(text) => serde_json::from_str(&text).map_err(|err| format!("{CLI_NAME} result: {err}")),
@@ -3338,6 +3350,9 @@ fn below_check_floor(available: Option<u64>) -> bool {
 /// Whether a running check should stop for memory, measuring it now.
 #[cfg(not(target_family = "wasm"))]
 fn check_must_stop() -> bool {
+    if constructing() {
+        return false;
+    }
     use std::sync::atomic::Ordering;
     #[cfg(debug_assertions)]
     {
@@ -3361,12 +3376,12 @@ fn check_must_stop() -> bool {
 fn wait(
     child: &mut Process,
     cli: &Path,
-    deadline: Instant,
+    deadline: Option<Instant>,
 ) -> Result<std::process::ExitStatus, String> {
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok(status),
-            Ok(None) if Instant::now() >= deadline => {
+            Ok(None) if deadline.is_some_and(|limit| Instant::now() >= limit) => {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(
@@ -6179,4 +6194,24 @@ pub fn cached_solidcraft_version(_: &Verification) -> Option<String> {
 #[cfg(target_family = "wasm")]
 fn reg_query(_: &str, _: &str, _: &str) -> Option<String> {
     None
+}
+
+thread_local! {
+    static CONSTRUCTING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+pub(crate) fn constructing() -> bool {
+    CONSTRUCTING.with(std::cell::Cell::get)
+}
+
+pub(crate) fn construction<T>(run: impl FnOnce() -> T) -> T {
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            CONSTRUCTING.with(|slot| slot.set(self.0));
+        }
+    }
+    let _restore = Restore(constructing());
+    CONSTRUCTING.with(|slot| slot.set(true));
+    run()
 }

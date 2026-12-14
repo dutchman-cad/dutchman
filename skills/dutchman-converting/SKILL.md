@@ -333,12 +333,15 @@ Keep SolidCraft history checking on by default. The peak estimate includes check
 geometry-only conversion also checks its converted shape, using a separate measured
 allowance. The desktop's **Check in SolidCraft** control applies with history on or off.
 Conversion-only preflight can allow a run whose check cannot fit. If memory after reading
-will not fit the same extra check figure shown by the desktop estimate, conversion stops
-before writing a design. The error includes `History check skipped: needs about N GB,
-M GB free`. Transport timeouts also abort conversion; neither condition chooses a shorter
-history. Proof searches use counted work limits and name the exhausted limit. Older reports
-may contain `history_check_skipped` (`needed_bytes`, `available_bytes`, `reason`); explain
-that legacy field when reading an existing report.
+will not fit the same extra check figure shown by the desktop estimate, verification
+ends but the built file is still written. Explain `history_check_skipped` (`needed_bytes`,
+`available_bytes`, `reason`) and its message `History check skipped: needs about N GB,
+M GB free`. A transport deadline also ends only verification. The report names the
+unfinished step and time or memory limit; completed checkpoint batches stay checked,
+and remaining written features are `not_checked`, not refused or dropped. Read the
+`saved_design_replay` entry in `verification_checks` for those per-feature results.
+Geometry construction uses counted work before this report-only check, so the saved
+archive does not depend on how far verification got.
 Use `verify: false` / `--no-verify` when checking is unwanted. Only use
 `no_memory_check: true` / `--no-memory-check` to force requested checks intentionally;
 it does not enable a check the user turned off. Desktop Advanced offers **Convert and
