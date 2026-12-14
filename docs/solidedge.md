@@ -109,7 +109,12 @@ limits. Directories saved on another machine are not used. Keep linked files bes
 assembly or provide their project/search folders. A missing or unreadable reference name
 keeps an empty occurrence and reports the Solid Edge reference and folder searched.
 
-For SolidCraft 0.63.0 or newer, resolved one-sided revolve history preserves literal negative angles by reversing the proven
-sweep direction. Zero angles, turns beyond a full revolution, and signed two-sided
-ends without a proven angular start retain the stored geometry. Chamfer reference
-faces and unordered Along stations remain unsupported.
+For SolidCraft 0.53.0 or newer, resolved one-sided revolve history preserves literal
+negative angles by reversing the proven sweep direction. Zero angles, turns beyond
+a full revolution, and signed two-sided ends without a proven angular start retain
+the stored geometry. Chamfer reference
+faces and unordered Along stations remain unsupported. SolidCraft 0.63 and 0.64
+provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-face
+selector by identity or point: `flip` switches between the face facing most upward
+and the other face. A stated source reference face therefore retains a named
+refusal rather than being discarded.
