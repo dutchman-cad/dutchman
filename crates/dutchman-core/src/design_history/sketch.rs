@@ -236,6 +236,8 @@ impl<'a> Sketches<'a> {
                 let filtered = self.curve_boundary(sketch, &boundary)?;
                 if filtered.as_array().map(Vec::len) != boundary.as_array().map(Vec::len) {
                     self.prove_curve_boundary(sketch, &filtered)?;
+                    *pick = json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,
+                        "region":{"outer":filtered,"holes":[]}}}});
                 }
             }
         }
@@ -703,8 +705,10 @@ impl Sketches<'_> {
         {
             let boundary = self.solid_boundary(sketch);
             if let Ok(filtered) = self.curve_boundary(sketch, &boundary) {
-                if let Ok(ring) = self.prove_curve_boundary(sketch, &filtered) {
-                    boundaries.push(ring);
+                if self.prove_curve_boundary(sketch, &filtered).is_ok() {
+                    if let Some(ring) = self.whole_boundary(sketch, &filtered, false) {
+                        boundaries.push(ring);
+                    }
                 }
             }
             return boundaries;

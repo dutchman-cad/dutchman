@@ -80,6 +80,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn proof_failure(reason: Option<&str>) -> Value {
+    if let Some(inner) =
+        reason.and_then(|r| r.strip_prefix("its revolve axis sketch reference is not projected: "))
+    {
+        return json!({"selection_use":"revolve_axis", "failure":proof_failure(Some(inner))});
+    }
     // Only literal messages present in our own source may be printed verbatim.
     // Dynamically formatted messages can contain private identities or dimensions.
     if let Some(reason) = reason {

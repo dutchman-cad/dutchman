@@ -2948,3 +2948,65 @@ pub(crate) fn validation_failure_summary(report: &impl std::fmt::Debug) -> Strin
     }
     full
 }
+
+#[test]
+fn public_projection_maps_whole_sketch_revolve_with_endpoint_points_and_datum_axis() {
+    for datum_reference in [false, true] {
+        let (sketch, mut entities) = square_sketch(1, 2);
+        let mut annotations = Vec::new();
+        for (i, edge) in entities.iter().enumerate() {
+            for (j, end) in ["start", "end"].into_iter().enumerate() {
+                annotations.push(json!({"id":format!("test:design:sketch-entity#endpoint{i}{j}"),
+                    "sketch":sketch_id(1),"construction":false,
+                    "definition":{"kind":"free","value":{"kind":"point","value":edge["definition"]["value"]["value"][end]}},
+                    "roles":[],"native_options":{},"source_settings":{}}));
+            }
+        }
+        entities.extend(annotations);
+        let origin = json!({"x":-3.0,"y":0.0,"z":0.0});
+        let direction = json!({"x":0.0,"y":1.0,"z":0.0});
+        let mut turn = revolve(1, blind(std::f64::consts::FRAC_PI_2));
+        turn["value"]["axis"]["resolved"] = json!({"origin":origin,"direction":direction});
+        if datum_reference {
+            turn["value"]["axis"]["inputs"] = json!([{
+                "role":{"subject":"whole","relation":{"kind":"coincident"}},
+                "reference":{"kind":"picks","value":{"at":{"kind":"input"},
+                    "picks":{"kind":"named","value":[{"target":{"kind":"datum","value":{"feature":feature_id(1)}}}]}}}
+            }]);
+        }
+        let axis = datum(
+            1,
+            "Axis",
+            "axis",
+            construction(json!({"origin":origin,"direction":direction})),
+        );
+        let ir = design_only(
+            vec![axis, feature(2, "Turn", turn)],
+            vec![(sketch, entities)],
+            None,
+        );
+        // Serialize and project typed CADIR through the public conversion entry point.
+        let (projected, counts) = super::project(&ir, &mut Report::default()).unwrap();
+        assert_eq!(counts.unprojected, 0);
+        let turn = projected["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(2))
+            .unwrap();
+        assert_eq!(operation(turn)["kind"], "revolve");
+        let construction = &operation(turn)["value"]["construction"];
+        assert_eq!(construction["kind"], "resolved");
+        assert_eq!(
+            construction["value"]["profile"],
+            json!({"kind":"sketch_profiles","value":{"sketch":sketch_id(1),"profiles":[0]}})
+        );
+        assert_eq!(construction["value"]["axis"]["origin"], origin);
+        assert!(construction["value"]["axis"].get("reference").is_none());
+        let boundary = &projected["sketches"][0]["profiles"][0];
+        assert_eq!(boundary.as_array().unwrap().len(), 4);
+        for edge in boundary.as_array().unwrap() {
+            assert!(!edge["entity"].as_str().unwrap().contains("endpoint"));
+        }
+    }
+}

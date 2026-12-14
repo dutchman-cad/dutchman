@@ -51,3 +51,10 @@ profile edges. Dutchman checks endpoint identity links first, then coordinates
 within the sketch tolerance. An isolated point in a profile stops conversion with
 a named reason. This applies to both extrudes and revolves; the remaining curves
 must still prove a closed boundary.
+
+A whole-sketch profile with endpoint point annotations is projected as its proven
+closed curve loop. Revolve axis references are independent of that profile:
+resolved datum and origin axes use their stated line, while named sketch-curve
+axes can retain a sketch-line reference. Projection refusals distinguish missing
+whole-sketch identities, region owners, entity identities, and unresolved entity
+ownership; axis sketch-reference failures are labeled separately.

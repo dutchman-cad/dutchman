@@ -198,14 +198,25 @@ pub(super) fn profile<'a>(
     let pick = named.first().ok_or("its profile names no sketch")?;
     let target = pick.get("target").unwrap_or(&Value::Null);
     let sketch = match kind(target) {
-        Some("sketch") => payload(target).as_str(),
-        Some("sketch_region") => text(payload(target), "sketch"),
-        Some("sketch_entity") => payload(target)
+        Some("sketch") => payload(target)
             .as_str()
-            .and_then(|id| sketches.sketch_of(id)),
-        _ => None,
-    }
-    .ok_or("its profile sketch is malformed")?;
+            .ok_or("its whole-sketch profile identity is not stated as text")?,
+        Some("sketch_region") => text(payload(target), "sketch")
+            .ok_or("its profile region does not state its sketch identity")?,
+        Some("sketch_entity") => {
+            let id = payload(target)
+                .as_str()
+                .ok_or("its profile entity identity is not stated as text")?;
+            sketches
+                .sketch_of(id)
+                .ok_or("its profile entity does not resolve to one sketch")?
+        }
+        _ => {
+            return Err(
+                "its profile target is not a sketch, sketch region, or sketch entity".into(),
+            )
+        }
+    };
     let entity_profile = named
         .iter()
         .any(|pick| pick.pointer("/target/kind").and_then(Value::as_str) == Some("sketch_entity"));
@@ -966,11 +977,24 @@ fn revolve(
                         && input.pointer("/role/relation/kind").and_then(Value::as_str)
                             == Some("coincident")
                         && input.pointer("/reference/kind").and_then(Value::as_str) == Some("picks")
+                        && input
+                            .pointer("/reference/value/picks/value")
+                            .and_then(Value::as_array)
+                            .is_some_and(|picks| {
+                                !picks.is_empty()
+                                    && picks.iter().all(|pick| {
+                                        pick.pointer("/target/kind").and_then(Value::as_str)
+                                            == Some("sketch_entity")
+                                    })
+                            })
                     {
                         let selection = input
                             .pointer("/reference/value")
                             .ok_or("its axis selection is missing")?;
-                        let (sketch, carrier) = profile(Some(selection), feature, plan, sketches)?;
+                        let (sketch, carrier) = profile(Some(selection), feature, plan, sketches)
+                            .map_err(|reason| {
+                            format!("its revolve axis sketch reference is not projected: {reason}")
+                        })?;
                         if !dependencies.iter().any(|id| id == carrier) {
                             dependencies.push(carrier.to_owned());
                         }
