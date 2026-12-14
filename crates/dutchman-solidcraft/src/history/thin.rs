@@ -864,12 +864,15 @@ mod tests {
             op["output"]["body"] = body;
             json!({"id":id,"definition":{"operation":{"kind":"extrude","value":op}}})
         };
-        let design = json!({"features":[
+        // operation() starts at a parameter amount; keep its typed parameter table
+        // so this test reaches sketch mapping after pairing the feature record.
+        let mut design = design_with(&operation());
+        design["features"] = json!([
             extrude("synthetic:solid", json!({"kind":"solid"})),
             {"id":"synthetic:sketch-row","definition":{"operation":{"kind":"sketch"}}},
             extrude("synthetic:thin", json!({"kind":"thin","thickness":{"kind":"symmetric",
                 "value":{"kind":"literal","value":2}}})),
-        ]});
+        ]);
         let mut ctx = Context::new(&model);
         ctx.design = &design;
         // The non-thin neighbour is left to the model projection.
