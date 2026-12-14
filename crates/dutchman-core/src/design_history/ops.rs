@@ -431,9 +431,9 @@ pub(super) fn boolean_targets(
 
 /// Count only operations whose body-count effect is known. Unknown operations
 /// cannot establish a single-body proof, even when they failed projection.
-fn sole_earlier_body(feature: &str, plan: &Plan) -> bool {
+fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, String> {
     let Some(position) = plan.positions.get(feature) else {
-        return false;
+        return Ok(false);
     };
     let mut count = 0usize;
     let mut earlier: Vec<_> = plan
@@ -443,32 +443,45 @@ fn sole_earlier_body(feature: &str, plan: &Plan) -> bool {
         .collect();
     earlier.sort_by_key(|(_, position)| **position);
     for (id, _) in earlier {
-        if plan.features.get(id).is_some_and(|f| {
-            f.get("suppressed")
-                .is_some_and(|v| v != &Value::Bool(false))
-        }) {
-            return false;
-        }
+        let row = plan
+            .features
+            .get(id)
+            .ok_or("its earlier feature is missing from the plan")?;
         let Some(operation) = plan
             .features
             .get(id)
             .and_then(|f| f.pointer("/definition/operation"))
         else {
-            return false;
+            return Ok(false);
         };
+        // Sketches and datums cannot add a body, regardless of suppression.
+        if matches!(kind(operation), Some("sketch" | "datum")) {
+            continue;
+        }
+        match super::suppressed(row)? {
+            Some(false) => {},
+            Some(true) => return Err("unread Boolean targets are not supported yet when an earlier feature is suppressed".into()),
+            None => return Err("unread Boolean targets are not supported yet when an earlier feature's suppression is not stated".into()),
+        }
         match kind(operation) {
             Some("sketch" | "datum") => continue,
             Some("extrude" | "revolve") => {
                 match operation.pointer("/value/output/boolean").and_then(kind) {
-                    Some("new_body") => count += 1,
-                    Some("apply") if count == 1 => {}
-                    _ => return false,
+                    Some("new_body") if operation.pointer("/value/profile").is_some() => count += 1,
+                    Some("apply")
+                        if count == 1
+                            && operation.pointer("/value/profile").is_some()
+                            && matches!(
+                                operation.pointer("/value/output/boolean/op").and_then(kind),
+                                Some("join" | "cut" | "intersect")
+                            ) => {}
+                    _ => return Ok(false),
                 }
             }
-            _ => return false,
+            _ => return Ok(false),
         }
     }
-    count == 1
+    Ok(count == 1)
 }
 
 /// The exact unread selection admitted as an existing single body, excluding
@@ -506,11 +519,11 @@ fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str
             if boolean.get("targets")
                 == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
             {
-                if sole_earlier_body(feature, plan)
-                    && !plan
-                        .input_topologies
-                        .iter()
-                        .any(|state| text(state, "input_of") == Some(feature))
+                if !plan
+                    .input_topologies
+                    .iter()
+                    .any(|state| text(state, "input_of") == Some(feature))
+                    && single_body_proof(feature, plan)?
                 {
                     return Ok(match op {
                         "join" => "join",
@@ -2353,7 +2366,7 @@ mod boolean_target_tests {
             "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
         plan.positions.insert("seed".into(), 0);
         plan.positions.insert("consumer".into(), 1);
-        plan.features.insert("seed".into(), json!({"definition":{"operation":{"kind":"extrude","value":{"output":{"boolean":{"kind":"new_body"}}}}}}));
+        plan.features.insert("seed".into(), json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"extrude","value":{"profile":{"kind":"synthetic"},"output":{"boolean":{"kind":"new_body"}}}}}}));
         for op in ["join", "cut", "intersect"] {
             let output = json!({"body":{"kind":"solid"},"boolean":{"kind":"apply","op":{"kind":op},"targets":{"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}}});
             assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), op);
@@ -2364,11 +2377,43 @@ mod boolean_target_tests {
             plan.positions.remove("other");
             plan.features.remove("other");
         }
+        let seed = plan.features["seed"].clone();
+        for state in [
+            Value::Null,
+            json!({"kind":"literal","value":true}),
+            json!({"kind":"parameter","value":"unknown"}),
+        ] {
+            plan.features.get_mut("seed").unwrap()["suppressed"] = state;
+            assert!(single_body_proof("consumer", &plan).is_err());
+        }
+        plan.features.insert("seed".into(), seed.clone());
+        plan.features
+            .get_mut("seed")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("suppressed");
+        assert!(single_body_proof("consumer", &plan)
+            .unwrap_err()
+            .contains("not stated"));
+        for kind in ["split", "pattern", "stored", "native"] {
+            let mut unknown = seed.clone();
+            unknown["definition"]["operation"]["kind"] = json!(kind);
+            plan.features.insert("seed".into(), unknown);
+            assert!(!single_body_proof("consumer", &plan).unwrap());
+        }
+        let mut no_profile = seed;
+        no_profile["definition"]["operation"]["value"]
+            .as_object_mut()
+            .unwrap()
+            .remove("profile");
+        plan.features.insert("seed".into(), no_profile);
+        assert!(!single_body_proof("consumer", &plan).unwrap());
         plan.features.insert(
             "seed".into(),
-            json!({"definition":{"operation":{"kind":"unknown"}}}),
+            json!({"suppressed":{"kind":"literal","value":false},"definition":{"operation":{"kind":"unknown"}}}),
         );
-        assert!(!sole_earlier_body("consumer", &plan));
+        assert!(!single_body_proof("consumer", &plan).unwrap());
     }
 
     #[test]

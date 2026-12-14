@@ -114,3 +114,8 @@ bodies made earlier in the history. Unread targets also work when the preceding
 plan proves there is exactly one body; ambiguous targets keep a named refusal.
 Each inferred single-body target also receives an info-level report note naming
 the feature and explaining the inference.
+
+The single-body timeline proof requires explicitly active body-affecting predecessors (literal
+false suppression), a profile on the sole new-body extrusion or revolution, and
+no earlier operation with an unknown body-count effect. Missing suppression is
+refused by name; Solid Edge can leave that state unread for some feature classes.

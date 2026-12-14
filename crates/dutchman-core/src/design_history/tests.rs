@@ -1515,9 +1515,11 @@ fn unread_join_targets_accept_one_proven_body_and_refuse_unknown_predecessors() 
         native("test:unknown"),
     ] {
         let known_body = preceding["kind"] == "extrude";
+        let mut earlier = feature(1, "Earlier", preceding);
+        earlier["suppressed"] = json!({"kind":"literal","value":false});
         let mut ir = design_only(
             vec![
-                feature(1, "Earlier", preceding),
+                earlier,
                 feature(2, "Join", extrude(2, Some(blind(3.0)), unread_join())),
             ],
             vec![square_sketch(1, 1), square_sketch(2, 2)],
@@ -1555,6 +1557,46 @@ fn unread_join_targets_accept_one_proven_body_and_refuse_unknown_predecessors() 
                 && loss.subject == "Join"
                 && loss.detail.contains("unread join targets")));
     }
+}
+
+#[test]
+fn unread_join_after_an_active_seed_and_apply_needs_no_evaluations() {
+    let active = |n, name, op| {
+        let mut row = feature(n, name, op);
+        row["suppressed"] = json!({"kind":"literal","value":false});
+        row
+    };
+    let mut ir = design_only(
+        vec![
+            active(1, "Seed", extrude(1, Some(blind(5.0)), new_body())),
+            active(2, "First join", extrude(2, Some(blind(3.0)), unread_join())),
+            active(
+                3,
+                "Second join",
+                extrude(3, Some(blind(2.0)), unread_join()),
+            ),
+        ],
+        vec![
+            square_sketch(1, 1),
+            square_sketch(2, 2),
+            square_sketch(3, 3),
+        ],
+        None,
+    );
+    assert!(ir.design.evaluations.is_empty());
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    let projected = rows(&ir);
+    assert_eq!(operation(projected.last().unwrap())["value"]["op"], "join");
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(super::CODE_INFERRED_TARGET))
+        .collect();
+    assert_eq!(notes.len(), 2);
+    assert!(notes
+        .iter()
+        .all(|note| note.severity == crate::Severity::Info));
 }
 
 #[test]
