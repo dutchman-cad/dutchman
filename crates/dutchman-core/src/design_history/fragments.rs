@@ -307,21 +307,6 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
 /// Whole CurveRefs omit direction. Recover it from a unique endpoint chain,
 /// without turning whole carriers into trimmed operands or considering unpicked
 /// curves. Other curve families retain their existing whole-loop representation.
-/// A point may annotate a boundary endpoint, but it cannot supply a boundary edge.
-pub(super) fn is_endpoint(position: &Value, geometry: &Value) -> bool {
-    let Ok(p) = point(position) else {
-        return false;
-    };
-    let Ok(curve) = Curve::read(geometry) else {
-        return false;
-    };
-    if curve.closed() {
-        return false;
-    }
-    let (a, b) = curve.bounds();
-    near(p, curve.at(a)) || near(p, curve.at(b))
-}
-
 pub(super) fn whole_ring(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,

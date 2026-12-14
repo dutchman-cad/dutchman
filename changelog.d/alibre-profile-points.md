@@ -1,3 +1,3 @@
 ### History
-- Accept profile endpoint point annotations for Alibre extrudes and revolves while preserving the closed-boundary proof.
-- Name isolated points that cannot define a profile boundary; document the checks in docs/alibre.md.
+- Ignore sketch point entities in Alibre extrude and revolve profile boundaries, including isolated reference and center points.
+- Preserve the closed-curve boundary checks; document the handling in docs/alibre.md.

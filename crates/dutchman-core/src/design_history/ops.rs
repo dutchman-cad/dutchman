@@ -2422,9 +2422,10 @@ mod profile_endpoint_point_tests {
     use super::*;
 
     #[test]
-    fn extrudes_and_revolves_keep_corner_points_out_of_closed_boundaries() {
+    fn extrudes_and_revolves_ignore_endpoint_and_isolated_points() {
         for family in ["extrude", "revolve"] {
             for selection_kind in ["sketch", "sketch_entity", "sketch_region"] {
+                let mut expected = None;
                 for isolated in [false, true] {
                     let (sketch, mut entities) = square_sketch(1, 1);
                     let mut points = Vec::new();
@@ -2472,17 +2473,15 @@ mod profile_endpoint_point_tests {
                     } else {
                         revolve(&operation, &feature_id(2), &plan, &sketches, &binder)
                     };
-                    if isolated {
-                        assert!(
-                            result.unwrap_err().contains("isolated point"),
-                            "{family} {selection_kind}"
-                        );
+                    let (row, dependencies) = result.unwrap();
+                    assert_eq!(dependencies, [feature_id(1)]);
+                    if let Some(expected) = &expected {
+                        assert_eq!(&row, expected, "{family} {selection_kind}: isolated points must leave the region unchanged");
                     } else {
-                        let (_, dependencies) = result.unwrap();
-                        assert_eq!(dependencies, [feature_id(1)]);
-                        let (sketch, _, _) = sketches.build(&sketch_id(1)).unwrap();
-                        assert_eq!(sketch["profiles"][0].as_array().unwrap().len(), 4);
+                        expected = Some(row);
                     }
+                    let (sketch, _, _) = sketches.build(&sketch_id(1)).unwrap();
+                    assert_eq!(sketch["profiles"][0].as_array().unwrap().len(), 4);
                 }
             }
         }

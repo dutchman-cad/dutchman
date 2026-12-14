@@ -46,13 +46,12 @@ centerline stays outside the selected boundary. The design projection checks the
 named boundary through `Sketches::resolve_region` and `fragments::whole_ring` /
 `fragments::ring`; the writer still checks nesting and the revolve sweep side.
 
-Sketch point entities that annotate selected curve endpoints do not become
-profile edges. Dutchman checks endpoint identity links first, then coordinates
-within the sketch tolerance. An isolated point in a profile stops conversion with
-a named reason. This applies to both extrudes and revolves; the remaining curves
-must still prove a closed boundary.
+Sketch point entities do not become profile edges, including isolated reference
+and center points. Both extrudes and revolves omit them from the boundary curve
+set; the remaining curves must still prove a closed boundary. Isolated-point
+counts in the diagnostic probe are informational and do not refuse a profile.
 
-A whole-sketch profile with endpoint point annotations is projected as its proven
+A whole-sketch profile with point annotations is projected as its proven
 closed curve loop. Revolve axis references are independent of that profile:
 resolved datum and origin axes use their stated line, while named sketch-curve
 axes can retain a sketch-line reference. Projection refusals distinguish missing
