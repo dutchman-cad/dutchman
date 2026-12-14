@@ -113,7 +113,7 @@ pub(crate) fn project(model: &mut Value) -> Result<(), String> {
 /// (`model:component`, `xref:reference`): the namespace of an identity of the root file is
 /// `f3d:<scope>`, of one read from an archive member `f3d:<member key>@<scope>`, and of one
 /// from a member as earlier builds of cadmpeg wrote it `f3d:xref/<member key>/<scope>`.
-fn fusion_scope(namespace: &str) -> Option<&str> {
+pub(super) fn fusion_scope(namespace: &str) -> Option<&str> {
     let local = namespace.strip_prefix("f3d:")?;
     if let Some((_, scope)) = local.split_once('@') {
         return Some(scope);

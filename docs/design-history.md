@@ -314,3 +314,8 @@ Symmetric span projection accepts an explicitly stated whole amount as the total
 span, and a half amount as the distance on each side. The retained total/per_side
 spellings keep the same interpretation. Missing or unknown measures, nonpositive
 amounts and totals that overflow still decline; projection never guesses a measure.
+
+Ordered Inventor sheet-metal containers retain their stated feature order. Container kind
+alone does not prove a sheet-metal operation's geometry or selections. Fusion archive-member
+component roots use the same folded-root identity matching as root-file components when
+retaining history in a part slice.

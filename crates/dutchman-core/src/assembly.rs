@@ -4305,8 +4305,9 @@ fn slice(
     // unowned. That history has exactly one owner: the folded root's slice when that slice
     // exists (the root holds bodies), else the loose slice, as before.
     let folds_root = |id: &str| {
-        id.starts_with("f3d:model:component#")
-            && root_definitions.contains(serde_json::json!([id, "file"]).to_string().as_str())
+        id.rsplit_once('#').is_some_and(|(namespace, _)| {
+            products::fusion_scope(namespace) == Some("model:component")
+        }) && root_definitions.contains(serde_json::json!([id, "file"]).to_string().as_str())
     };
     let folded_root = matches!(owner, HistoryOwner::Definition(id) if folds_root(id));
     let root_slice_exists = wire
@@ -6473,11 +6474,20 @@ mod tests {
 
     #[test]
     fn a_folded_fusion_root_keeps_the_history_no_component_owns() {
+        folded_fusion_root_history("f3d:model:component#root");
+    }
+
+    #[test]
+    fn a_folded_fusion_member_root_keeps_the_history_no_component_owns() {
+        folded_fusion_root_history("f3d:synthetic-member@model:component#root");
+        folded_fusion_root_history("f3d:xref/synthetic-member/model:component#root");
+    }
+
+    fn folded_fusion_root_history(root: &str) {
         // cadmpeg leaves root-level features unowned. When the root component is folded into
         // an embedded part, its slice must still take them.
         let model = repeated_sketch_part([0.0, 0.0], selected_layout_profile());
         let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
-        let root = "f3d:model:component#root";
         let body = wire["model"]["product_definitions"][0]["bodies"].clone();
         wire["model"]["product_definitions"] = json!([{
             "id": root, "kind": "part", "bodies": body, "bom_properties": {},

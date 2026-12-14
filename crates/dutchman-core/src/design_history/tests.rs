@@ -3010,3 +3010,20 @@ fn public_projection_maps_whole_sketch_revolve_with_endpoint_points_and_datum_ax
         }
     }
 }
+
+#[test]
+fn an_ordered_sheet_metal_container_keeps_the_feature_recipe() {
+    let mut ir = block(Some(blind(4.0)));
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["containers"][0]["value"]["kind"] = json!("sheet_metal");
+    let mut unordered = wire["design"].clone();
+    unordered["containers"][0]["kind"] = json!("unordered");
+    assert!(super::timeline::order(&unordered).is_err());
+    ir = crate::ir_wire::from_value(wire).unwrap();
+    let mut report = Report::default();
+    assert!(project(&mut ir, &mut report).is_some());
+    let projected = rows(&ir);
+    assert!(projected
+        .iter()
+        .any(|row| operation(row)["kind"] == "extrude"));
+}

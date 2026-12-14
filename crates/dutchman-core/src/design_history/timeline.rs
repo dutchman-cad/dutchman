@@ -229,9 +229,13 @@ fn timeline(
         return Ok(None);
     }
     // A body container (a FreeCAD PartDesign body) is an ordered history like a timeline whose
-    // solid features all build one body.
+    // solid features all build one body. An Inventor sheet-metal container likewise
+    // states an explicit feature order; its kind adds no proof of any operation.
     if kind(container) != Some("ordered")
-        || !matches!(text(body, "kind"), Some("timeline" | "body"))
+        || !matches!(
+            text(body, "kind"),
+            Some("timeline" | "body" | "sheet_metal")
+        )
     {
         return Err(format!(
             "the container {id} is not a timeline or a body, and only those are projected"
