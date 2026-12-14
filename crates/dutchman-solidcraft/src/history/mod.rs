@@ -21,7 +21,7 @@ mod draft;
 mod edge_path;
 mod extrude;
 mod face_profile;
-mod faces;
+pub(crate) mod faces;
 mod helix;
 mod helpers;
 mod hole;
@@ -792,7 +792,7 @@ type ChildIndex<'a> = OnceCell<HashMap<&'a str, Vec<&'a Value>>>;
 
 /// The model and what has been mapped so far.
 #[derive(Clone)]
-struct Context<'a> {
+pub(crate) struct Context<'a> {
     /// Source for guarded STEP restatement of stored feature bodies.
     source: Option<&'a Model>,
     /// The CADIR `model` object.

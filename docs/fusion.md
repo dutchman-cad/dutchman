@@ -376,6 +376,13 @@ Previously mapped straight-cap holes keep their existing output.
 This extension requires a target of SolidCraft 0.40.0 or newer; older targets retain the
 original geometry with a named reason.
 
+A straight-edged entry face that is no earlier extrusion cap, such as an extrusion's side
+wall, or a cap with another feature in between, is proven the same way: SolidCraft must
+rebuild exactly that face before the hole.
+
+Sketch ends that miss each other by no more than 0.0001 mm, such as an arc's end computed
+from its angles and the line that meets it, are written as one point, so the profile closes.
+
 When every active feature using a sketch selects explicit whole-loop regions, unused lines
 crossing selected whole circles are kept as construction geometry. This preserves
 layout lines through hole centers without splitting the circular holes during replay. If

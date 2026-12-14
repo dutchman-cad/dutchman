@@ -77,6 +77,10 @@ name it. So does the note on a SolidCraft update offer. The update request's own
 a check that was replaced by a newer one, a server with no saved copy or a response that is too
 large, stay English for now.
 
+The **Keep it up to date** line and button under a converted file, the **About Dutchman Sync** link
+beside the keep-up-to-date switch, and the sentence under Dutchman Sync's first heading use the
+catalogs too.
+
 The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
 add-folder page and the reasons it gives when a folder can't be added or saved. The first-screen heading, folder labels and dialogs, start-at-login control, notifications,
 relative check times and Onshape status also have German translations. Program names and
@@ -176,6 +180,10 @@ Program names come from the Electronics module and are not translated.
 Result rows translate severity labels and Dutchman’s plain-note sentences into German, along
 with the full-log and file-report buttons. Unknown messages from cadmpeg or SolidCraft and
 Developer details retain their original text. Help-card buttons and notes wrap within each card.
+The Sync explanation, conversion offer, and About link have German catalog entries.
+`sync_explanation_screenshots` and `sync_conversion_offer_screenshots` render these views
+in English and German, in day and night themes at 1280×800. These ignored UI tests run in
+the GUI screenshots workflow with `test-support` enabled.
 
 The CI integration test `sync_window_german_screenshots` renders the Sync first screen
 at 1280×800 in English and German, in Day and Night themes, and checks every accessible

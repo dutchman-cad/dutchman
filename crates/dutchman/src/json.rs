@@ -346,7 +346,7 @@ pub fn loss_line(loss: &Value, verbose: bool) -> (String, bool) {
     )
 }
 
-/// Compact repeated losses for stderr while retaining every entry in JSON and logs.
+/// Compact visible losses for stderr while retaining every entry in JSON and logs.
 /// Appearance binding IDs identify individual faces, not different kinds of loss.
 pub fn loss_lines(losses: &[Value], verbose: bool) -> Vec<(String, bool)> {
     if verbose {
@@ -354,7 +354,10 @@ pub fn loss_lines(losses: &[Value], verbose: bool) -> Vec<(String, bool)> {
     }
     let mut groups: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let mut rows: Vec<(&Value, String, usize)> = Vec::new();
-    for loss in losses.iter().filter(|loss| is_shown(loss)) {
+    for loss in losses
+        .iter()
+        .filter(|loss| is_shown(loss) && (!developer_detail(loss) || plain_view(loss).rewritten))
+    {
         let field = |name| loss.get(name).and_then(Value::as_str).unwrap_or("");
         let message = field("message");
         let view = plain_view(loss);
@@ -612,6 +615,10 @@ pub fn full_log(report: &Value, line: &str) -> String {
     let count = developer_details(report).len();
     if count > 0 {
         out.push_str(&format!("Developer details ({count})\n"));
+        for loss in developer_details(report) {
+            let (line, _) = loss_line(loss, true);
+            out.push_str(&format!("  {line}\n"));
+        }
     }
     out
 }
@@ -1777,10 +1784,26 @@ pub fn solidcraft_notice(report: &Value) -> Option<String> {
         "newer" => Some(format!(
             "SolidCraft {found} is newer than this Dutchman knows. Designs are written for {target} and open fine in {found}."
         )),
+        "older_than_target" => dutchman_solidcraft::target_version_notice(
+            report_target_version(target)?,
+            report.pointer("/solidcraft/found")?.as_str()?,
+        ),
         "too_old" => Some(format!("SolidCraft {found} is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
         "older_loses_history" => Some(format!("Designs are written for SolidCraft {target}, the version you have. A newer SolidCraft keeps more of their history.")),
         _ => None,
     }
+}
+
+/// The report states its target as a minor (`0.60`) or a full version (`0.60.1`).
+fn report_target_version(target: &str) -> Option<dutchman_solidcraft::SolidCraftVersion> {
+    if let Ok(version) = target.parse() {
+        return Some(version);
+    }
+    let (major, minor) = target.split_once('.')?;
+    Some(dutchman_solidcraft::SolidCraftVersion::from_minor(
+        major.parse().ok()?,
+        minor.parse().ok()?,
+    ))
 }
 
 /// Add the pre-read estimate and choices, including Standard's actual history decision.
@@ -1950,14 +1973,15 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.64.0"), "newer", Some("SolidCraft 0.64 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.64.")),
+            (Some("0.65.0"), "newer", Some("SolidCraft 0.65 is newer than this Dutchman knows. Designs are written for 0.60 and open fine in 0.65.")),
             (Some("0.59.0"), "current", None),
             (Some("0.60.0"), "current", None),
             (Some("0.61.0"), "current", None),
             (Some("0.62.0"), "current", None),
             (Some("0.63.0"), "current", None),
+            (Some("0.64.0"), "current", None),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
-            (Some("0.18.1"), "current", None),
+            (Some("0.18.1"), "too_old", Some("SolidCraft 0.18 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.53.2"), "current", None),
             (Some("0.53.9"), "current", None),
@@ -1976,14 +2000,16 @@ mod tests {
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.63");
+            assert_eq!(report["solidcraft"]["known_newest"], "0.64");
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
         }
         let report = json!({"solidcraft": solidcraft_values(Some(Default::default()), Some("0.24.0".into()))});
-        assert_eq!(report["solidcraft"]["status"], "current");
-        assert!(solidcraft_notice(&report).is_none());
+        assert_eq!(report["solidcraft"]["status"], "older_than_target");
+        assert!(solidcraft_notice(&report)
+            .unwrap()
+            .contains("older than 0.60"));
     }
 
     #[test]
@@ -2011,7 +2037,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.63", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.64", "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -2037,7 +2063,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.63", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.64", "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
@@ -2054,6 +2080,14 @@ mod tests {
             solidcraft_notice(&report).as_deref(),
             Some(expected.as_str())
         );
+    }
+
+    #[test]
+    fn older_than_target_notice_reads_a_minor_target() {
+        let report = json!({"solidcraft": {
+            "target": "0.60", "found": "0.52.0", "status": "older_than_target"
+        }});
+        assert!(solidcraft_notice(&report).is_some(), "report={report}");
     }
 
     #[test]
@@ -2082,7 +2116,7 @@ mod tests {
             solidcraft_values(None, Some("0.26.0".into()))["target"],
             "0.26"
         );
-        assert_eq!(solidcraft_values(None, None)["target"], "0.52");
+        assert_eq!(solidcraft_values(None, None)["target"], "0.60");
         for to in [
             crate::OutputFormat::Freecad,
             crate::OutputFormat::Fcstd,
@@ -2393,11 +2427,10 @@ mod tests {
         assert_eq!(
             grouped_lines(&report),
             [
-                "losses: 5 in 4 components",
-                "  the design: history flattened (the design carries no feature history); 1 Info",
+                "losses: 3 in 3 components",
                 "  pin.ipt: 1 Dropped",
                 "  arm.ipt: 1 Degraded",
-                "  base.ipt: history flattened (feature \"Fillet1\": fillet is not mapped yet); 1 Degraded, 1 Info",
+                "  base.ipt: history flattened (feature \"Fillet1\": fillet is not mapped yet); 1 Info",
             ]
         );
         let log = full_log(&report, "converted  top.iam -> top.solidcraft");
@@ -3059,15 +3092,12 @@ mod plain_note_tests {
             .into_iter()
             .map(|(line, _)| line)
             .collect();
-        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with("Degraded: This part's feature history couldn't be read"));
         assert!(!lines[0].contains("delta_state"));
-        // A note the table does not cover keeps its own text.
-        assert_eq!(
-            lines[1],
-            "Info: f3d/new.thing: Words nobody has translated."
-        );
-        assert_eq!(listed_losses(&report, false).len(), 2);
+        // Unknown internal codes wait under Developer details.
+        assert_eq!(listed_losses(&report, false).len(), 1);
+        assert_eq!(developer_details(&report).len(), 4);
     }
 
     #[test]
@@ -3141,9 +3171,10 @@ mod plain_note_tests {
             "Words.",
         ));
         let report = json!({"ok": true, "losses": list});
-        assert_eq!(listed_losses(&report, false).len(), 1);
+        assert!(listed_losses(&report, false).is_empty());
         assert_eq!(listed_losses(&report, true).len(), 15);
-        assert_eq!(grouped_lines(&report)[0], "losses: 1 in 1 component");
+        assert_eq!(grouped_lines(&report), ["losses: 0 in 0 components"]);
+        assert_eq!(developer_details(&report).len(), 15);
         assert_eq!(components(&report)[0].losses.len(), 15);
     }
 
@@ -3329,8 +3360,7 @@ mod missing_first_tests {
         assert!(view.components[0].lines[0].text.contains("Pin"));
         let log = full_log(&report, "converted");
         assert!(log.find("Pin").unwrap() < log.find("Fillet").unwrap());
-        assert!(log.ends_with("Developer details (1)\n"));
-        assert!(!log.contains("face 42"));
+        assert!(log.contains("Developer details (1)\n  Degraded: face 42: surface changed\n"));
         assert_eq!(report, original);
         assert_eq!(listed_losses(&report, true).len(), 4);
     }

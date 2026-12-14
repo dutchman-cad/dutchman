@@ -610,15 +610,10 @@ mod tests {
                 dutchman::issue::NEW_ISSUE), "kind": "no_geometry"}}
         ]});
         let cards = cards(&report);
-        assert_eq!(cards[0].loss_counts, "5 Degraded, 2 Info");
+        assert_eq!(cards[0].loss_counts, "2 Degraded, 2 Info");
         assert_eq!(
             cards[0].losses,
             vec![
-                (
-                    "Degraded".to_owned(),
-                    "f3d/sketch.curve-unprofiled".to_owned(),
-                    "3 notes: curve is not part of any closed profile loop".to_owned()
-                ),
                 (
                     "Degraded".to_owned(),
                     "history".to_owned(),
@@ -633,6 +628,11 @@ mod tests {
                 ("Info".to_owned(), "s".to_owned(), "second: two".to_owned()),
             ]
         );
+        assert_eq!(cards[0].developer_details.len(), 3);
+        assert!(cards[0]
+            .developer_details
+            .iter()
+            .all(|(_, _, text)| text.contains("sketch entity")));
         assert!(
             cards[1].send.is_some(),
             "the card links the issue form itself"

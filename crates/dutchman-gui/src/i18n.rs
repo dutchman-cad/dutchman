@@ -129,6 +129,25 @@ texts! {
     PlainNote2 => "result.note_2",
     PlainNote1 => "result.note_1",
     PlainNote0 => "result.note_0",
+    SolidCraftTitle => "solidcraft_panel.title",
+    SolidCraftMissing => "solidcraft_panel.missing",
+    SolidCraftPlaces => "solidcraft_panel.places",
+    SolidCraftHelp => "solidcraft_panel.help",
+    SolidCraftUnset => "solidcraft_panel.unset",
+    SolidCraftMissingFile => "solidcraft_panel.missing_file",
+    SolidCraftNotFound => "solidcraft_panel.not_found",
+    SolidCraftFound => "solidcraft_panel.found",
+    SolidCraftTarget => "solidcraft_panel.target" [version],
+    SolidCraftAutomatic => "solidcraft_panel.automatic" [version],
+    SolidCraftDefault => "solidcraft_panel.default" [version],
+    SolidCraftNewest => "solidcraft_panel.newest" [version],
+    SolidCraftLegacy => "solidcraft_panel.legacy",
+    SolidCraftChoose => "solidcraft_panel.choose",
+    SolidCraftDownload => "solidcraft_panel.download",
+    SolidCraftFind => "solidcraft_panel.find",
+    SolidCraftInstalled => "solidcraft_panel.installed" [version],
+    SolidCraftAppOnly => "solidcraft_panel.app_only",
+    SolidCraftUpdate => "solidcraft_panel.update",
     ResultLosses => "result.losses",
     ResultDetails => "result.details",
     ResultDeveloper => "result.developer",
@@ -961,6 +980,16 @@ texts! {
     SendToAppConvertAgain => "send_to_app.convert_again",
     SendToAppReport => "send_to_app.report",
     SendToAppClose => "send_to_app.close",
+    /// One sentence under the heading of Dutchman Sync's first screen.
+    SyncWindowExplain => "sync_window.explain",
+    /// The line under a finished conversion offering Dutchman Sync.
+    SyncOfferNote => "sync_offer.note",
+    /// The button beside that line; it opens Dutchman Sync with the folders filled in.
+    SyncOfferButton => "sync_offer.button",
+    /// `{reason}` is the system's message, in English.
+    SyncOfferCannotOpen => "sync_offer.cannot_open" [reason],
+    /// The link beside the keep-up-to-date switch; opens the Dutchman Sync page of the guide.
+    HelpMenuAboutSync => "help_menu.about_sync",
 }
 
 /// A language the app has a catalog for.
@@ -1334,6 +1363,34 @@ mod tests {
             "body: Geometrie wird noch nicht unterstützt"
         );
         assert_eq!(super::result_text_in(super::Locale::De, "Paste the message. Dutchy replies with a private upload link (up to 300 MB)."), "Fügen Sie die Nachricht ein. Dutchy antwortet mit einem privaten Upload-Link (bis zu 300 MB).");
+    }
+
+    #[test]
+    fn result_row_actions_and_help_cards_have_german_text() {
+        for source in [
+            "Losses",
+            "Details",
+            "Developer details",
+            "Dropped",
+            "Degraded",
+            "Info",
+            "Save the full log…",
+            "Report this file…",
+            "Join our Discord",
+            "Open invite",
+            "Already in? Skip this step.",
+            "DM Dutchy",
+            "Copy and open DM",
+            "Please add a STEP export",
+            "Drag the file in (its folder is open).",
+        ] {
+            assert_eq!(result_text_in(Locale::En, source), source);
+            assert_ne!(result_text_in(Locale::De, source), source, "{source}");
+        }
+        assert_eq!(
+            result_text_in(Locale::De, "Paste the message. Dutchy replies with a private upload link for the tool library (24 hours)."),
+            "Fügen Sie die Nachricht ein. Dutchy antwortet mit einem privaten Upload-Link für die Werkzeugbibliothek (24 Stunden)."
+        );
     }
 
     use std::collections::BTreeSet;
