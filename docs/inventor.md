@@ -260,3 +260,8 @@ oblique `along` vector (with its angle in degrees from the oriented sketch norma
 from another direction kind. For another kind, it lists the kind and the direction
 and payload field names, without operand values. Keep the original geometry when
 that direction is not supported yet.
+
+Fillet and chamfer input witnesses can also be replayed when the only stored evaluation
+is after the blend. A whole-edge line or circle witness must match exactly one edge of
+the rebuilt input body; missing, ambiguous, or repeated matches stop that feature.
+Stored evaluations at or before the input remain authoritative.
