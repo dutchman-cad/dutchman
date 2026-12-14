@@ -2828,7 +2828,7 @@ mod tests {
         // Exercise the attribution forms the old primary-entity-only lookup missed.
         for entity in [
             None,
-            Some(ir.geometry.faces[0].id.clone()),
+            Some(ir.geometry.faces[0].id.to_string()),
             Some(format!("{}/definition/operation/profile", feature_id(3))),
         ] {
             use cadmpeg_ir::report::check::{Check, Finding, RuleName};

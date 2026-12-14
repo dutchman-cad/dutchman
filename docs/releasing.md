@@ -367,6 +367,10 @@ design's history through cadmpeg's design layer, which replaced the history-body
 drawing-kind APIs the earlier tagged fork stacks (`dutchman-pin-2026-12-09` and before) were kept for
 (https://github.com/dutchman-cad/dutchman/issues/1271).
 
+When adapting tests to cadmpeg 0.7.7, convert typed geometry IDs to strings at
+the validation finding boundary: `Finding.entity` still takes `Option<String>`.
+Keep coverage for absent entities, geometry IDs and operation paths.
+
 A stable release depends on cadmpeg at one commit of its `main` branch, taken from cadmpeg's
 own repository (`https://github.com/cadmpeg/cadmpeg`) and pinned as the same `rev` for every
 cadmpeg crate in the workspace `Cargo.toml`. Every pin PR gets the corpus comparison: CI builds the base and head release converters,
