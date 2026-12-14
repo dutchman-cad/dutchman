@@ -3,6 +3,57 @@ use super::json::{kind, payload, text, vector, xyz};
 use super::{parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
+/// A standalone path is not a solid coil: never invent a section to make one.
+pub(super) fn curve(
+    operation: &Value,
+    binder: &Binder<'_>,
+) -> Result<(Value, Vec<String>), String> {
+    let definition = operation
+        .get("definition")
+        .ok_or("its curve definition is missing")?;
+    if kind(definition) != Some("helix") {
+        return Err("this curve definition is not supported yet".into());
+    }
+    let helix = payload(definition);
+    let frame = helix
+        .pointer("/placement/resolved")
+        .filter(|v| !v.is_null())
+        .ok_or("its helix placement.resolved is missing")?;
+    for key in ["origin", "x_axis", "y_axis", "z_axis"] {
+        if frame
+            .get(key)
+            .and_then(vector)
+            .is_none_or(|v| v.iter().any(|n| !n.is_finite()))
+        {
+            return Err(format!(
+                "its helix placement {key} is missing or not finite"
+            ));
+        }
+    }
+    let radius = helix.get("radius").ok_or("its helix radius is missing")?;
+    binder
+        .number(radius)
+        .map_err(|e| format!("its helix radius is unresolved: {e}"))?;
+    let law = helix
+        .pointer("/shape/value/law")
+        .ok_or("its helix law values are missing")?;
+    let fields = match kind(law) {
+        Some("pitch_height") => ["pitch", "height"],
+        Some("pitch_turns") => ["pitch", "turns"],
+        Some("height_turns") => ["height", "turns"],
+        _ => return Err("its helix law is not supported yet".into()),
+    };
+    for key in fields {
+        let value = payload(law)
+            .get(key)
+            .ok_or_else(|| format!("its helix {key} is missing"))?;
+        binder
+            .number(value)
+            .map_err(|e| format!("its helix {key} is unresolved: {e}"))?;
+    }
+    Err("standalone helix curves are not supported yet: SolidCraft's coil requires a solid section profile; a curve cannot be replaced with a solid coil".into())
+}
+
 pub(super) fn project(
     operation: &Value,
     feature: &str,

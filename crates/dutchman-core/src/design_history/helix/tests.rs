@@ -72,3 +72,29 @@ fn parameter_laws_keep_the_binding_as_well_as_the_resolved_number() {
     assert_eq!(row["construction"]["pitch"], 5.0);
     assert_eq!(binder.take(), ["pitch"]);
 }
+
+#[test]
+fn standalone_helix_names_missing_operands_and_never_becomes_a_solid() {
+    let binder = Binder::new(&Value::Null);
+    let mut curve_op = json!({"definition":{"kind":"helix","value":{}}});
+    assert!(curve(&curve_op, &binder)
+        .unwrap_err()
+        .contains("placement.resolved"));
+    curve_op["definition"]["value"]["placement"] = document("pitch_height", "right")["design"]
+        ["features"][1]["definition"]["operation"]["value"]["helix"]["placement"]
+        .clone();
+    assert!(curve(&curve_op, &binder).unwrap_err().contains("radius"));
+    curve_op["definition"]["value"]["radius"] = json!({"kind":"literal","value":9.0});
+    assert!(curve(&curve_op, &binder)
+        .unwrap_err()
+        .contains("law values"));
+    curve_op["definition"]["value"]["shape"] = json!({"kind":"helix","value":{"law":{"kind":"pitch_turns","value":{"pitch":{"kind":"literal","value":3.0}}}}});
+    assert!(curve(&curve_op, &binder)
+        .unwrap_err()
+        .contains("turns is missing"));
+    curve_op["definition"]["value"]["shape"]["value"]["law"]["value"]["turns"] =
+        json!({"kind":"literal","value":2.0});
+    assert!(curve(&curve_op, &binder)
+        .unwrap_err()
+        .contains("standalone helix curves are not supported yet"));
+}
