@@ -3010,3 +3010,69 @@ fn public_projection_maps_whole_sketch_revolve_with_endpoint_points_and_datum_ax
         }
     }
 }
+
+#[test]
+fn extrusion_vectors_follow_the_selected_sketch_normal_and_span_side() {
+    for normal in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+        for opposite in [false, true] {
+            for (span, against, symmetric) in [
+                (blind(5.0), false, false),
+                (blind(-5.0), true, false),
+                (
+                    json!({"kind":"symmetric", "amount":lit(json!(8.0)), "measure":"total"}),
+                    false,
+                    true,
+                ),
+            ] {
+                let travel = normal.map(|v| if opposite { -v } else { v });
+                let mut op = extrude(1, Some(span), new_body());
+                op["value"]["direction"] = json!({"kind":"vector", "value":{
+                    "inputs":[], "after":[], "resolved_in":{},
+                    "resolved":{"x":travel[0], "y":travel[1], "z":travel[2]}}});
+                let (mut sketch, entities) = square_sketch(1, 1);
+                sketch["plane"] = frame([0.0; 3], normal, [1.0, 0.0, 0.0]);
+                let mut ir = design_only(
+                    vec![feature(1, "Block", op)],
+                    vec![(sketch, entities)],
+                    None,
+                );
+                let projected = project(&mut ir, &mut Report::default()).unwrap();
+                assert_eq!(projected.unprojected, 0);
+                let rows = rows(&ir);
+                let value = &operation(&rows[1])["value"];
+                assert_eq!(
+                    value["direction"]["kind"],
+                    if opposite ^ against {
+                        "reversed_profile_normal"
+                    } else {
+                        "profile_normal"
+                    }
+                );
+                assert_eq!(
+                    value["extent"]["kind"],
+                    if symmetric { "symmetric" } else { "one_sided" }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn oblique_and_unresolved_extrusion_vectors_remain_unprojected() {
+    for resolved in [
+        json!({"x":0.001,"y":0.0,"z":1.0}),
+        Value::Null,
+        json!({"x":0.0,"y":0.0,"z":0.0}),
+    ] {
+        let mut op = extrude(1, Some(blind(5.0)), new_body());
+        op["value"]["direction"] = json!({"kind":"vector", "value":{
+            "inputs":[], "after":[], "resolved_in":{}, "resolved":resolved}});
+        let mut ir = design_only(
+            vec![feature(1, "Block", op)],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let projected = project(&mut ir, &mut Report::default()).unwrap();
+        assert_eq!(projected.unprojected, 1);
+    }
+}

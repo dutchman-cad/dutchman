@@ -826,6 +826,35 @@ fn extrude(
                 }
             }
         }
+        Some(direction) if kind(direction) == Some("vector") => {
+            // Resolve by sketch identity, using the frame the profile mapper uses.
+            // Do not infer an orientation from names, final geometry, or a dot-product
+            // tolerance: only the normal and its exact negation are supported.
+            let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
+            let normal = sketches
+                .normal(sketch)
+                .ok_or("its profile normal is not resolved")?;
+            let construction = payload(direction);
+            let travel = construction
+                .get("resolved")
+                .and_then(vector)
+                .ok_or("its extrusion vector is not resolved")?;
+            if !normal.iter().chain(travel.iter()).all(|v| v.is_finite())
+                || normal.iter().all(|v| *v == 0.0)
+            {
+                return Err("its extrusion vector or profile normal is not supported yet".into());
+            }
+            if travel == normal {
+                Some(false)
+            } else if travel == normal.map(|v| -v) {
+                Some(true)
+            } else {
+                return Err(
+                    "its direction is not the profile normal, which is all that is projected yet"
+                        .into(),
+                );
+            }
+        }
         Some(_) => {
             return Err(
                 "its direction is not the profile normal, which is all that is projected yet"
