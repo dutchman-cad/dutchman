@@ -124,7 +124,7 @@ fn relative(locale: Locale, timestamp: Option<&str>) -> String {
 /// A design's status as its row shows it, from the engine's status word.
 fn status_text(locale: Locale, status: &str, percent: u8) -> String {
     let text = match status {
-        "onshape" => return dutchman::sync::ONSHAPE_STATUS.to_owned(),
+        "onshape" => Text::SyncWindowStatusOnshape,
         "updating" => {
             let percent = percent.min(100).to_string();
             return i18n::format(
@@ -567,6 +567,18 @@ impl eframe::App for Window {
     }
 }
 
+/// Builds the real Sync window with an explicit language and isolated state for UI tests.
+#[cfg(feature = "test-support")]
+pub fn first_screen_for_test(
+    cc: &eframe::CreationContext<'_>,
+    state_file: PathBuf,
+    german: bool,
+) -> impl eframe::App {
+    let mut window = Window::new(cc, state_file);
+    window.locale = if german { Locale::De } else { Locale::En };
+    window
+}
+
 /// Opens the window and returns when it is closed.
 pub fn run() -> Result<(), String> {
     let state_file = sync_state::path().ok_or("cannot find the per-user config folder")?;
@@ -770,20 +782,73 @@ mod tests {
     }
 
     #[test]
-    fn german_shows_english_until_its_sync_window_catalog_is_translated() {
-        let dir = tempfile::tempdir().unwrap();
-        let missing = dir.path().join("missing").to_string_lossy().into_owned();
+    fn german_sync_status_and_validation() {
         assert_eq!(
-            check(Locale::De, &missing, "/o"),
-            check(Locale::En, &missing, "/o")
+            check(Locale::De, "", ""),
+            Err("Wählen Sie den Ordner mit Ihren CAD-Dateien.".into())
         );
-        for status in ["changed", "updating", "failed", "missing", "up_to_date", ""] {
-            assert_eq!(
-                status_text(Locale::De, status, 7),
-                status_text(Locale::En, status, 7)
+        assert_eq!(relative(Locale::De, None), "Nie");
+        for (status, expected) in [
+            ("changed", "Quelle geändert"),
+            ("updating", "Wird aktualisiert… 7%"),
+            ("failed", "Aktualisierung fehlgeschlagen"),
+            ("missing", "Quelle fehlt"),
+            ("up_to_date", "Aktuell"),
+            ("", "Noch nicht geprüft"),
+            (
+                "onshape",
+                "Onshape-Quelle: Zum Aktualisieren erneut abrufen",
+            ),
+        ] {
+            assert_eq!(status_text(Locale::De, status, 7), expected);
+        }
+    }
+
+    #[test]
+    fn german_first_screen_fits() {
+        german_first_screen(None);
+    }
+
+    fn german_first_screen(screenshot: Option<&Path>) {
+        use egui_kittest::kittest::Queryable;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join(sync_state::FILE_NAME);
+        let size = egui::vec2(1280.0, 800.0);
+        let mut harness = egui_kittest::Harness::builder()
+            .with_size(size)
+            .build_eframe(move |cc| {
+                let mut window = Window::new(cc, file);
+                window.locale = Locale::De;
+                window
+            });
+        harness.run_steps(3);
+        let bounds = egui::Rect::from_min_size(egui::Pos2::ZERO, size);
+        for label in [
+            "Wählen Sie einen CAD-Ordner zum automatischen Konvertieren",
+            "Quellordner",
+            "Ausgabeordner",
+            "Starten",
+            "Dutchman Sync bei der Anmeldung starten",
+        ] {
+            assert!(
+                bounds.contains_rect(harness.get_by_label(label).rect()),
+                "{label}"
             );
         }
-        assert_eq!(relative(Locale::De, None), relative(Locale::En, None));
+        assert_eq!(harness.query_all_by_label("Wählen…").count(), 2);
+        for button in harness.query_all_by_label("Wählen…") {
+            assert!(bounds.contains_rect(button.rect()));
+        }
+        harness.get_by_label("Starten").click();
+        harness.run_steps(2);
+        assert!(bounds.contains_rect(
+            harness
+                .get_by_label("Wählen Sie den Ordner mit Ihren CAD-Dateien.")
+                .rect()
+        ));
+        if let Some(path) = screenshot {
+            harness.render().unwrap().save(path).unwrap();
+        }
     }
 
     #[test]
@@ -791,6 +856,7 @@ mod tests {
     fn sync_window_screenshots() {
         let out = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
         std::fs::create_dir_all(&out).unwrap();
+        german_first_screen(Some(&out.join("sync-first-screen-de.png")));
         for (german, code) in [(false, "en"), (true, "de")] {
             for (theme, name) in [
                 (egui::ThemePreference::Light, "light"),
@@ -813,6 +879,7 @@ mod tests {
                     .build_eframe(move |cc| {
                         let mut window = Window::new(cc, file);
                         if german {
+                            window.locale = Locale::De;
                             for folder in &mut window.state.folders {
                                 if let Some(design) = folder.designs.first_mut() {
                                     design.design = "/demo/Converted/Befestigungswinkel.sc".into();
