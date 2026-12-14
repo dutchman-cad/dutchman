@@ -2621,3 +2621,9 @@ point in history, `losses[]` includes an `Info` note with code
 inference explanation in `message`. This uses existing report fields; the schema
 is unchanged. A first join that starts an empty part and refused ambiguous targets
 do not receive this note.
+
+Extrusion direction refusal text distinguishes an oblique `along` vector by its
+angle in degrees from the oriented profile normal, and unsupported direction kinds
+by their kind and direction/payload field names. Operand values are omitted from
+the kind diagnostic. These reasons use existing history and loss fields; report
+schemas are unchanged.

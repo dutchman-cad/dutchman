@@ -119,3 +119,13 @@ The single-body timeline proof requires explicitly active body-affecting predece
 false suppression), a profile on the sole new-body extrusion or revolution, and
 no earlier operation with an unknown body-count effect. Missing suppression is
 refused by name; Solid Edge can leave that state unread for some feature classes.
+
+For SolidCraft 0.53.0 or newer, resolved one-sided revolve history preserves literal
+negative angles by reversing the proven sweep direction. Zero angles, turns beyond
+a full revolution, and signed two-sided ends without a proven angular start retain
+the stored geometry. Chamfer reference
+faces and unordered Along stations remain unsupported. SolidCraft 0.63 and 0.64
+provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-face
+selector by identity or point: `flip` switches between the face facing most upward
+and the other face. A stated source reference face therefore retains a named
+refusal rather than being discarded.

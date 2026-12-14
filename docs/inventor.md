@@ -248,3 +248,15 @@ construction. The original geometry remains the fallback.
 
 When no placement survives, the error includes counts for the leading lookup, read, or
 transform reasons. Supply the project folder with `--search DIR` and check these reasons.
+
+Resolved `along` extrusion directions can be projected when their normalized vectors
+are parallel or antiparallel to the selected sketch's resolved normal, allowing a
+dot-product error of at most `1e-12`. An antiparallel vector reverses the extrusion;
+negative and symmetric spans retain their stated side semantics. Oblique vectors
+and unresolved directions remain unsupported.
+
+When an extrusion direction cannot be projected, the report distinguishes an
+oblique `along` vector (with its angle in degrees from the oriented sketch normal)
+from another direction kind. For another kind, it lists the kind and the direction
+and payload field names, without operand values. Keep the original geometry when
+that direction is not supported yet.

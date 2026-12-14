@@ -402,7 +402,12 @@ fn revolves_state_a_full_and_a_partial_turn() {
         json!({"kind": "between", "start": {"kind": "at_origin"},
             "end": {"kind": "amount", "value": lit(json!(v))}})
     };
-    for turn in [std::f64::consts::TAU, std::f64::consts::FRAC_PI_3] {
+    for turn in [
+        std::f64::consts::TAU,
+        std::f64::consts::FRAC_PI_3,
+        -std::f64::consts::FRAC_PI_3,
+        -std::f64::consts::TAU,
+    ] {
         let mut ir = design_only(
             vec![feature(1, "Ring", revolve(1, amount(turn)))],
             vec![square_sketch(1, 1)],
@@ -3073,5 +3078,131 @@ fn public_projection_maps_whole_sketch_revolve_with_endpoint_points_and_datum_ax
         for edge in boundary.as_array().unwrap() {
             assert!(!edge["entity"].as_str().unwrap().contains("endpoint"));
         }
+    }
+}
+
+#[test]
+fn extrusion_vectors_follow_the_selected_sketch_normal_and_span_side() {
+    for normal in [[0.0_f64, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+        for (opposite, noise) in [(false, 0.0), (false, 1e-13), (true, 0.0), (true, 1e-13)] {
+            for (span, against, symmetric) in [
+                (blind(5.0), false, false),
+                (blind(-5.0), true, false),
+                (
+                    json!({"kind":"symmetric", "amount":lit(json!(8.0)), "measure":"total"}),
+                    false,
+                    true,
+                ),
+            ] {
+                let mut travel = normal.map(|v| if opposite { -v } else { v });
+                travel[0] = noise;
+                let [x, y, z] = travel;
+                let length = x.hypot(y).hypot(z);
+                let travel = travel.map(|v| v / length);
+                let mut op = extrude(1, Some(span), new_body());
+                op["value"]["direction"] = json!({"kind":"along", "direction":{
+                    "inputs":[], "after":[], "resolved_in":{},
+                    "resolved":{"x":travel[0], "y":travel[1], "z":travel[2]}}});
+                let (mut sketch, entities) = square_sketch(1, 1);
+                sketch["plane"] = frame([0.0; 3], normal, [1.0, 0.0, 0.0]);
+                let mut ir = design_only(
+                    vec![feature(1, "Block", op)],
+                    vec![(sketch, entities)],
+                    None,
+                );
+                let projected = project(&mut ir, &mut Report::default()).unwrap();
+                assert_eq!(projected.unprojected, 0);
+                let rows = rows(&ir);
+                let value = &operation(&rows[1])["value"];
+                assert_eq!(
+                    value["direction"]["kind"],
+                    if opposite ^ against {
+                        "reversed_profile_normal"
+                    } else {
+                        "profile_normal"
+                    }
+                );
+                assert_eq!(
+                    value["extent"]["kind"],
+                    if symmetric { "symmetric" } else { "one_sided" }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn oblique_extrusion_vectors_remain_unprojected() {
+    let length = 0.001_f64.hypot(1.0);
+    for resolved in [
+        Some(json!({"x":0.001 / length,"y":0.0,"z":1.0 / length})),
+        Some(json!({"x":1.0,"y":0.0,"z":0.0})),
+    ] {
+        let mut op = extrude(1, Some(blind(5.0)), new_body());
+        op["value"]["direction"] = json!({"kind":"along", "direction":{
+            "inputs":[], "after":[], "resolved_in":{}}});
+        if let Some(resolved) = resolved {
+            op["value"]["direction"]["direction"]["resolved"] = resolved;
+        }
+        let mut ir = design_only(
+            vec![feature(1, "Block", op)],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        let projected = project(&mut ir, &mut Report::default()).unwrap();
+        assert_eq!(projected.unprojected, 1);
+    }
+}
+
+#[test]
+fn unsupported_extrusion_direction_names_only_kind_and_field_names() {
+    let direction = json!({"kind":"synthetic_axis", "value":{
+        "reference":"private operand", "resolved":{"x":0.0,"y":0.0,"z":1.0}
+    }});
+    assert_eq!(super::ops::extrusion_direction_refusal(&direction),
+        "its extrusion direction kind synthetic_axis is not supported yet (fields: [kind, value]; payload fields: [reference, resolved])");
+    assert_eq!(super::ops::extrusion_direction_refusal(&Value::Null),
+        "its extrusion direction kind unstated is not supported yet (fields: []; payload fields: [])");
+}
+
+#[test]
+fn oblique_extrusion_refusal_reports_the_direction_angle() {
+    let mut op = extrude(1, Some(blind(5.0)), new_body());
+    op["value"]["direction"] = json!({"kind":"along", "direction":{
+        "inputs":[], "after":[], "resolved_in":{},
+        "resolved":{"x":1.0,"y":0.0,"z":0.0}}});
+    let mut ir = design_only(
+        vec![feature(1, "Block", op)],
+        vec![square_sketch(1, 1)],
+        None,
+    );
+    let mut report = Report::default();
+    let projected = project(&mut ir, &mut report).unwrap();
+    assert_eq!(projected.unprojected, 1);
+    assert!(report.losses().iter().any(|loss| loss.detail.contains(
+        "its extrusion direction kind along is 90.000000000 degrees from the profile normal; oblique extrusion is not supported yet"
+    )));
+}
+
+#[test]
+fn a_missing_extrusion_vector_is_refused_at_the_projection_boundary() {
+    // Exercise unresolved wire operands directly: typed CADIR may reject a
+    // construction without either a resolved value or construction inputs.
+    let ir = block(Some(blind(5.0)));
+    let wire = crate::ir_wire::to_value(&ir).unwrap();
+    let design = &wire["design"];
+    let plan = super::Plan::new(design).unwrap();
+    let sketches = super::sketch::Sketches::new(design);
+    let binder = super::parameters::Binder::new(design);
+    for resolved in [None, Some(Value::Null)] {
+        let mut op = extrude(1, Some(blind(5.0)), new_body());
+        op["value"]["direction"] = json!({"kind":"along", "direction":{
+            "inputs":[], "after":[], "resolved_in":{}}});
+        if let Some(resolved) = resolved {
+            op["value"]["direction"]["direction"]["resolved"] = resolved;
+        }
+        let error =
+            super::ops::project(&op, &feature_id(1), &plan, &sketches, &binder).unwrap_err();
+        assert_eq!(error, "its extrusion vector is not resolved");
     }
 }

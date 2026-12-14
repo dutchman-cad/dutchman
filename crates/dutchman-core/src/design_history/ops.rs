@@ -878,6 +878,41 @@ fn extrude_draft(
     Ok(())
 }
 
+/// Name the unsupported wire variant and schema fields, without operand values.
+pub(super) fn extrusion_direction_refusal(direction: &Value) -> String {
+    let fields = |value: &Value| {
+        let mut names = value
+            .as_object()
+            .map(|fields| fields.keys().map(String::as_str).collect::<Vec<_>>())
+            .unwrap_or_default();
+        names.sort_unstable();
+        names.join(", ")
+    };
+    format!(
+        "its extrusion direction kind {} is not supported yet (fields: [{}]; payload fields: [{}])",
+        kind(direction).unwrap_or("unstated"),
+        fields(direction),
+        fields(payload(direction)),
+    )
+}
+
+/// Normalize without overflowing or underflowing the source vector's length.
+fn extrusion_unit(v: [f64; 3]) -> Result<[f64; 3], String> {
+    if !v.iter().all(|part| part.is_finite()) {
+        return Err("its extrusion vector or profile normal is not supported yet".into());
+    }
+    let scale = v
+        .iter()
+        .fold(0.0_f64, |largest, part| largest.max(part.abs()));
+    if scale == 0.0 {
+        return Err("its extrusion vector or profile normal is not supported yet".into());
+    }
+    let scaled = v.map(|part| part / scale);
+    let [x, y, z] = scaled;
+    let length = x.hypot(y).hypot(z);
+    Ok(scaled.map(|part| part / length))
+}
+
 fn extrude(
     operation: &Value,
     feature: &str,
@@ -928,12 +963,31 @@ fn extrude(
                 }
             }
         }
-        Some(_) => {
-            return Err(
-                "its direction is not the profile normal, which is all that is projected yet"
-                    .to_owned(),
-            )
+        Some(direction) if kind(direction) == Some("along") => {
+            // Resolve by sketch identity using the same frame as the profile mapper.
+            let (sketch, _) = profile(operation.get("profile"), feature, plan, sketches)?;
+            let normal = sketches
+                .normal(sketch)
+                .ok_or("its profile normal is not resolved")?;
+            let travel = direction
+                .pointer("/direction/resolved")
+                .and_then(vector)
+                .ok_or("its extrusion vector is not resolved")?;
+            let normal = extrusion_unit(normal)?;
+            let travel = extrusion_unit(travel)?;
+            let dot: f64 = normal.iter().zip(travel).map(|(a, b)| a * b).sum();
+            // The design projector has no shared angular tolerance. Permit only
+            // roundoff near parallel unit vectors, with a dot-product error of 1e-12.
+            if dot.abs() >= 1.0 - 1e-12 {
+                Some(dot < 0.0)
+            } else {
+                let angle = dot.clamp(-1.0, 1.0).acos().to_degrees();
+                return Err(format!(
+                    "its extrusion direction kind along is {angle:.9} degrees from the profile normal; oblique extrusion is not supported yet"
+                ));
+            }
         }
+        Some(direction) => return Err(extrusion_direction_refusal(direction)),
     };
     match operation.get("origin") {
         None => {}
@@ -1254,7 +1308,7 @@ fn blend(
             } else {
                 refuse_blend_stated(kind, set, &["edges", "size", "flip", "reference"], &[])?;
                 if set.get("reference").is_some() {
-                    return Err("its chamfer reference face is not supported yet".into());
+                    return Err("its chamfer reference face is not supported yet: SolidCraft has no reference-face selector for distance2 or angle; flip only switches the face facing most upward and the other face".into());
                 }
                 if let Some(value) = set.get("flip") {
                     if flip.as_ref().is_some_and(|previous| previous != value) {
@@ -2644,6 +2698,38 @@ mod profile_endpoint_point_tests {
                     assert_eq!(sketch["profiles"][0].as_array().unwrap().len(), 4);
                 }
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod chamfer_reference_tests {
+    use super::*;
+
+    #[test]
+    fn explicit_chamfer_reference_faces_name_the_missing_target_selector() {
+        let design = Value::Null;
+        let binder = Binder::new(&design);
+        for size in [
+            json!({"kind":"distances","value":{"first":{"kind":"literal","value":1.0},"second":{"kind":"literal","value":2.0}}}),
+            json!({"kind":"distance_angle","value":{"distance":{"kind":"literal","value":1.0},"angle":{"kind":"literal","value":0.6}}}),
+        ] {
+            let operation = json!({"sets":[{"edges":{},"size":size,
+                "reference":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                    "target":{"kind":"entity","value":"test:geometry:face#1"}}]}}}]});
+            let error = blend(
+                "chamfer",
+                &operation,
+                "test:design:feature#1",
+                &[],
+                false,
+                &binder,
+            )
+            .unwrap_err();
+            assert!(
+                error.contains("no reference-face selector for distance2 or angle"),
+                "{error}"
+            );
         }
     }
 }
