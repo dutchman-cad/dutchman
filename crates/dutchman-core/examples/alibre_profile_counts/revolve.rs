@@ -118,13 +118,23 @@ pub fn counts(design: &Value, operation: &Value) -> Value {
         .collect();
     let mut kinds = BTreeMap::<&str, usize>::new();
     for e in &entities {
-        let kind = match e.pointer("/definition/value/kind").and_then(Value::as_str) {
-            Some(
-                k @ ("line" | "circle" | "arc" | "ellipse" | "elliptical_arc" | "nurbs" | "point"
-                | "reference_line"),
-            ) => k,
-            _ => "other",
-        };
+        let kind = e
+            .pointer("/definition/value/kind")
+            .and_then(Value::as_str)
+            .filter(|k| {
+                matches!(
+                    *k,
+                    "line"
+                        | "circle"
+                        | "arc"
+                        | "ellipse"
+                        | "elliptical_arc"
+                        | "nurbs"
+                        | "point"
+                        | "reference_line"
+                )
+            })
+            .unwrap_or("other");
         *kinds.entry(kind).or_default() += 1;
     }
     let axis_ids: Vec<_> = operation
