@@ -538,10 +538,11 @@ mod tests {
     }
 
     #[test]
-    fn a_closed_shell_report_does_not_change_the_written_geometry() {
+    fn an_incomplete_shell_report_does_not_change_the_written_geometry() {
         let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
-        // Leave the shell's face list alone: one referenced face is absent, so the
-        // writer emits the surviving five faces as a closed shell with a gap.
+        // Leave the shell's face list alone: one referenced face is absent.
+        // cadmpeg writes the surviving faces as an open sheet and reports the
+        // reduction; diagnostics must preserve that output exactly.
         ir.geometry.faces.pop();
         let model = Model {
             ir,
@@ -560,15 +561,19 @@ mod tests {
         let mut report = Report::default();
         let written = restate(&model, &mut report).unwrap();
         assert_eq!(written, original);
-        assert_eq!(open_closed_shells(&written), (1, 4));
+        assert!(written.contains("SHELL_BASED_SURFACE_MODEL"));
+        assert_eq!(open_closed_shells(&written), (0, 0));
         assert!(report.losses().iter().any(|loss| {
             loss.stage == Stage::Write
                 && loss.severity == Severity::Degraded
                 && loss.subject == "geometry"
                 && loss
                     .detail
-                    .starts_with("1 closed shell(s) in the STEP restatement leave 4 edge(s)")
+                    .starts_with("1 solid region converted to an open sheet")
         }));
+        assert!(!report.losses().iter().any(|loss| loss
+            .detail
+            .contains("closed shell(s) in the STEP restatement")));
     }
 
     #[test]
