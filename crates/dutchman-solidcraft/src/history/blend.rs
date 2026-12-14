@@ -986,7 +986,14 @@ pub(super) fn historical(
         .get("edge_geometry")
         .and_then(Value::as_array)
         .filter(|geometry| !geometry.is_empty())
-        .ok_or("its input edge geometry is missing")?;
+        .ok_or_else(|| {
+            if std::env::var_os("DUTCHMAN_SW_BLEND_PROBE").is_some() {
+                eprintln!("sw_blend_probe path=blend::historical stop=edge_geometry_missing selection=historical members={} edge_geometry_present={} edge_geometry_items={}",
+                    members.len(), state.get("edge_geometry").is_some(),
+                    state.get("edge_geometry").and_then(Value::as_array).map_or(0, Vec::len));
+            }
+            "its input edge geometry is missing"
+        })?;
     if members.len() > 10_000 || geometry.len() > 10_000 {
         return Err("its input topology exceeds the blend resolution limit".to_owned());
     }
