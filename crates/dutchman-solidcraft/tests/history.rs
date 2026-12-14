@@ -6308,9 +6308,9 @@ fn a_hole_touching_its_square_keeps_the_refusal_before_solidcraft_054() {
         format!("{report:?}").contains("does not close unambiguously"),
         "{report:?}"
     );
-    // The default target (0.60 when no SolidCraft is installed) is past 0.54, so it rebuilds
-    // the pinched region instead of refusing it.
-    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    // The fallback default target, 0.60, is past 0.54, so it rebuilds the pinched region
+    // instead of refusing it. Name it explicitly: an installed CLI can change the default.
+    let writer = pinched_region_writer("0.60.0".parse().unwrap());
     let (_, report) = convert(&tangent_hole_history(), &writer);
     assert!(
         !format!("{report:?}").contains("does not close unambiguously"),

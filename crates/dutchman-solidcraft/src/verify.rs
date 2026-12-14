@@ -733,12 +733,15 @@ pub fn solidcraft_status(target: SolidCraftVersion, found: Option<&str>) -> &'st
         return "none_found";
     };
     let release = found;
-    let [major, minor, _] = found;
+    let [major, minor, patch] = found;
     let found = [major, minor];
-    let [old_major, old_minor, _] = OLDEST_SOLIDCRAFT;
+    // The release parser refuses anything below the opens-in floor, patch included.
+    let below_floor = format!("{major}.{minor}.{patch}")
+        .parse::<SolidCraftVersion>()
+        .is_err();
     if found > NEWEST_SOLIDCRAFT {
         "newer"
-    } else if found < [old_major, old_minor] {
+    } else if below_floor {
         "too_old"
     } else if release < target.0 {
         "older_than_target"

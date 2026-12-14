@@ -70,7 +70,7 @@ The [Dutchman add-on for FreeCAD](https://github.com/dutchman-cad/freecad-addon)
 - **SolidCraft 0.60 is the default target; older targets down to 0.18.2 remain selectable.** Pick a newer target with `--solidcraft-version`. On Linux, Dutchman finds a Flatpak install of SolidCraft by itself.
 - **Electronics module 0.3.0:** Plain Gerber sets open by their file names, drill plating comes from KiCad's `-PTH`/`-NPTH` names, and Altium flex and rigid-flex boards open as flat boards.
 - **Larger Onshape assemblies fetch:** Parts used many times count once toward Onshape's limit, and parts from other documents, standard fasteners included, come with their geometry.
-- **More history stays editable:** Fusion through-all holes and two-sided extrudes, Inventor angle dimensions, Alibre planes and parameter-driven extrusions, and SolidWorks sketch blocks now rebuild. Solid Edge assemblies load their linked parts from disk.
+- **More history stays editable:** Fusion through-all holes and two-sided extrudes, Inventor angle dimensions, Alibre planes, Alibre parameter-driven extrusions, and SolidWorks sketch blocks now rebuild. Solid Edge assemblies load their linked parts from disk.
 - **Clearer progress and reports:** The SolidCraft plugin shows which feature it is mapping, and a design that can't be rebuilt is reported as flattened with the reason.
 - **Onshape Part Studio links fetch again:** Dutchman 0.5.1 and 0.5.2 stopped Part Studio fetches with a privacy error, because a table of feature creation IDs in the fetched snapshot was mistaken for account data.
 
