@@ -123,17 +123,17 @@ impl<'a> Sketches<'a> {
         text(row, "sketch")
     }
 
-    /// Exact identities win; a member qualifier may be omitted only for a unique match.
+    /// Exact identities win; normalized escaping and member qualifiers require a unique match.
     fn entity(&self, id: &str) -> Option<&'a Value> {
         let all = || self.entities.values().flatten().copied();
         let mut exact = all().filter(|row| text(row, "id") == Some(id));
         if let Some(row) = exact.next() {
             return exact.next().is_none().then_some(row);
         }
-        let wanted = super::parameters::unqualified(id);
+        let wanted = reference_identity(id);
         let mut near = all().filter(|row| {
             text(row, "id")
-                .is_some_and(|candidate| super::parameters::unqualified(candidate) == wanted)
+                .is_some_and(|candidate| reference_identity(candidate) == wanted)
         });
         let row = near.next()?;
         near.next().is_none().then_some(row)
@@ -818,6 +818,38 @@ impl Sketches<'_> {
     }
 }
 
+/// Normalize the escaping of design identities, after removing a member qualifier.
+/// Two passes cover an escaped percent sign without repeatedly decoding arbitrary input.
+fn reference_identity(id: &str) -> String {
+    let mut decoded = super::parameters::unqualified(id).into_owned();
+    for _ in 0..2 {
+        let mut bytes = decoded.bytes();
+        let mut out = Vec::with_capacity(decoded.len());
+        while let Some(byte) = bytes.next() {
+            if byte == b'%' {
+                let mut lookahead = bytes.clone();
+                let hex = |b: u8| char::from(b).to_digit(16);
+                if let Some(value) = lookahead.next().and_then(hex).and_then(|a| {
+                    lookahead.next().and_then(hex).map(|b| (a * 16 + b) as u8)
+                }) {
+                    bytes = lookahead;
+                    out.push(value);
+                    continue;
+                }
+            }
+            out.push(byte);
+        }
+        let Ok(next) = String::from_utf8(out) else {
+            break;
+        };
+        if next == decoded {
+            break;
+        }
+        decoded = next;
+    }
+    decoded
+}
+
 /// Profile consumers keep the mapper's profile indices for whole, hole-free loops.
 /// Shared selection projection retains regions, including holes and trimmed boundaries.
 pub(super) fn whole_loops_as_profiles(selected: Value) -> Value {
@@ -1193,6 +1225,43 @@ mod selection_tests {
             assert_eq!(Sketches::new(&design).sketch_of(&qualified), None);
             assert_eq!(Sketches::new(&design).sketch_of(&format!("{id}9")), None);
         }
+    }
+
+    #[test]
+    fn fragment_reference_identity_decodes_single_and_double_escapes() {
+        let local = "model:sketch-entity#7:f3d%3Amodel%40FusionAssetName%5BActive%5D%2FFusionDesignSegmentType%2Fsynthetic%3A0";
+        let id = format!("f3d:{local}");
+        let double = id.replace('%', "%25");
+        assert_eq!(reference_identity(&id), reference_identity(&double));
+        assert_eq!(
+            reference_identity("f3d:model:sketch-entity#7:%GG%"),
+            "f3d:model:sketch-entity#7:%GG%"
+        );
+        let mut design = json!({"sketch_entities":[{"id":id,"sketch":"synthetic:design:sketch#1"}]});
+        assert_eq!(
+            Sketches::new(&design).sketch_of(&double),
+            Some("synthetic:design:sketch#1")
+        );
+        let selection = json!({"picks":{"value":[{"target":{
+            "kind":"sketch_entity","value":double}}]}});
+        assert_eq!(
+            Sketches::new(&design).selected(&selection, "synthetic:design:sketch#1")
+                ["value"]["entities"],
+            json!([id])
+        );
+        assert_eq!(
+            Sketches::new(&design).sketch_of(&double.replace("#7:", "#8:")),
+            None
+        );
+        design["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":format!("f3d:member@{local}"),"sketch":"synthetic:design:sketch#2"}));
+        assert_eq!(Sketches::new(&design).sketch_of(&double), None);
+        assert_eq!(
+            Sketches::new(&design).sketch_of(&id),
+            Some("synthetic:design:sketch#1")
+        );
     }
 
     use super::*;
