@@ -557,3 +557,57 @@ fn physical_faces(sketch: &str, model: &History, budget: &mut Budget) -> Mapping
     }
     Ok(result)
 }
+
+pub(super) fn filtered_profile(
+    sketch: &str,
+    model: &History,
+    budget: &mut Budget,
+) -> Mapping<Value> {
+    let faces = physical_faces(sketch, model, budget)?;
+    let mut regions = Vec::new();
+    for (index, rings) in faces.iter().enumerate() {
+        let outer = rings.first().ok_or(REFUSED)?;
+        let point = outer.edges.first().ok_or(REFUSED)?.0.a;
+        let mut nested = false;
+        for (other_index, other) in faces.iter().enumerate() {
+            if index == other_index {
+                continue;
+            }
+            let container = other.first().ok_or(REFUSED)?;
+            budget.work(
+                outer
+                    .edges
+                    .len()
+                    .checked_mul(container.edges.len())
+                    .ok_or(BUDGET_LOSS)?,
+            )?;
+            // Adjacent faces share boundary fragments, but neither encloses the other.
+            if outer.edges.iter().any(|(a, _)| {
+                container
+                    .edges
+                    .iter()
+                    .any(|(b, _)| a.id == b.id && a.range == b.range)
+            }) {
+                continue;
+            }
+            admit_separate_rings(outer, container)?;
+            nested |= container.contains(point)?;
+        }
+        if nested {
+            continue;
+        }
+        let mut edges = Vec::new();
+        for (edge, reverse) in rings.iter().flat_map(|r| &r.edges) {
+            budget.boundary(edge)?;
+            let mut edge = edge.clone();
+            edge.side = if *reverse { -1 } else { 1 };
+            edges.push(edge);
+        }
+        budget.work(edges.len().checked_mul(edges.len()).ok_or(BUDGET_LOSS)?)?;
+        regions.push(region(edges)?);
+    }
+    if regions.is_empty() {
+        return Err(REFUSED.into());
+    }
+    Ok(json!({"kind":"sketch_regions","value":{"sketch":sketch,"regions":regions}}))
+}

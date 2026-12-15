@@ -828,3 +828,8 @@ Captured derived Part Studios retain their linked companion designs when read th
 cadmpeg's typed design history. Reusing a captured studio preserves its design for
 each insert. A reference that was not captured keeps a named message and the final
 geometry; fetch a new bundle with its referenced studio to include the companion.
+
+Whole-sketch region queries that filter inner loops recover the outermost bounded
+physical faces and retain their holes. Recovery uses the same closed-boundary
+proof as explicit region selections. Ambiguous or intersecting boundaries that
+cannot be proved still report a named unsupported reason.

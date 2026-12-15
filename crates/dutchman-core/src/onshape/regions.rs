@@ -2073,6 +2073,20 @@ fn segment_in_hole(edge: &Edge, hole: &Ring) -> Mapping<bool> {
     }))
 }
 
+/// Resolve the bounded faces that are not enclosed by another sketch face.
+pub(super) fn filtered_profile(
+    native: &str,
+    model: &History,
+    inputs: &topology::Inputs<'_>,
+) -> Mapping<Value> {
+    let mut recovery = inputs
+        .regions
+        .try_borrow_mut()
+        .map_err(|_| "the sketch-region recovery state is already in use")?;
+    recovery.check()?;
+    physical::filtered_profile(&id("sketch", native), model, &mut recovery.budget)
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
