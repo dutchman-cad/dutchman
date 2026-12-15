@@ -1842,6 +1842,12 @@ message in the corresponding schema, so even error responses do not reveal sourc
 
 ## `dutchman.doctor/1` and `dutchman.compare-step/1`
 
+Private doctor `complete.json` checkpoints include `checkpoint_schema`
+(`dutchman.doctor-checkpoint/2`). Earlier or unreadable checkpoints are rechecked.
+Reuse depends on source and referenced-file metadata rather than unrelated folder
+entries; project ZIPs are fingerprinted as a whole. These private files are not
+part of the anonymous report schema.
+
 `doctor` writes and returns an anonymous report. `ok` means orchestration completed
 without planning or checkpoint errors, not that every conversion succeeded or all
 checks passed. `files` contains numbered `file`, `converted`, `check_status`,

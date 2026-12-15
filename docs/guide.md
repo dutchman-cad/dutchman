@@ -993,8 +993,11 @@ folders and project ZIPs with the same rules as `convert-all`: top-level assembl
 their referenced parts, and unused parts. It converts in isolated workers, then runs
 part diagnosis. `--memory-mb` is the total converter budget, divided across concurrent
 designs; CPU availability caps `--jobs`. `--time-limit 5m` limits each diagnose part.
-Run the same command again to resume. Completed checks are reused when the project
-inventory, choices, budgets, and matching STEP metadata agree. Keep the output outside
+Run the same command again to resume. Completed checks are reused when the
+source and referenced-file metadata, choices, budgets, and matching STEP metadata agree.
+Changing an unrelated design keeps completed checks for unchanged designs. ZIP changes
+recheck the archive. Unreadable or older saved checks are rechecked automatically;
+run the same command again after an interruption. Keep the output outside
 the input folder. Default output is a stable sibling named `designs (Doctor)`.
 
 Only `checked/report.json` is anonymous. Converted designs, `local-key.json` and
