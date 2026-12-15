@@ -217,3 +217,113 @@ fn totals_keep_zero_categories_and_count_retained_outcomes() {
         assert!(csv.starts_with("Input path,Output path,Outcome,First reason\r\n"));
     }
 }
+
+/// The numbers in "N converted, N failed, N skipped" lines.
+fn summary_counts(line: &str) -> Vec<(String, u64)> {
+    line.split(", ")
+        .map(|part| {
+            let (n, word) = part.split_once(' ').unwrap();
+            (
+                word.split(' ').next().unwrap().to_owned(),
+                n.parse().unwrap(),
+            )
+        })
+        .collect()
+}
+
+#[test]
+fn convert_all_summary_line_matches_the_json_totals_and_the_rows() {
+    let fixtures = format!(
+        "{}/../dutchman-core/tests/fixtures",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let folder = tempfile::tempdir().unwrap();
+    let project = folder.path().join("project");
+    std::fs::create_dir_all(project.join("parts")).unwrap();
+    std::fs::copy(
+        format!("{fixtures}/generated_unit_cube.f3d"),
+        project.join("cube.f3d"),
+    )
+    .unwrap();
+    std::fs::copy(
+        format!("{fixtures}/synthetic_cube.ipt"),
+        project.join("parts/block.ipt"),
+    )
+    .unwrap();
+    std::fs::write(project.join("parts/broken.f3d"), [0xffu8; 256]).unwrap();
+    std::fs::write(project.join("notes.txt"), b"not a design").unwrap();
+    std::fs::write(project.join("readme.md"), b"not a design").unwrap();
+    let out_dir = folder.path().join("out");
+    let missing = folder.path().join("missing.f3d");
+    let run = |json: bool| {
+        let mut command = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman"));
+        command
+            .env("DUTCHMAN_NO_TRASH", "1")
+            .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+            .args(["convert-all", "--no-verify", "--replace", "--out-dir"])
+            .arg(&out_dir)
+            .arg(&project)
+            .arg(&missing);
+        if json {
+            command.arg("--json");
+        }
+        command.output().unwrap()
+    };
+    let json: Value = serde_json::from_slice(&run(true).stdout).unwrap();
+    let text = String::from_utf8(run(false).stdout).unwrap();
+
+    let results = json["results"].as_array().unwrap();
+    let ok = results.iter().filter(|r| r["ok"] == json!(true)).count() as u64;
+    let bad = results.len() as u64 - ok;
+    assert_eq!(
+        (json["converted"].as_u64(), json["failed"].as_u64()),
+        (Some(ok), Some(bad))
+    );
+    assert!(
+        ok > 0 && bad > 0 && json["skipped"].as_u64() > Some(0),
+        "{json}"
+    );
+
+    // The rows of the text report: one per result.
+    let rows = |prefix: &str| text.lines().filter(|l| l.starts_with(prefix)).count() as u64;
+    assert_eq!(rows("converted "), ok, "{text}");
+    assert_eq!(rows("failed "), bad, "{text}");
+
+    // The summary line, whatever its wording, carries the same numbers as the JSON.
+    let line = text
+        .lines()
+        .find(|l| l.contains(" converted, "))
+        .unwrap_or_else(|| panic!("{text}"));
+    let counts = summary_counts(line);
+    let get = |word: &str| counts.iter().find(|(w, _)| w == word).map(|(_, n)| *n);
+    assert_eq!(get("converted"), Some(ok));
+    assert_eq!(get("failed"), Some(bad));
+    let skipped: u64 = counts
+        .iter()
+        .filter(|(w, _)| w == "skipped")
+        .map(|(_, n)| n)
+        .sum();
+    assert_eq!(Some(skipped), json["skipped"].as_u64());
+}
+
+#[test]
+fn a_partial_result_counts_as_converted_in_the_summary_line() {
+    let results = vec![
+        report("full", "history"),
+        report("partial", "partial_history"),
+        json!({"schema": "dutchman.convert/1", "ok": false,
+            "input": {"path": "sources/failed.ipt"}, "error": {"message": "No geometry."}}),
+    ];
+    let batch = json!({"schema": "dutchman.convert-all/1", "ok": false, "converted": 2,
+        "failed": 1, "skipped": 3, "skipped_revisions": [{"path": "a.prt.1", "newer": "a.prt.2"}],
+        "results": results});
+    let text = dutchman::batch::text(&batch, false);
+    let rows = |prefix: &str| text.lines().filter(|l| l.starts_with(prefix)).count() as u64;
+    assert_eq!(rows("converted "), 2, "{text}");
+    assert_eq!(rows("failed "), 1, "{text}");
+    let line = text.lines().find(|l| l.contains(" converted, ")).unwrap();
+    assert_eq!(
+        line,
+        "2 converted, 1 failed, 2 skipped (not in a format Dutchman knows), 1 skipped (older revisions)"
+    );
+}
