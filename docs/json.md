@@ -2550,3 +2550,8 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+MCP calls refused by `DUTCHMAN_MCP_ROOT` return a tool error with schema
+`dutchman.mcp-path/1`, `ok: false`, a null `input`, and the standard failure
+message naming the allowed root. Validation happens before tool execution, including
+for anonymous diagnostic tools. Calls without this environment setting are unchanged.

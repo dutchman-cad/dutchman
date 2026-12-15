@@ -929,8 +929,14 @@ parameter edits, particularly named sketch constraint expressions and object-lab
   and `report_key` are also written at their specified paths. `diagnostics_default` writes
   in the platform diagnostics folder and retains its newest 50 timestamp logs. A failed file creates no design; a mixed batch
   can still write successful designs, logs, and requested reports. A design is written only
-  once it is complete. The server has no list of allowed folders: it can read and write
-  wherever the account running it can. Point `output` and `out_dir` at a folder for converted
+  once it is complete. By default, the server can read and write wherever the account running it can.
+  Set `DUTCHMAN_MCP_ROOT` in the server environment to an existing folder to restrict
+  explicit file and folder arguments to that root. Relative paths still resolve from the
+  server working directory. Parent traversal, absolute paths elsewhere, and symbolic links
+  escaping the root are refused before the tool runs, including new output files.
+  Refusals name the allowed root. This checks supplied paths; it is not an OS sandbox:
+  automatically discovered assembly references, companion files, temporary files, and
+  concurrent filesystem changes still require an appropriately restricted server account. Point `output` and `out_dir` at a folder for converted
   designs, and check what your assistant asks for before you approve it.
 - **Existing files.** `convert` replaces an existing `output` file, and `convert_all`
   replaces designs of the same name in `out_dir`. Use a fresh folder when that matters.

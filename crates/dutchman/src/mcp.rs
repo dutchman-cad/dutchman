@@ -148,6 +148,15 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                 Some(Value::Object(arguments)) => arguments,
                 Some(_) => return Err((INVALID_PARAMS, "arguments must be an object".to_owned())),
             };
+            if let Some(root) = std::env::var_os("DUTCHMAN_MCP_ROOT") {
+                if let Err(message) = check_paths(arguments, std::path::Path::new(&root)) {
+                    return Ok(result(&crate::json::failure(
+                        "dutchman.mcp-path/1",
+                        Value::Null,
+                        &message,
+                    )));
+                }
+            }
             let (report, schema) = match name {
                 "convert" => (convert(arguments), crate::json::CONVERT),
                 "onshape_fetch" => (onshape_fetch(arguments), crate::onshape::SCHEMA),
@@ -641,6 +650,82 @@ fn only(arguments: &Arguments, known: &[&str]) -> Result<(), String> {
         Some(key) => Err(format!("unknown argument {key}")),
         None => Ok(()),
     }
+}
+
+// Check every explicit filesystem argument before a tool can perform any I/O.
+// Keep this list in sync with the tool schemas; the schema coverage test guards it.
+const PATH_ARGUMENTS: &[&str] = &[
+    "input",
+    "output",
+    "out",
+    "out_dir",
+    "inputs",
+    "folder",
+    "project",
+    "search",
+    "solidcraft",
+    "diagnostics",
+    "journal",
+    "report_anon",
+    "report_key",
+    "step_path",
+    "bearer_token_file",
+
+];
+
+fn check_paths(arguments: &Arguments, root: &std::path::Path) -> Result<(), String> {
+    let refusal = || {
+        format!(
+            "Use a path inside the allowed root: {}. Check the path and any symbolic links.",
+            root.display()
+        )
+    };
+    let root = root.canonicalize().map_err(|_| refusal())?;
+    for key in PATH_ARGUMENTS {
+        let Some(value) = arguments.get(*key) else {
+            continue;
+        };
+        let values = match value.as_array() {
+            Some(values) => values.as_slice(),
+            None => std::slice::from_ref(value),
+        };
+        for value in values {
+            // Type and required-field errors remain the tool's responsibility.
+            if let Some(text) = value.as_str().filter(|text| !text.is_empty()) {
+                let resolved =
+                    resolve_checked_path(std::path::Path::new(text)).map_err(|_| refusal())?;
+                if !resolved.starts_with(&root) {
+                    return Err(refusal());
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+// Resolve existing ancestors, including symlinks, before checking new output names.
+// Walk components in filesystem order so link/.. follows the link's actual parent.
+fn resolve_checked_path(path: &std::path::Path) -> std::io::Result<PathBuf> {
+    use std::path::Component;
+    let absolute = std::path::absolute(path)?;
+    let mut resolved = PathBuf::new();
+    for component in absolute.components() {
+        match component {
+            Component::ParentDir => {
+                resolved.pop();
+            }
+            Component::CurDir => {}
+            _ => {
+                resolved.push(component.as_os_str());
+                match std::fs::symlink_metadata(&resolved) {
+                    Ok(_) => resolved = resolved.canonicalize()?,
+                    Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+    }
+    Ok(resolved)
 }
 
 fn path(arguments: &Arguments, key: &str) -> Result<PathBuf, String> {

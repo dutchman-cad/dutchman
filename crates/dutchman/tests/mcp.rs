@@ -819,3 +819,92 @@ fn version_and_help_print_and_exit_without_stdin() {
         assert!(out.contains(&expected), "{flag}: {out}");
     }
 }
+
+#[test]
+fn mcp_path_tools_refuse_escapes_and_keep_allowed_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("allowed");
+    let outside = dir.path().join("outside");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman-mcp"));
+    command.current_dir(&root).env("DUTCHMAN_MCP_ROOT", &root);
+    let mut client = Client::start_command(command);
+    let listed = client.request("tools/list", json!({}));
+    let path_keys = [
+        "input",
+        "output",
+        "out",
+        "out_dir",
+        "inputs",
+        "folder",
+        "project",
+        "search",
+        "solidcraft",
+        "diagnostics",
+        "journal",
+        "report_anon",
+        "report_key",
+        "step_path",
+        "bearer_token_file",
+
+    ];
+    let mut escapes = vec![PathBuf::from("../outside/file"), outside.join("file")];
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&outside, root.join("escape")).unwrap();
+        escapes.push(root.join("escape/new/file"));
+    }
+    #[cfg(windows)]
+    {
+        // Directory junctions do not require the symlink privilege on Windows.
+        let status = Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .arg(root.join("escape"))
+            .arg(&outside)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        escapes.push(root.join("escape/new/file"));
+    }
+    for tool in listed["result"]["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        for (key, property) in tool["inputSchema"]["properties"].as_object().unwrap() {
+            if !path_keys.contains(&key.as_str()) {
+                continue;
+            }
+            for escape in &escapes {
+                let value = if property["type"] == "array" {
+                    json!([root.join("allowed"), escape])
+                } else {
+                    json!(escape)
+                };
+                let reply = client.call(name, json!({key: value}));
+                assert_eq!(reply["isError"], true, "{name}.{key}: {reply}");
+                let text = reply.to_string();
+                assert!(text.contains("allowed root"), "{name}.{key}: {reply}");
+                assert!(
+                    text.contains(&root.to_string_lossy().replace('\\', "\\\\")),
+                    "{reply}"
+                );
+            }
+        }
+    }
+    // Check allowed report paths and write a synthetic preview under the root.
+    // An ordinary tool error here must not be mistaken for a root refusal.
+    for input in [
+        json!("missing.report.json"),
+        json!(root.join("missing.report.json")),
+    ] {
+        let reply = client.call("read_report", json!({"input": input}));
+        assert!(!reply.to_string().contains("allowed root"), "{reply}");
+    }
+    let preview = client.call("report_preview", json!({
+        "folder": root.join("new/report"), "report_id": "f0123456789abcdef",
+        "source_format": "f3d", "signature": "decode"
+    }));
+    assert_ne!(preview["isError"], true, "{preview}");
+    assert!(root.join("new/report").exists());
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    client.finish();
+}
