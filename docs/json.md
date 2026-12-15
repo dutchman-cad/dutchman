@@ -1119,6 +1119,31 @@ Each file converts in a process of its own. One that runs past `--timeout` or ho
 one that crashes the converter. `--report-anon FILE` also writes the anonymous report,
 [`dutchman.report-anon/1`](report-anon.md).
 
+### Batch journal (`--journal FILE`)
+
+`convert-all --journal FILE` appends one JSON object per line as each file finishes
+and flushes that line. This JSON Lines file is separate from the batch JSON report;
+it contains paths and full reports, so keep it private.
+
+| Field | Meaning |
+| --- | --- |
+| `dutchman` | String identifying the Dutchman build version that wrote the entry. Reuse requires the current build version. |
+| `journal` | Integer journal format version, currently `2`. This is separate from the report schema version; reuse requires the current journal format. |
+| `file` | String identifying the input: its canonical full path, byte size, and modification time in nanoseconds since the Unix epoch, separated by `\|` characters. The time is `0` when unavailable. This is an identity for reuse, not a content hash; treat the string as opaque. |
+| `report` | The complete per-file [`dutchman.convert/1`](#dutchmanconvert1) report documented above, including batch `elapsed_ms`. Both successful and failed reports are recorded. Nested fields follow that report's schema. |
+
+For example (the build version and identity values are illustrative):
+
+```json
+{"dutchman":"0.1.0","journal":2,"file":"/library/part.f3d\u007c128\u007c1700000000000000000","report":{"schema":"dutchman.convert/1","ok":false,"input":{"path":"/library/part.f3d"},"error":{"message":"Conversion is not supported yet"},"elapsed_ms":1}}
+```
+
+A stopped run's incomplete JSON line is ignored when reading the journal. Entries
+from other build or journal versions are ignored, and the last matching entry for
+an identity wins. Reuse also requires matching conversion `choices`. For a
+successful report, its output file must still exist at the planned output path or
+one of its numbered alternatives. Reused reports count in the batch's `resumed`.
+
 ## `dutchman.formats/1`
 
 `dutchman formats --json` lists the native formats Dutchman knows:
