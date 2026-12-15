@@ -769,6 +769,10 @@ edge geometry or a failed replay proof. Resolved edges without proven membership
 earlier stored feature result are refused. This uses the existing feature status and reason
 fields; no report fields change.
 
+Explicit sweep targets can name input bodies or all bodies. Named input bodies use the same
+body-name resolution as extrudes on supported targets. Other selections keep a reason
+that names the unsupported form, such as `its sweep target selection rule is not supported yet`. No report fields change.
+
 For a blocked sweep, `history.features[].reason` names the unsupported option, such as
 `sweeps with round corner transitions are not mapped yet` or
 `sweeps with linear section interpolation are not mapped yet`. Tangent-path extension and
@@ -2431,7 +2435,9 @@ Successful board reports may include `board_summary`, a plain description of the
 
 When checkpoint replay locates a partial-history difference, the existing
 `history/body-mismatch` loss and feature reason say
-`body differs from the source after this feature`, followed by the measured difference.
+the recorded step name and `body differs from the source after this feature`, followed by the measured difference.
+When no step can be identified, the reason says the difference is in the whole history.
+The conservative removal boundary does not identify the step that caused the difference.
 Earlier edits remain only when their source checkpoints pass: each stored body center has a
 measured replayed body within tolerance. A checkpoint that is missing, whose replay fails, or
 whose replayed bodies lack a center or box stops the history with a `Degraded` loss coded
@@ -2583,6 +2589,10 @@ Datum history projection reports provenance keys retained as notes with Info cod
 `design-history/native-options-kept`; the subject names the datum and the detail lists
 its native option keys. This uses the existing loss fields.
 
+A helical sweep that states native options is projected with them unread, and reports
+the Info code `design-history/native-options-unread`; the subject names the feature and
+the detail lists the option keys.
+
 Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
 the bundle dialect or capability, and the legacy Part Studio reader was attempted.
 The detail includes the codec’s refusal reason, even if the fallback also fails.
@@ -2640,3 +2650,42 @@ says "its target face is not stated in the file; Dutchman used the one face at t
 No match or several matches remain feature refusals.
 An unread hole body target recovered from a unique input body instead adds an
 `info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
+
+The Info code `design-history/option-ignored`, with the feature name as subject,
+records a typed option ignored because it has no effect on geometry: an
+extrude's false outside flag or zero draft, or an extrude's or revolution's
+zero profile fit. The report fields are unchanged.
+
+The `design-history/native-options-unread` diagnostic also reports unread native option
+maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
+Those rebuilt features require a successful geometry comparison with the original;
+an unavailable or differing replay keeps the original geometry visible.
+
+Loft native-option maps also emit `design-history/native-options-unread` at info severity.
+The subject names the loft, and the detail lists the option keys and states that rebuilt
+geometry requires verification. This note does not assert that verification succeeded;
+consult the conversion outcome. Without verification, the original remains visible.
+
+The `design-history/construction-unstated` informational note also applies to 3D
+sketches. Its detail is "the source did not state which sketch entities are
+construction geometry; they were read as profile geometry". The projected
+feature's `source_properties.construction_stated` is `"false"` for these sketches,
+as for flat sketches. Internal projected spatial sketch rows also retain a
+boolean `construction_stated: false` so path readers can require a proven chain.
+
+The `design-history/no-solid-geometry` informational note identifies a native
+feature omitted because its unique, complete, current stored states before and
+after are exactly equal and it has no consumers. Its detail is "the feature was
+left out because it makes no solid geometry; its complete stored states before
+and after are equal". The subject is the feature name.
+
+Sheet-metal source settings on walls, contour flanges, and edge flanges use the
+Info loss `design-history/native-options-unread`. Its detail counts unread keys
+on the feature and its rule without listing their values. The rebuilt geometry
+must match the original before the feature is kept live.
+
+Unsupported design-history operations include their stated native kind or family in the
+refusal reason when it is a short label (at most 64 ASCII letters, digits, underscores,
+hyphens, colons, periods, or spaces). Other labels keep the original reason.
+Feature names and native entity names are not used as kind labels. These diagnostics
+do not enable additional rebuilding or change replay, verification, or version checks.

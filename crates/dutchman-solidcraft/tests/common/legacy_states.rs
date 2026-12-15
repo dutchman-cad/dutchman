@@ -209,18 +209,7 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
             let shape = geometry
                 .as_ref()
                 .and_then(|f| f.get("surface").filter(|s| !s.is_null()).cloned())
-                .or_else(|| {
-                    rows(&wire["geometry"], "faces")
-                        .iter()
-                        .find(|f| f["id"] == face)
-                        .and_then(|f| {
-                            rows(&wire["geometry"], "surfaces")
-                                .into_iter()
-                                .find(|s| s["id"] == f["surface"])
-                        })
-                        .map(|s| s["geometry"]["value"].clone())
-                });
-            let shape = shape.or_else(|| infer_surface(wire, input, &face));
+                .or_else(|| infer_surface(wire, input, &face));
             let Some(shape) = shape else { continue };
             let coedges = boundaries.remove(name).unwrap_or_default();
             records["surfaces"]
@@ -288,6 +277,37 @@ fn infer_surface(wire: &Value, input: &Value, face: &Value) -> Option<Value> {
         .iter()
         .flat_map(|s| [point(&s["start"]), point(&s["interior"]), point(&s["end"])])
         .collect();
+    if points.is_empty() {
+        return None;
+    }
+    // Two coaxial circular rims state a cylinder, not a nearby final-body plane.
+    let circles: Vec<_> = samples
+        .iter()
+        .map(|s| carrier(s).0)
+        .filter(|c| c["kind"] == "circle")
+        .collect();
+    if let [a, b] = circles.as_slice() {
+        let axis = point(&a["axis"]);
+        let delta = sub(point(&b["center"]), point(&a["center"]));
+        let on_cylinder = a["radius"].as_f64().is_some_and(|radius| {
+            points.iter().all(|p| {
+                let radial = cross(sub(*p, point(&a["center"])), axis);
+                (dot(radial, radial).sqrt() - radius).abs() < 1e-7
+            })
+        });
+        if on_cylinder
+            && a["radius"] == b["radius"]
+            && dot(delta, delta) > 1e-12
+            && dot(cross(delta, axis), cross(delta, axis)) < 1e-12
+            && dot(
+                cross(axis, point(&b["axis"])),
+                cross(axis, point(&b["axis"])),
+            ) < 1e-12
+        {
+            return Some(json!({"kind":"cylinder", "origin":a["center"],
+                "axis":a["axis"], "ref_direction":a["ref_direction"], "radius":a["radius"]}));
+        }
+    }
     rows(&wire["geometry"], "surfaces")
         .into_iter()
         .filter_map(|s| {
@@ -304,6 +324,7 @@ fn infer_surface(wire: &Value, input: &Value, face: &Value) -> Option<Value> {
             Some((error, g))
         })
         .min_by(|a, b| a.0.total_cmp(&b.0))
+        .filter(|(error, _)| *error < 1e-7)
         .map(|(_, g)| g)
 }
 
@@ -378,7 +399,7 @@ pub(super) fn qualify(wire: &mut Value) {
             }
             Value::Object(o) => {
                 for (k, v) in o {
-                    if !["name", "native", "codec"].contains(&k.as_str()) {
+                    if !["name", "native", "codec", "kind"].contains(&k.as_str()) {
                         visit(v, labels);
                     }
                 }
@@ -392,6 +413,34 @@ pub(super) fn qualify(wire: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn historical_labels_do_not_rename_rollback_kinds() {
+        let mut wire = json!({"model":{"feature_input_topologies":[{"faces":["end"]}]},
+            "design":{"containers":[{"value":{"rollback":{"kind":"end"}}}]}});
+        qualify(&mut wire);
+        assert_eq!(
+            wire["design"]["containers"][0]["value"]["rollback"]["kind"],
+            "end"
+        );
+        assert_eq!(
+            wire["model"]["feature_input_topologies"][0]["faces"][0],
+            "test:historical:face#end"
+        );
+    }
+
+    #[test]
+    fn absent_samples_do_not_choose_a_final_body_plane() {
+        let wire = json!({"geometry":{"surfaces":[{"geometry":{"value":{
+            "kind":"plane", "origin":{"x":0.,"y":0.,"z":10.},
+            "normal":{"x":0.,"y":0.,"z":1.}}}}]}});
+        assert!(infer_surface(&wire, &json!({"edge_geometry":[]}), &json!("face")).is_none());
+        let input = json!({"edge_geometry":[{"faces":["face"],
+            "start":{"x":0.,"y":0.,"z":4.},
+            "interior":{"x":1.,"y":0.,"z":4.},
+            "end":{"x":2.,"y":0.,"z":4.}}]});
+        assert!(infer_surface(&wire, &input, &json!("face")).is_none());
+    }
 
     #[test]
     fn selection_only_labels_are_qualified_without_a_stored_input() {
@@ -480,24 +529,31 @@ mod tests {
     }
 }
 
-/// Explicit captured B-reps consumed by a feature state its input, not its output.
+/// Captured B-reps state either a consumer's input or a producer's independent tool result.
 pub(super) fn consumed_captures(wire: &mut Value, source: &Value) {
-    let mut groups: BTreeMap<String, Vec<Value>> = BTreeMap::new();
-    for capture in source
+    let mut groups: BTreeMap<(String, bool, usize), Vec<Value>> = BTreeMap::new();
+    for (capture_index, capture) in source
         .pointer("/model/history_bodies")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
+        .enumerate()
     {
-        if let Some(consumer) = capture["consumed_by"].as_str() {
-            groups
-                .entry(consumer.to_owned())
-                .or_default()
-                .push(capture["topology"].clone());
+        for (key, tool) in [("consumed_by", false), ("produced_by", true)] {
+            if let Some(feature) = capture[key].as_str() {
+                groups
+                    .entry((
+                        feature.to_owned(),
+                        tool,
+                        if tool { capture_index } else { 0 },
+                    ))
+                    .or_default()
+                    .push(capture["topology"].clone());
+            }
         }
     }
     let mut evaluations = rows(&wire["design"], "evaluations");
-    for (consumer, captures) in groups {
+    for ((consumer, tool, capture_index), captures) in groups {
         let Some(container) = wire["design"]["containers"]
             .as_array()
             .into_iter()
@@ -567,11 +623,30 @@ pub(super) fn consumed_captures(wire: &mut Value, source: &Value) {
         } else {
             json!({"kind":"after","value":members[at-1]})
         };
-        let of = json!({"kind":"state","value":position});
-        let evaluation_id = format!("test:consumed:evaluation#{}", consumer.replace('#', "_"));
+        let of = if tool {
+            json!({"kind":"tool","value":consumer})
+        } else {
+            json!({"kind":"state","value":position})
+        };
+        let identity = consumer.replace('#', "_");
+        let evaluation_id = if tool {
+            format!("test:produced:evaluation#{identity}_{capture_index}")
+        } else {
+            format!("test:consumed:evaluation#{identity}")
+        };
         evaluations.retain(|evaluation| {
-            evaluation["id"] != evaluation_id
-                && (evaluation["scope"] != scope["definition"] || evaluation["of"] != of)
+            if tool {
+                evaluation["id"] != evaluation_id
+                    && !(evaluation["scope"] == scope["definition"]
+                        && evaluation["of"] == of
+                        && (evaluation["id"]
+                            .as_str()
+                            .is_some_and(|id| id.starts_with("test:legacy-output-"))
+                            || evaluation.get("native_ref").is_some()))
+            } else {
+                evaluation["id"] != evaluation_id
+                    && (evaluation["scope"] != scope["definition"] || evaluation["of"] != of)
+            }
         });
         evaluations.push(json!({"id":evaluation_id,
             "scope":scope["definition"],"of":of,"status":"current",
@@ -583,6 +658,32 @@ pub(super) fn consumed_captures(wire: &mut Value, source: &Value) {
 #[cfg(test)]
 mod consumed_capture_tests {
     use super::*;
+
+    #[test]
+    fn produced_captures_keep_independent_tool_evaluations() {
+        let producer = "test:design:feature#base";
+        let scope = "test:design:product-definition#1";
+        let container = "test:design:container#1";
+        let mut wire = json!({"design":{
+            "containers":[{"kind":"ordered","value":{"id":container,"members":[{"kind":"feature","value":producer}]}}],
+            "scopes":[{"definition":scope,"roots":[container]}],"evaluations":[]}});
+        let capture = |id: &str| {
+            json!({"produced_by":producer,
+            "topology":{"body":{"id":id,"kind":"solid"}}})
+        };
+        let source = json!({"model":{"history_bodies":[
+            capture("test:geometry:body#a"),capture("test:geometry:body#b")]}});
+        consumed_captures(&mut wire, &source);
+        let evaluations = wire["design"]["evaluations"].clone();
+        assert_eq!(evaluations.as_array().unwrap().len(), 2);
+        for evaluation in evaluations.as_array().unwrap() {
+            assert_eq!(evaluation["of"], json!({"kind":"tool","value":producer}));
+            let _: cadmpeg_ir::design::evaluation::Evaluation =
+                serde_json::from_value(evaluation.clone()).unwrap();
+        }
+        consumed_captures(&mut wire, &source);
+        assert_eq!(wire["design"]["evaluations"], evaluations);
+    }
 
     #[test]
     fn consumed_snapshots_keep_distinct_bodies_before_the_consumer() {

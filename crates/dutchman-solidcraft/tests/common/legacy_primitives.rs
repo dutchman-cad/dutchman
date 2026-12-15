@@ -3,7 +3,97 @@ use serde_json::{json, Value};
 
 use super::{lit, output};
 
+/// A coil, which the design states as a helical sweep of a section given by size. The design
+/// states positive lengths only, so travel against the axis turns the frame about its x axis,
+/// which also turns the sense of the helix.
+fn coil(value: &Value) -> Option<Value> {
+    let construction = value.get("construction")?;
+    let placement = construction.get("placement")?;
+    let extent = construction.get("extent")?;
+    let number = |key: &str| extent.get(key).and_then(Value::as_f64);
+    let travel = [number("height"), number("pitch")];
+    let down = travel.iter().flatten().any(|v| *v < 0.0);
+    // Lengths that advance opposite ways are left unstated, as cadmpeg leaves them.
+    let agree = !down || travel.iter().flatten().all(|v| *v < 0.0);
+    let length = |key: &str| number(key).filter(|_| agree).map(|v| lit(json!(v.abs())));
+    let turns = number("revolutions").map(|v| lit(json!(v)));
+    let mut shape = match extent.get("kind")?.as_str()? {
+        "spiral" => json!({"kind": "spiral", "value": {"law": {"kind": "pitch_turns",
+            "pitch": lit(extent.get("radial_pitch")?.clone()), "turns": turns}}}),
+        kind => {
+            let (law, keys) = match kind {
+                "revolutions_pitch" => ("pitch_turns", ["pitch", "revolutions"]),
+                "revolutions_height" => ("height_turns", ["height", "revolutions"]),
+                "height_pitch" => ("pitch_height", ["pitch", "height"]),
+                _ => return None,
+            };
+            let mut data = json!({});
+            for key in keys {
+                if key == "revolutions" {
+                    data["turns"] = turns.clone()?;
+                } else if let Some(stated) = length(key) {
+                    data[key] = stated;
+                }
+            }
+            json!({"kind": "helix", "value": {"law": {"kind": law, "value": data}}})
+        }
+    };
+    let taper = construction.get("taper")?.as_f64()?;
+    if taper != 0.0 {
+        shape["value"]["taper"] = json!({"kind": "angle", "value": lit(json!(taper))});
+    }
+    let section = construction.get("section")?;
+    let section = match section.get("kind")?.as_str()? {
+        "circular" => {
+            json!({"kind": "circle", "value": {"diameter": lit(section.get("diameter")?.clone())}})
+        }
+        "square" => json!({"kind": "square", "value": {"size": lit(section.get("size")?.clone())}}),
+        triangle => json!({"kind": "triangle", "value": {"size": lit(section.get("size")?.clone()),
+            "apex": if triangle == "internal_triangle" { "inward" } else { "outward" }}}),
+    };
+    let axis = placement.get("axis")?;
+    let turned = |v: &Value| -> Option<Value> {
+        let sign = if down { -1.0 } else { 1.0 };
+        Some(
+            json!({"x": sign * v.get("x")?.as_f64()?, "y": sign * v.get("y")?.as_f64()?,
+            "z": sign * v.get("z")?.as_f64()?}),
+        )
+    };
+    let z = turned(axis)?;
+    let x = placement.get("radial")?;
+    let c = |v: &Value, k: &str| v.get(k).and_then(Value::as_f64);
+    let y = json!({
+        "x": c(&z, "y")? * c(x, "z")? - c(&z, "z")? * c(x, "y")?,
+        "y": c(&z, "z")? * c(x, "x")? - c(&z, "x")? * c(x, "z")?,
+        "z": c(&z, "x")? * c(x, "y")? - c(&z, "y")? * c(x, "x")?});
+    let right = construction.get("clockwise")?.as_bool()? != down;
+    let result = value.get("result")?;
+    let boolean = match result.get("kind")?.as_str()? {
+        "boolean" => {
+            let mut targets = super::body::selection(result.get("targets")?, "body")?;
+            targets["kind"] = json!("selected");
+            json!({"kind": "apply", "op": {"kind": result.get("operation")?}, "targets": targets})
+        }
+        _ => json!({"kind": "new_body"}),
+    };
+    Some(json!({"kind": "helical_sweep", "value": {
+        "section": {"kind": "generated", "shape": section,
+            "placement": construction.get("section_placement")?},
+        "helix": {
+            "placement": {"inputs": [], "after": [], "resolved_in": {}, "resolved": {
+                "origin": placement.get("origin")?, "x_axis": x, "y_axis": y, "z_axis": z}},
+            "start": {"kind": "radius", "radius": {"kind": "diameter",
+                "value": lit(construction.get("diameter")?.clone())}},
+            "shape": shape,
+            "hand": lit(json!(if right { "right" } else { "left" }))},
+        "output": {"body": {"kind": "solid"}, "boolean": boolean},
+        "native_options": {}, "source_settings": {}}}))
+}
+
 pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
+    if kind == "coil" {
+        return coil(value);
+    }
     let radius = |v: &Value| json!({"kind": "radius", "value": lit(v.clone())});
     let (shape, frame) = match kind {
         "sphere" => (

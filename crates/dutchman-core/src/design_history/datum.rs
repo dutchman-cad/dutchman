@@ -98,7 +98,8 @@ fn row(feature: &Value) -> Result<Datum, String> {
                 .filter(|v| !v.is_null())
                 .cloned()
                 .or_else(|| match name {
-                    "plane" => principal_frame(construction),
+                    "plane" => principal_frame(construction)
+                        .or_else(|| super::plane::resolve(construction)),
                     "points" => principal_origin(construction),
                     _ => None,
                 })
@@ -106,7 +107,7 @@ fn row(feature: &Value) -> Result<Datum, String> {
                     match name {
                         "points" => "its datum point is not resolved",
                         "axis" => "its datum axis is not resolved",
-                        _ => "its plane origin is not resolved",
+                        _ => super::plane::unresolved_reason(construction),
                     }
                     .to_owned()
                 })?,
@@ -594,7 +595,124 @@ pub(super) mod tests {
             .remove("resolved");
         assert_eq!(
             project(&wire).unwrap_err(),
-            "its plane origin is not resolved"
+            "its construction has no inputs or resolved value"
+        );
+    }
+}
+#[cfg(test)]
+mod construction_tests {
+    use super::*;
+
+    fn literal(value: f64) -> Value {
+        json!({"kind":"literal","value":value})
+    }
+
+    fn construction(origin: [f64; 3], after: Value) -> Value {
+        let direction = |subject: &str, direction: [f64; 3]| {
+            json!({"role":{"subject":subject,"relation":{"kind":"parallel"}},
+                "reference":{"kind":"built","value":{"kind":"direction",
+                    "inputs":[],"after":[],"resolved_in":{},
+                    "resolved":super::super::json::xyz(direction)}}})
+        };
+        let [x, y, z] = origin;
+        json!({"inputs":[
+            {"role":{"subject":"origin","relation":{"kind":"coordinates"}},
+                "value":{"kind":"position","value":{"x":literal(x),"y":literal(y),"z":literal(z)}}},
+            direction("x_axis", [1.0,0.0,0.0]),
+            direction("y_axis", [0.0,1.0,0.0])],
+            "after":after,"resolved_in":{}})
+    }
+
+    fn feature(construction: Value) -> Value {
+        json!({"id":"synthetic:plane","definition":{"operation":{"kind":"datum","value":{
+            "element":{"kind":"plane","value":construction},
+            "native_options":{},"source_settings":{}}}}})
+    }
+
+    #[test]
+    fn complete_plane_frames_project_without_a_cached_placement() {
+        // Entirely synthetic CADIR. The frame is explicit rather than inferred from a
+        // source method name or the arbitrary parameter origin of a supporting face.
+        for (origin, after, expected, normal) in [
+            (
+                [2.0, 3.0, 4.0],
+                json!([
+                    {"kind":"translate","value":{"axis":"z","distance":literal(-2.0)}}
+                ]),
+                [2.0, 3.0, 2.0],
+                [0.0, 0.0, 1.0],
+            ),
+            (
+                [2.0, 3.0, 4.0],
+                json!([
+                    {"kind":"rotate","value":{"axis":"x","angle":literal(std::f64::consts::FRAC_PI_2)}}
+                ]),
+                [2.0, 3.0, 4.0],
+                [0.0, -1.0, 0.0],
+            ),
+            ([2.0, 3.0, 5.0], json!([]), [2.0, 3.0, 5.0], [0.0, 0.0, 1.0]),
+            ([0.0, 0.0, 2.0], json!([]), [0.0, 0.0, 2.0], [0.0, 0.0, 1.0]),
+        ] {
+            let projected = project(&feature(construction(origin, after))).unwrap();
+            let frame = &projected["value"]["frame"];
+            assert_eq!(frame["origin"], super::super::json::xyz(expected));
+            let actual = super::super::json::vector(&frame["normal"]).unwrap();
+            for (actual, expected) in actual.into_iter().zip(normal) {
+                assert!((actual - expected).abs() < 1e-12);
+            }
+        }
+    }
+
+    #[test]
+    fn a_built_point_can_explicitly_anchor_the_plane_frame() {
+        let mut c = construction([0.0; 3], json!([]));
+        c["inputs"][0] = json!({"role":{"subject":"origin","relation":{"kind":"coincident"}},
+            "reference":{"kind":"built","value":{"kind":"point","inputs":[],
+                "after":[],"resolved_in":{},"resolved":{"x":2.0,"y":3.0,"z":5.0}}}});
+        assert_eq!(
+            project(&feature(c)).unwrap()["value"]["frame"]["origin"]["z"],
+            5.0
+        );
+    }
+
+    #[test]
+    fn incomplete_or_ambiguous_plane_constructions_keep_the_named_refusal() {
+        // Each geometric relation alone leaves the local frame undetermined.
+        for relation in ["offset", "angle", "coincident", "midway"] {
+            let c = json!({"inputs":[{"role":{"subject":"whole","relation":{"kind":relation}}}],
+                "after":[],"resolved_in":{}});
+            assert_eq!(
+                project(&feature(c)).unwrap_err(),
+                "its construction does not fully state a supported origin and orientation"
+            );
+        }
+        for mutation in ["parameter", "axes", "mode", "solution", "step", "duplicate"] {
+            let mut c = construction([0.0; 3], json!([]));
+            match mutation {
+                "parameter" => {
+                    c["inputs"][0]["value"]["value"]["x"] = json!({"kind":"parameter","value":"p"});
+                }
+                "axes" => c["inputs"][2] = c["inputs"][1].clone(),
+                "mode" => c["mode"] = json!({}),
+                "solution" => c["solution"] = json!(0),
+                "step" => {
+                    c["after"] = json!([{"kind":"flip","value":literal(1.0)}]);
+                }
+                _ => c["inputs"].as_array_mut().unwrap().push(json!({})),
+            }
+            // Some mutations are refused by the typed CADIR reader before evaluation.
+            assert!(project(&feature(c)).is_err(), "{mutation}");
+        }
+    }
+
+    #[test]
+    fn cached_plane_placement_keeps_precedence_over_inputs_and_steps() {
+        let mut c = construction([0.0; 3], json!([]));
+        c["resolved"] = json!({"origin":{"x":7.0,"y":8.0,"z":9.0},
+            "normal":{"x":0.0,"y":0.0,"z":1.0},"x_axis":{"x":1.0,"y":0.0,"z":0.0}});
+        assert_eq!(
+            project(&feature(c)).unwrap()["value"]["frame"]["origin"]["z"],
+            9.0
         );
     }
 }

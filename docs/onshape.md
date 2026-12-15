@@ -769,3 +769,8 @@ A decoded blend that explicitly supplies its complete edge list retains that
 provenance through design projection. SolidCraft must blend only those edges;
 targets older than 0.40 keep the source geometry with a named refusal. Unresolved
 propagation settings do not establish a complete edge list.
+
+Captured derived Part Studios retain their linked companion designs when read through
+cadmpeg's typed design history. Reusing a captured studio preserves its design for
+each insert. A reference that was not captured keeps a named message and the final
+geometry; fetch a new bundle with its referenced studio to include the companion.

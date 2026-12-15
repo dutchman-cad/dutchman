@@ -523,6 +523,17 @@ fn curve(curve: &Value) -> Result<Value, String> {
             let curve = serde_json::to_value(curve).map_err(|e| e.to_string())?;
             Ok(json!({"kind":"nurbs","curve":curve}))
         }
+        Some("spatial") => {
+            let family = kind(body).unwrap_or("unstated");
+            let carrier = if family == "bounded" {
+                kind(body.pointer("/value/carrier").unwrap_or(&Value::Null)).unwrap_or("unstated")
+            } else {
+                family
+            };
+            Err(format!(
+                "a spatial {carrier} curve in a planar sketch is not projected yet"
+            ))
+        }
         Some(other) => Err(format!("a {other} curve is not projected yet")),
         None => Err("a curve is malformed".to_owned()),
     }
@@ -718,6 +729,60 @@ impl Sketches<'_> {
         boundaries
     }
 
+    /// A coil currently consumes a whole sketch, so a narrower operand must prove
+    /// exactly the same loops. Never broaden a trimmed or partial selection.
+    pub(super) fn require_complete_profile(
+        &self,
+        selected: &Value,
+        sketch: &str,
+    ) -> Result<(), String> {
+        let boundaries = self.boundaries(sketch);
+        let failure = "the pick does not identify exactly all loops of one mapped sketch";
+        if boundaries.is_empty() {
+            return Err(failure.into());
+        }
+        let mut indices = Vec::new();
+        match kind(selected) {
+            Some("sketch_profiles") => {
+                for index in rows(payload(selected), "profiles") {
+                    indices.push(index.as_u64().ok_or(failure)?);
+                }
+            }
+            Some("sketch_regions") => {
+                for region in rows(payload(selected), "regions") {
+                    if kind(region) != Some("loops") {
+                        return Err(failure.into());
+                    }
+                    indices.push(region.get("outer").and_then(Value::as_u64).ok_or(failure)?);
+                    for hole in rows(region, "holes") {
+                        indices.push(hole.as_u64().ok_or(failure)?);
+                    }
+                }
+            }
+            Some("sketch_entities") => {
+                let entities: Vec<_> = rows(payload(selected), "entities").collect();
+                if let (Some(entity), Some(boundary)) = (entities.first(), boundaries.first()) {
+                    if entities.len() == 1
+                        && boundaries.len() == 1
+                        && boundary.as_array().is_some_and(|edges| edges.len() == 1)
+                        && boundary.pointer("/0/entity") == Some(*entity)
+                    {
+                        return Ok(());
+                    }
+                }
+                return Err(failure.into());
+            }
+            _ => return Err(failure.into()),
+        }
+        indices.sort_unstable();
+        if indices.len() != boundaries.len()
+            || indices.iter().copied().ne(0..boundaries.len() as u64)
+        {
+            return Err(failure.into());
+        }
+        Ok(())
+    }
+
     pub(super) fn selected(&self, selection: &Value, sketch: &str) -> Value {
         let native: Vec<&str> = selection
             .pointer("/picks/value")
@@ -760,8 +825,8 @@ impl Sketches<'_> {
                             let curve_kind = ["point", "reference_line", "ellipse", "elliptical_arc", "nurbs"]
                                 .into_iter().find(|kind| reason.contains(&format!("intersections with {kind} "))).unwrap_or("other");
                             let check = if reason.contains("cut count mismatch") { "cut_count" }
-                                else if reason.contains("close uniquely") { "ambiguous_chain" }
-                                else if reason.contains("does not close") { "open_chain" }
+                                else if reason.contains("not uniquely closed") && !reason.contains("unmatched ends=0 ") { "open_chain" }
+                                else if reason.contains("not uniquely closed") { "ambiguous_chain" }
                                 else if reason.contains("intersections with") { "curve_kind" }
                                 else if reason.contains("coincident") { "coincident_carriers" }
                                 else { "missing_or_unsupported_data" };
@@ -884,10 +949,30 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             if kind(operand) != Some("entity") { return None; }
             roles.locus(sketch, payload(operand).as_str()?)
         };
+        let is_line = |id: &str| {
+            let curve = roles.entity(sketch, id).and_then(|entity| {
+                match entity.pointer("/definition/kind").and_then(Value::as_str) {
+                    Some("free") => entity.pointer("/definition/value"),
+                    Some("defined") => entity.pointer("/definition/value/solved"),
+                    _ => None,
+                }
+            });
+            curve.and_then(kind) == Some("line")
+        };
         let definition = match kind(relation)? {
             "length" | "distance" | "radial" | "angle" if parameter().is_none() =>
                 json!({"kind":"native", "native_kind":"dimension with unresolved parameter",
                     "entities":[], "operands":[], "native_properties":{}}),
+            "coincident" if v.get("contact").is_none_or(Value::is_null)
+                && (locus("a").is_some() || locus("b").is_some())
+                && ((v.pointer("/a/kind").and_then(Value::as_str) == Some("frame")
+                    && v.pointer("/a/value").and_then(Value::as_str) == Some("origin"))
+                    || (v.pointer("/b/kind").and_then(Value::as_str) == Some("frame")
+                        && v.pointer("/b/value").and_then(Value::as_str) == Some("origin"))) => {
+                let point = locus("a").or_else(|| locus("b"))?;
+                json!({"kind":"point_coordinate_values", "point":point,
+                    "values":[0.0,0.0]})
+            }
             "coincident" if locus("a").is_some() && locus("b").is_some()
                 && v.get("contact").is_none_or(Value::is_null) =>
                 json!({"kind":"coincident_loci", "loci":[locus("a")?, locus("b")?]}),
@@ -901,6 +986,10 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
             }
             k @ ("parallel" | "perpendicular" | "concentric" | "collinear" | "tangent" | "curvature") =>
                 json!({"kind": k, "first": entity("a")?, "second": entity("b")?}),
+            "midpoint" if entity("of").is_some() => {
+                let point = v.get("point").and_then(Value::as_str)?;
+                json!({"kind": "midpoint", "point": roles.locus(sketch, point)?, "entity": entity("of")?})
+            }
             "fixed" => json!({"kind": "fixed", "entity": entity("of")?}),
             "equal" => {
                 let members = v.get("members")?.as_array()?;
@@ -908,6 +997,19 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 json!({"kind": "equal", "first": payload(a), "second": payload(b)})
             }
             "distance" if v.get("doubled").and_then(Value::as_bool) != Some(true) => {
+                let first = locus("a")?;
+                let second = locus("b")?;
+                // Onshape's LENGTH reads as the distance between a line's ends. Keep it as the
+                // line's length; an arc's ends are its chord, not its length.
+                if sketch.starts_with("onshape:")
+                    && v.get("along").is_none_or(Value::is_null)
+                    && payload(&first).as_str().is_some_and(is_line)
+                    && first.get("value") == second.get("value")
+                    && matches!((kind(&first), kind(&second)),
+                        (Some("start"), Some("end")) | (Some("end"), Some("start")))
+                {
+                    json!({"kind":"distance", "entities":[payload(&first)], "parameter":parameter()?})
+                } else {
                 let axis = match v.get("along").and_then(kind) {
                     None | Some("aligned") => "distance_loci",
                     Some("horizontal") => "horizontal_distance",
@@ -916,6 +1018,7 @@ pub(super) fn constraints(design: &Value, sketches: &[Value]) -> Vec<Value> {
                 };
                 json!({"kind":axis, "first":locus("a")?, "second":locus("b")?,
                     "parameter":parameter()?})
+                }
             }
             "length" => json!({"kind": "distance", "entities": v.get("of")?, "parameter": parameter()?}),
             "radial" => json!({"kind": text(v, "measure")?, "entity": v.get("of")?, "parameter": parameter()?}),
@@ -1470,6 +1573,51 @@ mod endpoint_annotation_tests {
                     .len(),
                 4
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod curve_kind_audit_tests {
+    use super::*;
+
+    #[test]
+    fn exact_planar_conics_keep_their_kind_and_interval() {
+        for (family, body) in [
+            (
+                "ellipse",
+                json!({"center":{"u":0.,"v":0.},"major":[1.,0.],"radii":[4.,2.],"range":[0.2,1.2]}),
+            ),
+            (
+                "parabola",
+                json!({"vertex":{"u":0.,"v":0.},"axis":[1.,0.],"focal":2.,"range":[0.2,1.2]}),
+            ),
+            (
+                "hyperbola",
+                json!({"center":{"u":0.,"v":0.},"major":[1.,0.],"radii":[4.,2.],"range":[0.2,1.2]}),
+            ),
+        ] {
+            let entity = crate::design_history::tests::typed_region_carrier(
+                "test:design:sketch#1",
+                "test:design:sketch-entity#1",
+                family,
+                body,
+            );
+            let row = entity_row(&entity, "test:design:sketch#1")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row["geometry"]["kind"], family);
+            assert_eq!(row["geometry"]["bounds"], json!([0.2, 1.2]));
+        }
+    }
+
+    #[test]
+    fn spatial_curves_in_planar_sketches_name_the_actual_carrier() {
+        for family in ["ellipse", "nurbs", "parabola", "hyperbola"] {
+            let source = json!({"kind":"spatial","value":{"kind":"bounded","value":{
+                "carrier":{"kind":family},"range":[0.,1.]}}});
+            let reason = curve(&source).unwrap_err();
+            assert!(reason.contains(family), "{reason}");
         }
     }
 }

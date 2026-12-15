@@ -266,6 +266,7 @@ pub(crate) fn map(
             fields.insert("body_names".to_owned(), json!(names));
         }
     }
+    ctx.native_loft_replay_required |= definition.get("native_option_names").is_some();
     preceding.extend(apex_sketches);
     Ok(out)
 }

@@ -183,27 +183,32 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
             let Some(indices) = profile["value"]["profiles"].as_array() else {
                 continue;
             };
-            let picks: Option<Vec<Value>> = indices
-                .iter()
-                .map(|index| {
-                    let boundary = sketch_row["profiles"]
-                        .get(usize::try_from(index.as_u64()?).ok()?)
-                        .and_then(Value::as_array);
-                    // A missing source loop is an empty region pick in this sketch,
-                    // not an opaque operation. Keep the sketch provenance so the
-                    // mapper can refuse the selection without losing the prefix.
-                    let outer: Vec<Value> = boundary
-                        .into_iter()
-                        .flatten()
-                        .map(|edge| json!({"entity": edge["entity"]}))
-                        .collect();
-                    Some(
-                        json!({"target": {"kind": "sketch_region", "value": {"sketch": sketch,
-                "region": {"outer": outer, "holes": []}}}}),
-                    )
-                })
-                .collect();
-            picks
+            // A loop list names whole carriers, as in loft sections above.
+            // A region pick instead asks the projector to recover a region
+            // boundary, which loses retraced or non-analytic source loops.
+            let mut picks = Vec::new();
+            for index in indices {
+                let boundary = index
+                    .as_u64()
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| sketch_row["profiles"].get(i))
+                    .and_then(Value::as_array)
+                    .filter(|boundary| !boundary.is_empty());
+                let Some(boundary) = boundary else {
+                    // Preserve a missing loop as a region with no boundary, so
+                    // the mapper reports the absent profile in its own sketch.
+                    picks.push(json!({"target":{"kind":"sketch_region","value":{
+                        "sketch":sketch,"region":{"outer":[],"holes":[]}}}}));
+                    continue;
+                };
+                for edge in boundary {
+                    let pick = json!({"target":{"kind":"sketch_entity","value":edge["entity"]}});
+                    if !picks.contains(&pick) {
+                        picks.push(pick);
+                    }
+                }
+            }
+            Some(picks)
         };
         let Some(picks) = picks else { continue };
         if kind == "sweep" {
@@ -560,6 +565,50 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn curve_list_profiles_keep_exact_carriers_and_missing_loop_provenance() {
+        let sketch = "test:design:sketch#1";
+        let feature = "test:design:feature#1";
+        let a = "test:design:sketch-entity#a";
+        let b = "test:design:sketch-entity#b";
+        for missing in [false, true] {
+            let source = json!({"model":{
+                "sketches":[{"id":sketch,"profiles":[[
+                    {"entity":a,"reversed":false},
+                    {"entity":b,"reversed":false},
+                    {"entity":b,"reversed":true}]]}],
+                "features":[{"id":feature,"definition":{"value":{"kind":"extrude","value":{
+                    "profile":{"kind":"planar","value":{"kind":"sketch_profiles","value":{
+                        "sketch":sketch,"profiles":[if missing { 1 } else { 0 }]}}},
+                    "direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},
+                    "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},
+                    "op":"new_body"}}},"outputs":[]}]}});
+            let mut wire = json!({"design":{"features":[{"id":feature}],"sketch_entities":[]}});
+            translate(&source, &mut wire);
+            let selection =
+                &wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"];
+            let _: cadmpeg_ir::design::selection::OrderedSelection =
+                serde_json::from_value(selection.clone()).unwrap();
+            if missing {
+                assert_eq!(
+                    selection["picks"]["value"][0]["target"]["value"]["sketch"],
+                    sketch
+                );
+                assert_eq!(
+                    selection["picks"]["value"][0]["target"]["value"]["region"]["outer"],
+                    json!([])
+                );
+            } else {
+                assert_eq!(
+                    selection["picks"]["value"],
+                    json!([
+                    {"target":{"kind":"sketch_entity","value":a}},
+                    {"target":{"kind":"sketch_entity","value":b}}])
+                );
+            }
+        }
+    }
 
     #[test]
     fn loop_regions_keep_outer_and_hole_boundaries() {

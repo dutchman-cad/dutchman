@@ -894,7 +894,7 @@ impl Ctx {
             _ => json!({"kind": "placed", "inputs": [], "after": [], "resolved_in": {}}),
         };
         let mut row = json!({"id": id, "owner": owner, "plane": plane,
-            "solve": {"status": "current"}, "native_options": {}, "source_settings": {}});
+            "solve": {"status": "current"}, "loops": [], "native_options": {}, "source_settings": {}});
         if let Some(name) = sketch["name"].as_str() {
             row["name"] = json!(name);
         }
@@ -963,7 +963,7 @@ fn operation(op: &Value) -> Value {
         "datum_principal_plane" => Some(principal(value["plane"].as_str().unwrap_or("top"))),
         "extrude" => extrude(value),
         "revolve" => revolve(value),
-        "sphere" | "torus" | "block" | "primitive" => primitives::operation(kind, value),
+        "sphere" | "torus" | "block" | "primitive" | "coil" => primitives::operation(kind, value),
         "stored_geometry" | "insert_bodies" => {
             let origin = if kind == "stored_geometry" { "imported" } else { "base" };
             Some(json!({"kind":"stored","value":{"bodies":[],"tessellations":[],"origin":{"kind":origin},"native_options":{},"source_settings":{}}}))
@@ -1300,6 +1300,7 @@ fn extrude(value: &Value) -> Option<Value> {
         "solid",
         "feature_input",
         "inner_wire_taper",
+        "outside",
     ];
     if value
         .as_object()?
@@ -1309,9 +1310,12 @@ fn extrude(value: &Value) -> Option<Value> {
         return None;
     }
     let selected = swept_profile(&value["profile"])?;
-    let reversed = match value["direction"]["kind"].as_str()? {
-        "profile_normal" => false,
-        "reversed_profile_normal" => true,
+    let direction = match value["direction"]["kind"].as_str()? {
+        "profile_normal" => json!({"kind":"profile_normal","reversed":lit(json!(false))}),
+        "reversed_profile_normal" => json!({"kind":"profile_normal","reversed":lit(json!(true))}),
+        "explicit" => {
+            json!({"kind":"along","direction":resolved(value["direction"]["vector"].clone())})
+        }
         _ => return None,
     };
     let origin = match value["start"]["kind"].as_str()? {
@@ -1343,9 +1347,12 @@ fn extrude(value: &Value) -> Option<Value> {
     let output = output(&value["op"], value["solid"].as_bool().or(Some(true)))?;
     let mut operation = json!({"kind": "extrude", "value": {
         "profile": selected,
-        "direction": {"kind": "profile_normal", "reversed": lit(json!(reversed))},
+        "direction": direction,
         "origin": origin, "span": span, "output": output,
         "native_options": {}, "source_settings": {}}});
+    if let Some(outside) = value.get("outside") {
+        operation["value"]["outside"] = outside.clone();
+    }
     let (first, second) = match extent["kind"].as_str()? {
         "one_sided" | "symmetric" => (&extent["side"], None),
         "two_sided" => (&extent["first"], Some(&extent["second"])),
@@ -2146,6 +2153,20 @@ mod face_extent_schema_tests {
             "faces":["test:input:face#top"],"state":"test:input:state#1"}}))
         .unwrap();
         assert_eq!(historical["at"]["kind"], "input");
+    }
+
+    #[test]
+    fn outside_cuts_survive_model_view_translation() {
+        for outside in [false, true] {
+            let value = json!({"profile":{"kind":"sketch","value":"test:design:sketch#1"},
+                "direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},
+                "extent":{"kind":"one_sided","side":{"termination":{"kind":"through_all"}}},
+                "op":"cut","outside":{"kind":"literal","value":outside}});
+            let operation = extrude(&value).unwrap();
+            let _: cadmpeg_ir::design::feature::FeatureOperation =
+                serde_json::from_value(operation.clone()).unwrap();
+            assert_eq!(operation["value"]["outside"], value["outside"]);
+        }
     }
 
     #[test]

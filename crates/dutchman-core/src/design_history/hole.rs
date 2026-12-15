@@ -134,7 +134,10 @@ pub(super) fn project(
         }
         _ => return Err("its positions are malformed".to_owned()),
     }
-    if let Some(start) = operation.get("start") {
+    if let Some(start) = operation
+        .get("start")
+        .filter(|start| !restates_sketch_plane(start, positions, feature))
+    {
         row.insert("face".to_owned(), start_face(start, feature, plan)?);
     }
 
@@ -569,7 +572,14 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
         return Ok(json!({"kind": "faces", "value": faces}));
     }
     if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
-        return Err("its start face is not a named pick".to_owned());
+        return Err(
+            match selection.pointer("/picks/kind").and_then(Value::as_str) {
+                Some("unread") => "its start face picks were not read",
+                Some("rule") => "its start face selection rule has no resolved faces",
+                _ => "its start face has no named picks",
+            }
+            .to_owned(),
+        );
     }
     let picks = selection
         .pointer("/picks/value")
@@ -579,12 +589,7 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
     let mut faces = Vec::new();
     for pick in picks {
         let target = pick.get("target").unwrap_or(&Value::Null);
-        if kind(target) != Some("face") || !pick.as_object().is_some_and(|p| p.len() == 1) {
-            return Err(
-                "its start face is not a whole named face, which is all that is projected yet"
-                    .to_owned(),
-            );
-        }
+        check_start_pick(pick, target)?;
         faces.push(payload(target).as_str().ok_or("its face name is missing")?);
     }
     if plan.input_topologies.len() > 10_000 {
@@ -614,6 +619,138 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
     Ok(json!({"kind": "historical", "value": {
         "state": state.get("id").ok_or("its input topology has no id")?,
         "faces": faces, "native": "design input faces"}}))
+}
+
+/// Whether a SolidWorks hole's start only names what its own location sketch lies on. The
+/// reader takes the start from that sketch's plane, so where a pick found no face, or names the
+/// plane's datum, it says no more than the sketch the hole is drilled from already does.
+fn restates_sketch_plane(start: &Value, positions: &Value, feature: &str) -> bool {
+    if !feature.starts_with("sldprt:")
+        || kind(positions) != Some("points")
+        || start.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || start.get("native").is_some()
+        || start.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return false;
+    }
+    let Some([pick]) = start
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return false;
+    };
+    let target = pick.get("target").unwrap_or(&Value::Null);
+    ["context", "domain", "witness", "resolved"]
+        .iter()
+        .all(|field| pick.get(*field).is_none())
+        && match kind(target) {
+            Some("datum" | "principal" | "entity" | "native") => true,
+            Some("face") => pick.get("native").is_some(),
+            _ => false,
+        }
+}
+
+/// Refuse selection metadata before treating a name as a whole historical face.
+fn check_start_pick(pick: &Value, target: &Value) -> Result<(), String> {
+    for (field, reason) in [
+        (
+            "context",
+            "its start face pick has another context; not supported yet",
+        ),
+        (
+            "native",
+            "its start face pick has a native name without resolved faces",
+        ),
+        (
+            "domain",
+            "its start face pick is trimmed or split without resolved faces",
+        ),
+        (
+            "witness",
+            "its start face pick has a witness without resolved faces",
+        ),
+        (
+            "resolved",
+            "its start face pick does not resolve exclusively to faces",
+        ),
+    ] {
+        if pick.get(field).is_some() {
+            return Err(reason.to_owned());
+        }
+    }
+    if kind(target) != Some("face") {
+        return Err(match kind(target) {
+            Some("native") => "its start face is a native pick without resolved faces",
+            Some("datum") => "its start face pick names a datum, not a resolved face",
+            Some("feature_result") => {
+                "its start face pick names a feature result without resolved faces"
+            }
+            _ => "its start face pick does not name a face",
+        }
+        .to_owned());
+    }
+    if !pick.as_object().is_some_and(|p| p.len() == 1) {
+        return Err("its start face pick has unread fields; not supported yet".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod start_pick_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+
+    #[test]
+    fn only_an_unmatched_solidworks_start_restates_the_sketch_plane() {
+        let points = json!({"kind":"points","value":{}});
+        let start =
+            |pick: Value| json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[pick]}});
+        let named = json!({"target":{"kind":"entity","value":"synthetic"},"native":"synthetic"});
+        let hole = "sldprt:design:feature#hole";
+        assert!(restates_sketch_plane(&start(named.clone()), &points, hole));
+        let datum = json!({"target":{"kind":"datum","value":"synthetic"}});
+        assert!(restates_sketch_plane(&start(datum), &points, hole));
+        // A face the pick found, another format, and placed positions keep the stated start.
+        let mut found = named.clone();
+        found["resolved"] = json!([{"kind":"face","value":"synthetic:face"}]);
+        assert!(!restates_sketch_plane(&start(found), &points, hole));
+        let face = json!({"target":{"kind":"face","value":"synthetic:face"}});
+        assert!(!restates_sketch_plane(&start(face), &points, hole));
+        let other = "inventor:design:feature#hole";
+        assert!(!restates_sketch_plane(
+            &start(named.clone()),
+            &points,
+            other
+        ));
+        let placed = json!({"kind":"placed","value":[]});
+        assert!(!restates_sketch_plane(&start(named), &placed, hole));
+    }
+
+    #[test]
+    fn start_pick_refusals_name_the_stated_obstacle() {
+        for (field, expected) in [
+            ("context", "context"),
+            ("native", "native name"),
+            ("domain", "trimmed or split"),
+            ("witness", "witness"),
+            ("resolved", "exclusively"),
+            ("unknown", "unread fields"),
+        ] {
+            let mut pick = json!({"target":{"kind":"face","value":"synthetic:face"}});
+            pick[field] = json!({});
+            assert!(check_start_pick(&pick, &pick["target"])
+                .unwrap_err()
+                .contains(expected));
+        }
+        for target in ["native", "datum", "feature_result", "sketch"] {
+            let pick = json!({"target":{"kind":target}});
+            assert!(check_start_pick(&pick, &pick["target"]).is_err());
+        }
+        let pick = json!({"target":{"kind":"face","value":"synthetic:face"}});
+        assert!(check_start_pick(&pick, &pick["target"]).is_ok());
+    }
 }
 
 /// The bore of a hole shape, refusing the operands the row cannot state.
@@ -669,7 +806,10 @@ fn drill_point(bottom: Option<&Value>, binder: &Binder<'_>) -> Result<Drill, Str
             };
             Ok(Drill::Point { angle, to_tip })
         }
-        Some("native") => Err("a native bottom is not projected yet".to_owned()),
+        Some("native") => Err(super::json::kind_reason(
+            "a native bottom is not projected yet",
+            payload(bottom).as_str(),
+        )),
         _ => Err("its bottom is malformed".to_owned()),
     }
 }
@@ -889,5 +1029,27 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
     match state.get("bodies").and_then(Value::as_array).map(Vec::as_slice) {
         Some([body]) if body.is_string() => Ok(true),
         _ => Err("its target body is not stated in the file; exactly one body must exist before the hole".into()),
+    }
+}
+
+#[cfg(test)]
+mod native_reason_tests {
+    use super::*;
+
+    #[test]
+    fn native_kinds_still_stop() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for label in ["synthetic_bottom", "bad/label"] {
+            let bottom = json!({"kind":"native","value":label});
+            let reason = drill_point(Some(&bottom), &binder).err().unwrap();
+            assert_eq!(
+                reason,
+                super::super::json::kind_reason(
+                    "a native bottom is not projected yet",
+                    Some(label)
+                )
+            );
+        }
     }
 }
