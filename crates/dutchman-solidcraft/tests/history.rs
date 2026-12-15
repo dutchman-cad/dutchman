@@ -27314,6 +27314,61 @@ fn a_complete_replay_difference_checks_checkpoints_before_discarding_the_prefix(
 }
 
 #[test]
+fn replay_difference_names_the_second_recorded_step_or_the_whole_history() {
+    for states in [true, false] {
+        let mut model = partial_history_model();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let template = feature_row(&mut wire, "f3d:model:feature#4").clone();
+        let rows = wire["model"]["features"].as_array_mut().unwrap();
+        rows.retain(|row| row["id"] == "f3d:model:feature#1");
+        for n in 0..3 {
+            let mut row = template.clone();
+            row["id"] = json!(format!("f3d:model:feature#{}", 20 + n));
+            row["ordinal"] = json!(n + 1);
+            row["name"] = json!(format!("Recorded edit {}", n + 1));
+            row["source_properties"] = if states {
+                json!({
+                    "body_centers": if n == 1 { "1:5,5,12" } else { "1:5,5,5" },
+                    "body_centers_exact": "1"
+                })
+            } else {
+                json!({})
+            };
+            rows.push(row);
+        }
+        model.ir = common::legacy::from_str(&wire.to_string()).unwrap();
+        let writer = SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator {
+            different_history: true,
+            ..RecordedEvaluator::default()
+        }));
+        let (document, report) = convert(&model, &writer);
+        let line = history_line(&report);
+        if states {
+            assert!(
+                line.contains("Recorded edit 2: body differs"),
+                "{report:?}"
+            );
+        } else {
+            assert!(
+                line.contains("difference in the whole history; no step identified"),
+                "{report:?}"
+            );
+            assert!(!line.contains("Recorded edit"), "{report:?}");
+        }
+        assert_eq!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|f| f["type"] == "extrude")
+                .count(),
+            usize::from(states),
+            "{report:?}"
+        );
+    }
+}
+
+#[test]
 fn extrude_output_consumed_by_a_later_join_keeps_its_history_binding_and_replays() {
     let mut model = cube_with_history(10.0, first_profile(), None);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();

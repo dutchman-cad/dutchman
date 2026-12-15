@@ -1634,6 +1634,10 @@ naming the original) and **Rename…** (choose a free destination name). These a
 the converted design; existing reports keep their original names. The CLI retains its
 existing behavior: explicit `--replace` permits replacing any existing output.
 
+A located replay difference names the first step whose recorded state differs. If no step
+can be identified, the report describes a difference in the whole history. This wording
+does not change which features are retained.
+
 When locating a history mismatch, Dutchman can measure several source checkpoints in one
 SolidCraft process. It keeps the same body comparisons and stops at the first unproven
 checkpoint. If measured timeline rollbacks are unavailable or incomplete, it uses individual

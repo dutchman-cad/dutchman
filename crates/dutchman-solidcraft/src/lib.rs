@@ -1281,7 +1281,13 @@ impl SolidCraftWriter {
             if let Some(why) = verify::bodies_differ(Some(stored), bodies.as_deref()) {
                 return Some(Some((
                     source,
-                    format!("body differs from the source after this feature: {why}"),
+                    format!(
+                        "{}: body differs from the source after this feature: {why}",
+                        feature
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .unwrap_or("Unnamed step")
+                    ),
                 )));
             }
             if !verify::bodies_match(Some(stored), bodies.as_deref()) {
@@ -1385,6 +1391,9 @@ impl SolidCraftWriter {
     /// Keep source imports before the first unconfirmed body edit, and independent
     /// sketches; a replayable but unproven edited body must not survive in the file.
     fn stop_geometry_difference(mapping: &mut history::Mapping, reason: String) {
+        // The removal boundary is conservative, not evidence that this step caused
+        // the final difference. Keep that distinction in every copied feature reason.
+        let reason = format!("{reason}; difference in the whole history; no step identified");
         let source = mapping.result.as_ref().ok().and_then(|history| {
             history
                 .features

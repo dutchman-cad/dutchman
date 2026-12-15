@@ -2423,7 +2423,9 @@ Successful board reports may include `board_summary`, a plain description of the
 
 When checkpoint replay locates a partial-history difference, the existing
 `history/body-mismatch` loss and feature reason say
-`body differs from the source after this feature`, followed by the measured difference.
+the recorded step name and `body differs from the source after this feature`, followed by the measured difference.
+When no step can be identified, the reason says the difference is in the whole history.
+The conservative removal boundary does not identify the step that caused the difference.
 Earlier edits remain only when their source checkpoints pass: each stored body center has a
 measured replayed body within tolerance. A checkpoint that is missing, whose replay fails, or
 whose replayed bodies lack a center or box stops the history with a `Degraded` loss coded
