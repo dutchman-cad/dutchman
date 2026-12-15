@@ -14,7 +14,7 @@ spec.loader.exec_module(check)
 
 class SafeOutputCheck(unittest.TestCase):
     def count(self, text):
-        with tempfile.TemporaryDirectory(dir=SCRIPT.parent.parent / ".lane") as folder:
+        with tempfile.TemporaryDirectory() as folder:
             path = pathlib.Path(folder) / "x.rs"
             path.write_text(text, encoding="utf-8")
             return check.count(path)
