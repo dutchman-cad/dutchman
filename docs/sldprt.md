@@ -148,6 +148,12 @@ up to three distinct part file names it looked for, followed by `...` when more 
 Repeated placements of one missing file use one name in that summary. "Beside the assembly"
 also holds for a bare file name such as
 `dutchman convert A01a.SLDASM` run in the assembly's own folder.
+
+Missing external part diagnostics name each referenced file and the assembly folder searched,
+along with the project search locations. Copy the parts beside the assembly with their
+referenced names, or zip the project with its parts and convert the ZIP. Available parts
+still convert when other references are missing.
+
 See [finding part files](inventor.md#finding-the-part-files) for the shared search rules.
 
 The file's root component stays around its placed parts, including when CADIR stores

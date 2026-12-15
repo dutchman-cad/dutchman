@@ -356,7 +356,10 @@ An Info note counts bodies left out from other configurations and names the save
 
 SolidWorks assemblies (`.sldasm`) convert with their external part files. Keep parts beside
 the assembly or give `--project DIR` and `--search DIR`. Missing or unreadable occurrences
-are reported and left out; unavailable referenced configurations use the saved active
+are reported and left out. Each missing reference names the part, the searched locations,
+and how to recover: copy the parts beside the assembly with their referenced names, or zip
+the project with its parts and convert the ZIP. Parts that are present still convert.
+Unavailable referenced configurations use the saved active
 configuration with a Degraded loss. See [SolidWorks assemblies](sldprt.md#assemblies-sldasm).
 If no referenced part can be read, the stop message names up to three distinct part files to find.
 

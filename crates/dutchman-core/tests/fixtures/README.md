@@ -519,3 +519,6 @@ No native design file is used.
 `tests/alibre.rs` also truncates in-memory copies of `alibre-cc0/P01a.AD_PRT`
 and replaces its header signature with zeros to check incomplete-file messages.
 No modified native files are stored.
+The `assembly::solidworks` missing-part regression builds minimal synthetic CADIR references
+in code and uses empty placeholder paths with a test decoder returning `solidworks_cube.sldprt`.
+It adds no native assembly fixture or third-party design.
