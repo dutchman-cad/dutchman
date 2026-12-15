@@ -934,6 +934,8 @@ parameter edits, particularly named sketch constraint expressions and object-lab
   designs, and check what your assistant asks for before you approve it.
 - **Existing files.** `convert` replaces an existing `output` file, and `convert_all`
   replaces designs of the same name in `out_dir`. Use a fresh folder when that matters.
+  Batch output names are compared without case on every platform; a later input
+  claiming the same name gets a numbered name and an explanation in `output.note`.
 - **Caps.** Input files over 1 GiB are refused before they are read. One `convert_all`
   converts at most 10,000 files and searches folders at most 32 levels deep. An assembly
   brings in at most 1,000 part files and 100,000 placements, nested at most 32 deep. Each

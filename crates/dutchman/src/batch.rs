@@ -51,6 +51,8 @@ pub struct Job {
     /// The name the design was planned under, when a design already there that Dutchman did not
     /// make from this file kept it, and `output` is the numbered name used instead.
     pub requested: Option<PathBuf>,
+    /// Original output name when another input in this batch claimed it first.
+    pub planned_output: Option<PathBuf>,
     /// Where an assembly's part files are looked for: in the folder given that holds the
     /// file as its project, unless the options name one.
     pub search: PartSearch,
@@ -190,6 +192,9 @@ pub(crate) fn prepare_options(jobs: &mut [Job], options: &ConvertOptions) {
             } else {
                 extension
             });
+        if let Some(planned) = &mut job.planned_output {
+            let _ = planned.set_extension(job.output.extension().unwrap_or_default());
+        }
         job.replace = options.replace && Format::part_revision(&job.input).is_none();
         if options.project.is_some() {
             job.search.project.clone_from(&options.project);
@@ -962,19 +967,18 @@ fn plan_with_zip_detection(
             } else {
                 relative.clone()
             };
-            let output = unique(
-                out_dir
-                    .join(
-                        Format::part_revision(&relative_named)
-                            .map_or_else(|| relative_named.clone(), |(part, _)| part),
-                    )
-                    .with_extension(if crate::tool_library::is_library(&path) {
-                        dutchman_core::camtools::EXTENSION
-                    } else {
-                        crate::OutputFormat::Solidcraft.extension()
-                    }),
-                &mut outputs,
-            );
+            let planned_output = out_dir
+                .join(
+                    Format::part_revision(&relative_named)
+                        .map_or_else(|| relative_named.clone(), |(part, _)| part),
+                )
+                .with_extension(if crate::tool_library::is_library(&path) {
+                    dutchman_core::camtools::EXTENSION
+                } else {
+                    crate::OutputFormat::Solidcraft.extension()
+                });
+            let output = unique(planned_output.clone(), &mut outputs);
+            let planned_output = (output != portable_name(&planned_output)).then_some(planned_output);
             let replace = false;
             jobs.push(Job {
                 checked_output: None,
@@ -986,6 +990,7 @@ fn plan_with_zip_detection(
                 output,
                 replace,
                 requested: None,
+                planned_output,
                 search: PartSearch {
                     threads: 0,
                     part_positions: dutchman_core::PartPositions::Smart,
@@ -1766,9 +1771,9 @@ pub fn convert_job(job: &Job, writer: &(dyn Writer + Sync)) -> Value {
 }
 
 /// Says in the report of `job` that its design was saved under a numbered name because the one
-/// planned held a file Dutchman did not make from this input.
+/// planned was claimed by another input or held a file Dutchman did not make from this input.
 fn note_numbered(job: &Job, report: &mut Value) {
-    let Some(requested) = &job.requested else {
+    let Some(requested) = job.requested.as_ref().or(job.planned_output.as_ref()) else {
         return;
     };
     if let Some(output) = report.get_mut("output").and_then(Value::as_object_mut) {
@@ -1778,7 +1783,15 @@ fn note_numbered(job: &Job, report: &mut Value) {
         );
         output.insert(
             "note".into(),
-            json!(crate::mark::numbered_note(requested, &job.output)),
+            json!(if job.requested.is_some() {
+                crate::mark::numbered_note(requested, &job.output)
+            } else {
+                format!(
+                    "Another input in this batch claimed {} (names are compared without case), so saved as {}",
+                    requested.display(),
+                    job.output.display()
+                )
+            }),
         );
     }
 }
@@ -1982,6 +1995,7 @@ mod tests {
             output: PathBuf::from(format!("{name}.sc")),
             replace: true,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         }
     }
@@ -2163,6 +2177,7 @@ mod tests {
                 output: dir.path().join(format!("synthetic-{index}.sc")),
                 replace: true,
                 requested: None,
+                planned_output: None,
                 search: PartSearch::default(),
             })
             .collect();
@@ -2241,6 +2256,7 @@ mod tests {
             output: dir.path().join("synthetic.sc"),
             replace: true,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         };
         let limits = Limits {
@@ -2956,6 +2972,7 @@ mod tests {
             fallback: Some(step),
             replace: false,
             requested: None,
+            planned_output: None,
             checked_output: None,
             project_files: None,
             search: PartSearch::default(),
@@ -3157,6 +3174,7 @@ mod tests {
                     project_files: None,
                     fallback: None,
                     requested: None,
+                    planned_output: None,
                     replace,
                     search: PartSearch::default(),
                 })
@@ -3193,6 +3211,7 @@ mod tests {
             output: dir.path().join(name).with_extension("sc"),
             replace: false,
             requested: None,
+            planned_output: None,
             search: PartSearch::default(),
         };
         let mut jobs = vec![job("a.f3d"), job("b.f3d"), job("c.f3d"), job("a (2).f3d")];

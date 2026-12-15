@@ -502,3 +502,7 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The CLI test `convert_all_reports_case_insensitive_output_collisions_on_every_platform`
+generates two OpenSCAD cuboids in code with generic dimensions, in separate input folders.
+It adds no fixture files.

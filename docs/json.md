@@ -1081,6 +1081,11 @@ Unavailable checks never strengthen the existing overall verification status.
 
 ## `dutchman.convert-all/1`
 
+Batch names are reserved without case on every platform. When another input claims
+the same name, the later output is numbered (`a-2.sc`, for example). Its per-file
+`output.requested_path` records the original path, and `output.note` explains why
+the name changed; text reports include that note.
+
 Results with unplaced parts count under `failed`, with `ok: false`, even when their
 output was written. Their individual reports retain the partial verification and
 completeness counts.

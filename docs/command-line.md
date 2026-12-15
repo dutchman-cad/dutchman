@@ -365,6 +365,10 @@ dutchman convert in.ipt out.sc --json --quiet
 
 ## Convert a whole folder: convert-all
 
+Batch output names are compared without case on every platform. If two inputs would
+write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
+the report explains the numbered name. Inputs in different output subfolders stay separate.
+
 `convert-all` converts every file named, and every file Dutchman knows inside the folders
 named (with their subfolders; symbolic links are not followed). The designs go to
 `--out-dir` when supplied, otherwise a new folder beside the first input, keeping the folder layout. A file that fails does not stop the others.

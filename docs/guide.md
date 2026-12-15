@@ -748,6 +748,10 @@ available, with one unit for a design without a feature count.
 
 ### Convert a whole folder: convert-all
 
+Batch output names are compared without case on every platform. If two inputs would
+write `A.sc` and `a.sc` in the same output folder, the second gets `a-2.sc`;
+the report explains the numbered name. Inputs in different output subfolders stay separate.
+
 Folder runs in the desktop app and CLI keep paths relative to the input folder:
 `in/ProjectA/part.f3d` becomes `out/ProjectA/part.sc`. Designs with the same name in
 other subfolders stay separate. Linked design companions and desktop reports stay

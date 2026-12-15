@@ -569,6 +569,7 @@ mod tests {
             output: PathBuf::from(output),
             replace: false,
             requested: None,
+            planned_output: None,
             search: crate::PartSearch::default(),
         };
         let mut jobs = [

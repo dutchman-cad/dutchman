@@ -930,6 +930,50 @@ fn folder_outputs_mirror_nested_duplicate_names_and_rerun_in_place() {
 }
 
 #[test]
+fn convert_all_reports_case_insensitive_output_collisions_on_every_platform() {
+    let root = tempfile::tempdir().unwrap();
+    let first = root.path().join("first");
+    let second = root.path().join("second");
+    std::fs::create_dir_all(&first).unwrap();
+    std::fs::create_dir_all(&second).unwrap();
+    // Separate folders allow both inputs to exist on case-insensitive filesystems.
+    let upper = first.join("A.scad");
+    let lower = second.join("a.scad");
+    std::fs::write(&upper, "cube([2, 3, 4]);").unwrap();
+    std::fs::write(&lower, "cube([5, 6, 7]);").unwrap();
+    let out_dir = root.path().join("out");
+    let out = dutchman(&[
+        "convert-all",
+        "--json",
+        "--no-verify",
+        "--out-dir",
+        out_dir.to_str().unwrap(),
+        upper.to_str().unwrap(),
+        lower.to_str().unwrap(),
+    ]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let report = json_of(&out);
+    assert_eq!(report["converted"], 2);
+    assert!(out_dir.join("A.sc").is_file());
+    assert!(out_dir.join("a-2.sc").is_file());
+    let results = report["results"].as_array().unwrap();
+    assert!(results[0]["output"].get("note").is_none());
+    assert_eq!(
+        results[1]["output"]["requested_path"],
+        out_dir.join("a.sc").display().to_string()
+    );
+    let note = results[1]["output"]["note"].as_str().unwrap();
+    assert!(note.contains("Another input in this batch claimed"), "{note}");
+    assert!(note.contains("a-2.sc"), "{note}");
+    let log = std::fs::read_to_string(out_dir.join("dutchman.log")).unwrap();
+    assert!(log.contains(note), "{log}");
+}
+
+#[test]
 fn convert_all_converts_a_folder_and_reports_each_file() {
     let root = std::env::temp_dir().join(format!("dutchman-batch-{}", std::process::id()));
     let project = root.join("project");

@@ -931,6 +931,7 @@ fn convert(arguments: &Arguments) -> Result<Value, String> {
             output,
             replace: options.replace || replaces,
             requested: None,
+            planned_output: None,
             search: options.part_search(),
         };
         let limits = crate::worker::Limits {
