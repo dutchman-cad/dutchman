@@ -29096,3 +29096,31 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
+
+#[test]
+fn unicode_feature_names_survive_the_sc_container() {
+    for name in ["押し出し", "Выдавливание", "بثق", "🛠️👩‍🔧", "e\u{301}"] {
+        let mut model = cube_with_history(10.0, first_profile(), None);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        wire["model"]["features"][1]["name"] = json!(name);
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new().verification(Verification::Off),
+        );
+        assert!(
+            document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["type"] == "extrude" && row["name"] == name),
+            "{document}"
+        );
+        assert!(report
+            .outcome()
+            .unwrap()
+            .features
+            .iter()
+            .any(|row| row.name.as_deref() == Some(name)));
+    }
+}

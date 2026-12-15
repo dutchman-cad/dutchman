@@ -1706,3 +1706,6 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+Design part, body, and feature names retain their Unicode spelling, including emoji
+and combining marks. The `layers` text table aligns columns by display width.
