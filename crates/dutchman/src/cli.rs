@@ -1947,6 +1947,11 @@ fn convert(
             println!("{pitch}");
         }
     }
+    if !as_json {
+        if let Some(next) = json::loss_next_step(&report) {
+            println!("{next}");
+        }
+    }
     exit(&report)
 }
 
