@@ -177,7 +177,10 @@ fn status_line(path: &Path) -> Option<String> {
     dutchman_core::Format::from_path(path)
         .map(|format| {
             let original = format.status_for(path);
-            original.strip_suffix(format.words()).map_or_else(|| original.clone(), |prefix| format!("{prefix}{}", crate::i18n::capability(format)))
+            original.strip_suffix(format.words()).map_or_else(
+                || original.clone(),
+                |prefix| format!("{prefix}{}", crate::i18n::capability(format)),
+            )
         })
         .or_else(|| dutchman::tool_library::status(path))
 }
@@ -2258,8 +2261,15 @@ impl App {
                 under |= stage.seconds < 60;
             }
             let (memory, time) = crate::i18n::estimate_parts(*estimate, parts);
-            sentences.push(crate::i18n::format(crate::i18n::current_locale(), crate::i18n::Text::EstimateFile,
-                &[("name", &file_name(path)), ("memory", &memory), ("time", &time)]));
+            sentences.push(crate::i18n::format(
+                crate::i18n::current_locale(),
+                crate::i18n::Text::EstimateFile,
+                &[
+                    ("name", &file_name(path)),
+                    ("memory", &memory),
+                    ("time", &time),
+                ],
+            ));
         }
         let single_file = self.inputs.len() == 1
             && self
@@ -2271,15 +2281,22 @@ impl App {
         } else {
             let locale = crate::i18n::current_locale();
             let (memory, _) = crate::i18n::estimate_parts(total, None);
-            let time = crate::i18n::estimate_time(locale, minutes, under, total.time_band.is_some());
+            let time =
+                crate::i18n::estimate_time(locale, minutes, under, total.time_band.is_some());
             let count = estimates.len().to_string();
             let subject_key = if estimates.len() < self.estimates.len() {
                 crate::i18n::Text::EstimatePartial
-            } else if estimates.len() == 1 { crate::i18n::Text::EstimateOne }
-            else { crate::i18n::Text::EstimateMany };
+            } else if estimates.len() == 1 {
+                crate::i18n::Text::EstimateOne
+            } else {
+                crate::i18n::Text::EstimateMany
+            };
             let subject = crate::i18n::format(locale, subject_key, &[("count", &count)]);
-            crate::i18n::format(locale, crate::i18n::Text::EstimateTotal,
-                &[("subject", &subject), ("memory", &memory), ("time", &time)])
+            crate::i18n::format(
+                locale,
+                crate::i18n::Text::EstimateTotal,
+                &[("subject", &subject), ("memory", &memory), ("time", &time)],
+            )
         };
         let mut hover = crate::i18n::current_text(crate::i18n::Text::EstimateHover).to_owned();
         for sentence in sentences {
@@ -3182,7 +3199,8 @@ impl App {
                 });
                 if !compact {
                     #[allow(unused_mut)]
-                    let mut subtitle = crate::i18n::current_text(crate::i18n::Text::DesktopSubtitle).to_owned();
+                    let mut subtitle =
+                        crate::i18n::current_text(crate::i18n::Text::DesktopSubtitle).to_owned();
                     #[cfg(feature = "test-support")]
                     if let Some(text) = crate::SUBTITLE_FOR_TEST.lock().ok().and_then(|t| t.clone())
                     {
@@ -3197,7 +3215,10 @@ impl App {
     /// One quiet line at the bottom of the window: the as-is notice and a link to its details.
     fn as_is_footer(&self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = *theme::palette(ui);
-        let text = (crate::i18n::current_text(crate::i18n::Text::DesktopFooter), crate::i18n::current_text(crate::i18n::Text::DesktopMore));
+        let text = (
+            crate::i18n::current_text(crate::i18n::Text::DesktopFooter),
+            crate::i18n::current_text(crate::i18n::Text::DesktopMore),
+        );
         // The panel spans the whole window below both columns. A row is as tall as a button by
         // default; the footer's is as tall as its small text, so it never costs the controls room.
         ui.spacing_mut().interact_size.y = 0.0;
@@ -3226,24 +3247,39 @@ impl App {
         let p = *theme::palette(ui);
         // Every control in the row is as tall as a header button, so none sits off the line.
         ui.spacing_mut().interact_size.y = theme::HEADER_HEIGHT;
-        if report_panel::link(ui, &p, crate::i18n::current_text(crate::i18n::Text::DesktopReport))
-            .on_hover_text(report_panel::QUESTION)
-            .clicked()
+        if report_panel::link(
+            ui,
+            &p,
+            crate::i18n::current_text(crate::i18n::Text::DesktopReport),
+        )
+        .on_hover_text(report_panel::QUESTION)
+        .clicked()
         {
             self.reveal_report = true;
         }
         ui.add_space(theme::SPACE_2);
         let current = ui.ctx().options(|o| o.theme_preference);
         let themes = [
-            (ThemePreference::Dark, crate::i18n::current_text(crate::i18n::Text::DesktopNight)),
-            (ThemePreference::Light, crate::i18n::current_text(crate::i18n::Text::DesktopDay)),
-            (ThemePreference::System, crate::i18n::current_text(crate::i18n::Text::DesktopSystem)),
+            (
+                ThemePreference::Dark,
+                crate::i18n::current_text(crate::i18n::Text::DesktopNight),
+            ),
+            (
+                ThemePreference::Light,
+                crate::i18n::current_text(crate::i18n::Text::DesktopDay),
+            ),
+            (
+                ThemePreference::System,
+                crate::i18n::current_text(crate::i18n::Text::DesktopSystem),
+            ),
         ];
         if narrow {
             let label = match current {
                 ThemePreference::Dark => crate::i18n::current_text(crate::i18n::Text::DesktopNight),
                 ThemePreference::Light => crate::i18n::current_text(crate::i18n::Text::DesktopDay),
-                ThemePreference::System => crate::i18n::current_text(crate::i18n::Text::DesktopSystem),
+                ThemePreference::System => {
+                    crate::i18n::current_text(crate::i18n::Text::DesktopSystem)
+                }
             };
             ui.menu_button(label, |ui| {
                 for (preference, name) in themes {
@@ -3863,71 +3899,87 @@ impl App {
                 ui.add_space(theme::SPACE_2);
             }
             // The ways to add a design, grouped by where it comes from.
-            group_row(ui, &p, crate::i18n::current_text(crate::i18n::Text::DesktopComputer), |ui| {
-                let enabled = !self.running() && !self.updater.blocks_conversions();
-                if ui
-                    .add_enabled(
-                        enabled,
-                        egui::Button::new(crate::i18n::current_text(crate::i18n::Text::AddFiles)),
-                    )
-                    .clicked()
-                {
-                    worker::pick(Pick::Files, self.sender.clone(), ui.ctx().clone());
-                }
-                if ui
-                    .add_enabled(
-                        enabled,
-                        egui::Button::new(crate::i18n::current_text(
-                            crate::i18n::Text::SyncTrayAddFolder,
-                        )),
-                    )
-                    .clicked()
-                {
-                    worker::pick(Pick::Folder, self.sender.clone(), ui.ctx().clone());
-                }
-                if ui
-                    .add_enabled(
-                        enabled,
-                        egui::Button::new(crate::i18n::current_text(
-                            crate::i18n::Text::DoctorTitle,
-                        )),
-                    )
-                    .clicked()
-                {
-                    self.notice = None;
-                    self.doctor = Some(crate::doctor::Page::new(None));
-                }
-            });
-            group_row_labelled(ui, &p, crate::i18n::current_text(crate::i18n::Text::DesktopLink), |ui, label_id| {
-                let enabled = !self.running();
-                let height = theme::control_height(ui);
-                // The field takes what the button leaves, so field and button share one row.
-                let button_room = 80.0;
-                let field = ui
-                    .add_enabled(
-                        enabled,
-                        egui::TextEdit::singleline(&mut self.share_link)
-                            .hint_text(crate::i18n::current_text(
-                                crate::i18n::Text::OnshapePublicFusionOrGoogleDriveFile,
-                            ))
-                            .char_limit(8192)
-                            .desired_width((ui.available_width() - button_room).clamp(120.0, 360.0))
-                            .min_size(egui::vec2(0.0, height))
-                            .vertical_align(Align::Center),
-                    )
-                    .labelled_by(label_id);
-                if ui
-                    .add_enabled(
-                        enabled,
-                        egui::Button::new(crate::i18n::current_text(crate::i18n::Text::AddLink)),
-                    )
-                    .clicked()
-                    || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                {
-                    let link = std::mem::take(&mut self.share_link);
-                    self.queue_links(&link);
-                }
-            });
+            group_row(
+                ui,
+                &p,
+                crate::i18n::current_text(crate::i18n::Text::DesktopComputer),
+                |ui| {
+                    let enabled = !self.running() && !self.updater.blocks_conversions();
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(crate::i18n::current_text(
+                                crate::i18n::Text::AddFiles,
+                            )),
+                        )
+                        .clicked()
+                    {
+                        worker::pick(Pick::Files, self.sender.clone(), ui.ctx().clone());
+                    }
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(crate::i18n::current_text(
+                                crate::i18n::Text::SyncTrayAddFolder,
+                            )),
+                        )
+                        .clicked()
+                    {
+                        worker::pick(Pick::Folder, self.sender.clone(), ui.ctx().clone());
+                    }
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(crate::i18n::current_text(
+                                crate::i18n::Text::DoctorTitle,
+                            )),
+                        )
+                        .clicked()
+                    {
+                        self.notice = None;
+                        self.doctor = Some(crate::doctor::Page::new(None));
+                    }
+                },
+            );
+            group_row_labelled(
+                ui,
+                &p,
+                crate::i18n::current_text(crate::i18n::Text::DesktopLink),
+                |ui, label_id| {
+                    let enabled = !self.running();
+                    let height = theme::control_height(ui);
+                    // The field takes what the button leaves, so field and button share one row.
+                    let button_room = 80.0;
+                    let field = ui
+                        .add_enabled(
+                            enabled,
+                            egui::TextEdit::singleline(&mut self.share_link)
+                                .hint_text(crate::i18n::current_text(
+                                    crate::i18n::Text::OnshapePublicFusionOrGoogleDriveFile,
+                                ))
+                                .char_limit(8192)
+                                .desired_width(
+                                    (ui.available_width() - button_room).clamp(120.0, 360.0),
+                                )
+                                .min_size(egui::vec2(0.0, height))
+                                .vertical_align(Align::Center),
+                        )
+                        .labelled_by(label_id);
+                    if ui
+                        .add_enabled(
+                            enabled,
+                            egui::Button::new(crate::i18n::current_text(
+                                crate::i18n::Text::AddLink,
+                            )),
+                        )
+                        .clicked()
+                        || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                    {
+                        let link = std::mem::take(&mut self.share_link);
+                        self.queue_links(&link);
+                    }
+                },
+            );
             if self.downloading {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -3936,22 +3988,27 @@ impl App {
                     ));
                 });
             }
-            group_row(ui, &p, crate::i18n::current_text(crate::i18n::Text::DesktopOnshape), |ui| {
-                if ui
-                    .button(if self.onshape.connected() {
-                        crate::i18n::current_text(crate::i18n::Text::ConversionOnshapeConnected)
-                    } else {
-                        crate::i18n::current_text(crate::i18n::Text::OnshapeWindowTitle)
-                    })
-                    .on_hover_text(crate::i18n::current_text(
-                        crate::i18n::Text::SaveYourOnshapeAPIKeysOrOpen,
-                    ))
-                    .clicked()
-                {
-                    let (_, clipboard) = (self.clipboard)();
-                    self.onshape.toggle(ui.ctx(), &clipboard);
-                }
-            });
+            group_row(
+                ui,
+                &p,
+                crate::i18n::current_text(crate::i18n::Text::DesktopOnshape),
+                |ui| {
+                    if ui
+                        .button(if self.onshape.connected() {
+                            crate::i18n::current_text(crate::i18n::Text::ConversionOnshapeConnected)
+                        } else {
+                            crate::i18n::current_text(crate::i18n::Text::OnshapeWindowTitle)
+                        })
+                        .on_hover_text(crate::i18n::current_text(
+                            crate::i18n::Text::SaveYourOnshapeAPIKeysOrOpen,
+                        ))
+                        .clicked()
+                    {
+                        let (_, clipboard) = (self.clipboard)();
+                        self.onshape.toggle(ui.ctx(), &clipboard);
+                    }
+                },
+            );
             // Match the control-row gap before the drop hint, even with compact card spacing.
             ui.add_space(theme::SPACE_2 - theme::SPACE_1);
             ui.label(
@@ -8090,7 +8147,8 @@ mod tests {
             .with_size(egui::vec2(1280.0, 800.0))
             .build_eframe(|cc| App::new(cc));
         h.run_steps(4);
-        h.get_by_label(crate::i18n::current_text(crate::i18n::Text::DesktopLink)).click();
+        h.get_by_label(crate::i18n::current_text(crate::i18n::Text::DesktopLink))
+            .click();
         h.get_by_label(crate::i18n::current_text(crate::i18n::Text::DesktopLink))
             .type_text("https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa");
         h.run_steps(2);

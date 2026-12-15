@@ -1338,10 +1338,23 @@ pub(crate) fn result_summary(source: &str) -> String {
 }
 
 /// Desktop estimates use the same rounded stages as the shared English presenter.
-pub(crate) fn estimate_parts(estimate: dutchman::choices::Estimate, parts: Option<dutchman::choices::DesktopEstimate>) -> (String, String) {
+pub(crate) fn estimate_parts(
+    estimate: dutchman::choices::Estimate,
+    parts: Option<dutchman::choices::DesktopEstimate>,
+) -> (String, String) {
     let locale = current_locale();
-    let memory = format(locale, if estimate.peak_bytes < 100_000_000 { Text::EstimateMemoryUnder } else { Text::EstimateMemoryAbout },
-        &[("value", &decimal(locale, (estimate.peak_bytes as f64 / 1e9).max(0.1), 1..=1))]);
+    let memory = format(
+        locale,
+        if estimate.peak_bytes < 100_000_000 {
+            Text::EstimateMemoryUnder
+        } else {
+            Text::EstimateMemoryAbout
+        },
+        &[(
+            "value",
+            &decimal(locale, (estimate.peak_bytes as f64 / 1e9).max(0.1), 1..=1),
+        )],
+    );
     let stages = parts.map_or([Some(estimate), None, None], |parts| match parts.split {
         Some(split) => [Some(split.read), Some(split.convert), parts.check],
         None => [Some(parts.conversion), None, parts.check],
@@ -1352,7 +1365,10 @@ pub(crate) fn estimate_parts(estimate: dutchman::choices::Estimate, parts: Optio
         minutes = minutes.saturating_add(stage.seconds.div_ceil(60).max(1));
         under |= stage.seconds < 60;
     }
-    (memory, estimate_time(locale, minutes, under, estimate.time_band.is_some()))
+    (
+        memory,
+        estimate_time(locale, minutes, under, estimate.time_band.is_some()),
+    )
 }
 
 pub(crate) fn estimate_time(locale: Locale, minutes: u64, under: bool, measured: bool) -> String {
@@ -1367,12 +1383,19 @@ pub(crate) fn estimate_time(locale: Locale, minutes: u64, under: bool, measured:
 
 pub(crate) fn capability(format: dutchman_core::Format) -> &'static str {
     use dutchman_core::Format;
-    current_text(if format == Format::ModuleBoard { Text::CapabilityModule }
-    else if format == Format::Iges { Text::CapabilityDirect }
-    else if format.is_drawing() { Text::CapabilityDrawing }
-    else if format.reads_geometry() { Text::CapabilityGeometry }
-    else if format.codec_id().is_some() { Text::CapabilityEmpty }
-    else { Text::CapabilityUnknown })
+    current_text(if format == Format::ModuleBoard {
+        Text::CapabilityModule
+    } else if format == Format::Iges {
+        Text::CapabilityDirect
+    } else if format.is_drawing() {
+        Text::CapabilityDrawing
+    } else if format.reads_geometry() {
+        Text::CapabilityGeometry
+    } else if format.codec_id().is_some() {
+        Text::CapabilityEmpty
+    } else {
+        Text::CapabilityUnknown
+    })
 }
 
 pub(crate) fn project_summary(jobs: &[dutchman::batch::Job]) -> String {
@@ -1383,27 +1406,59 @@ pub(crate) fn project_summary(jobs: &[dutchman::batch::Job]) -> String {
     let mut libraries = 0;
     let mut drawings = 0;
     for job in jobs {
-        if dutchman::tool_library::is_library(&job.input) { libraries += 1; }
-        else if dutchman_core::Format::from_path(&job.input).is_some_and(dutchman_core::Format::is_drawing) { drawings += 1; }
-        else { match dutchman::batch::extension_of(&job.input).as_str() {
-            "sldasm" | "iam" | "f3z" => assemblies += 1,
-            "step" | "stp" => steps += 1,
-            _ => parts += 1,
-        } }
+        if dutchman::tool_library::is_library(&job.input) {
+            libraries += 1;
+        } else if dutchman_core::Format::from_path(&job.input)
+            .is_some_and(dutchman_core::Format::is_drawing)
+        {
+            drawings += 1;
+        } else {
+            match dutchman::batch::extension_of(&job.input).as_str() {
+                "sldasm" | "iam" | "f3z" => assemblies += 1,
+                "step" | "stp" => steps += 1,
+                _ => parts += 1,
+            }
+        }
     }
-    let count = |n: usize, one, many| format(locale, if n == 1 { one } else { many }, &[("count", &n.to_string())]);
+    let count = |n: usize, one, many| {
+        format(
+            locale,
+            if n == 1 { one } else { many },
+            &[("count", &n.to_string())],
+        )
+    };
     let mut lines = Vec::new();
     if libraries == 0 || assemblies + parts + steps > 0 {
-        lines.push(count(assemblies, Text::ProjectAssembly, Text::ProjectAssemblies));
+        lines.push(count(
+            assemblies,
+            Text::ProjectAssembly,
+            Text::ProjectAssemblies,
+        ));
         lines.push(count(parts, Text::ProjectPart, Text::ProjectParts));
         lines.push(count(steps, Text::ProjectStep, Text::ProjectSteps));
     }
-    if libraries > 0 { lines.push(count(libraries, Text::ProjectLibrary, Text::ProjectLibraries)); }
-    if drawings > 0 { lines.push(count(drawings, Text::ProjectDrawing, Text::ProjectDrawings)); }
+    if libraries > 0 {
+        lines.push(count(
+            libraries,
+            Text::ProjectLibrary,
+            Text::ProjectLibraries,
+        ));
+    }
+    if drawings > 0 {
+        lines.push(count(drawings, Text::ProjectDrawing, Text::ProjectDrawings));
+    }
     let mut result = lines.join(", ");
-    if assemblies > 0 { result.push_str(text(locale, Text::ProjectWithParts)); }
+    if assemblies > 0 {
+        result.push_str(text(locale, Text::ProjectWithParts));
+    }
     let fallbacks = jobs.iter().filter(|job| job.fallback.is_some()).count();
-    if fallbacks > 0 { result.push_str(&format(locale, Text::ProjectFallbacks, &[("count", &fallbacks.to_string())])); }
+    if fallbacks > 0 {
+        result.push_str(&format(
+            locale,
+            Text::ProjectFallbacks,
+            &[("count", &fallbacks.to_string())],
+        ));
+    }
     result
 }
 
@@ -1776,11 +1831,23 @@ mod desktop_estimate_tests {
     #[test]
     fn estimate_numbers_and_bounds_follow_the_catalog_language() {
         assert_eq!(estimate_time(Locale::En, 1, true, false), "under a minute");
-        assert_eq!(estimate_time(Locale::De, 1, true, false), "unter einer Minute");
+        assert_eq!(
+            estimate_time(Locale::De, 1, true, false),
+            "unter einer Minute"
+        );
         assert_eq!(estimate_time(Locale::De, 12, true, false), "unter 12 Min.");
         assert_eq!(estimate_time(Locale::En, 12, false, true), "about 12 min");
-        assert_eq!(estimate_time(Locale::De, 12, false, false), "ungefähr 12 Min.");
-        assert_eq!(format(Locale::De, Text::EstimateMemoryAbout,
-            &[("value", &decimal(Locale::De, 55.2, 1..=1))]), "etwa 55,2 GB");
+        assert_eq!(
+            estimate_time(Locale::De, 12, false, false),
+            "ungefähr 12 Min."
+        );
+        assert_eq!(
+            format(
+                Locale::De,
+                Text::EstimateMemoryAbout,
+                &[("value", &decimal(Locale::De, 55.2, 1..=1))]
+            ),
+            "etwa 55,2 GB"
+        );
     }
 }
