@@ -47,6 +47,9 @@ class FlyerJobs(unittest.TestCase):
                     if "Swatinem/rust-cache" in step:
                         self.assertIn("runner.environment == 'github-hosted'", step, where)
                     hosted_only = "runner.environment == 'github-hosted'" in step
+                    if "actions/setup-python" in step:
+                        # It has no build for the runners' OS and fails; they carry python3.
+                        self.assertTrue(hosted_only, where)
                     if "dtolnay/rust-toolchain" in step and not hosted_only:
                         self.assertRegex(step.splitlines()[0], r"dtolnay/rust-toolchain@stable\s*$", where)
                         self.assertNotIn("targets:", step, where)
