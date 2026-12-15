@@ -1119,6 +1119,8 @@ CLI locally for detailed errors. Paths supplied as arguments stay on the local m
 
 | Tool | Required arguments | Behavior |
 |---|---|---|
+| `extract_repro` | `input`, `out` | Cut, prove, and shrink a private bundle locally without narrowing; send nothing. |
+| `verify_repro` | `folder` | Replay a saved bundle locally; return sizes, manifest, and reproduction status only. |
 | `diagnose` | `input`, `out` | Rank parts; return the anonymous report. |
 | `diagnose_narrow` | `input`, `out` | Rank, isolate, and bisect; resume from checkpoints; return signature, known-problem advice, and recipe. |
 | `convert_part` | `input`, `part` | Try a numbered part and discard output geometry. |
@@ -1126,7 +1128,7 @@ CLI locally for detailed errors. Paths supplied as arguments stay on the local m
 | `same_failure` | `input`, `out` | Check a small rebuild against the original signature in out. |
 | `make_report` | `input`, `out` | Write the checked small file and anonymous facts to a local ZIP; send nothing. |
 
-All except `make_report` accept `time_limit` (whole seconds or, for example, `30s` or `5m`) and a positive
+All except `make_report` and `verify_repro` accept `time_limit` (whole seconds or, for example, `30s` or `5m`) and a positive
 `memory_limit_mb`. The two part-trial tools also accept `neighbors: true`; the older spelling `neighbours` is still accepted. They return
 `dutchman.part-trial/1`: `converted` records the trial outcome; `ok` says the tool ran.
 The other tools use the existing diagnose, narrow, same-failure, and made-report schemas,
