@@ -1717,3 +1717,6 @@ rebuilt history are not labeled perfect; their detailed result cards remain avai
 Feature history reasons in conversion reports read as sentences explaining why a feature
 could not be rebuilt. The wording does not change the converted geometry or which features
 are editable.
+
+Design part, body, and feature names retain their Unicode spelling, including emoji
+and combining marks. The `layers` text table aligns columns by display width.

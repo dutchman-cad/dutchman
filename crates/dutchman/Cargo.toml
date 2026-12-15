@@ -28,6 +28,7 @@ pilot = ["dep:dutchman-pilot"]
 freecad = ["dutchman-core/freecad"]
 
 [dependencies]
+unicode-width = "0.2.2"
 log = "0.4"
 dutchman-telemetry = { path = "../dutchman-telemetry" }
 base64 = "0.23"

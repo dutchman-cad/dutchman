@@ -2635,7 +2635,7 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
     let widths: [usize; 5] = std::array::from_fn(|column| {
         rows.iter()
             .filter_map(|row| row.get(column))
-            .map(|cell| cell.chars().count())
+            .map(|cell| unicode_width::UnicodeWidthStr::width(cell.as_str()))
             .max()
             .unwrap_or(0)
     });
@@ -2647,7 +2647,9 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
                 let width = widths.get(column).copied().unwrap_or_default();
                 output.extend(std::iter::repeat_n(
                     ' ',
-                    width.saturating_sub(cell.chars().count()).saturating_add(2),
+                    width
+                        .saturating_sub(unicode_width::UnicodeWidthStr::width(cell.as_str()))
+                        .saturating_add(2),
                 ));
             }
         }
@@ -2706,6 +2708,31 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
 #[cfg(test)]
 mod layers_output_tests {
     use super::*;
+
+    #[test]
+    fn unicode_layers_align_by_display_width() {
+        let names = ["ASCII", "部品", "деталь", "قطعة", "🛠️", "👩‍🔧", "e\u{301}"];
+        let value = serde_json::json!({"layers": names.iter().map(|name| {
+            serde_json::json!({"name": name, "kind": "drill", "side": "top"})
+        }).collect::<Vec<_>>()});
+        let output = layers_output(&value, false).unwrap();
+        let column = names
+            .iter()
+            .map(|name| unicode_width::UnicodeWidthStr::width(*name))
+            .max()
+            .unwrap()
+            .max(5)
+            + 2;
+        for (row, name) in output.lines().skip(1).zip(names) {
+            assert!(row.starts_with(name), "{row}");
+            let prefix = row.split_once("Drill file").unwrap().0;
+            assert_eq!(
+                unicode_width::UnicodeWidthStr::width(prefix),
+                column,
+                "{row}"
+            );
+        }
+    }
 
     #[test]
     fn layers_table_mechanical_types() {
