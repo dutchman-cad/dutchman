@@ -1932,6 +1932,8 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
             CodecError::Malformed(_) | CodecError::WrongFormat(_) | CodecError::Truncated { .. }
         )
     );
+    let solid_edge_input_failure =
+        recovery || matches!(&err, DecodeFailure::Codec(CodecError::InvalidInput(_)));
     if recovery && format == Format::CatiaPart {
         return catia_incomplete_error();
     }
@@ -1955,6 +1957,12 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
         return Error::Decode(format!(
             "{cause}. The ACIS body could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
         ));
+    }
+    if solid_edge_input_failure && format == Format::SolidEdgePart {
+        return incomplete_solid_edge_part(&cause);
+    }
+    if recovery && format == Format::FreeCadDocument {
+        return freecad_container_error(&cause);
     }
     if recovery && format == Format::SolidWorksPart {
         return Error::Decode(format!(
@@ -1981,6 +1989,25 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
     } else {
         Error::Decode(cause)
     }
+}
+
+/// Keep the upstream diagnostic as detail after the recovery advice.
+fn incomplete_solid_edge_part(cause: &str) -> Error {
+    Error::Decode(format!(
+        "This Solid Edge file looks incomplete; save it again in Solid Edge and try converting the new copy. Details: {cause}"
+    ))
+}
+
+/// Translate container failures reported by cadmpeg without inspecting native bytes.
+fn freecad_container_error(cause: &str) -> Error {
+    let message = if cause.contains("Document.xml") {
+        "Document.xml is missing or could not be read from this FreeCAD document"
+    } else {
+        "the FreeCAD ZIP container could not be read; a .FCStd file needs a readable ZIP container"
+    };
+    Error::Decode(format!(
+        "{message}. Open the original in FreeCAD and save a new .FCStd copy, then convert that copy"
+    ))
 }
 
 /// Preserve cadmpeg's diagnostic, including any upstream terminology, after plain recovery advice.
@@ -2032,6 +2059,10 @@ fn select_codec<'a>(
     match resolved.map_err(|err| {
         if format == Format::InventorPart {
             incomplete_inventor_error(err.to_string())
+        } else if format == Format::SolidEdgePart {
+            incomplete_solid_edge_part(&err.to_string())
+        } else if format == Format::FreeCadDocument {
+            freecad_container_error(&err.to_string())
         } else {
             Error::Decode(err.to_string())
         }
@@ -2050,10 +2081,16 @@ fn select_codec<'a>(
         ResolvedSource::Cadir | ResolvedSource::Unrecognized if format == Format::CatiaPart => {
             Err(catia_incomplete_error())
         }
-        ResolvedSource::Cadir | ResolvedSource::Unrecognized => Err(Error::Decode(format!(
-            "its contents are not {}",
-            format.name()
-        ))),
+        ResolvedSource::Cadir | ResolvedSource::Unrecognized => {
+            let cause = format!("its contents are not {}", format.name());
+            if format == Format::SolidEdgePart {
+                Err(incomplete_solid_edge_part(&cause))
+            } else if format == Format::FreeCadDocument {
+                Err(freecad_container_error(&cause))
+            } else {
+                Err(Error::Decode(cause))
+            }
+        }
     }
 }
 

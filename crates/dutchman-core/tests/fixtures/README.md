@@ -544,3 +544,16 @@ The DXF in `synthetic_dxf_report_explains_that_reading_sheets_is_not_supported_y
 (`crates/dutchman/tests/drawings.rs`) is authored in code from generic DXF group
 pairs: a line, an arc, a circle, a text note, and a block definition. It uses no
 external design.
+
+The Solid Edge incomplete-input tests in `../decode.rs` author their bytes entirely
+in memory: prefixes of the compound-file signature and a 512-byte version-3
+compound-file header with independently damaged signature, byte order, or sector
+size. They contain no native design and use no external fixture.
+
+### FreeCAD input error containers
+
+`tests/freecad_input_errors.rs` builds ZIP containers and minimal two-object
+`Document.xml` content in code. Its present shape is `Box.Shape.brp` from the
+CC0 `core_design_product.FCStd` fixture documented above; the second shape is
+intentionally absent. The non-ZIP and missing-document inputs are built entirely
+in code. No additional CAD files are stored.

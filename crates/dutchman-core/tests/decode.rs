@@ -1021,3 +1021,64 @@ fn step_without_solids_or_surfaces_does_not_write_a_design() {
         assert!(!output.exists());
     }
 }
+
+// Authored in memory: a compound-file signature and a minimal version-3 header.
+// No native design or third-party file is used.
+#[test]
+fn solid_edge_truncated_parts_offer_a_recovery_step() {
+    let signature = [0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1];
+    for len in 0..=signature.len() {
+        assert_incomplete_solid_edge_part(&signature[..len]);
+    }
+}
+
+#[test]
+fn solid_edge_damaged_compound_headers_offer_a_recovery_step() {
+    let mut header = [0u8; 512];
+    header[..8].copy_from_slice(&[0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]);
+    header[24..26].copy_from_slice(&0x003eu16.to_le_bytes());
+    header[26..28].copy_from_slice(&3u16.to_le_bytes());
+    header[28..30].copy_from_slice(&0xfffeu16.to_le_bytes());
+    header[30..32].copy_from_slice(&9u16.to_le_bytes());
+    header[32..34].copy_from_slice(&6u16.to_le_bytes());
+    // Damage the byte order, sector size, and signature independently.
+    for offset in [28, 30, 0] {
+        let mut damaged = header;
+        damaged[offset] ^= 0xff;
+        assert_incomplete_solid_edge_part(&damaged);
+    }
+}
+
+fn assert_incomplete_solid_edge_part(bytes: &[u8]) {
+    let err = read_bytes(
+        Format::SolidEdgePart,
+        Path::new("synthetic.par"),
+        bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    let message = err.to_string();
+    assert!(
+        message.contains("This Solid Edge file looks incomplete; save it again"),
+        "{message}"
+    );
+    // The advice is Dutchman's; diagnostic details after it belong to cadmpeg.
+    let advice = message.split("Details:").next().unwrap();
+    assert!(!advice.to_lowercase().contains("invalid"), "{message}");
+    assert!(!message.to_lowercase().contains("panic"), "{message}");
+}
+
+#[test]
+fn solid_edge_recognized_format_mismatches_keep_their_message() {
+    let bytes = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let err = read_bytes(
+        Format::SolidEdgePart,
+        Path::new("renamed.par"),
+        &bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("rename it to match"), "{message}");
+    assert!(!message.contains("looks incomplete"), "{message}");
+}
