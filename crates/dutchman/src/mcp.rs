@@ -225,12 +225,12 @@ fn option_properties() -> Map<String, Value> {
         "sketches": {"type": "boolean", "default": true, "description": "Keep reference sketches when the preset allows it. Sketches needed by retained history stay."},
         "joints": {"type": "boolean", "default": true, "description": "Keep assembly joints when the preset allows it; false keeps the selected placements before joint solving."},
         "part_positions": {"type": "string", "enum": ["smart", "last-shown", "first-placed"], "default": "smart", "description": "Part positions: Smart, As last shown in the original program, or As first placed."},
-        "board_mask": {"type": "string", "enum": ["conformal", "flat"], "default": "conformal"},
-        "board_variant": {"type": "string", "description": "Named board variant"},
-        "layers": {"type":"array", "items":{"type":"object","properties":{"source":{"type":"string"},"role":{"type":"string"}},"required":["source","role"],"additionalProperties":false}, "description":"Board source layers and drawing roles"},
+        "board_mask": {"type": "string", "enum": ["conformal", "flat"], "default": "conformal", "description": "Select a solder mask that follows copper (conformal), or a flat sheet."},
+        "board_variant": {"type": "string", "description": "Named board variant to convert."},
+        "layers": {"type":"array", "items":{"type":"object","properties":{"source":{"type":"string","description":"Source layer name or purpose selector, such as purpose:CourtyardTop."},"role":{"type":"string","description":"Drawing role for the source layer, such as silkscreen-top."}},"required":["source","role"],"additionalProperties":false}, "description":"Board source layers and drawing roles, using the CLI layer mapping roles and precedence."},
         "board_bodies": {"type": "string", "enum": ["standard", "file", "none"], "default": "file", "description": "Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages; none places parts without 3D bodies when advertised by the module."},
         "copper": {"type": "string", "enum": ["outer", "all"], "default": "outer", "description": "Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so)."},
-        "stored_placements": {"type": "boolean", "default": false, "description": "Place parts where they were first placed, ignoring later moves"},
+        "stored_placements": {"type": "boolean", "default": false, "description": "Place parts where they were first placed, ignoring later moves."},
         "no_memory_check": {"type": "boolean", "default": false, "description": "Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping."},
         "import_only": {
             "type": "boolean",
@@ -509,11 +509,11 @@ fn tools() -> Value {
         },
         {
             "name": "report_preview", "description": "Prepare or preview a local report. Returns only sizes, roles, and signature; never bundle contents. Nothing is sent. Converted files can use signature converted-with-problem in a fresh folder. Reuse the diagnostic file id. Bundle is the default when a proven bundle exists. Decode refusals have no bundle yet.",
-            "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "report_id": {"type": "string"}, "source_format": {"type": "string"}, "signature": {"type": "string"}}, "required": ["folder"], "additionalProperties": false}
+            "inputSchema": {"type": "object", "properties": {"folder": {"type": "string", "description": "Local report folder, or a fresh folder for a new report."}, "report_id": {"type": "string", "description": "Diagnostic file ID to reuse for a new report."}, "source_format": {"type": "string", "description": "Native source format for a new report, such as f3d."}, "signature": {"type": "string", "description": "Failure signature for a new report, or converted-with-problem for a converted file."}}, "required": ["folder"], "additionalProperties": false}
         },
         {
             "name": "report_submit", "description": "Send the previewed report only after the user's explicit yes to this choice and public-test permission. Never infer consent. No automatic resend after failure.",
-            "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "choice": {"enum": ["bundle", "summary"], "default": "bundle"}, "public_test": {"type": "boolean", "default": false}, "explicit_yes": {"type": "boolean"}}, "required": ["folder", "choice", "explicit_yes"], "additionalProperties": false}
+            "inputSchema": {"type": "object", "properties": {"folder": {"type": "string", "description": "Local folder holding the exact report preview the user reviewed."}, "choice": {"enum": ["bundle", "summary"], "default": "bundle", "description": "Previewed report to send: a proven bundle or an anonymous summary."}, "public_test": {"type": "boolean", "default": false, "description": "Record the user's permission to use the bundle as a public test."}, "explicit_yes": {"type": "boolean", "description": "Confirm explicit user consent to this exact preview and choice; a failure does not authorize a resend."}}, "required": ["folder", "choice", "explicit_yes"], "additionalProperties": false}
         },
         {
             "name": "repro", "title": "Make a minimum reproduction kit",
@@ -1552,23 +1552,23 @@ fn diagnostic_tools() -> Vec<Value> {
         let mut properties = Map::new();
         for key in &required {
             properties.insert((*key).to_owned(), if matches!(*key, "part" | "feature") {
-                json!({"type": "integer", "minimum": if *key == "part" { 1 } else { 0 }})
+                json!({"type": "integer", "minimum": if *key == "part" { 1 } else { 0 }, "description": if *key == "part" { "Numbered part to try." } else { "History feature to stop at; zero tries stored shape only." }})
             } else { json!({"type": "string", "description": "Absolute local path; never returned to the assistant."}) });
         }
         if matches!(name, "convert_part" | "stop_at_feature") {
-            properties.insert("neighbors".into(), json!({"type": "boolean", "default": false}));
+            properties.insert("neighbors".into(), json!({"type": "boolean", "default": false, "description": "Include neighboring parts in the trial."}));
             properties.insert("neighbours".into(), json!({"type": "boolean", "default": false, "description": "Accepted spelling of neighbors."}));
         }
         if !matches!(name, "make_report" | "verify_repro") {
             properties.insert("time_limit".into(), json!({"type": ["string", "integer"], "description": "Time per trial, such as 30s or 5m, or positive whole seconds."}));
-            properties.insert("memory_limit_mb".into(), json!({"type": "integer", "minimum": 1}));
+            properties.insert("memory_limit_mb".into(), json!({"type": "integer", "minimum": 1, "description": "Memory budget per trial in MiB."}));
         }
         if matches!(name,"diagnose" | "diagnose_narrow") {
             properties.insert("step_path".into(),json!({"type":"string","description":"Matching STEP export; otherwise a same-name adjacent export is found."}));
             properties.insert("part".into(),json!({"type":"integer","minimum":1,"description":"Anonymous report target."}));
             properties.insert("memory_mb".into(),json!({"type":"integer","minimum":256,"description":"Alias of memory_limit_mb; choose one."}));
         }
-        if name == "diagnose" { properties.insert("narrow".into(),json!({"type":"boolean","default":false})); }
+        if name == "diagnose" { properties.insert("narrow".into(),json!({"type":"boolean","default":false,"description":"Also narrow a conversion failure automatically."})); }
         json!({"name": name, "description": format!("{description} Results carry no names, paths, or geometry."),
             "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": false}})
     }).collect()

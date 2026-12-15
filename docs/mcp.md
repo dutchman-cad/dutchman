@@ -1559,3 +1559,7 @@ The roles and precedence match the CLI's repeatable `--layer SOURCE=ROLE`.
 An electronics module that does not advertise layer mapping returns an error.
 
 Fetch reports include `notes` for non-fatal capture gaps, including unpinned external references.
+
+Every tool in `tools/list` includes a sentence description, as does each input
+parameter, including nested layer fields. These descriptions explain the existing
+options; accepted inputs, defaults, and conversion results are unchanged.

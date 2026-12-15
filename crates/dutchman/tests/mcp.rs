@@ -819,3 +819,46 @@ fn version_and_help_print_and_exit_without_stdin() {
         assert!(out.contains(&expected), "{flag}: {out}");
     }
 }
+
+#[test]
+fn every_tool_and_parameter_has_a_sentence_description() {
+    fn assert_sentence(value: &Value, path: &str) {
+        let description = value["description"].as_str().unwrap_or("");
+        assert!(
+            description.chars().next().is_some_and(char::is_uppercase)
+                && description.ends_with('.'),
+            "{path}: description must start with a capital and end with a period: {description:?}"
+        );
+    }
+
+    fn check_parameters(schema: &Value, path: &str) {
+        if let Some(properties) = schema.get("properties").and_then(Value::as_object) {
+            for (name, parameter) in properties {
+                let path = format!("{path}.{name}");
+                assert_sentence(parameter, &path);
+                check_parameters(parameter, &path);
+            }
+        }
+        if let Some(items) = schema.get("items") {
+            check_parameters(items, &format!("{path}[]"));
+        }
+        for keyword in ["allOf", "anyOf", "oneOf", "prefixItems"] {
+            if let Some(branches) = schema.get(keyword).and_then(Value::as_array) {
+                for branch in branches {
+                    check_parameters(branch, path);
+                }
+            }
+        }
+    }
+
+    let mut client = Client::start();
+    let reply = client.request("tools/list", json!({}));
+    let tools = reply["result"]["tools"].as_array().unwrap();
+    assert!(!tools.is_empty());
+    for tool in tools {
+        let name = tool["name"].as_str().unwrap();
+        assert_sentence(tool, name);
+        check_parameters(&tool["inputSchema"], name);
+    }
+    client.finish();
+}
