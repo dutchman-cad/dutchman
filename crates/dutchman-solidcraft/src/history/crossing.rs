@@ -2468,6 +2468,81 @@ mod tests {
             .pop()
     }
 
+    // Synthetic solved geometry only; no native file decoding is involved.
+    fn closure_audit(entities: &[Value], ids: &[&str]) -> Option<Vec<P2>> {
+        let uses: Vec<_> = ids
+            .iter()
+            .map(|id| json!({"entity": id, "parameter_range": [0.0, 1.0]}))
+            .collect();
+        trimmed_ring(&uses, &entities.iter().collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn closure_audit_gap_straddles_the_fixed_limit() {
+        for (gap, closes) in [(RING_CLOSES * 0.99, true), (RING_CLOSES * 1.01, false)] {
+            let entities = [
+                line("a", [0.0, 0.0], [10.0, 0.0]),
+                line("b", [10.0, gap], [10.0, 10.0]),
+                line("c", [10.0, 10.0], [0.0, 10.0]),
+                line("d", [0.0, 10.0], [0.0, 0.0]),
+            ];
+            assert_eq!(
+                closure_audit(&entities, &["a", "b", "c", "d"]).is_some(),
+                closes
+            );
+        }
+    }
+
+    #[test]
+    fn closure_audit_duplicate_carriers_do_not_change_an_explicit_boundary() {
+        let entities = [
+            line("a", [0.0, 0.0], [10.0, 0.0]),
+            line("duplicate", [10.0, 0.0], [0.0, 0.0]),
+            line("b", [10.0, 0.0], [0.0, 10.0]),
+            line("c", [0.0, 10.0], [0.0, 0.0]),
+        ];
+        let unique = [entities[0].clone(), entities[2].clone(), entities[3].clone()];
+        let expected = closure_audit(&unique, &["a", "b", "c"]);
+        assert!(expected.is_some());
+        assert_eq!(closure_audit(&entities, &["a", "b", "c"]), expected);
+        // Repeating an edge in the traversal is different from an unused carrier.
+        assert!(closure_audit(&entities, &["a", "duplicate", "b", "c"]).is_none());
+    }
+
+    #[test]
+    fn closure_audit_t_junction_requires_an_explicit_route() {
+        let entities = [
+            line("a", [0.0, 0.0], [10.0, 0.0]),
+            line("b", [10.0, 0.0], [10.0, 10.0]),
+            line("c", [10.0, 10.0], [0.0, 10.0]),
+            line("d", [0.0, 10.0], [0.0, 0.0]),
+            line("branch", [10.0, 0.0], [5.0, 5.0]),
+        ];
+        assert!(closure_audit(&entities, &["a", "b", "c", "d"]).is_some());
+        assert!(closure_audit(&entities, &["a", "branch", "c", "d"]).is_none());
+    }
+
+    #[test]
+    fn closure_audit_tangent_arcs_close_with_directed_intervals() {
+        let entities = [
+            json!({"id": "right", "geometry": {"kind": "circle",
+                "center": {"u": 10.0, "v": 5.0}, "radius": 5.0}}),
+            line("top", [10.0, 10.0], [0.0, 10.0]),
+            json!({"id": "left", "geometry": {"kind": "circle",
+                "center": {"u": 0.0, "v": 5.0}, "radius": 5.0}}),
+            line("bottom", [0.0, 0.0], [10.0, 0.0]),
+        ];
+        let half = std::f64::consts::FRAC_PI_2;
+        let uses = [
+            json!({"entity": "right", "parameter_range": [-half, half]}),
+            json!({"entity": "top", "parameter_range": [0.0, 1.0]}),
+            json!({"entity": "left", "parameter_range": [half, 3.0 * half]}),
+            json!({"entity": "bottom", "parameter_range": [0.0, 1.0]}),
+        ];
+        let ring = trimmed_ring(&uses, &entities.iter().collect::<Vec<_>>()).unwrap();
+        assert!(interior_point(&ring, &[], CLEARANCE).is_some());
+    }
+
     #[test]
     fn only_a_hole_touching_its_outer_boundary_from_inside_is_a_pinch() {
         // A 20 mm square with a diamond hole that touches its right side at (40, 10).
