@@ -2550,3 +2550,7 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+Feature history reasons use sentence case and terminal punctuation. They describe why a
+feature could not be rebuilt; duplicate sketch entities are described without internal
+entity identifiers. Loss codes, feature statuses, and report fields are unchanged.

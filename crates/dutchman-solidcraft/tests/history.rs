@@ -1760,7 +1760,7 @@ fn transition_geometry_unchanged_leaves_out_an_unmappable_cut_and_continues() {
     );
     assert_eq!(
         outcome.features[2].reason.as_deref(),
-        Some("changes no geometry in the source")
+        Some("Changes no geometry in the source.")
     );
     assert_eq!(
         document["features"]
@@ -1803,7 +1803,7 @@ fn assert_transition_geometry_blocks(property: Option<&str>) {
     );
     assert_eq!(
         outcome.features[2].reason.as_deref(),
-        Some("it selects a sketch profile that does not exist")
+        Some("It selects a sketch profile that does not exist.")
     );
 }
 
@@ -2049,7 +2049,7 @@ fn a_native_feature_named_as_built_still_stops_history() {
     assert_eq!(features[1].status, dutchman_core::FeatureStatus::Blocked);
     assert_eq!(
         features[1].reason.as_deref(),
-        Some("native is not mapped yet")
+        Some("Native is not mapped yet.")
     );
     assert_eq!(features[2].status, dutchman_core::FeatureStatus::NotNeeded);
     assert_eq!(features[3].status, dutchman_core::FeatureStatus::Blocked);
@@ -2879,7 +2879,7 @@ fn helical_sweeps_block_history_for_the_compatibility_floor() {
         .unwrap();
     assert_eq!(
         reason,
-        "needs SolidCraft 0.25 patch 1 or newer (target 0.18)"
+        "Needs SolidCraft 0.25 patch 1 or newer (target 0.18)."
     );
     assert!(history_line(&report).contains(reason));
 }
@@ -4688,7 +4688,7 @@ fn curved_hole_placements_outside_the_face_or_inside_its_existing_hole_are_refus
         );
         assert_eq!(
             report.outcome().unwrap().features[3].reason.as_deref(),
-            Some("its placement does not drill into its entry face"),
+            Some("Its placement does not drill into its entry face."),
             "{report:?}",
         );
     }
@@ -7606,9 +7606,15 @@ fn compatibility_floor_blocks_composite_chains_but_keeps_single_stages() {
             .unwrap();
         assert_eq!(
             feature.reason.as_deref(),
-            Some("needs SolidCraft 0.25 patch 1 or newer (target 0.18)")
+            Some("Needs SolidCraft 0.25 patch 1 or newer (target 0.18).")
         );
-        assert!(history_line(&report).contains(feature.reason.as_deref().unwrap()));
+        let reason = feature
+            .reason
+            .as_deref()
+            .unwrap()
+            .trim_end_matches('.')
+            .to_lowercase();
+        assert!(history_line(&report).to_lowercase().contains(&reason));
         assert!(!types(&document)
             .iter()
             .any(|(kind, _)| kind == "mirror" || kind == "pattern"));
@@ -7638,7 +7644,7 @@ fn compatibility_floor_blocks_composite_chains_but_keeps_single_stages() {
         // The features before the gated later pattern stay as partial history.
         assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
         assert!(
-            history_line(&report).contains("needs SolidCraft 0.25 patch 1 or newer (target 0.18)")
+            history_line(&report).contains("Needs SolidCraft 0.25 patch 1 or newer (target 0.18).")
         );
         let (_, report) = convert(&model, &composite_writer());
         assert_eq!(report.outcome().unwrap().mode, Mode::History);
@@ -9221,7 +9227,9 @@ fn coils_solidcraft_cannot_build_flatten_the_history() {
         assert!(matches!(outcome.check, Check::Flattened(_)));
         assert_eq!(outcome.features.len(), 1);
         assert_eq!(outcome.features[0].kind, "coil");
-        assert_eq!(outcome.features[0].reason.as_deref(), Some(reason));
+        let mut chars = reason.chars();
+        let expected: String = chars.next().unwrap().to_uppercase().chain(chars).collect();
+        assert_eq!(outcome.features[0].reason, Some(format!("{expected}.")));
         assert_eq!(
             outcome.features[0].status,
             dutchman_core::FeatureStatus::Blocked
@@ -16386,7 +16394,7 @@ fn arc_angle_chamfers_keep_older_targets() {
     assert_eq!(
         chamfer.reason.as_deref(),
         Some(
-            "45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer (target 0.45)"
+            "This feature could not be converted: 45-degree distance-and-angle chamfers on open circular arcs need SolidCraft 0.46.1 or newer (target 0.45)."
         ),
         "{report:?}"
     );
@@ -21617,7 +21625,7 @@ fn an_extrude_whose_region_differs_from_the_source_end_cap_is_blocked() {
     assert_eq!(extrude.status, dutchman_core::FeatureStatus::Blocked);
     let reason = extrude.reason.unwrap();
     assert!(
-        reason.starts_with("its profile region doesn't match the source (swept 12.5 mm²"),
+        reason.starts_with("Its profile region doesn't match the source (swept 12.5 mm²"),
         "{reason}"
     );
     assert!(reason.contains("the source 100.0 mm²)"), "{reason}");
@@ -22607,7 +22615,7 @@ fn a_design_extent_the_design_leaves_unstated_is_refused_not_guessed() {
     model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
     let (_, report) = projected(model);
     assert!(
-        history_line(&report).contains("native is not mapped yet"),
+        history_line(&report).contains("Native is not mapped yet."),
         "{}",
         history_line(&report)
     );
@@ -27347,7 +27355,7 @@ fn inventor_native_record_classes_explain_the_stop_without_guessing_sheet_metal(
             .find(|f| f.name.as_deref() == Some(name))
             .unwrap();
         assert_eq!(row.status, dutchman_core::FeatureStatus::Blocked);
-        assert_eq!(row.reason.as_deref(), Some("InventorClass:abcd1234 is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"));
+        assert_eq!(row.reason.as_deref(), Some("This native feature construction is not supported yet; the original geometry is kept. Report this feature if you need editable history."));
         assert_eq!(
             outcome
                 .features

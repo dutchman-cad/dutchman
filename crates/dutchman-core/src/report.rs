@@ -153,6 +153,33 @@ pub struct Loss {
     pub stage: Stage,
 }
 
+/// Turn a mapping explanation into a sentence when it enters a report. Mapping keeps
+/// its original fragments because some of them also select recovery paths.
+fn feature_reason(reason: &str) -> String {
+    let reason = reason.trim();
+    let mut chars = reason.chars();
+    let Some(first) = chars.next() else {
+        return "This feature could not be converted.".to_owned();
+    };
+    let mut sentence: String = if first.is_alphabetic() {
+        first.to_uppercase().chain(chars).collect()
+    } else {
+        format!("This feature could not be converted: {reason}")
+    };
+    if !sentence.ends_with(['.', '!', '?']) {
+        sentence.push('.');
+    }
+    sentence
+}
+
+fn sentence_reasons(features: &mut [FeatureOutcome]) {
+    for feature in features {
+        if let Some(reason) = &mut feature.reason {
+            *reason = feature_reason(reason);
+        }
+    }
+}
+
 impl Loss {
     /// The project whose code the loss arose in, when it is not Dutchman's own: `cadmpeg` for
     /// what cadmpeg reported, `solidcraft` for what SolidCraft found.
@@ -1196,6 +1223,7 @@ impl Report {
                 None => message,
             });
         }
+        sentence_reasons(&mut outcome.features);
         self.outcome = Some(outcome);
     }
 
@@ -1356,6 +1384,121 @@ impl Report {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recorded_feature_reasons_are_sentences() {
+        let mut report = Report::default();
+        report.set_outcome(Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: vec![FeatureOutcome {
+                source_id: None,
+                selected_face_ids: Vec::new(),
+                output: Default::default(),
+                name: None,
+                kind: "extrude".to_owned(),
+                status: FeatureStatus::Blocked,
+                reason: Some("its profile could not be resolved".to_owned()),
+                ordinal: None,
+                variant: None,
+                profile_unverified: false,
+                reapplied: false,
+                final_body: false,
+                inferred: None,
+            }],
+        });
+        assert_eq!(
+            report.outcome().unwrap().features[0].reason.as_deref(),
+            Some("Its profile could not be resolved.")
+        );
+    }
+
+    #[test]
+    fn every_feature_loss_constructor_reads_as_a_sentence() {
+        fn check(raw: &str) {
+            assert!(!raw.contains(":?"), "Debug output in reason: {raw}");
+            for placeholder in ["{id}", "{source_id}", "{feature_id}", "{sketch_id}"] {
+                assert!(!raw.contains(placeholder), "Internal identity in reason: {raw}");
+            }
+            let mut expanded = String::new();
+            let mut argument = false;
+            for c in raw.chars() {
+                if c == '{' {
+                    argument = true;
+                    expanded.push_str("synthetic");
+                } else if c == '}' {
+                    argument = false;
+                } else if !argument {
+                    expanded.push(c);
+                }
+            }
+            let text = feature_reason(&expanded);
+            assert!(text.chars().next().unwrap().is_uppercase(), "{text}");
+            assert!(text.ends_with(['.', '!', '?']), "{text}");
+            assert!(text.split_whitespace().count() > 1, "{text}");
+        }
+
+        // Collect constructor text directly, rather than copying a list that can miss
+        // new refusal branches. Substitute synthetic words for dynamic arguments.
+        fn collect(dir: &std::path::Path, count: &mut usize) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    collect(&path, count);
+                    continue;
+                }
+                if path.extension().is_none_or(|ext| ext != "rs") {
+                    continue;
+                }
+                let source = std::fs::read_to_string(&path).unwrap();
+                let production = source.split("#[cfg(test)]").next().unwrap();
+                for constructor in ["Err(", ".ok_or("] {
+                    for tail in production.split(constructor).skip(1) {
+                        let tail = tail.trim_start();
+                        let tail = tail
+                            .strip_prefix("format!(")
+                            .unwrap_or(tail)
+                            .trim_start();
+                        let Some(tail) = tail.strip_prefix('"') else {
+                            continue;
+                        };
+                        let mut escaped = false;
+                        let end = tail
+                            .char_indices()
+                            .find_map(|(i, c)| {
+                                if escaped {
+                                    escaped = false;
+                                } else if c == '\\' {
+                                    escaped = true;
+                                } else if c == '"' {
+                                    return Some(i);
+                                }
+                                None
+                            })
+                            .unwrap();
+                        check(&tail[..end]);
+                        *count += 1;
+                    }
+                }
+            }
+        }
+        let mut count = 0;
+        collect(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../dutchman-solidcraft/src/history"),
+            &mut count,
+        );
+        assert!(count > 100, "Only collected {count} constructors");
+        for row in crate::plain_notes::PLAIN_NOTES {
+            check(row.sentence);
+        }
+        for reason in ["", "its profile could not be resolved", "Already a sentence."] {
+            check(reason);
+            assert_eq!(
+                feature_reason(&feature_reason(reason)),
+                feature_reason(reason)
+            );
+        }
+    }
 
     #[test]
     fn missing_inserted_designs_are_named_one_each_with_one_summary() {
