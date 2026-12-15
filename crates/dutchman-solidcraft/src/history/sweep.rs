@@ -172,14 +172,17 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
         operation(shape.get("op"))?
     };
     if let Some(selection) = definition.get("targets") {
-        if surface || !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
-            return Err("its sweep targets are not supported yet".into());
+        if surface {
+            return Err("its surface sweep targets are not supported yet".into());
+        }
+        if !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+            return Err("its sweep targets need SolidCraft 0.44 or newer; choose a newer target to keep this feature editable".into());
         }
         extra.insert(
             "targets".into(),
             json!(
                 super::modify::body_names(feature, selection, ctx).map_err(|reason| {
-                    format!("its sweep targets are not supported yet: {reason}")
+                    format!("its sweep target bodies could not be mapped: {reason}")
                 })?
             ),
         );

@@ -344,32 +344,53 @@ fn native_options(op: &Value) -> Result<(), String> {
 
 /// Project only explicit, unoriented bodies at the feature input.
 fn targets(value: &Value) -> Result<Option<Value>, String> {
-    let refusal = "its sweep targets are not supported yet";
+    let refusal = "its sweep target form is not supported yet";
     if kind(value) == Some("all") {
         return Ok(None);
     }
-    if kind(value) != Some("selected")
-        || value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
-        || value.get("native").is_some()
-    {
+    if kind(value) != Some("selected") {
         return Err(refusal.into());
+    }
+    match value.pointer("/at/kind").and_then(Value::as_str) {
+        Some("input") => {}
+        Some("pinned") => {
+            return Err("its sweep targets at a pinned position are not supported yet".into());
+        }
+        Some("current") => {
+            return Err("its sweep targets at the current state are not supported yet".into());
+        }
+        Some("native") => {
+            return Err("its sweep targets at a native state are not supported yet".into());
+        }
+        _ => return Err("its sweep target state is not resolved".into()),
+    }
+    if value.get("native").is_some() {
+        return Err("its sweep targets with a native selection record are not supported yet".into());
+    }
+    match value.get("picks").and_then(kind) {
+        Some("named") => {}
+        Some("unread") => return Err("its sweep target members are not read yet".into()),
+        Some("rule") => return Err("its sweep target selection rule is not supported yet".into()),
+        _ => return Err("its sweep target members are not resolved".into()),
     }
     let picks = value
         .get("picks")
         .filter(|p| kind(p) == Some("named"))
         .and_then(|p| payload(p).as_array())
         .filter(|p| !p.is_empty())
-        .ok_or(refusal)?;
+        .ok_or("its sweep target body list is empty or unreadable")?;
     let mut bodies = Vec::new();
     for pick in picks {
         if pick.as_object().is_none_or(|p| p.len() != 1) {
-            return Err(refusal.into());
+            return Err("its sweep target pick qualifiers are not supported yet".into());
         }
         let target = pick
             .get("target")
             .filter(|t| kind(t) == Some("body"))
-            .ok_or(refusal)?;
-        let id = payload(target).as_str().ok_or(refusal)?;
+            .ok_or("its sweep target pick is not an explicit body")?;
+        let id = payload(target)
+            .as_str()
+            .ok_or("its sweep target body identity is not readable")?;
         if !bodies.contains(&id) {
             bodies.push(id);
         }
@@ -411,7 +432,7 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
             Some(k @ ("join" | "cut" | "intersect")) => k,
             _ => return Err("its sweep combination is not supported yet".into()),
         },
-        _ => return Err("its sweep targets are not supported yet".into()),
+        _ => return Err("its sweep combination form is not supported yet".into()),
     };
     let path = selections.read(op.get("path").ok_or("it has no path")?, "path")?;
     let mut row =

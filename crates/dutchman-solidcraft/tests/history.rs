@@ -30418,7 +30418,7 @@ fn sweep_targets_refuse_older_writers_and_unnamed_bodies() {
         .verification(Verification::Off)
         .target_version(Some("0.43.0".parse().unwrap()));
     let (document, report) = convert(&model, &writer);
-    assert!(history_line(&report).contains("its sweep targets are not supported yet"));
+    assert!(history_line(&report).contains("its sweep targets need SolidCraft 0.44 or newer"));
     assert!(!document["features"]
         .as_array()
         .unwrap()
@@ -30443,9 +30443,36 @@ fn sweep_targets_refuse_older_writers_and_unnamed_bodies() {
         &SolidCraftWriter::new().verification(Verification::Off),
     );
     assert!(
-        history_line(&report).contains("its sweep targets are not supported yet"),
+        history_line(&report).contains("its sweep target bodies could not be mapped: it selects a body that an earlier feature has not named"),
         "{report:?}"
     );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "sweep"));
+}
+
+#[test]
+fn sweep_surface_targets_keep_a_specific_refusal() {
+    let model = targeted_sweep("cut");
+    let mut source = serde_json::to_value(&model.ir).unwrap();
+    let sweep = source["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "Scoped sweep")
+        .unwrap();
+    sweep["definition"]["operation"]["value"]["output"]["body"] = json!({"kind":"sheet"});
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(source).unwrap(),
+        ..model
+    };
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(history_line(&report).contains("its surface sweep targets are not supported yet"));
     assert!(!document["features"]
         .as_array()
         .unwrap()

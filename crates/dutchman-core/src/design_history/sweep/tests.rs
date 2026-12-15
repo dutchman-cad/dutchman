@@ -158,7 +158,52 @@ fn explicit_sweep_targets_are_preserved_or_refused() {
             json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
         assert_eq!(
             operand(&doc).unwrap_err(),
-            "its sweep targets are not supported yet"
+            "its sweep target members are not read yet"
         );
     }
+}
+
+#[test]
+fn sweep_target_refusals_identify_the_typed_form() {
+    for (anchor, reason) in [
+        (
+            json!({"kind":"pinned","value":{"kind":"start","value":"container"}}),
+            "its sweep targets at a pinned position are not supported yet",
+        ),
+        (
+            json!({"kind":"current"}),
+            "its sweep targets at the current state are not supported yet",
+        ),
+        (
+            json!({"kind":"native","value":"state"}),
+            "its sweep targets at a native state are not supported yet",
+        ),
+    ] {
+        let mut value = selection(json!({"kind":"body","value":"body-a"}));
+        value["kind"] = json!("selected");
+        value["at"] = anchor;
+        assert_eq!(targets(&value).unwrap_err(), reason);
+    }
+    let mut value = selection(json!({"kind":"body","value":"body-a"}));
+    value["kind"] = json!("selected");
+    value["picks"] = json!({"kind":"rule","terms":[],"excluded":[]});
+    assert_eq!(
+        targets(&value).unwrap_err(),
+        "its sweep target selection rule is not supported yet"
+    );
+    value["picks"] = json!({"kind":"named","value":[{"target":{"kind":"native"}}]});
+    assert_eq!(
+        targets(&value).unwrap_err(),
+        "its sweep target pick is not an explicit body"
+    );
+    value["picks"] = json!({"kind":"named","value":[{"target":{"kind":"body","value":"body-a"},"resolved":[{"kind":"body","value":"body-b"}]}]});
+    assert_eq!(
+        targets(&value).unwrap_err(),
+        "its sweep target pick qualifiers are not supported yet"
+    );
+    value["native"] = json!({});
+    assert_eq!(
+        targets(&value).unwrap_err(),
+        "its sweep targets with a native selection record are not supported yet"
+    );
 }
