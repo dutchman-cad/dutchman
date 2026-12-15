@@ -4498,6 +4498,10 @@ fn map_feature(
                 ctx.profile_mismatch = true;
             })?;
             let mapped = extrude::map(feature, definition, ctx, preceding)?;
+            if extrude::has_point_end(definition) {
+                report.push(Severity::Degraded, describe(feature),
+                    "its point end is now a fixed distance and no longer follows the point");
+            }
             if proven { ctx.profile_unverified = false; }
             Ok(Mapped::Feature(mapped))
         },

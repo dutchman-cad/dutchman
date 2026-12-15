@@ -12187,6 +12187,44 @@ fn solidcraft_rebuilds_drafted_extrude_volumes() {
 }
 
 /// A resolved parallel plane end, optionally also present as a placed datum helper.
+#[test]
+fn point_ended_extrudes_use_fixed_distances() {
+    for reverse in [false, true] {
+        for two_sided in [false, true] {
+            let model = changed_extrude(|definition| {
+                let z = if reverse { -13.0 } else { 13.0 };
+                definition["direction"] = json!({"kind": if reverse {
+                    "reversed_profile_normal"
+                } else { "profile_normal" }});
+                let point = json!({"termination": {"kind": "to_vertex", "vertex": {
+                    "kind": "point", "value": {"x": 7.0, "y": -4.0, "z": z}
+                }}});
+                definition["extent"] = if two_sided {
+                    json!({"kind": "two_sided", "first": point,
+                        "second": {"termination": {"kind": "blind", "length": 2.0}}})
+                } else {
+                    json!({"kind": "one_sided", "side": point})
+                };
+            });
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            assert!(history_line(&report).starts_with("2 of 2 features rebuilt"),
+                "{}", history_line(&report));
+            let extent = &document["features"][1]["extent"];
+            // Two blind sides are stored positive first, regardless of source direction.
+            assert_eq!(extent["distance"], if reverse && two_sided { "2 mm" } else { "13 mm" });
+            if two_sided {
+                assert_eq!(extent["distance2"], if reverse { "13 mm" } else { "2 mm" });
+            }
+            assert!(extent.get("to").is_none());
+            assert!(report.losses().iter().any(|loss|
+                loss.detail.contains("fixed distance and no longer follows the point")));
+        }
+    }
+}
+
 fn plane_ended_extrude(z: f64, datum: bool, change: impl FnOnce(&mut Value)) -> Model {
     let frame = json!({
         "origin": {"x": 37.0, "y": -23.0, "z": z},
@@ -22998,6 +23036,21 @@ fn design_block(span: Value) -> Model {
         &[(1, 1)],
         None,
     )
+}
+
+#[test]
+fn design_point_ends_become_fixed_distances() {
+    let end = json!({"kind": "to_point", "value": {
+        "inputs": [], "after": [], "resolved_in": {},
+        "resolved": {"x": 7.0, "y": -4.0, "z": 10.0}
+    }});
+    let (document, report) = projected(design_block(design_span(
+        json!({"kind": "at_origin"}), end,
+    )));
+    assert_eq!(document["features"][1]["extent"]["distance"], "10 mm");
+    assert!(history_line(&report).starts_with("2 of 2 features rebuilt"));
+    assert!(report.losses().iter().any(|loss|
+        loss.detail.contains("fixed distance and no longer follows the point")));
 }
 
 #[test]

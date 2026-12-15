@@ -118,6 +118,12 @@ pub(crate) fn map(
     {
         return map_split(feature, definition, ctx, preceding);
     }
+    let mut point_definition = definition.clone();
+    let fixed_points = has_point_end(definition);
+    if fixed_points {
+        resolve_point_ends(&mut point_definition, sketch.origin, sketch.normal, forward)?;
+    }
+    let definition = &point_definition;
     let mut reduced_definition = definition.clone();
     let mut reduced = false;
     let through_next = definition
@@ -247,7 +253,8 @@ pub(crate) fn map(
     // The blind distance of the first side keeps the parameter that sets it, so editing the
     // parameter lengthens the extrude.
     let same_side = same_side_span(definition.get("extent"), forward)?;
-    if same_side.is_none()
+    if !fixed_points
+        && same_side.is_none()
         && !extent.contains_key("through_all")
         && !extent.contains_key("to")
         && !extent.contains_key(PLANE_END)
@@ -712,6 +719,56 @@ fn end_of_sweep(
         height: start_height + travel * length,
         travel,
     })
+}
+
+/// Whether a side states a vertex end, including unresolved selections.
+pub(super) fn has_point_end(definition: &Value) -> bool {
+    ["side", "first", "second"].iter().any(|side| {
+        definition.get("extent").and_then(|extent| extent.get(side))
+            .and_then(|side| side.pointer("/termination/kind"))
+            .and_then(Value::as_str) == Some("to_vertex")
+    })
+}
+
+/// Reduce resolved point ends before mapping sides, like the plane-distance fallback.
+/// Only starts with a single proven height along the profile normal are accepted.
+fn resolve_point_ends(
+    definition: &mut Value,
+    origin: [f64; 3],
+    normal: [f64; 3],
+    forward: bool,
+) -> Result<(), String> {
+    let refused = "a to-vertex extrude needs a resolved input vertex position; native, generated, and historical vertex selections are not mapped yet";
+    let start = match definition.pointer("/start/kind").and_then(Value::as_str) {
+        None | Some("profile_plane") => 0.0,
+        Some("offset_profile_plane") => number(definition.pointer("/start/offset"))
+            .filter(|offset| offset.is_finite()).ok_or(refused)?,
+        _ => return Err(refused.to_owned()),
+    };
+    if definition.pointer("/extent/kind").and_then(Value::as_str) == Some("symmetric") {
+        return Err(refused.to_owned());
+    }
+    for key in ["side", "first", "second"] {
+        let Some(termination) = definition.get_mut("extent")
+            .and_then(|extent| extent.get_mut(key))
+            .and_then(|side| side.get_mut("termination")) else { continue };
+        if termination.get("kind").and_then(Value::as_str) != Some("to_vertex") {
+            continue;
+        }
+        if termination.pointer("/vertex/kind").and_then(Value::as_str) != Some("point") {
+            return Err(refused.to_owned());
+        }
+        let point = v3(termination.pointer("/vertex/value")).ok_or(refused)?;
+        let height: f64 = point.iter().zip(origin).zip(normal)
+            .map(|((coordinate, origin), normal)| (coordinate - origin) * normal).sum();
+        let sign = if forward != (key == "second") { 1.0 } else { -1.0 };
+        let length = (height - start) * sign;
+        if !length.is_finite() || length <= 1e-9 {
+            return Err(refused.to_owned());
+        }
+        *termination = json!({"kind": "blind", "length": length});
+    }
+    Ok(())
 }
 
 /// Whether the extrude runs along the sketch normal (`false`: against it).
@@ -1262,6 +1319,43 @@ mod tests {
 
     fn blind(length: f64) -> Value {
         json!({"termination": {"kind": "blind", "length": length}})
+    }
+
+    #[test]
+    fn point_ends_check_position_start_and_travel() {
+        let make = |vertex: Value, start: Value| json!({
+            "start": start, "extent": {"kind": "one_sided", "side": {
+                "termination": {"kind": "to_vertex", "vertex": vertex}
+            }}
+        });
+        let point = |z: Value| json!({"kind": "point", "value": {"x": 8.0, "y": -3.0, "z": z}});
+        let profile = json!({"kind": "profile_plane"});
+        for vertex in [
+            json!({"kind": "native", "value": "unresolved"}),
+            point(Value::Null), point(json!(0.0)), point(json!(-1.0)),
+            point(json!("NaN")),
+        ] {
+            let mut definition = make(vertex, profile.clone());
+            assert!(resolve_point_ends(&mut definition, [0.0; 3], [0.0, 0.0, 1.0], true).is_err());
+        }
+        for start in [json!({"kind": "from_face"}), json!({"kind": "from_plane"}),
+            json!({"kind": "offset_profile_plane", "offset": null}),
+            json!({"kind": "offset_profile_plane", "offset": 15.0})] {
+            let mut definition = make(point(json!(12.0)), start);
+            assert!(resolve_point_ends(&mut definition, [0.0; 3], [0.0, 0.0, 1.0], true).is_err());
+        }
+        let mut overflow = make(point(json!(f64::MAX)), profile.clone());
+        assert!(resolve_point_ends(&mut overflow, [0.0, 0.0, -f64::MAX], [0.0, 0.0, 1.0], true).is_err());
+        for forward in [false, true] {
+            let z = if forward { 12.0 } else { -8.0 };
+            let mut definition = make(point(json!(z)), json!({"kind": "offset_profile_plane", "offset": 2.0}));
+            resolve_point_ends(&mut definition, [0.0; 3], [0.0, 0.0, 1.0], forward).unwrap();
+            assert_eq!(definition.pointer("/extent/side/termination/length"), Some(&json!(10.0)));
+        }
+        // A placed sketch projects height along its own normal, not world Z.
+        let mut placed = make(json!({"kind": "point", "value": {"x": 14.0, "y": 91.0, "z": -72.0}}), profile);
+        resolve_point_ends(&mut placed, [4.0, 2.0, 3.0], [1.0, 0.0, 0.0], true).unwrap();
+        assert_eq!(placed.pointer("/extent/side/termination/length"), Some(&json!(10.0)));
     }
 
     #[test]

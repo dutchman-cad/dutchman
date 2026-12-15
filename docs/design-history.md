@@ -313,3 +313,9 @@ Symmetric span projection accepts an explicitly stated whole amount as the total
 span, and a half amount as the distance on each side. The retained total/per_side
 spellings keep the same interpretation. Missing or unknown measures, nonpositive
 amounts and totals that overflow still decline; projection never guesses a measure.
+
+An extrude ending at a resolved design point can be written as a fixed distance.
+The distance is the point's height along the selected extrude direction from the
+sketch plane, adjusted for a proven profile-plane start offset. The report says
+that this end no longer follows the point. Unresolved points, nonfinite positions,
+points on or behind the start, and starts without a proven height remain unsupported.
