@@ -502,3 +502,8 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The incomplete-bundle regression in `tests/onshape.rs` rebuilds the synthetic
+`onshape-derived.onshape-bundle` and `onshape-plate-fillet.onshape-bundle` archives
+in memory, removing reference members or truncating the root features response.
+It uses no external CAD data.

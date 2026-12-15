@@ -24,7 +24,7 @@ pub(super) struct Bundle {
 
 fn failure(detail: impl std::fmt::Display) -> Error {
     Error::Decode(format!(
-        "Onshape bundle: {detail}; fetch a new bundle and try again"
+        "Onshape bundle: {detail}; download the bundle again with CAD Lifeboat and try again"
     ))
 }
 
@@ -343,7 +343,7 @@ impl Bundle {
                 crate::Severity::Degraded,
                 path,
                 "onshape/member.not-supported",
-                format!("{reason}; skipped this record; fetch a new bundle to recover it"),
+                format!("{reason}; skipped this record; download the bundle again with CAD Lifeboat to recover it"),
             );
         }
     }
