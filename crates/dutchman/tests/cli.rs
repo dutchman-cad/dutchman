@@ -1557,7 +1557,7 @@ fn a_build_without_freecad_says_where_freecad_files_convert() {
     let report = json_of(&out);
     assert_eq!(
         report["error"]["message"],
-        "this build leaves FreeCAD files out (built without the `freecad` feature); \
+        "FreeCAD documents need a build with FreeCAD support (the `freecad` feature); \
          Dutchman's release builds convert them: https://dutchmancad.xyz/download"
     );
     assert_eq!(report["error"]["upstream"], serde_json::Value::Null);
@@ -1568,6 +1568,27 @@ fn a_build_without_freecad_says_where_freecad_files_convert() {
         line.contains("not yet") && line.contains("left out of this build"),
         "{line}"
     );
+}
+
+#[cfg(not(feature = "freecad"))]
+#[test]
+fn a_build_without_freecad_explains_the_requirement_on_stderr() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("product.solidcraft");
+    let out = dutchman(&[
+        "convert",
+        &fixture("core_design_product.FCStd"),
+        output.to_str().unwrap(),
+    ]);
+    // A conversion refusal uses exit 1, as documented in docs/freecad.md.
+    assert_eq!(out.status.code(), Some(1));
+    let message = String::from_utf8(out.stderr).unwrap();
+    assert!(
+        message.contains("FreeCAD documents need a build with FreeCAD support"),
+        "{message}"
+    );
+    assert!(message.contains("https://dutchmancad.xyz/download"), "{message}");
+    assert!(!output.exists());
 }
 
 #[test]
