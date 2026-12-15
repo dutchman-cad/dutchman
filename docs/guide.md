@@ -96,8 +96,19 @@ with reason "changes no geometry in the source"; later features can keep editabl
 If a reader supplies only CADIR v11 design history, the final geometry is kept and
 the report says its ordered selections and evaluation states are not mapped yet.
 Typed design sketches retain NURBS curves, selected sketch curves used by revolves,
-and sketch-line axis references. Grouped extrusion-limit face identities reach the
-mapper together, so unsupported multiple-face targets keep their specific reason.
+and sketch-line axis references. Ellipse arcs, bounded parabolas, and bounded
+hyperbolas use exact conics in planar sketches. Offset and projected entities use their
+stored solved curve (including NURBS); a defining form without a solved curve supplies
+no geometry. Text and block-instance forms still stop history rather than substitute a
+single solved curve for their layout or contents. A text outline supplied as ordinary
+solved curves follows those curves' individual kinds.
+
+Non-planar results in a planar sketch still stop history and name their spatial carrier.
+Spatial sketch paths retain points, lines, circular arcs, circles, and whole NURBS;
+bounded NURBS intervals and spatial ellipse, parabola, and hyperbola carriers are not
+supported yet. These refusals name the carrier kind and whether an interval is bounded.
+
+Grouped extrusion-limit face identities reach the mapper together, so unsupported multiple-face targets keep their specific reason.
 A sweep's captured wire can resolve to its earlier sketch when the edge picks name
 that sketch as their producer and every selected edge matches an entire sketch curve.
 An unrelated coincident sketch is not used as a substitute.

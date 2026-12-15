@@ -523,6 +523,18 @@ fn curve(curve: &Value) -> Result<Value, String> {
             let curve = serde_json::to_value(curve).map_err(|e| e.to_string())?;
             Ok(json!({"kind":"nurbs","curve":curve}))
         }
+        Some("spatial") => {
+            let family = kind(body).unwrap_or("unstated");
+            let carrier = if family == "bounded" {
+                kind(body.pointer("/value/carrier").unwrap_or(&Value::Null))
+                    .unwrap_or("unstated")
+            } else {
+                family
+            };
+            Err(format!(
+                "a spatial {carrier} curve in a planar sketch is not projected yet"
+            ))
+        }
         Some(other) => Err(format!("a {other} curve is not projected yet")),
         None => Err("a curve is malformed".to_owned()),
     }
@@ -1470,6 +1482,51 @@ mod endpoint_annotation_tests {
                     .len(),
                 4
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod curve_kind_audit_tests {
+    use super::*;
+
+    #[test]
+    fn exact_planar_conics_keep_their_kind_and_interval() {
+        for (family, body) in [
+            (
+                "ellipse",
+                json!({"center":{"u":0.,"v":0.},"major":[1.,0.],"radii":[4.,2.],"range":[0.2,1.2]}),
+            ),
+            (
+                "parabola",
+                json!({"vertex":{"u":0.,"v":0.},"axis":[1.,0.],"focal":2.,"range":[0.2,1.2]}),
+            ),
+            (
+                "hyperbola",
+                json!({"center":{"u":0.,"v":0.},"major":[1.,0.],"radii":[4.,2.],"range":[0.2,1.2]}),
+            ),
+        ] {
+            let entity = crate::design_history::tests::typed_region_carrier(
+                "test:design:sketch#1",
+                "test:design:sketch-entity#1",
+                family,
+                body,
+            );
+            let row = entity_row(&entity, "test:design:sketch#1")
+                .unwrap()
+                .unwrap();
+            assert_eq!(row["geometry"]["kind"], family);
+            assert_eq!(row["geometry"]["bounds"], json!([0.2,1.2]));
+        }
+    }
+
+    #[test]
+    fn spatial_curves_in_planar_sketches_name_the_actual_carrier() {
+        for family in ["ellipse", "nurbs", "parabola", "hyperbola"] {
+            let source = json!({"kind":"spatial","value":{"kind":"bounded","value":{
+                "carrier":{"kind":family},"range":[0.,1.]}}});
+            let reason = curve(&source).unwrap_err();
+            assert!(reason.contains(family), "{reason}");
         }
     }
 }

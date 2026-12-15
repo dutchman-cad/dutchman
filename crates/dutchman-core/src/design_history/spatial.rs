@@ -346,7 +346,15 @@ fn curve(curve: &Value) -> Result<Value, String> {
                     }
                     Ok(json!({"kind":"nurbs","curve":curve}))
                 }
-                _ => Err("this spatial carrier or interval is not supported yet".into()),
+                _ => Err(format!(
+                    "a spatial {} curve with {} interval is not supported yet",
+                    kind(carrier).unwrap_or("unstated"),
+                    if range.is_some() {
+                        "a bounded"
+                    } else {
+                        "an unstated"
+                    }
+                )),
             }
         }
         // Other families require their full frame and parameterization, never samples.

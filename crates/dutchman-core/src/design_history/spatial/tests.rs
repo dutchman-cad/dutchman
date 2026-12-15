@@ -105,3 +105,14 @@ fn an_unread_native_curve_keeps_its_identity_and_the_solved_neighbors() {
         json!({"kind":"native","native_kind":"Helix"})
     );
 }
+
+#[test]
+fn refused_spatial_carriers_name_the_curve_kind() {
+    for family in ["ellipse", "parabola", "hyperbola", "nurbs"] {
+        let source = json!({"kind":"bounded","value":{
+            "carrier":{"kind":family},"range":[0.,1.]}});
+        let reason = curve(&source).unwrap_err();
+        assert!(reason.contains(family), "{reason}");
+        assert!(reason.contains("bounded"), "{reason}");
+    }
+}
