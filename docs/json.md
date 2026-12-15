@@ -1098,6 +1098,13 @@ does not stop the others.
               {"schema": "dutchman.convert/1", "ok": false, "input": {…}, "error": {…}, "elapsed_ms": 96} ]}
 ```
 
+When a batch output is renamed to avoid another planned output or an existing file,
+its `output.requested_path` records the original planned path and `output.note`
+explains the saved name. `output.path` is the actual destination. These optional
+fields also appear in the per-file text summary. Planned names are reserved using
+case-insensitive comparisons; later collisions get `-2`, `-3`, and so on, even
+with `--replace`.
+
 `results` holds one `dutchman.convert/1` report per file (inputs that are neither a file nor a
 folder come first), in the order found, each with `elapsed_ms`, the time it took. `skipped`
 counts older numbered saves and files in the folders searched that are not in a format Dutchman knows; unknown formats are not
