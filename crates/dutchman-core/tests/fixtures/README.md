@@ -506,3 +506,7 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The convert-all selection examples in `docs/guide.md` are tested in
+`crates/dutchman/src/batch.rs` with temporary folders and empty files created
+in code. These synthetic path-only inputs are never decoded as CAD files.

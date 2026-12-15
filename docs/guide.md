@@ -785,6 +785,37 @@ If no designs are found (the folder is empty or contains only unsupported files)
 Dutchman says so and points to `dutchman formats` for supported extensions. The exit
 code is 0 when no attempted conversions failed.
 
+#### Select files by extension, glob, or hidden name
+
+`convert-all` has no include/exclude extension, glob, or hidden-file flags.
+Pass selected files explicitly, or let your shell expand a glob before Dutchman
+runs. Dutchman does not expand quoted glob patterns itself.
+
+For example, suppose `designs/` contains `plate.step`, `bracket.STEP`,
+`spare.step`, `notes.txt`, `.hidden.step`, `sub/nested.step`, and
+`.cache/cached.step`:
+
+- **Extensions:** in Bash with its default glob settings,
+  `dutchman convert-all designs/*.step --out-dir converted` selects exactly
+  `plate.step` and `spare.step`. The shell pattern is case-sensitive and
+  does not recurse; add `designs/*.STEP` to also select `bracket.STEP`.
+- **Include/exclude names:** `dutchman convert-all designs/plate*.step --out-dir converted`
+  selects exactly `plate.step`. To exclude `spare.step` from the visible
+  top-level STEP files, name the remaining files:
+  `dutchman convert-all designs/plate.step designs/bracket.STEP --out-dir converted`.
+  This selects exactly those two files.
+- **Hidden files:** `dutchman convert-all designs --out-dir converted` selects
+  all six STEP files above, including `.hidden.step` and
+  `.cache/cached.step`; `notes.txt` is skipped. Dot-prefixed files and folders
+  are searched by default. To select just the hidden top-level file, use
+  `dutchman convert-all designs/.hidden.step --out-dir converted`.
+  To omit hidden paths, pass the visible files you want instead of the folder.
+
+These examples describe Bash's default dotfile and glob settings; other shells
+or changed settings may select different files. Use patterns that match at least
+one file. A quoted pattern such as `'designs/*.step'` is treated as a literal
+input path.
+
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
 ### Watch a folder
