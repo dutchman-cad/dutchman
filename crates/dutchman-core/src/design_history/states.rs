@@ -299,8 +299,8 @@ impl<'a> StateIndex<'a> {
                                 && state.records().faces.len() <= SAMPLED_EDGES
                                 && state.names().len() <= SAMPLED_EDGES
                         })
-                        .filter_map(|(entity, entry)| {
-                            Some(json!({"entity": entity, "name": entry.name.as_ref()?}))
+                        .map(|(entity, entry)| {
+                            json!({"entity": entity, "name": entry.name, "native": entry.native})
                         })
                         .collect(),
                 }))

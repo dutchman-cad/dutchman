@@ -1549,9 +1549,6 @@ pub(super) fn resolve_blend_edge<'a>(
             return Err("its whole-edge pick resolves to multiple edges".into());
         }
     }
-    if kind(target) == Some("native") && pick.get("witness").is_none_or(Value::is_null) {
-        return Err("its native or generated edge identity has no resolved source geometry, which is not supported yet; its edge pick has no resolved input edge or witness".into());
-    }
     if members.is_empty() {
         return Err("its selected edges are not in its historical input topology".into());
     }
@@ -1629,6 +1626,27 @@ pub(super) fn resolve_blend_edge<'a>(
         };
         if matches {
             candidates.push(id);
+        }
+    }
+    // Preserve successful witness resolution. Only a refused native pick may use
+    // an exact codec-tagged name from this consumer's input state. Never parse
+    // opaque native text as a feature, sketch entity, or final-body edge id.
+    if candidates.is_empty() && kind(target) == Some("native") {
+        if let Some(native) = pick.get("native").filter(|name| !name.is_null()) {
+            for id in members.iter().filter_map(Value::as_str) {
+                if names.is_some_and(|rows| {
+                    rows.iter().any(|row| {
+                        row.pointer("/entity/kind").and_then(Value::as_str) == Some("edge")
+                            && row.pointer("/entity/value").and_then(Value::as_str) == Some(id)
+                            && row.get("native") == Some(native)
+                    })
+                }) {
+                    candidates.push(id);
+                }
+            }
+        }
+        if candidates.is_empty() && pick.get("witness").is_none_or(Value::is_null) {
+            return Err("its native or generated edge identity has no resolved source geometry, which is not supported yet; its edge pick has no resolved input edge or witness".into());
         }
     }
     match candidates.as_slice() {
@@ -1764,6 +1782,34 @@ mod blend_tests {
         assert!(blend_edges(&native, "f", &[]).is_err());
         let current = json!({"at":{"kind":"current"},"picks":{"kind":"unread"}});
         assert!(blend_edges(&current, "f", &[]).is_err());
+    }
+
+    #[test]
+    fn native_blend_names_resolve_only_one_input_edge() {
+        // Synthetic CADIR input-state names; no native CAD bytes are read.
+        let native = json!({"codec":"synthetic","value":{"kind":"text","value":"edge pick"}});
+        let pick = json!({"target":{"kind":"native","value":{}},"native":native});
+        for count in 0..=2 {
+            let rows: Vec<_> = ["a", "b"]
+                .into_iter()
+                .take(count)
+                .map(|id| json!({"entity":{"kind":"edge","value":id},"native":native}))
+                .collect();
+            let state = json!({"edges":["a","b"],"entity_names":rows});
+            let result = resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap());
+            match count {
+                1 => assert_eq!(result.unwrap(), "a"),
+                2 => assert!(result.unwrap_err().contains("ambiguous")),
+                _ => assert!(result.unwrap_err().contains("no resolved source geometry")),
+            }
+            let mut other_codec = pick.clone();
+            other_codec["native"]["codec"] = json!("other");
+            assert!(
+                resolve_blend_edge(&other_codec, &state, state["edges"].as_array().unwrap())
+                    .is_err()
+            );
+            assert!(resolve_blend_edge(&pick, &state, &[]).is_err());
+        }
     }
 
     #[test]

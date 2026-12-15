@@ -461,3 +461,19 @@ fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
     future["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
     assert_eq!(projected_blend(future)["kind"], "native");
 }
+
+#[test]
+fn input_topology_keeps_native_only_edge_names() {
+    let native = json!({"codec":"synthetic","value":{"kind":"text","value":"edge pick"}});
+    let ir = history(|earlier, nothing| {
+        let mut before = state(1, 1, earlier);
+        let edge = earlier["edges"][0]["id"].clone();
+        before["content"]["delta"]["names"] = json!([
+            [{"kind":"edge","value":edge}, {"native":native}]
+        ]);
+        vec![before, state(2, 2, nothing)]
+    });
+    let input = input_topology(&ir, &feature_id(2)).unwrap();
+    let rows = input["entity_names"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["native"] == native));
+}

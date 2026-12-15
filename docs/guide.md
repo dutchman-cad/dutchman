@@ -860,6 +860,11 @@ only by centroids are refused because a centroid may lie outside its own region.
 feature budget covers region discovery (including `sketch.inspect`), mapping, and all candidate
 evaluations; late results keep the refusal.
 
+Native fillet and chamfer picks can also resolve through an exact codec-tagged name
+stored on exactly one edge of the feature's input body. Ambiguous names and names
+without an input-edge association retain their refusal; opaque text is never interpreted
+as a feature or sketch entity.
+
 Fillets with an explicit rolling-ball corner style map like fillets with no corner style,
 for both legacy blend groups and typed blend sets, including corner styles stated
 on blend controls, individual sets, or fillet sections.
