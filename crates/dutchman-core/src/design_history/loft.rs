@@ -186,11 +186,7 @@ fn absent(value: &Value, keys: &[&str]) -> Result<(), String> {
 
 fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     for key in ["native_options", "source_settings"] {
-        if value
-            .get(key)
-            .and_then(Value::as_object)
-            .is_none()
-        {
+        if value.get(key).and_then(Value::as_object).is_none() {
             return Err("loft native options are not supported yet".into());
         }
     }

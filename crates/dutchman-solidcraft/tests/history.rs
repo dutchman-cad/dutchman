@@ -1053,16 +1053,10 @@ fn solidcraft_native_option_loft_keeps_only_matching_geometry() {
             &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
         );
         if matches {
-            assert!(matches!(
-                report.outcome().unwrap().check,
-                Check::Verified
-            ));
+            assert!(matches!(report.outcome().unwrap().check, Check::Verified));
         } else {
             assert_ne!(report.outcome().unwrap().mode, Mode::History);
-            assert!(!matches!(
-                report.outcome().unwrap().check,
-                Check::Verified
-            ));
+            assert!(!matches!(report.outcome().unwrap().check, Check::Verified));
         }
     }
 }
