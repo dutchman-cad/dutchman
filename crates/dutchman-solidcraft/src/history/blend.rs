@@ -919,6 +919,87 @@ fn group(
     Ok((Value::Object(out), pending))
 }
 
+/// Recover only from an earlier snapshot of the same unchanged body. Historical ids
+/// alone do not identify geometry in the final body or in an unrelated input state.
+fn recover_sample(
+    feature: &Value,
+    state: &Value,
+    edge: &Value,
+    partial: Option<&Value>,
+    ctx: &Context,
+) -> Option<Value> {
+    let writers = state.get("body_writers")?.as_array()?;
+    let writer = writers.first()?;
+    if writers.len() != 1
+        || state.get("bodies")?.as_array()?.len() != 1
+        || state.get("bodies")?.as_array()?.first()? != writer.get("body")?
+    {
+        return None;
+    }
+    let ordinal = feature.get("ordinal")?.as_u64()?;
+    let features = ctx.arena("features");
+    if features.len() > 10_000 {
+        return None;
+    }
+    let mut candidates = Vec::new();
+    let mut budget = 100_000usize;
+    for earlier in ctx.arena("feature_input_topologies") {
+        let mut owners = features
+            .iter()
+            .filter(|f| f.get("id") == earlier.get("input_of"));
+        let Some(owner) = owners.next() else {
+            continue;
+        };
+        if owners.next().is_some() || owner.get("ordinal")?.as_u64()? >= ordinal {
+            continue;
+        }
+        if earlier.get("bodies") != state.get("bodies")
+            || earlier.get("body_writers") != state.get("body_writers")
+        {
+            continue;
+        }
+        let geometry = earlier.get("edge_geometry")?.as_array()?;
+        let members = earlier.get("edges")?.as_array()?;
+        if geometry.len() > 10_000 || members.len() > 10_000 {
+            return None;
+        }
+        for sample in geometry {
+            budget = budget.checked_sub(1)?;
+            let id = sample.get("edge")?;
+            if members.iter().filter(|m| *m == id).count() != 1 {
+                continue;
+            }
+            let identity = id == edge;
+            let ends = partial.is_some_and(|p| {
+                let (Some(a), Some(b), Some(c), Some(d)) = (
+                    v3(p.get("start")),
+                    v3(p.get("end")),
+                    v3(sample.get("start")),
+                    v3(sample.get("end")),
+                ) else {
+                    return false;
+                };
+                (near(a, c) && near(b, d)) || (near(a, d) && near(b, c))
+            });
+            let faces = partial.and_then(|p| p.get("faces")).and_then(Value::as_array)
+                .filter(|f| f.len() == 2 && f.first() != f.get(1))
+                .is_some_and(|f| sample.get("faces").and_then(Value::as_array)
+                    .is_some_and(|g| g.len() == 2 && f.iter().all(|id| g.contains(id))));
+            if identity || ends || faces {
+                // Count candidates before testing completeness: an unsupported second
+                // carrier is still an ambiguity, never permission to choose the first.
+                candidates.push(sample);
+                if candidates.len() > 1 {
+                    return None;
+                }
+            }
+        }
+    }
+    let mut sample = (**candidates.first()?).clone();
+    sample.as_object_mut()?.insert("edge".into(), edge.clone());
+    Some(sample)
+}
+
 /// Input edges selected in the blend's own feature input topology, with their midpoints.
 pub(super) fn historical(
     feature: &Value,
@@ -952,8 +1033,8 @@ pub(super) fn historical(
     let geometry = state
         .get("edge_geometry")
         .and_then(Value::as_array)
-        .filter(|geometry| !geometry.is_empty())
-        .ok_or("its input edge geometry is missing")?;
+        .map(Vec::as_slice)
+        .unwrap_or_default();
     if members.len() > 10_000 || geometry.len() > 10_000 {
         return Err("its input topology exceeds the blend resolution limit".to_owned());
     }
@@ -980,12 +1061,27 @@ pub(super) fn historical(
         let mut samples = geometry
             .iter()
             .filter(|sample| sample.get("edge") == Some(edge));
-        let sample = samples
-            .next()
-            .ok_or("its selected input edge has no geometry")?;
+        let stored = samples.next();
         if samples.next().is_some() {
             return Err("its selected input edge has repeated geometry".to_owned());
         }
+        let recovered;
+        let sample = if stored.is_some_and(|s| {
+            ["interior", "start", "end", "tangent"].iter().all(|key| v3(s.get(*key)).is_some())
+        }) {
+            stored.ok_or("its selected input edge has no geometry")?
+        } else {
+            recovered = if selection.get("kind").and_then(Value::as_str) == Some("historical") {
+                recover_sample(feature, state, edge, stored, ctx)
+            } else {
+                None
+            };
+            recovered.as_ref().or(stored).ok_or(if geometry.is_empty() {
+                "its input edge geometry is missing"
+            } else {
+                "its selected input edge has no geometry"
+            })?
+        };
         let point = v3(sample.get("interior")).ok_or("its input edge midpoint is missing")?;
         let ends = (
             v3(sample.get("start")).ok_or("its input edge start is missing")?,
@@ -3645,6 +3741,60 @@ mod tests {
                 line("p", [0.0, 20.0, 0.0], [5.0, 20.0, 0.0]),
                 line("q", [5.0, 20.0, 0.0], [10.0, 20.0, 0.0])],
             "bodies": [], "faces": [], "vertices": []}]})
+    }
+
+    #[test]
+    fn recover_historical_blend_geometry_only_when_unique() {
+        // Synthetic CADIR snapshots: an unchanged body's earlier input edge.
+        for evidence in ["identity", "ends", "faces"] {
+            for ambiguous in [false, true] {
+                let mut model = blend_edges();
+                let mut before = model["feature_input_topologies"][0].clone();
+                before["id"] = json!("before");
+                before["input_of"] = json!("earlier");
+                before["bodies"] = json!(["body"]);
+                before["body_writers"] = json!([{"body":"body","writer":"base"}]);
+                let mut sample = before["edge_geometry"][0].clone();
+                sample["faces"] = json!(["left", "right"]);
+                if evidence != "identity" {
+                    sample["edge"] = json!("renamed");
+                }
+                before["edges"] = json!([sample["edge"].clone()]);
+                before["edge_geometry"] = json!([sample.clone()]);
+                if ambiguous {
+                    let mut second = sample.clone();
+                    second["edge"] = json!("other");
+                    before["edges"].as_array_mut().unwrap().push(json!("other"));
+                    before["edge_geometry"].as_array_mut().unwrap().push(second);
+                }
+                let state = &mut model["feature_input_topologies"][0];
+                state["bodies"] = before["bodies"].clone();
+                state["body_writers"] = before["body_writers"].clone();
+                state["edge_geometry"] = match evidence {
+                    "ends" => json!([{"edge":"a", "interior":{"x":5,"y":0,"z":0},
+                        "start":sample["start"],"end":sample["end"],"faces":[]}]),
+                    "faces" => json!([{"edge":"a", "interior":{"x":5,"y":0,"z":0},
+                        "faces":["right","left"]}]),
+                    _ => json!([]),
+                };
+                model["features"] = json!([{"id":"earlier","ordinal":1}]);
+                model["feature_input_topologies"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(before);
+                let feature = json!({"id":"f","ordinal":2});
+                let ctx = Context::testing(&model);
+                let result = historical(&feature, &picks(&["a"]), &ctx);
+                // With identity only, an unrelated edge is not a second match.
+                assert_eq!(
+                    result.is_ok(),
+                    !ambiguous || evidence == "identity",
+                    "{evidence}"
+                );
+                model["feature_input_topologies"][1]["body_writers"][0]["writer"] = json!("changed");
+                assert!(historical(&feature, &picks(&["a"]), &Context::testing(&model)).is_err());
+            }
+        }
     }
 
     fn picks(edges: &[&str]) -> Value {

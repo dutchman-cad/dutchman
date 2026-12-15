@@ -833,6 +833,12 @@ only by centroids are refused because a centroid may lie outside its own region.
 feature budget covers region discovery (including `sketch.inspect`), mapping, and all candidate
 evaluations; late results keep the refusal.
 
+When a fillet or chamfer input sample is missing or incomplete, Dutchman can use
+an earlier stored input state of the same unchanged body. The body and its last
+writer must agree, and exactly one edge must match the edge identity, both
+endpoints (in either order), or the two retained faces. Ambiguous matches keep
+the existing geometry fallback; final-body edges are never used for this recovery.
+
 Closed circular input edges can become editable fillets and equal-setback chamfers when
 targeting SolidCraft 0.44.1 or newer. Their source edge must reference an exact
 circle that the feature's input topology stores beside the edge, with center, axis, radius, and a
