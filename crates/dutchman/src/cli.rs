@@ -2771,6 +2771,88 @@ fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_
 mod layers_output_tests {
     use super::*;
 
+    /// Synthetic board listing at the electronics-module boundary; no native CAD fixture.
+    #[test]
+    fn layers_synthetic_board_golden() {
+        let roles = [
+            "copper-1",
+            "copper-2",
+            "copper-all",
+            "silkscreen-top",
+            "silkscreen-bottom",
+            "mask-top",
+            "mask-bottom",
+            "paste-top",
+            "paste-bottom",
+            "mechanical",
+            "outline",
+            "plated-holes",
+            "unplated-holes",
+            "left-out",
+            "none",
+        ];
+        let mut layers: Vec<_> = roles
+            .iter()
+            .enumerate()
+            .map(|(index, role)| {
+                serde_json::json!({
+                    "name": format!("Layer {}", index + 1),
+                    "drawn_as": role,
+                    "side": null,
+                    "kind": null,
+                    "counts": {"lines": 1}
+                })
+            })
+            .collect();
+        layers.push(serde_json::json!({
+            "name": "Body", "drawn_as": "left-out", "kind": "3D body",
+            "counts": {"bodies": 1}
+        }));
+        layers.push(serde_json::json!({
+            "name": "Mixed", "drawn_as": "left-out", "kind": "mechanical",
+            "counts": {"bodies": 1, "lines": 2}
+        }));
+        let board = serde_json::json!({
+            "schema": "dutchman.module-layers/1", "ok": true,
+            "format": "synthetic", "layers": layers
+        });
+        let docs = include_str!("../../../docs/guide.md")
+            .split("### Choose board artwork layers")
+            .nth(1)
+            .unwrap()
+            .split("\n### ")
+            .next()
+            .unwrap();
+        for row in board["layers"].as_array().unwrap() {
+            let role = row["drawn_as"].as_str().unwrap();
+            let label = dutchman_core::module::layer_drawing_label(row);
+            assert!(
+                docs.contains(&format!("`{role}`")),
+                "Undocumented role: {role}"
+            );
+            assert!(docs.contains(&label), "Undocumented label: {label}");
+        }
+        for (json, name) in [
+            (false, "synthetic-board.layers.txt"),
+            (true, "synthetic-board.layers.json"),
+        ] {
+            let output = layers_output(&board, json).unwrap();
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/golden")
+                .join(name);
+            if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(&path, &output).unwrap();
+            }
+            assert_eq!(
+                output,
+                std::fs::read_to_string(&path).unwrap(),
+                "Refresh with DUTCHMAN_UPDATE_GOLDEN=1: {}",
+                path.display()
+            );
+        }
+    }
+
     #[test]
     fn layers_table_mechanical_types() {
         let value = serde_json::from_str(include_str!(

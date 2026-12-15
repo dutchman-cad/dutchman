@@ -1,0 +1,19 @@
+Layer     Type        Default drawing                   Side  Holds
+Layer 1   —           Copper (1)                        —     1 line
+Layer 2   —           Copper (2)                        —     1 line
+Layer 3   —           Copper, every layer               —     1 line
+Layer 4   —           Silkscreen top                    —     1 line
+Layer 5   —           Silkscreen bottom                 —     1 line
+Layer 6   —           Solder mask top                   —     1 line
+Layer 7   —           Solder mask bottom                —     1 line
+Layer 8   —           Paste top                         —     1 line
+Layer 9   —           Paste bottom                      —     1 line
+Layer 10  —           Mechanical                        —     1 line
+Layer 11  —           Board outline                     —     1 line
+Layer 12  —           Plated holes                      —     1 line
+Layer 13  —           Unplated holes                    —     1 line
+Layer 14  —           Left out                          —     1 line
+Layer 15  —           Left out                          —     1 line
+Body      3D body     Via Part bodies                   —     1 body
+Mixed     Mechanical  Left out; bodies via Part bodies  —     2 lines, 1 body
+Map one with: dutchman convert <board> <out> --layer "Body=silkscreen-top"

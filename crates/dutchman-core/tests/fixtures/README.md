@@ -502,3 +502,11 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+## Layers command goldens
+
+`crates/dutchman/tests/golden/synthetic-board.layers.txt` and `.json` are expected
+outputs from `layers_synthetic_board_golden` in `crates/dutchman/src/cli.rs`.
+That test constructs a synthetic board layer listing at the electronics-module
+boundary in code, including artwork, drill roles, omitted layers, and body counts.
+It uses no native file or third-party design.

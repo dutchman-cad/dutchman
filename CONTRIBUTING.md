@@ -370,6 +370,13 @@ descriptions for optional FreeCAD and Onshape readers, and the electronics modul
 status. Review changes to this golden deliberately; row order, spacing, and footer
 text are part of the expected output.
 
+The layers command's text and JSON goldens are in
+`crates/dutchman/tests/golden/synthetic-board.layers.*`. The
+`layers_synthetic_board_golden` test builds a synthetic board listing in code at
+the electronics-module boundary and checks its role names against the board
+section of `docs/guide.md`. Set `DUTCHMAN_UPDATE_GOLDEN=1` when running that test
+to refresh both files; review the resulting diff before accepting output changes.
+
 ## Moving the cadmpeg pin
 
 Dutchman pins cadmpeg to one commit of its `main` (the `rev` in the workspace `Cargo.toml`).
