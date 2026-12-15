@@ -1890,6 +1890,7 @@ The complete doctor report fields are:
 | `advisory` | Always true; review the findings. |
 | `files` | Per-file checks, in numbered input order; see below. |
 | `planning_failed` | Number of planning errors. |
+| `network_checks` | `status` is `skipped` and `reason` says why: doctor runs local checks only. |
 | `budget` | Worker limits: `jobs`, `memory_bytes` (total bytes), and `per_worker_bytes`. |
 | `findings` | Grouped failures or degradation: `signature`, `count`, and `occurrences`. Each occurrence has `file` and nullable `part` numbers. The signature's `error` object contains `outcome`, `stage`, `kind`, and `codes`; see `dutchman.signature/1`. |
 | `summary` | Human-readable completion and privacy guidance. |
@@ -1900,8 +1901,7 @@ The complete doctor report fields are:
 | `arch` | CPU architecture identifier. |
 
 The last five fields describe the environment at the top level. Doctor does not
-currently emit an `environment` object or `network_checks`; it performs local checks
-without network requests.
+currently emit an `environment` object.
 
 Each object in `files` has these fields, including nullable checks:
 
