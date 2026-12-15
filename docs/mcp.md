@@ -887,6 +887,105 @@ Convert one file:
     {"level":"Info","code":null,"subject":"history","message":"flattened: the design carries no feature history"}]}}}
 ```
 
+## Convert result fields
+
+The following paths describe the single-file `convert` report in `structuredContent`
+(and its identical text JSON). `[]` means each array entry. Fields may be absent when
+not applicable; null means unknown or unavailable. A dry run returns only `ok`,
+`estimate`, `choices`, and `fits`. The examples above are shortened, not exhaustive.
+Format-specific and optional verification details follow [JSON reports](json.md).
+
+| Field path | Meaning |
+| --- | --- |
+| `schema` | Report schema (`dutchman.convert/1`). |
+| `ok` | Whether conversion succeeded. |
+| `version` | Dutchman version. |
+| `commit` | Build commit, or `unknown`. |
+| `os` | Host operating system. |
+| `arch` | Host architecture. |
+| `solidcraft_target` | Selected SolidCraft release, or null. |
+| `input` | Source metadata. |
+| `input.path` | Local source path. |
+| `input.format` | Source format identifier. |
+| `input.format_name` | Readable source format. |
+| `input.program` | Source CAD program family. |
+| `input.extension` | Source extension. |
+| `input.words` | Readable source kind. |
+| `output` | Written design metadata. |
+| `output.path` | Local output path. |
+| `output.format` | Output format identifier. |
+| `mode` | `history`, `partial_history`, or `import`. |
+| `verification` | History check outcome. |
+| `verification.status` | Check status. |
+| `verification.reason` | Explanation, or null. |
+| `history` | Feature history outcome. |
+| `history.mapped` | Mapped or unnecessary feature count. |
+| `history.total` | Feature count excluding left-out features. |
+| `history.rebuilt` | Rebuilt feature count. |
+| `history.needing` | Features needing mapping. |
+| `history.reapplied` | Reapplied feature count. |
+| `history.rest_imported_from` | Optional first feature retained as imported geometry. |
+| `history.features` | Source feature outcomes. |
+| `history.features[].selected_face_ids` | Optional selected source face identifiers. |
+| `history.features[].profile_unverified` | Whether the selected profile lacks independent verification. |
+| `history.features[].reapplied` | Whether this feature was reapplied. |
+| `history.features[].final_body` | Whether this feature represents the final body. |
+| `history.features[].source` | Project that refused the feature. |
+| `history.features[].category` | Refusal category. |
+| `history.features[].upstream` | Project responsible for the refusal. |
+| `history.features[].reason_raw` | Original refusal explanation. |
+| `losses` | Conversion losses and informational notes. |
+| `losses[].level` | `Info`, `Degraded`, or `Dropped`. |
+| `losses[].code` | Stable loss code, or null. |
+| `losses[].subject` | Affected subject. |
+| `losses[].message` | Detailed explanation. |
+| `losses[].stage` | Pipeline stage. |
+| `losses[].upstream` | Responsible project. |
+| `losses[].summary` | Short readable summary. |
+| `losses[].shown_by_default` | Whether the ordinary report shows this loss. |
+| `names` | Retained source names. |
+| `source_version` | Optional source application version. |
+| `threads` | Worker counts. |
+| `threads.requested` | Requested thread count. |
+| `threads.used` | Effective thread count. |
+| `estimate` | Pre-read resource estimate, or null. |
+| `estimate.peak_bytes` | Estimated peak memory. |
+| `estimate.seconds` | Rounded duration estimate. |
+| `estimate.seconds_exact` | Unrounded duration estimate. |
+| `estimate.band` | Overall estimate band. |
+| `estimate.memory_band` | Memory estimate band. |
+| `estimate.time_band` | Duration estimate band. |
+| `choices` | Effective conversion choices. |
+| `choices.preset` | Selected preset. |
+| `choices.history` | Whether history is retained. |
+| `choices.sketches` | Whether sketches are retained. |
+| `choices.joints` | Whether joints are retained. |
+| `choices.part_positions` | Effective placement mode. |
+| `choices.stored_placements` | Whether first-placed positions are used. |
+| `verify` | Whether verification was requested. |
+| `fits` | Dry-run memory fit, or null when unknown. |
+| `solidcraft` | Target and detected release. |
+| `solidcraft.target` | Selected target release. |
+| `solidcraft.found` | Detected release, or null. |
+| `solidcraft.known_newest` | Newest known release. |
+| `solidcraft.status` | Release compatibility status. |
+| `solidcraft.target_reason` | Why the target was selected. |
+| `link_record` | Written local link-record path. |
+| `link_record_error` | Why the link record could not be written. |
+| `error` | Failure details. |
+| `error.message` | What failed and what to do next. |
+| `error.stage` | Failure stage. |
+| `error.upstream` | Responsible project. |
+| `history.features[].name` | Source feature name. |
+| `history.features[].kind` | Feature kind. |
+| `history.features[].status` | Mapping outcome. |
+| `history.features[].reason` | Explanation, or null. |
+| `history.features[].ordinal` | Source feature ordinal, or null. |
+| `history.features[].variant` | Source feature variant, or null. |
+| `history.features[].output_ids` | Written feature identifiers. |
+| `history.features[].output_match` | How output identifiers were matched. |
+| `history.features[].source_id` | Optional source identifier. |
+
 SolidCraft history checks compare each body's position, box, area, and volume. Position
 and box checks allow the larger of 0.01 mm and 0.02% of the larger box diagonal
 for the center distance and each minimum/maximum coordinate. Volume and area retain their
