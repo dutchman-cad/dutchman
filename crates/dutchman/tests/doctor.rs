@@ -44,6 +44,31 @@ fn report(output: Output) -> Value {
     serde_json::from_slice(&output.stdout).unwrap()
 }
 
+// Walk objects and array elements so new nested fields need documentation too.
+fn assert_documented_fields(value: &Value, path: &str) {
+    let docs = include_str!("../../../docs/json.md");
+    match value {
+        Value::Object(fields) => {
+            for (key, value) in fields {
+                let field_path = format!("{path}.{key}");
+                assert!(
+                    docs.split('`').skip(1).step_by(2).any(|field| {
+                        field == key || field.ends_with(&format!(".{key}"))
+                    }),
+                    "Document {field_path} in docs/json.md"
+                );
+                assert_documented_fields(value, &field_path);
+            }
+        }
+        Value::Array(rows) => {
+            for row in rows {
+                assert_documented_fields(row, &format!("{path}[]"));
+            }
+        }
+        _ => {}
+    }
+}
+
 #[test]
 fn folder_checkpoints_resume_and_changed_source_is_checked_again() {
     let dir = tempfile::tempdir().unwrap();
@@ -73,6 +98,7 @@ fn folder_checkpoints_resume_and_changed_source_is_checked_again() {
         )
     };
     let first = run();
+    assert_documented_fields(&first, "doctor");
     assert_eq!(first["files"][0]["converted"], true);
     assert_eq!(first["files"][0]["check_status"], "complete");
     assert!(!first.to_string().contains("private-"));
@@ -93,6 +119,7 @@ fn folder_checkpoints_resume_and_changed_source_is_checked_again() {
     let changed = run();
     assert_eq!(changed["files"].as_array().unwrap().len(), 2);
     assert!(!changed["findings"].as_array().unwrap().is_empty());
+    assert_documented_fields(&changed, "doctor");
 }
 
 #[cfg(unix)]
