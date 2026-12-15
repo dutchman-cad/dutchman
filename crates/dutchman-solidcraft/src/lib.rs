@@ -839,9 +839,6 @@ impl SolidCraftWriter {
                     .map_err(|_| "result verification is unavailable".to_owned())?;
                 let prefix = through_last(history, &[id]);
                 let prefix = prefix.as_ref().unwrap_or(history);
-                if let Some(why) = self.memory_refusal() {
-                    return Err(why);
-                }
                 if !final_state && !history.stored_bodies.contains_key(&id) {
                     return Err("no recorded result body at this step".to_owned());
                 }
