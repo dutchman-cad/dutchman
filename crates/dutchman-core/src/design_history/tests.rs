@@ -3174,3 +3174,50 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
     assert!(error.contains("cut-list"), "{error}");
     assert!(error.contains("body-producing"), "{error}");
 }
+
+#[test]
+fn split_unread_options_project_only_as_strict_proof_candidates() {
+    let pick = |kind: &str, id: Value| {
+        json!({"at":{"kind":"input"},
+        "picks":{"kind":"named","value":[{"target":{"kind":kind,"value":id}}]}})
+    };
+    let plane = datum(
+        1,
+        "Plane",
+        "plane",
+        construction(json!({
+        "origin":xyz([0.0,0.0,5.0]),"normal":xyz([0.0,0.0,1.0]),
+        "x_axis":xyz([1.0,0.0,0.0])})),
+    );
+    for unread in [false, true] {
+        let options = if unread {
+            json!({"test:side":{"kind":"bool",
+            "value":{"kind":"literal","value":false}}})
+        } else {
+            json!({})
+        };
+        let split = json!({"kind":"split","value":{"native_options":options,
+            "source_settings":{},"mode":{"kind":"by_tools",
+                "targets":pick("body",json!("synthetic:cube:body#0")),
+                "tools":{"kind":"geometry","tools":pick("feature_result",json!(feature_id(1))),
+                    "extend":{"kind":"off"}},"method":{"kind":"intersect"}}}});
+        let ir = design_only(
+            vec![plane.clone(), feature(2, "Split", split)],
+            vec![],
+            None,
+        );
+        let (wire, _) = super::project(&ir, &mut Report::default()).unwrap();
+        let projected = wire["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["name"] == "Split")
+            .unwrap();
+        let operation = operation(projected);
+        assert_eq!(operation["kind"], "split_body");
+        assert_eq!(
+            operation["value"].get("needs_strict_proof").is_some(),
+            unread
+        );
+    }
+}

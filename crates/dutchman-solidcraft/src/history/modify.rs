@@ -807,6 +807,9 @@ pub(super) fn split(
     definition: &Value,
     ctx: &mut Context,
 ) -> Result<Value, String> {
+    if definition.get("needs_strict_proof").is_some() {
+        return Err("split native_options is not supported yet".into());
+    }
     let names = ctx.named_bodies.clone();
     let generated = ctx.generated_bodies.clone();
     let mapped = split_bodies(source, definition, ctx);

@@ -1720,6 +1720,48 @@ pub(crate) struct Extent {
     pub(crate) bounds: ([f64; 3], [f64; 3]),
 }
 
+/// Strict split proof: equal inventories and a unique one-to-one pairing of all
+/// positive volumes, boxes, and box centers. Ordinary checkpoint rules stay unchanged.
+pub(crate) fn strict_split_matches(expected: &[Extent], actual: &[Extent]) -> bool {
+    if expected.is_empty() || expected.len() != actual.len() || expected.len() > 256 {
+        return false;
+    }
+    let close = |a: f64, b: f64, tolerance: f64| {
+        a.is_finite() && b.is_finite() && (a - b).abs() <= tolerance
+    };
+    let matches = |a: &Extent, b: &Extent| {
+        a.volume > 0.0
+            && b.volume > 0.0
+            && close(a.volume, b.volume, 0.001_f64.max(a.volume * 0.01))
+            && a.bounds
+                .0
+                .iter()
+                .zip(&a.bounds.1)
+                .zip(b.bounds.0.iter().zip(&b.bounds.1))
+                .all(|((lo, hi), (other_lo, other_hi))| {
+                    lo < hi
+                        && other_lo < other_hi
+                        && close(*lo, *other_lo, 0.01)
+                        && close(*hi, *other_hi, 0.01)
+                        && close(lo * 0.5 + hi * 0.5, other_lo * 0.5 + other_hi * 0.5, 0.01)
+                })
+    };
+    let mut used = std::collections::BTreeSet::new();
+    for body in expected {
+        let mut paired = actual
+            .iter()
+            .enumerate()
+            .filter(|(_, other)| matches(body, other));
+        let Some((index, _)) = paired.next() else {
+            return false;
+        };
+        if paired.next().is_some() || !used.insert(index) {
+            return false;
+        }
+    }
+    used.len() == actual.len()
+}
+
 /// Every body of a design that SolidCraft evaluated without error, with its box. `None` when
 /// the design does not evaluate or any body lacks a box: an unmeasured body proves nothing.
 pub(crate) fn extents(
@@ -6139,4 +6181,36 @@ pub fn cached_solidcraft_version(_: &Verification) -> Option<String> {
 #[cfg(target_family = "wasm")]
 fn reg_query(_: &str, _: &str, _: &str) -> Option<String> {
     None
+}
+
+#[cfg(test)]
+mod strict_split_tests {
+    use super::{strict_split_matches, Extent};
+
+    fn half(z: f64) -> Extent {
+        Extent {
+            volume: 500.0,
+            bounds: ([0.0, 0.0, z], [10.0, 10.0, z + 5.0]),
+        }
+    }
+
+    #[test]
+    fn split_proof_requires_every_measure_and_exact_inventory() {
+        let low = half(0.0);
+        let high = half(5.0);
+        assert!(strict_split_matches(&[low, high], &[high, low]));
+        assert!(!strict_split_matches(&[high], &[low]));
+        assert!(!strict_split_matches(&[high], &[low, high]));
+        assert!(!strict_split_matches(&[low, high], &[low]));
+        assert!(!strict_split_matches(&[], &[]));
+        assert!(!strict_split_matches(&[low, low], &[low, low]));
+        let mut wrong_volume = high;
+        wrong_volume.volume = 250.0;
+        assert!(!strict_split_matches(&[high], &[wrong_volume]));
+        let mut wrong_box = high;
+        wrong_box.bounds = ([-1.0, 0.0, 5.0], [11.0, 10.0, 10.0]);
+        assert!(!strict_split_matches(&[high], &[wrong_box]));
+        wrong_volume.volume = f64::NAN;
+        assert!(!strict_split_matches(&[high], &[wrong_volume]));
+    }
 }

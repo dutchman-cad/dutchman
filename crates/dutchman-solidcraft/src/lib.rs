@@ -1672,7 +1672,138 @@ pub(crate) struct Measuring<'a, 'p> {
     pub(crate) progress: Option<&'a dutchman_core::Progress<'p>>,
 }
 
+// A split proof uses only a complete, current state in the feature's scope and
+// active configuration. Conflicting evaluations cannot be resolved by guessing.
+fn split_recorded_model(model: &Model, id: &str, final_state: bool) -> Option<Model> {
+    use cadmpeg_ir::design::evaluation::EvaluationStatus;
+    use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
+    let ir = &model.ir;
+    if ir.design.evaluations.len() > 4096 || model.assembly.is_some() {
+        return None;
+    }
+    let mut candidates = ir.design.evaluations.iter().filter(|evaluation| {
+        matches!(&evaluation.of,
+            Evaluated::State(Position::After(Member::Feature(feature))) if feature.as_str() == id)
+    });
+    let records = if let Some(evaluation) = candidates.next() {
+        if candidates.next().is_some()
+            || evaluation.content.is_none()
+            || evaluation.status != EvaluationStatus::Current
+        {
+            return None;
+        }
+        let mut scopes = ir
+            .design
+            .scopes
+            .iter()
+            .filter(|scope| scope.definition == evaluation.scope);
+        let scope = scopes.next()?;
+        if scopes.next().is_some() || scope.active_configuration != evaluation.configuration {
+            return None;
+        }
+        let state = ir
+            .resolved_evaluation_state(
+                &evaluation.id,
+                &cadmpeg_core::decode::ResourceLimits::default(),
+            )
+            .ok()?;
+        if !state.poses().is_empty() || !state.instance_bodies().is_empty() {
+            return None;
+        }
+        state.records().clone()
+    } else if final_state && ir.design.scopes.len() == 1 {
+        ir.geometry.clone()
+    } else {
+        return None;
+    };
+    if records.bodies.is_empty() || records.bodies.len() > 256 {
+        return None;
+    }
+    let mut result = model.clone();
+    result.ir = cadmpeg_ir::CadIr::empty();
+    result.ir.source.clone_from(&ir.source);
+    result.ir.tolerances.clone_from(&ir.tolerances);
+    result.ir.geometry = records;
+    result.source_step = None;
+    result.fidelity = None;
+    Some(result)
+}
+
 impl history::infer::Host for Measuring<'_, '_> {
+    fn split_state_count(&mut self, id: &str, final_state: bool) -> Option<usize> {
+        if matches!(self.writer.verification, Verification::Off) {
+            return None;
+        }
+        Some(
+            split_recorded_model(self.model, id, final_state)?
+                .ir
+                .geometry
+                .bodies
+                .len(),
+        )
+    }
+
+    fn split_fit(
+        &mut self,
+        prefix: &history::History,
+        id: &str,
+        final_state: bool,
+        budget: Duration,
+    ) -> history::infer::Fit {
+        use history::infer::{Fit, Measure};
+        if matches!(self.writer.verification, Verification::Off)
+            || self.writer.memory_refusal().is_some()
+        {
+            return Fit::Unknown;
+        }
+        let Some(recorded) = split_recorded_model(self.model, id, final_state) else {
+            return Fit::Unknown;
+        };
+        let Ok(cli) = self.writer.selected_evaluator(&self.writer.verification) else {
+            return Fit::Unknown;
+        };
+        let budget = budget.min(self.writer.timeout);
+        let started = dutchman_core::time::Instant::now();
+        let mut notes = Report::default();
+        let reference = step::restate_for_imports(&recorded, &mut notes).and_then(|step| {
+            self.writer
+                .import_design(&recorded, &step, None, &mut notes)
+        });
+        let Ok(reference) = reference else {
+            return Fit::Unknown;
+        };
+        let Ok(candidate) =
+            self.writer
+                .history_design(self.model, prefix, self.step, Live::History, false)
+        else {
+            return Fit::Unknown;
+        };
+        let Some(remaining) = budget.checked_sub(started.elapsed()) else {
+            return Fit::Unknown;
+        };
+        let Some(expected) =
+            verify::extents(cli.as_ref(), remaining, "split recorded state", &reference)
+        else {
+            return Fit::Unknown;
+        };
+        let Some(remaining) = budget.checked_sub(started.elapsed()) else {
+            return Fit::Unknown;
+        };
+        let Some(actual) =
+            verify::extents(cli.as_ref(), remaining, "split strict proof", &candidate)
+        else {
+            return Fit::Unknown;
+        };
+        if verify::strict_split_matches(&expected, &actual) {
+            Fit::Matches(Measure {
+                against: dutchman_core::InferredAgainst::StoredBodies,
+                deviation: None,
+            })
+        } else {
+            Fit::Differs("split result differs from its recorded state".into())
+        }
+    }
+
     fn extent_fit(&mut self, prefix: &history::History, budget: Duration) -> history::infer::Fit {
         use history::infer::{Fit, Measure};
         let started = dutchman_core::time::Instant::now();
