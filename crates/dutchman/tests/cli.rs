@@ -307,12 +307,7 @@ fn convert_dash_reports_unsupported_streams() {
     let output = dir.path().join("design.sc");
     let input = fixture("generated_unit_cube.f3d");
     for (source, target, stream, alternative) in [
-        (
-            "-",
-            output.to_str().unwrap(),
-            "stdin",
-            "original extension",
-        ),
+        ("-", output.to_str().unwrap(), "stdin", "original extension"),
         (input.as_str(), "-", "stdout", "design.sc"),
     ] {
         for json in [false, true] {
@@ -1015,11 +1010,7 @@ fn existing_conversion_and_batch_logs_get_numbered_unless_replace_is_requested()
         let design = output.join("cube.sc");
         let run = |replace: bool| {
             let mut args = if mode == "single" {
-                vec![
-                    "convert",
-                    input.to_str().unwrap(),
-                    design.to_str().unwrap(),
-                ]
+                vec!["convert", input.to_str().unwrap(), design.to_str().unwrap()]
             } else {
                 vec![
                     "convert-all",

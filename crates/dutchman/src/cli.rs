@@ -508,14 +508,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
     let cli_args = args.clone();
     solidcraft_version_alias(&mut args);
     json_after_command(&mut args);
-    if let Some((index, arg)) = args
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find(|(_, arg)| {
-            *arg != "--verbose" && *arg != "--quiet" && *arg != "-q" && *arg != "--yes"
-        })
-    {
+    if let Some((index, arg)) = args.iter().enumerate().skip(1).find(|(_, arg)| {
+        *arg != "--verbose" && *arg != "--quiet" && *arg != "-q" && *arg != "--yes"
+    }) {
         let name = arg.to_str().unwrap_or("");
         let builtin = Cli::command()
             .get_subcommands()
