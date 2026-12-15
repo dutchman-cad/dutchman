@@ -767,12 +767,18 @@ fn group(
                 out.insert("style".to_owned(), json!({"type": "chord"}));
             }
             Some("variable") => {
-                // A radius law needs a source binding to an ordered, directed
-                // chain. Carrier sample order alone does not supply that binding.
-                return Err(
-                    "variable fillets need a proven chain direction: their radius stations are not bound to a source start vertex, which is not supported yet"
-                        .to_owned(),
-                );
+                if !law
+                    .get("points")
+                    .and_then(Value::as_array)
+                    .is_some_and(|points| {
+                        points.len() >= 2
+                            && points
+                                .iter()
+                                .all(|point| point.as_array().is_some_and(|p| p.len() == 2))
+                    })
+                {
+                    return Err(VARIABLE_DIRECTION.into());
+                }
             }
             _ => {
                 return Err(
@@ -866,7 +872,13 @@ fn group(
     };
     let (inputs, points) = match selection.get("kind").and_then(Value::as_str) {
         Some("faces_edge" | "carrier_edge") => (Vec::new(), Vec::new()),
-        Some("historical") => historical(feature, selection, ctx)?,
+        Some("historical") => historical(feature, selection, ctx).map_err(|reason| {
+            if group.pointer("/radius/kind").and_then(Value::as_str) == Some("variable") {
+                VARIABLE_DIRECTION.to_owned()
+            } else {
+                reason
+            }
+        })?,
         Some("generated") => generated(selection, ctx)?,
         found @ Some("native" | "unresolved") => {
             return Err(super::unsupported_selection("edge", found))
@@ -879,6 +891,10 @@ fn group(
         }
         _ => return Err("blends require edges from their own feature input topology; edges of the final body are not supported yet".to_owned()),
     };
+    if kind == "fillet" && group.pointer("/radius/kind").and_then(Value::as_str) == Some("variable")
+    {
+        variable_style(group, selection, &inputs, ctx, &mut out)?;
+    }
     if curvature && inputs.iter().any(|input| !input.straight) {
         return Err(G2_GEOMETRY.to_owned());
     }
@@ -950,6 +966,163 @@ fn group(
         );
     }
     Ok((Value::Object(out), pending))
+}
+
+const VARIABLE_DIRECTION: &str = "variable fillets need a proven chain direction: their radius stations are not bound to a source start vertex, which is not supported yet";
+
+/// A variable law is emitted only on one proven open, straight tangent chain.
+/// Disabling propagation for one edge also prevents a replay from extending its law.
+fn variable_style(
+    group: &Value,
+    selection: &Value,
+    inputs: &[Input],
+    ctx: &Context,
+    out: &mut Map<String, Value>,
+) -> Result<(), String> {
+    if !crate::VersionGate::VariableFillet.supported(ctx.target_version) {
+        return Err("variable fillets need SolidCraft 0.60 or newer; earlier targets have no proven radius-station mapping yet".into());
+    }
+    let law = group.get("radius").ok_or(VARIABLE_DIRECTION)?;
+    let points = law
+        .get("points")
+        .and_then(Value::as_array)
+        .filter(|v| v.len() >= 2 && v.len() <= 256)
+        .ok_or(VARIABLE_DIRECTION)?;
+    let mut stations: Vec<(f64, f64)> = Vec::new();
+    for point in points {
+        let Some([position, radius]) = point.as_array().map(Vec::as_slice) else {
+            return Err(VARIABLE_DIRECTION.into());
+        };
+        let position = number(Some(position))
+            .filter(|v| (0.0..=1.0).contains(v))
+            .ok_or(VARIABLE_DIRECTION)?;
+        let radius = number(Some(radius))
+            .filter(|v| v.is_finite() && *v >= 0.0)
+            .ok_or(VARIABLE_DIRECTION)?;
+        if stations.last().is_some_and(|(p, _)| position <= *p) {
+            return Err(VARIABLE_DIRECTION.into());
+        }
+        stations.push((position, radius));
+    }
+    let first = stations.first().ok_or(VARIABLE_DIRECTION)?;
+    let last = stations.last().ok_or(VARIABLE_DIRECTION)?;
+    if first.0 != 0.0 || last.0 != 1.0 || (first.1 == 0.0 && last.1 == 0.0) {
+        return Err(VARIABLE_DIRECTION.into());
+    }
+    let symmetric = stations
+        .iter()
+        .zip(stations.iter().rev())
+        .all(|((a, r), (b, s))| *a == 1.0 - *b && r == s);
+    let smooth = match law.get("law").and_then(Value::as_str) {
+        Some("linear") => false,
+        Some("smooth") => true,
+        _ => return Err("variable fillets need stated linear or smooth interpolation, which is not supported yet".into()),
+    };
+    if selection.get("kind").and_then(Value::as_str) != Some("historical")
+        || inputs.is_empty()
+        || inputs.iter().any(|input| !input.straight)
+    {
+        return Err(VARIABLE_DIRECTION.into());
+    }
+    connected(inputs).map_err(|_| VARIABLE_DIRECTION.to_owned())?;
+    let direction = inputs.first().ok_or(VARIABLE_DIRECTION)?.tangent;
+    if inputs
+        .iter()
+        .any(|input| !parallel(direction, input.tangent))
+    {
+        return Err(VARIABLE_DIRECTION.into());
+    }
+    // Exactly two degree-one endpoints, with no revisited interior vertex.
+    let ends: Vec<V3> = inputs
+        .iter()
+        .flat_map(|input| [input.ends.0, input.ends.1])
+        .filter(|point| {
+            inputs
+                .iter()
+                .flat_map(|input| [input.ends.0, input.ends.1])
+                .filter(|other| near(*point, *other))
+                .count()
+                == 1
+        })
+        .collect();
+    let [a, b] = ends.as_slice() else {
+        return Err(VARIABLE_DIRECTION.into());
+    };
+    let start = match law.get("start").filter(|v| !v.is_null()) {
+        Some(value) => {
+            let point = v3(Some(value)).ok_or(VARIABLE_DIRECTION)?;
+            match (point == *a, point == *b) {
+                (true, false) => *a,
+                (false, true) => *b,
+                _ => return Err(VARIABLE_DIRECTION.into()),
+            }
+        }
+        None if symmetric => *a,
+        None => return Err(VARIABLE_DIRECTION.into()),
+    };
+    // A source chain must not continue along an unselected tangent edge. Require
+    // geometry for every member, so absence cannot serve as proof of an open end.
+    let state_id = selection
+        .pointer("/value/state")
+        .and_then(Value::as_str)
+        .ok_or(VARIABLE_DIRECTION)?;
+    let states = ctx.arena("feature_input_topologies");
+    let state = states
+        .iter()
+        .find(|s| s.get("id").and_then(Value::as_str) == Some(state_id))
+        .ok_or(VARIABLE_DIRECTION)?;
+    let members = state
+        .get("edges")
+        .and_then(Value::as_array)
+        .ok_or(VARIABLE_DIRECTION)?;
+    let geometry = state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .ok_or(VARIABLE_DIRECTION)?;
+    let selected = selection
+        .pointer("/value/edges")
+        .and_then(Value::as_array)
+        .ok_or(VARIABLE_DIRECTION)?;
+    for id in members.iter().filter(|id| !selected.contains(id)) {
+        let mut samples = geometry
+            .iter()
+            .filter(|sample| sample.get("edge") == Some(id));
+        let sample = samples.next().ok_or(VARIABLE_DIRECTION)?;
+        if samples.next().is_some() {
+            return Err(VARIABLE_DIRECTION.into());
+        }
+        let from = v3(sample.get("start")).ok_or(VARIABLE_DIRECTION)?;
+        let to = v3(sample.get("end")).ok_or(VARIABLE_DIRECTION)?;
+        if inputs.iter().any(|input| {
+            [input.ends.0, input.ends.1]
+                .iter()
+                .any(|end| near(*end, from) || near(*end, to))
+        }) {
+            // Midpoint tangents do not establish endpoint tangency on a curve.
+            let midpoint = v3(sample.get("interior")).ok_or(VARIABLE_DIRECTION)?;
+            if !on_segment(midpoint, (from, to)) || parallel(direction, sub(to, from)) {
+                return Err(VARIABLE_DIRECTION.into());
+            }
+        }
+    }
+    if inputs.len() > 1 && out.get("tangent_chain") == Some(&json!(false)) {
+        return Err(VARIABLE_DIRECTION.into());
+    }
+    out.insert("tangent_chain".into(), json!(inputs.len() > 1));
+    out.insert("radius".into(), json!(format!("{} mm", first.1)));
+    let mid: Vec<Value> = stations
+        .iter()
+        .skip(1)
+        .take(stations.len().saturating_sub(2))
+        .map(|(position, radius)| json!([position, format!("{radius} mm")]))
+        .collect();
+    let mut style = json!({"type":"variable", "radius2":format!("{} mm", last.1), "start":start});
+    if !mid.is_empty() {
+        style["mid"] = json!(mid);
+    }
+    out.insert("style".into(), style);
+    out.insert("smooth".into(), json!(smooth));
+    Ok(())
 }
 
 /// Input edges selected in the blend's own feature input topology, with their midpoints.

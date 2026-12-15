@@ -594,3 +594,8 @@ diagnostic rules before the large entity census in CI failure output.
 The split strict-proof tests in `dutchman-solidcraft/tests/history.rs` construct generic
 10 mm boxes from `cadmpeg_ir::examples::unit_cube()`, with affine half-height body transforms
 and synthetic design operations and evaluations. No external CAD files are used or stored.
+
+The variable-fillet direction tests in `crates/dutchman-solidcraft/tests/history.rs`
+construct typed CADIR operands on the existing synthetic 10 mm box before reading and
+writing it normally. Radii, station fractions, vertex witnesses, and reversed carriers
+are invented in code; no native or target sample files are included.

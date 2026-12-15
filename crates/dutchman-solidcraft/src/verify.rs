@@ -603,6 +603,8 @@ pub enum VersionGate {
     /// Fillets and chamfers that blend only their listed edges (`tangent_chain: false`). Only
     /// Onshape blends need it, so it does not count towards an installed release's history notice.
     BlendListedEdges,
+    /// Variable radius stations and an explicit spatial chain start, checked from 0.60.
+    VariableFillet,
     /// 45-degree distance-and-angle chamfers proven square from SolidCraft's replayed faces: on
     /// open circular arcs and straight edges beside a curved one, with or without the curve in
     /// the selection, and every edge the tangent chain carries the chamfer on to. The gate
@@ -653,6 +655,7 @@ pub enum VersionGate {
 impl VersionGate {
     fn minimum(self) -> SolidCraftVersion {
         match self {
+            Self::VariableFillet => SolidCraftVersion::V0_60_0,
             Self::SplitFaceHistory => SolidCraftVersion::V0_52_0,
             Self::HistoricalProfileRecovery => SolidCraftVersion::V0_52_0,
             Self::MultiSideTaper => SolidCraftVersion::V0_52_0,
@@ -5439,6 +5442,14 @@ mod cli_tests {
 #[cfg(test)]
 mod version_tests {
     use super::*;
+
+    #[test]
+    fn variable_fillets_require_the_proven_station_contract() {
+        assert!(!VersionGate::VariableFillet.supported("0.18.2".parse().unwrap()));
+        assert!(!VersionGate::VariableFillet.supported("0.59.0".parse().unwrap()));
+        assert!(VersionGate::VariableFillet.supported(SolidCraftVersion::V0_60_0));
+        assert!(VersionGate::VariableFillet.supported("0.65.0".parse().unwrap()));
+    }
 
     #[test]
     fn selected_targets_warn_without_changing_supported_release_checks() {

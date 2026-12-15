@@ -225,9 +225,14 @@ geometry are retained; a generated reference with missing or blank fields is sti
 
 Variable-radius fillets with an unproven chain direction report `variable fillets need
 a proven chain direction: their radius stations are not bound to a source start vertex,
-which is not supported yet`. Mapping a radius law requires
-an ordered, directed input chain with its radius positions bound to that traversal.
-Carrier sample order alone does not supply that binding. The editable prefix and original
+which is not supported yet` when neither direction can be proven. On SolidCraft 0.60
+and newer, a variable law on a proven open, straight chain can stay editable when every
+station agrees on reversal, or when the document states a start vertex with a cached point
+at exactly one open end. The document must state linear or smooth interpolation and
+increasing whole-chain fractions including 0 and 1. Equal endpoint radii alone do not
+establish symmetry. Curved, closed, disconnected, or ambiguous chains retain the named
+refusal. Earlier targets retain the original geometry with a named version refusal.
+Carrier sample order alone never supplies a start binding. The editable prefix and original
 final geometry are retained when the direction is unresolved.
 
 In the public CC0 2023/2024 P04d and P04e parts, the variable fillet has one

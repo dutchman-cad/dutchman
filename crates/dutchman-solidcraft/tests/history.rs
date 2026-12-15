@@ -25482,6 +25482,332 @@ fn opaque_generated_edge_identities_are_supported_cadir_but_need_source_geometry
     }
 }
 
+/// Invented radii on the synthetic box's vertical edge. Build CADIR operands
+/// before using the normal reader; do not modify the written target design.
+fn directed_variable_fillet(
+    radii: &[(f64, f64)],
+    start: Option<[f64; 3]>,
+    law: Option<&str>,
+    reverse: bool,
+) -> Model {
+    let base = input_blend("fillet", json!({"kind":"constant","radius":1.0}), false);
+    let mut wire = serde_json::to_value(&base.ir).unwrap();
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["id"] == "f3d:model:feature#3")
+        .unwrap();
+    let mut stations = json!({"points":radii.iter().map(|(fraction, radius)| json!({
+        "at":{"kind":"parameter","value":{"along":{"kind":"chain"},
+            "fraction":{"kind":"literal","value":fraction}}},
+        "value":{"kind":"literal","value":radius}
+    })).collect::<Vec<_>>()});
+    if let Some(law) = law {
+        stations["law"] = json!({"kind":law});
+    }
+    if let Some(point) = start {
+        stations["chain_start"] = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"entity","value":{"kind":"generated","value":{
+                "kind":"vertex","feature":"f3d:model:feature#2"}}},
+            "witness":{"point":{"x":point[0],"y":point[1],"z":point[2]}}
+        }]}});
+    }
+    feature["definition"]["operation"]["value"]["sets"][0]["section"]["size"] =
+        json!({"kind":"variable","value":stations});
+    if reverse {
+        for evaluation in wire["design"]["evaluations"].as_array_mut().unwrap() {
+            let records = &mut evaluation["content"]["delta"]["records"];
+            for edge in records["edges"].as_array_mut().into_iter().flatten() {
+                if let Some(range) = edge
+                    .pointer_mut("/carrier/param_range")
+                    .and_then(Value::as_array_mut)
+                {
+                    let a = range[0].as_f64().unwrap();
+                    let b = range[1].as_f64().unwrap();
+                    *range = vec![json!(-b), json!(-a)];
+                }
+            }
+            for curve in records["curves"].as_array_mut().into_iter().flatten() {
+                if curve["geometry"]["value"]["kind"] == "line" {
+                    for axis in ["x", "y", "z"] {
+                        let coordinate = &mut curve["geometry"]["value"]["direction"][axis];
+                        *coordinate = json!(-coordinate.as_f64().unwrap());
+                    }
+                }
+            }
+        }
+    }
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..base
+    }
+}
+
+#[test]
+fn variable_fillet_maps_symmetric_stations_and_stated_open_ends() {
+    let symmetric = [(0.0, 0.5), (0.5, 1.5), (1.0, 0.5)];
+    for version in ["0.60.0", "0.65.0"] {
+        for reverse in [false, true] {
+            for law in ["linear", "smooth"] {
+                for (radii, start) in [
+                    (symmetric.as_slice(), None),
+                    (&[(0.0, 0.5), (1.0, 1.5)][..], Some([0.0, 0.0, 0.0])),
+                    (&[(0.0, 0.5), (1.0, 1.5)][..], Some([0.0, 0.0, 10.0])),
+                ] {
+                    let model = directed_variable_fillet(radii, start, Some(law), reverse);
+                    let writer = SolidCraftWriter::new()
+                        .verification(Verification::Off)
+                        .target_version(Some(version.parse().unwrap()));
+                    let (document, report) = convert(&model, &writer);
+                    let fillet = document["features"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|f| f["type"] == "fillet")
+                        .unwrap_or_else(|| panic!("{report:?}"));
+                    assert_eq!(fillet["radius"], "0.5 mm");
+                    assert_eq!(fillet["style"]["type"], "variable");
+                    assert_eq!(
+                        fillet["style"]["radius2"],
+                        if start.is_none() { "0.5 mm" } else { "1.5 mm" }
+                    );
+                    assert_eq!(fillet["smooth"], law == "smooth");
+                    assert_eq!(fillet["tangent_chain"], false);
+                    assert_eq!(fillet["edges"], json!([[0.0, 0.0, 5.0]]));
+                    if let Some(start) = start {
+                        assert_eq!(fillet["style"]["start"], json!(start));
+                        assert!(fillet["style"].get("mid").is_none());
+                    } else {
+                        assert_eq!(fillet["style"]["mid"], json!([[0.5, "1.5 mm"]]));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn variable_fillet_keeps_ambiguous_laws_and_older_targets_refused() {
+    let symmetric = [(0.0, 0.5), (0.5, 1.5), (1.0, 0.5)];
+    for (radii, start, law, target, reason) in [
+        (
+            &[(0.0, 0.5), (1.0, 1.5)][..],
+            None,
+            Some("linear"),
+            "0.65.0",
+            "proven chain direction",
+        ),
+        (
+            &[(0.0, 0.5), (0.2, 1.5), (1.0, 0.5)][..],
+            None,
+            Some("linear"),
+            "0.65.0",
+            "proven chain direction",
+        ),
+        (
+            symmetric.as_slice(),
+            Some([0.0, 0.0, 5.0]),
+            Some("linear"),
+            "0.65.0",
+            "proven chain direction",
+        ),
+        (
+            symmetric.as_slice(),
+            None,
+            None,
+            "0.65.0",
+            "stated linear or smooth interpolation",
+        ),
+        (
+            symmetric.as_slice(),
+            None,
+            Some("linear"),
+            "0.59.0",
+            "need SolidCraft 0.60 or newer",
+        ),
+        (
+            symmetric.as_slice(),
+            None,
+            Some("linear"),
+            "0.18.2",
+            "need SolidCraft 0.60 or newer",
+        ),
+    ] {
+        let model = directed_variable_fillet(radii, start, law, false);
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some(target.parse().unwrap())),
+        );
+        assert!(history_line(&report).contains(reason), "{report:?}");
+        assert!(!document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|f| f["type"] == "fillet"));
+    }
+}
+
+#[test]
+fn variable_fillet_refuses_closed_missing_and_unstated_station_operands() {
+    for case in [
+        "closed",
+        "missing radius",
+        "edge fractions",
+        "unknown interpolation",
+        "duplicate fraction",
+        "missing end",
+        "unread start",
+        "disconnected",
+    ] {
+        let base = directed_variable_fillet(
+            &[(0.0, 0.5), (0.5, 1.5), (1.0, 0.5)],
+            None,
+            Some("linear"),
+            false,
+        );
+        let mut wire = serde_json::to_value(&base.ir).unwrap();
+        let feature = wire["design"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["id"] == "f3d:model:feature#3")
+            .unwrap();
+        let set = &mut feature["definition"]["operation"]["value"]["sets"][0];
+        let edge_selection = set["edges"].clone();
+        let stations = &mut set["section"]["size"]["value"];
+        match case {
+            "missing radius" => {
+                stations["points"][1]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("value");
+            }
+            "edge fractions" => {
+                let mut along = edge_selection;
+                along["kind"] = json!("edge");
+                stations["points"][1]["at"]["value"]["along"] = along;
+            }
+            "unknown interpolation" => {
+                stations["law"] = json!({"kind":"native","value":"synthetic unknown law"});
+            }
+            "duplicate fraction" => {
+                stations["points"][1]["at"]["value"]["fraction"]["value"] = json!(0.0);
+            }
+            "missing end" => {
+                stations["points"].as_array_mut().unwrap().pop();
+            }
+            "unread start" => {
+                stations["chain_start"] = json!({"at":{"kind":"input"},"picks":{"kind":"unread"}});
+            }
+            "disconnected" => {
+                let mut pick = set["edges"]["picks"]["value"][0].clone();
+                pick["resolved"] = json!([{"kind":"edge","value":"test:input:entity#opposite"}]);
+                // A different native identity avoids a duplicate selection key.
+                pick["target"] = json!({"kind":"entity","value":{"kind":"generated","value":{
+                    "kind":"edge","feature":"f3d:model:feature#2","index":99}}});
+                set["edges"]["picks"]["value"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(pick);
+            }
+            "closed" => {
+                for evaluation in wire["design"]["evaluations"].as_array_mut().unwrap() {
+                    for edge in evaluation["content"]["delta"]["records"]["edges"]
+                        .as_array_mut()
+                        .into_iter()
+                        .flatten()
+                    {
+                        if edge["id"] == "test:input:entity#near" {
+                            edge["ends"]["end"] = edge["ends"]["start"].clone();
+                        }
+                    }
+                }
+            }
+            _ => unreachable!(),
+        }
+        let model = Model {
+            ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+            ..base
+        };
+        let (document, report) = convert(
+            &model,
+            &SolidCraftWriter::new()
+                .verification(Verification::Off)
+                .target_version(Some("0.65.0".parse().unwrap())),
+        );
+        assert!(
+            !document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["type"] == "fillet"),
+            "{case}: {report:?}"
+        );
+        assert!(
+            history_line(&report).contains(if case == "unknown interpolation" {
+                "stated linear or smooth interpolation"
+            } else {
+                "proven chain direction"
+            }),
+            "{case}: {report:?}"
+        );
+    }
+}
+
+#[test]
+fn solidcraft_replays_variable_fillet_stations_from_either_open_end() {
+    let Some(cli) = solidcraft() else {
+        return;
+    };
+    let output = std::process::Command::new(&cli)
+        .arg("--version")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(output.stdout).unwrap();
+    let version: dutchman_solidcraft::SolidCraftVersion =
+        text.split_whitespace().last().unwrap().parse().unwrap();
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+        return;
+    }
+    for radii in [
+        vec![(0.0, 0.5), (1.0, 1.5)],
+        vec![(0.0, 0.5), (0.5, 1.5), (1.0, 0.5)],
+    ] {
+        let mut law_volumes = Vec::new();
+        for law in ["linear", "smooth"] {
+            let mut measured = Vec::new();
+            for start in [[0.0, 0.0, 0.0], [0.0, 0.0, 10.0]] {
+                let model = directed_variable_fillet(&radii, Some(start), Some(law), true);
+                let mut bytes = Vec::new();
+                SolidCraftWriter::new()
+                    .verification(Verification::Off)
+                    .target_version(Some("0.60.0".parse().unwrap()))
+                    .write(&model, &mut bytes, &mut Report::default())
+                    .unwrap();
+                let actual = volumes(&cli, &bytes);
+                assert_eq!(actual.len(), 1);
+                assert!(actual[0] > 980.0 && actual[0] < 1000.0, "{actual:?}");
+                measured.push(actual[0]);
+            }
+            // The invented box is symmetric about z=5; reversing the stated start
+            // reflects the same cut and therefore preserves its volume.
+            assert!((measured[0] - measured[1]).abs() < 1e-5, "{measured:?}");
+            law_volumes.push(measured[0]);
+        }
+        if radii.len() > 2 {
+            // A smooth law through the middle maximum differs from the two
+            // straight ramps. Catch a target that silently ignores interpolation.
+            assert!(
+                (law_volumes[0] - law_volumes[1]).abs() > 1e-4,
+                "{law_volumes:?}"
+            );
+        }
+    }
+}
+
 /// Ordered edges and their endpoints do not bind radius parameter zero to a
 /// chain end. Neither carrier reversal nor missing endpoints may invent that binding.
 #[test]

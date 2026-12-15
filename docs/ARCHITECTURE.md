@@ -440,8 +440,10 @@ chamfer's edges on circles of the source's final body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. Variable fillets lack a proven
-chain direction. Final-body edge selections never stand in for input geometry.
+cutting it elsewhere either way round are refused, saying which. Variable fillets map on SolidCraft 0.60 and newer only for proven open, straight chains
+with reversal-symmetric stations or a stated start vertex at exactly one open end, and
+explicit linear or smooth interpolation. Other chains retain their named refusal.
+Final-body edge selections never stand in for input geometry.
 
 For targets 0.44 and newer, a sweep path can name connected topological edges from its
 own input state. Resolved edges are preserved only from one hidden earlier dependency
