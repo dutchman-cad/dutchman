@@ -1,5 +1,11 @@
 # Getting started
 
+Input extensions are case insensitive: `PART.SLDPRT`, `Part.F3D`, and `x.Ipt`
+use the same detection as lowercase names. Extra dots before the suffix, such as
+`x.backup.sldprt`, are allowed. A `.step.zip` file is not a STEP input; extract
+the STEP file first. Files without an extension are not detected by their contents;
+use the original format’s extension. The error lists the known extensions.
+
 Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
 `product-<n>` ids in file order), keeping product names unchanged. Partial history
 imports are labeled **Rest of the design**. Source names and hashes in
