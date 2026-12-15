@@ -93,6 +93,10 @@ server or container that much memory, or lower them.
 
 - Design files are converted as they are. Files Dutchman does not know are skipped and
   counted.
+- An upload over the size limit (`--max-upload`), a request that is not a
+  `multipart/form-data` form, and an upload cut off before it finishes are each refused with
+  a plain message that says what happened and the limit (status 413, 415, and 400), as a page
+  in the browser and `{"error": "…"}` from the API. Nothing is kept from a refused upload.
 - A `.zip` is unpacked first, keeping its folders, so an Inventor assembly finds its part
   files: zip the whole project folder. A zip of one folder unpacks as that folder. Entries
   that would land outside it are refused and symbolic links are skipped. All zips of one
@@ -209,7 +213,7 @@ Scripts can use the same server. Paths are relative to the server's address, und
 
 | Request | Returns |
 |---|---|
-| `POST /api/convert`, a `multipart/form-data` body: `files` (one or more) and optionally `to` (`solidcraft` or `freecad`) and `import_only` (`true`) | The [`dutchman.convert-all/1`](json.md#dutchmanconvert-all1) report, with `job` and `designs_zip` added, a `private_report` (`id`, `size_bytes`) added to each failed file, and a `download` path added to each converted file's `output` (with `--output-dir`, `saved`, or `save_error`; with `--solidcraft`, `open` for SolidCraft designs). Paths in it are relative to the upload. A refused upload is `{"error": "…"}` with status 400, 403, 413, or 503 |
+| `POST /api/convert`, a `multipart/form-data` body: `files` (one or more) and optionally `to` (`solidcraft` or `freecad`) and `import_only` (`true`) | The [`dutchman.convert-all/1`](json.md#dutchmanconvert-all1) report, with `job` and `designs_zip` added, a `private_report` (`id`, `size_bytes`) added to each failed file, and a `download` path added to each converted file's `output` (with `--output-dir`, `saved`, or `save_error`; with `--solidcraft`, `open` for SolidCraft designs). Paths in it are relative to the upload. A refused upload is `{"error": "…"}` with status 400, 403, 413, 415, or 503 |
 | `GET /jobs/<job>/report.json` | The same report again, while the job is kept |
 | `GET /jobs/<job>/files/<path>` | One design |
 | `GET /jobs/<job>/designs.zip` | Every design of the job, in one zip |
