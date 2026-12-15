@@ -3155,10 +3155,9 @@ fn diagnose_json_cube_report_shape_matches_golden() {
     assert_eq!(result["ok"], true);
     assert_eq!(result["status"], "complete");
     assert_eq!(result["report"]["summary"]["ok"], 1);
-    let saved: serde_json::Value = serde_json::from_slice(
-        &std::fs::read(dir.path().join("diagnose/report.json")).unwrap(),
-    )
-    .unwrap();
+    let saved: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("diagnose/report.json")).unwrap())
+            .unwrap();
     assert_eq!(result["report"], saved);
     let expected: serde_json::Value =
         serde_json::from_str(include_str!("golden/diagnose_cube_shape.json")).unwrap();

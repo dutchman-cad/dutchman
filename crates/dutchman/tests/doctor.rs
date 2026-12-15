@@ -52,9 +52,10 @@ fn assert_documented_fields(value: &Value, path: &str) {
             for (key, value) in fields {
                 let field_path = format!("{path}.{key}");
                 assert!(
-                    docs.split('`').skip(1).step_by(2).any(|field| {
-                        field == key || field.ends_with(&format!(".{key}"))
-                    }),
+                    docs.split('`')
+                        .skip(1)
+                        .step_by(2)
+                        .any(|field| { field == key || field.ends_with(&format!(".{key}")) }),
                     "Document {field_path} in docs/json.md"
                 );
                 assert_documented_fields(value, &field_path);
@@ -312,7 +313,10 @@ fn doctor_json_matches_golden() {
         .unwrap();
     }
     let expected: Value = serde_json::from_slice(&std::fs::read(&golden).unwrap()).unwrap();
-    assert_eq!(normalized, expected, "refresh with DUTCHMAN_UPDATE_GOLDEN=1");
+    assert_eq!(
+        normalized, expected,
+        "refresh with DUTCHMAN_UPDATE_GOLDEN=1"
+    );
 }
 
 fn assert_documented(value: &Value, docs: &str) {
