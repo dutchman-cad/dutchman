@@ -1056,20 +1056,34 @@ fn unordered_snapshots_keep_sketches_without_inventing_a_timeline() {
 fn no_effect_options_preserve_projected_geometry() {
     for (name, option, value) in [
         ("extrude", "outside", lit(json!(false))),
-        ("extrude", "fit", json!({"outer":lit(json!(0.0)), "inner":lit(json!(0.0))})),
-        ("revolve", "fit", json!({"outer":lit(json!(0.0)), "inner":lit(json!(0.0))})),
-        ("extrude", "draft", json!({"start":lit(json!(0.0)), "end":lit(json!(0.0)), "neutral":"origin", "holes":{"kind":"with_region"}})),
+        (
+            "extrude",
+            "fit",
+            json!({"outer":lit(json!(0.0)), "inner":lit(json!(0.0))}),
+        ),
+        (
+            "revolve",
+            "fit",
+            json!({"outer":lit(json!(0.0)), "inner":lit(json!(0.0))}),
+        ),
+        (
+            "extrude",
+            "draft",
+            json!({"start":lit(json!(0.0)), "end":lit(json!(0.0)), "neutral":"origin", "holes":{"kind":"with_region"}}),
+        ),
     ] {
         let operation = if name == "extrude" {
             extrude(1, Some(blind(5.0)), new_body())
         } else {
             revolve(1, blind(std::f64::consts::TAU))
         };
-        let make = |op| design_only(
-            vec![feature(1, "Block", op)],
-            vec![square_sketch(1, 1)],
-            None,
-        );
+        let make = |op| {
+            design_only(
+                vec![feature(1, "Block", op)],
+                vec![square_sketch(1, 1)],
+                None,
+            )
+        };
         let mut baseline = make(operation.clone());
         let mut baseline_report = Report::default();
         project(&mut baseline, &mut baseline_report).unwrap();
@@ -1078,8 +1092,14 @@ fn no_effect_options_preserve_projected_geometry() {
         let mut ir = make(changed);
         let mut report = Report::default();
         assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
-        assert_eq!(serde_json::to_value(&ir.model).unwrap(), serde_json::to_value(&baseline.model).unwrap());
-        assert!(report.losses().iter().any(|loss| loss.code.as_deref() == Some("design-history/option-ignored")));
+        assert_eq!(
+            serde_json::to_value(&ir.model).unwrap(),
+            serde_json::to_value(&baseline.model).unwrap()
+        );
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("design-history/option-ignored")));
 
         let mut active = operation;
         active["value"][option] = match option {
@@ -1088,6 +1108,11 @@ fn no_effect_options_preserve_projected_geometry() {
             _ => json!({"start":lit(json!(0.0)), "end":lit(json!(0.1))}),
         };
         let mut ir = make(active);
-        assert_eq!(project(&mut ir, &mut Report::default()).unwrap().unprojected, 1);
+        assert_eq!(
+            project(&mut ir, &mut Report::default())
+                .unwrap()
+                .unprojected,
+            1
+        );
     }
 }
