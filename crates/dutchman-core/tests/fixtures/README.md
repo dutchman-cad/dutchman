@@ -502,3 +502,8 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The `from_solidcraft` tests in `dutchman-gui/src/send_to_app.rs` generate minimal
+SolidCraft ZIPs with `container.json` and an empty `document.json`, including a
+synthetic future container format, plain text named `.sc`, and Unicode paths.
+The desktop interaction tests also generate these minimal containers in code.

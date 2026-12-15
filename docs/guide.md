@@ -1476,6 +1476,11 @@ problem privately. It starts the desktop app or hands the file to the running ap
 and emits no JSON. See [Send to App](send-to-app.md) for the SolidCraft setup and
 record lookup rules.
 
+If the file cannot be read as a SolidCraft design, check its location, read permissions,
+and that it was saved as a design in SolidCraft, then send it again. If its container
+format is not supported yet, update Dutchman, and then send the design again. Paths with
+spaces and non-ASCII characters are supported.
+
 Dutchman Sync follows the app's Day, Night, or System appearance. An explicit app
 appearance choice stays selected until the shared appearance changes; folder
 status updates do not reset it. Quitting Sync
