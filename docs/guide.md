@@ -772,6 +772,10 @@ again: existing designs are kept and new designs receive numbered names, or are
 replaced when `--replace` is set. Remove a failed input's journal record or use a
 new journal to retry an unchanged recorded failure.
 
+If no designs are found (the folder is empty or contains only unsupported files),
+Dutchman says so and points to `dutchman formats` for supported extensions. The exit
+code is 0 when no attempted conversions failed.
+
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
 ### Watch a folder
