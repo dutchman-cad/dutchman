@@ -148,7 +148,7 @@ impl HttpClient for NetworkClient {
 }
 
 impl NetworkClient {
-    fn send_to(&self, request: &Request, origin: &str) -> Result<Response> {
+    pub(super) fn send_to(&self, request: &Request, origin: &str) -> Result<Response> {
         let query = if request.query.is_empty() {
             String::new()
         } else {
@@ -271,13 +271,32 @@ impl<C: HttpClient> Session<'_, C> {
                 error
             })?;
         }
-        for attempt in 0..=3 {
+        let mut refreshed = false;
+        let mut throttled = 0;
+        for attempt in 0..=4 {
             if self.calls >= self.max_calls {
                 return Err(self.error(ErrorKind::Budget, "Onshape call budget reached; raise it with --max-calls (MCP: max_calls) to continue using cached replies."));
             }
             if let Some(progress) = self.progress.as_mut() {
                 if progress.stop_requested() {
                     return Err(self.error(ErrorKind::Stopped, "Fetch stopped. What it fetched is kept; fetch the same link again to continue with only the missing calls."));
+                }
+            }
+            if attempt == 0 {
+                if let Auth::Managed(credential) = self.credentials {
+                    credential.prepare().map_err(|mut error| {
+                        error.calls = self.calls;
+                        error
+                    })?;
+                }
+            }
+            // A refresh can introduce secrets that the initial guard did not know.
+            if let Auth::Managed(_) = self.credentials {
+                for bytes in [path.as_bytes(), query.as_bytes(), body] {
+                    self.credentials.check_bytes(bytes).map_err(|mut error| {
+                        error.calls = self.calls;
+                        error
+                    })?;
                 }
             }
             self.client.before_request();
@@ -318,7 +337,7 @@ impl<C: HttpClient> Session<'_, C> {
                 return Err(self.error(ErrorKind::YearlyLimit, "Onshape's yearly API allowance is exhausted (HTTP 402); wait for renewal or contact Onshape about more calls."));
             }
             if response.status == 429 {
-                if attempt == 3 {
+                if throttled == 3 {
                     return Err(self.error(ErrorKind::Throttle, "Onshape is still throttling requests (HTTP 429) after three retries; retry later using the cache."));
                 }
                 let delay = response
@@ -344,8 +363,19 @@ impl<C: HttpClient> Session<'_, C> {
                 if self.calls >= self.max_calls {
                     return Err(self.error(ErrorKind::Budget, "Onshape call budget reached; raise it with --max-calls (MCP: max_calls) to retry the throttled request."));
                 }
+                throttled += 1;
                 self.client.sleep(delay);
                 continue;
+            }
+            if response.status == 401 && !refreshed {
+                if let Auth::Managed(credential) = self.credentials {
+                    credential.refresh().map_err(|mut error| {
+                        error.calls = self.calls;
+                        error
+                    })?;
+                    refreshed = true;
+                    continue;
+                }
             }
             if response.status == 401 || response.status == 403 {
                 return Err(self.error(ErrorKind::Auth, self.credentials.denied_message()));
@@ -428,14 +458,19 @@ mod bearer_tests {
         }
     }
 
+    /// The peer closed first. macOS then answers shutdown, setsockopt or write with EINVAL
+    /// (and others with ENOTCONN).
+    fn gone(error: &std::io::Error) -> bool {
+        use std::io::ErrorKind as Io;
+        matches!(error.kind(), Io::InvalidInput | Io::NotConnected)
+    }
+
     /// Close after the client has read the reply. Windows resets a socket that is dropped while
     /// the peer still has data in flight, and the client then sees the reset instead of the reply.
     fn close_after_reply(mut stream: TcpStream) -> std::io::Result<()> {
         use std::io::ErrorKind as Io;
-        // The client may already have closed its side. macOS then answers shutdown or setsockopt
-        // with EINVAL (and others with ENOTCONN): the reply was sent, so there is nothing to drain.
-        let gone =
-            |error: &std::io::Error| matches!(error.kind(), Io::InvalidInput | Io::NotConnected);
+        // The client may already have closed its side: the reply was sent, so there is nothing
+        // to drain.
         match stream.shutdown(Shutdown::Write) {
             Err(error) if gone(&error) => return Ok(()),
             other => other?,
@@ -473,11 +508,16 @@ mod bearer_tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let handle = thread::spawn(move || {
             for (status, body) in replies {
-                let deadline = Instant::now() + Duration::from_secs(10);
+                // Generous: a loaded CI runner can take many seconds to start the client.
+                let deadline = Instant::now() + Duration::from_secs(60);
                 let mut stream = crate::test_support::accept_blocking(&listener, deadline).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
+                // macOS answers EINVAL when the peer already closed its side. The request is
+                // then still buffered and the reads below end at EOF instead of blocking, so
+                // the missing timeout is harmless there.
+                match stream.set_read_timeout(Some(Duration::from_secs(30))) {
+                    Err(error) if gone(&error) => {}
+                    other => other.unwrap(),
+                }
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut authorization = None;
                 loop {
@@ -496,7 +536,17 @@ mod bearer_tests {
                     authorization.as_deref(),
                     Some(format!("Bearer {TOKEN}").as_str())
                 );
-                write!(stream, "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Echo: {TOKEN}\r\n\r\n{body}", body.len()).unwrap();
+                // A client that already gave up has nothing left to receive; its own assertions
+                // report that.
+                let sent = write!(stream, "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Echo: {TOKEN}\r\n\r\n{body}", body.len());
+                match sent {
+                    Err(error)
+                        if gone(&error) || error.kind() == std::io::ErrorKind::BrokenPipe =>
+                    {
+                        continue
+                    }
+                    other => other.unwrap(),
+                }
                 close_after_reply(stream).unwrap();
             }
         });

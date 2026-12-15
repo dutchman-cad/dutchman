@@ -21,7 +21,7 @@ mod draft;
 mod edge_path;
 mod extrude;
 mod face_profile;
-mod faces;
+pub(crate) mod faces;
 mod helix;
 mod helpers;
 mod hole;
@@ -255,7 +255,7 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
         .split(';')
         .filter(|entry| !entry.is_empty())
         .map(|entry| {
-            let (id, point) = entry.split_once(':')?;
+            let (id, point) = entry.rsplit_once(':')?;
             let point: Vec<f64> = point
                 .split(',')
                 .map(|value| value.trim().parse::<f64>().ok().filter(|v| v.is_finite()))
@@ -263,10 +263,48 @@ fn stored_body_centers(feature: &Value) -> Option<Vec<crate::verify::StoredBody>
             Some(crate::verify::StoredBody {
                 center: <[f64; 3]>::try_from(point).ok()?,
                 exact: exact.contains(id.trim()),
+                volume: None,
+                faces: None,
             })
         })
         .collect::<Option<Vec<_>>>()?;
     (!centers.is_empty()).then_some(centers)
+}
+
+/// Pair measures only with the stored B-rep at this feature, never final geometry.
+fn stored_body_faces(feature: &Value, ctx: &Context, centers: &mut [crate::verify::StoredBody]) {
+    let Some(source) = ctx.source else { return };
+    let Some(feature_id) = feature.get("id").and_then(Value::as_str) else {
+        return;
+    };
+    let Some(ids) = feature
+        .pointer("/source_properties/body_centers")
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+    for (entry, center) in ids
+        .split(';')
+        .filter(|entry| !entry.is_empty())
+        .zip(centers.iter_mut())
+    {
+        let Some((body_id, _)) = entry.rsplit_once(':') else {
+            continue;
+        };
+        let mut matches = source.ir.model.history_bodies.iter().filter(|nest| {
+            nest.produced_by
+                .as_ref()
+                .is_some_and(|by| by.as_str() == feature_id)
+                && (nest.topology.body.id.as_str() == body_id.trim()
+                    || nest
+                        .state_of
+                        .as_ref()
+                        .is_some_and(|id| id.as_str() == body_id.trim()))
+        });
+        if let (Some(nest), None) = (matches.next(), matches.next()) {
+            center.faces = u64::try_from(nest.topology.faces.len()).ok();
+        }
+    }
 }
 
 impl History {
@@ -754,7 +792,7 @@ type ChildIndex<'a> = OnceCell<HashMap<&'a str, Vec<&'a Value>>>;
 
 /// The model and what has been mapped so far.
 #[derive(Clone)]
-struct Context<'a> {
+pub(crate) struct Context<'a> {
     /// Source for guarded STEP restatement of stored feature bodies.
     source: Option<&'a Model>,
     /// The CADIR `model` object.
@@ -1926,6 +1964,7 @@ fn map_into(
                         subject: describe(feature),
                         edges: Vec::new(),
                         angle_chamfer: false,
+                        curvature: false,
                         square_faces: false,
                         unequal: None,
                         face: Some(proof),
@@ -2007,10 +2046,11 @@ fn map_into(
                 }
                 history.sources.insert(id, out.len().saturating_sub(1));
                 if Some(id) == last_emitted {
-                    if let Some(centers) = out
+                    if let Some(mut centers) = out
                         .last()
                         .and_then(|outcome| compared_state(outcome, feature))
                     {
+                        stored_body_faces(feature, &ctx, &mut centers);
                         history.stored_bodies.insert(id, centers);
                     }
                 }
@@ -2122,6 +2162,9 @@ fn map_into(
     if !ctx.builds && !complete_sketches {
         return Err(blocked.unwrap_or_else(|| {
             if no_timeline {
+                if dutchman_core::design_history::without_design_history(&model.ir) {
+                    return "this design was saved without design history; its bodies and sketches came across".to_owned();
+                }
                 undecoded_history(source_losses)
                     .unwrap_or_else(|| "the design carries no feature history".to_owned())
             } else {
@@ -2981,6 +3024,43 @@ fn unchanged_geometry(feature: &Value) -> bool {
 }
 
 /// One source feature as a SolidCraft feature, or why it cannot be.
+/// CADIR supplies placed tessellations, rather than a separate mesh transform.
+fn map_mesh(feature: &Value, definition: &Value, ctx: &mut Context) -> Result<Value, String> {
+    let selection = definition.get("tessellations").unwrap_or(&Value::Null);
+    if selection.get("kind").and_then(Value::as_str) != Some("tessellations") {
+        return Err(
+            "mesh import needs resolved tessellations; this selection is not supported yet"
+                .to_owned(),
+        );
+    }
+    let ids = selection
+        .get("value")
+        .and_then(Value::as_array)
+        .ok_or("mesh import needs resolved tessellation IDs")?;
+    let source = ctx
+        .source
+        .ok_or("mesh import needs decoded mesh geometry")?;
+    let bodies = crate::mesh::bodies(source, ctx.target_version);
+    let mut meshes = Vec::new();
+    for id in ids {
+        let body = bodies.iter().find(|body| Some(body.source_id.as_str()) == id.as_str())
+            .ok_or("mesh import's tessellation is not available as a decoded mesh body; replay is not supported yet")?;
+        meshes.push(json!({"name": body.name, "positions": body.positions,
+            "triangles": body.triangles, "corner_normals": body.corner_normals,
+            "color": body.color}));
+    }
+    if meshes.is_empty() {
+        return Err("mesh import has no decoded mesh bodies to insert".to_owned());
+    }
+    let id = ctx.id();
+    ctx.builds = true;
+    Ok(
+        json!({"id": id, "name": name(feature).unwrap_or("Base Mesh Feature"),
+        "type": "mesh_import", "suppressed": false, "file": "mesh",
+        "meshes": meshes}),
+    )
+}
+
 fn map_feature(
     feature: &Value,
     ctx: &mut Context,
@@ -3000,7 +3080,44 @@ fn map_feature(
     if helpers::is_helper(feature) {
         return helpers::map(feature, ctx, report);
     }
+    if operation_kind(feature) != Some("mesh_import") {
+        {
+            let ids: BTreeSet<&str> = ctx
+                .arena("features")
+                .iter()
+                .filter(|row| operation_kind(row) == Some("mesh_import"))
+                .flat_map(|row| {
+                    operation(row)
+                        .pointer("/tessellations/value")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .chain(
+                            row.get("outputs")
+                                .and_then(Value::as_array)
+                                .into_iter()
+                                .flatten(),
+                        )
+                })
+                .filter_map(Value::as_str)
+                .collect();
+            fn uses_mesh(value: &Value, ids: &BTreeSet<&str>) -> bool {
+                match value {
+                    Value::String(id) => ids.contains(id.as_str()),
+                    Value::Array(values) => values.iter().any(|v| uses_mesh(v, ids)),
+                    Value::Object(values) => values.values().any(|v| uses_mesh(v, ids)),
+                    _ => false,
+                }
+            }
+            if uses_mesh(definition, &ids) {
+                return Err(
+                    "an operation using a mesh body as an operand is not supported yet".to_owned(),
+                );
+            }
+        }
+    }
     match operation_kind(feature) {
+        Some("mesh_import") => map_mesh(feature, definition, ctx).map(Mapped::Feature),
         // A folder, a PartDesign Body or another node that orders the tree and builds nothing.
         Some("tree_node") => Ok(Mapped::Nothing),
         // A raster image placed for reference (a Fusion Canvas): it builds no geometry.
@@ -3049,7 +3166,7 @@ fn map_feature(
             // The decoder found the thread but admitted none of its record layouts, so the
             // design carries no designation, nominal size, pitch, faces or modeled flag:
             // nothing says whether it is a cosmetic annotation or a modeled groove.
-            Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces and whether it is cosmetic or modeled are unknown".to_owned())
+            Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".to_owned())
         }
         Some("cosmetic_thread") => thread::map(feature, definition, ctx, report).map(Mapped::Feature),
         Some("pattern")
@@ -3102,6 +3219,19 @@ fn map_feature(
         Some("base_feature") if base::holds_none(definition) => Ok(Mapped::Nothing),
         Some("base_feature") => base::map(feature, definition, ctx).map(Mapped::Feature),
         Some("insert_bodies") => base::insert(feature, definition, ctx).map(Mapped::Feature),
+        // Older Fusion decoders retain canvases as native operations. Match the
+        // record class, never the editable feature name: a canvas changes no solid.
+        Some("native") if definition.get("kind").and_then(Value::as_str) == Some("Canvas") => {
+            Ok(Mapped::Nothing)
+        }
+        // cadmpeg synthesizes this sentinel when body states have no timeline owner.
+        // It is evidence of an unplaced change, not a geometry-neutral native row.
+        Some("native")
+            if feature.get("id").and_then(Value::as_str)
+                == Some("f3d:history-tail:feature#body") =>
+        {
+            Err("a Fusion body-state change has no resolved timeline position; not supported yet: cadmpeg must associate the trailing body states with their owning feature before this history can continue".to_owned())
+        }
         // A flat-pattern record describes the flattened sheet; it changes no solid.
         Some("native")
             if matches!(
@@ -4202,6 +4332,71 @@ mod tests {
     }
 
     #[test]
+    fn native_canvases_are_not_needed_and_history_continues() {
+        let model = with(
+            cube(),
+            json!([
+                datum(1, 0),
+                native_named(2, 1, "Reference", "Canvas"),
+                opaque(3, 2, "Later")
+            ]),
+            json!([]),
+        );
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        assert_eq!(
+            mapping.result.unwrap_err(),
+            "feature \"Later\": native is not mapped yet"
+        );
+        assert_eq!(
+            mapping.features.get(1).map(|f| f.status),
+            Some(FeatureStatus::NotNeeded)
+        );
+
+        // A display name alone must never exempt an unknown geometry operation.
+        let empty = Value::Null;
+        let mut ctx = Context::testing(&empty);
+        let impostor = native_named(4, 3, "Canvas", "UnknownSolidOperation");
+        assert!(map_feature(&impostor, &mut ctx, &mut Report::default(), &mut Vec::new()).is_err());
+    }
+
+    #[test]
+    fn fusion_unplaced_body_states_stop_with_a_specific_reason() {
+        let mut tail = opaque(2, 1, "Synthetic tail");
+        tail["id"] = json!("f3d:history-tail:feature#body");
+        let model = with(cube(), json!([datum(1, 0), tail]), json!([]));
+        let mapping = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        );
+        let reason = mapping.result.unwrap_err();
+        assert!(reason.contains("body-state change has no resolved timeline position"));
+        assert_eq!(
+            mapping.features.last().unwrap().status,
+            FeatureStatus::Blocked
+        );
+
+        // An editable display name cannot turn an arbitrary native row into a tail.
+        let model = with(
+            cube(),
+            json!([datum(1, 0), opaque(2, 1, "Unprojected body history")]),
+            json!([]),
+        );
+        let reason = map(
+            &model,
+            &mut Report::default(),
+            crate::SolidCraftVersion::default(),
+        )
+        .result
+        .unwrap_err();
+        assert!(reason.ends_with("native is not mapped yet"));
+    }
+
+    #[test]
     fn inventor_flat_patterns_are_not_needed_and_history_continues() {
         for native_kind in ["FlatPattern", "FlatPatternDefinition"] {
             let model = with(
@@ -4448,10 +4643,14 @@ mod tests {
                 crate::verify::StoredBody {
                     center: [0.0, 0.0, 10.0],
                     exact: true,
+                    volume: None,
+                    faces: None,
                 },
                 crate::verify::StoredBody {
                     center: [5.0, 0.0, 20.0],
                     exact: false,
+                    volume: None,
+                    faces: None,
                 },
             ])
         );
@@ -4469,10 +4668,14 @@ mod tests {
                 crate::verify::StoredBody {
                     center: [0.0, 0.0, 10.0],
                     exact: true,
+                    volume: None,
+                    faces: None,
                 },
                 crate::verify::StoredBody {
                     center: [5.0, 0.0, 20.0],
                     exact: false,
+                    volume: None,
+                    faces: None,
                 },
             ])
         );

@@ -52,10 +52,10 @@ use serde_json::{json, Value};
 
 pub use verify::{
     cached_solidcraft_version, chosen_cli, discover, find_cli, flatpak_app_of, search_report,
-    solidcraft_minor, solidcraft_status, solidcraft_version, target_loses_history, usable_cli,
-    version_timed_out, Discovery, NoCli, Place, SolidCraftVersion, Verification, VersionGate,
-    CLI_ENV, DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT,
-    VOLUME_TOLERANCE, WINDOW_OLDEST,
+    solidcraft_minor, solidcraft_status, solidcraft_version, target_loses_history,
+    target_version_notice, usable_cli, version_timed_out, Discovery, NoCli, Place,
+    SolidCraftVersion, Verification, VersionGate, CLI_ENV, DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT,
+    NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE, WINDOW_OLDEST,
 };
 
 #[cfg(not(target_family = "wasm"))]
@@ -193,8 +193,14 @@ impl SolidCraftWriter {
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            verify::usable_cli(verification)
-                .map(|path| std::sync::Arc::new(CliEvaluator::new(path)) as _)
+            let path = verify::usable_cli(verification)?;
+            if let Some(found) = verify::solidcraft_version(verification) {
+                if let Some(notice) = verify::target_version_notice(self.resolved_version(), &found)
+                {
+                    eprintln!("{notice}");
+                }
+            }
+            Ok(std::sync::Arc::new(CliEvaluator::new(path)) as _)
         }
         #[cfg(target_family = "wasm")]
         {
@@ -668,7 +674,7 @@ impl SolidCraftWriter {
     ) -> Result<Vec<u8>, Error> {
         let references = references.filter(|_| self.sketches);
         document::report_unmapped(model, references, report);
-        let design = container::Container::new(step.as_bytes())?;
+        let design = container::Container::for_model(model, step)?;
         let mut doc = document::import_design(model, design.step_blob(), self.should_stand_up());
         let looks = history::imported(model, step, report, false)?;
         document::import_looks(&mut doc, &looks);
@@ -712,7 +718,7 @@ impl SolidCraftWriter {
         let mut design = if live == Live::Whole {
             container::Container::empty()
         } else {
-            container::Container::new(step.as_bytes())?
+            container::Container::for_model(model, step)?
         };
         let mut history = history.clone();
         history.preserve_import_names();
@@ -947,7 +953,7 @@ impl SolidCraftWriter {
                     .iter()
                     .all(|body| body.center.is_some() && body.size.is_some()) =>
             {
-                match verify::bodies_differ(Some(stored), Some(&bodies)) {
+                match verify::profile_bodies_differ(Some(stored), Some(&bodies)) {
                     None => Fit::Matches(Measure {
                         against: InferredAgainst::StoredBodies,
                         deviation: None,
@@ -1004,7 +1010,7 @@ impl SolidCraftWriter {
                 .strip_prefix("replay differs (")
                 .and_then(|s| s.strip_suffix(')'))
                 .unwrap_or(&why);
-            let identified = self.stop_replay(mapping, error);
+            let identified = self.stop_replay(mapping, error, report);
             // An unverified pattern is represented as a replay difference so its
             // original stays visible; it is not a measured geometry mismatch.
             let measured = why.starts_with("replay differs (")
@@ -1157,7 +1163,7 @@ impl SolidCraftWriter {
                     )))
                 }
                 verify::Outcome::Differs(why) => {
-                    if !self.stop_replay(mapping, &why) {
+                    if !self.stop_replay(mapping, &why, report) {
                         mapping.result = Err(format!("cannot replay retained history: {why}"));
                         break;
                     }
@@ -1407,7 +1413,7 @@ impl SolidCraftWriter {
         }
     }
 
-    fn stop_replay(&self, mapping: &mut history::Mapping, why: &str) -> bool {
+    fn stop_replay(&self, mapping: &mut history::Mapping, why: &str, report: &mut Report) -> bool {
         let Ok(history) = &mut mapping.result else {
             return false;
         };
@@ -1432,6 +1438,15 @@ impl SolidCraftWriter {
                 .copied();
             let mut repaired = false;
             let mut dropped = 0usize;
+            // The refused feature is dropped below; a written replay keeps its command.
+            // A sketch is not a command, so only the features built from one are kept.
+            if let Some(feature) = history
+                .features
+                .get(at)
+                .filter(|feature| feature.get("type").and_then(Value::as_str) != Some("sketch"))
+            {
+                report.record_refused_command(replay::refused_command(feature, why));
+            }
             if history
                 .features
                 .get(at)
@@ -1971,7 +1986,9 @@ fn unrebuilt(model: &Model, reason: String) -> Check {
 /// Whether `model` holds its feature history only in its design layer (CADIR v11), which
 /// Dutchman does not map yet: the same test `history::map_into` refuses on.
 pub(crate) fn design_only_history(model: &Model) -> bool {
-    model.ir.model.features.is_empty() && !model.ir.design.features.is_empty()
+    model.ir.model.features.is_empty()
+        && !model.ir.design.features.is_empty()
+        && !dutchman_core::design_history::without_design_history(&model.ir)
 }
 
 /// Whether a design-only history (see [`design_only_history`]) holds anything to rebuild. A
@@ -2453,9 +2470,9 @@ impl Writer for SolidCraftWriter {
                     GEOMETRY,
                     "the STEP file is passed to SolidCraft as it is",
                 );
-                text.clone()
+                std::borrow::Cow::Borrowed(text.as_str())
             }
-            None => step::restate(model, report)?,
+            None => std::borrow::Cow::Owned(step::restate_for_imports(model, report)?),
         };
         let (bytes, outcome) = if self.import_only {
             report.push(
@@ -2709,6 +2726,7 @@ impl Writer for SolidCraftWriter {
             }
             (bytes, outcome)
         };
+        drop(step);
         if outcome.mode == Mode::Import {
             self.check_import(model, &bytes, report, progress, final_evaluator.as_ref());
         }

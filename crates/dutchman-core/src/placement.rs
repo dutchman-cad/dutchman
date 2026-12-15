@@ -18,7 +18,7 @@ pub const MIRROR_X: Placement3x4 = [
     [0.0, 0.0, 1.0, 0.0],
 ];
 
-/// Rotation from Fusion 360's default Y-up coordinate system to SolidCraft's default Z-up
+/// Rotation from a Y-up source coordinate system to SolidCraft's default Z-up
 /// coordinate system (+90° about +X: X -> X, Y -> Z, Z -> -Y).
 pub const STAND_UP_Y_TO_Z: Placement3x4 = [
     [1.0, 0.0, 0.0, 0.0],
