@@ -502,3 +502,7 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The CLI path regression test copies `generated_unit_cube.f3d` unchanged into temporary
+folders with spaces, accented letters, Japanese characters, emoji, and components up to
+250 ASCII bytes. It generates no additional CAD geometry.
