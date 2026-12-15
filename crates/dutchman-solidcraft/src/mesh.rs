@@ -501,7 +501,7 @@ mod tests {
             feature(
                 "test:model:feature#later",
                 1,
-                json!({"kind": "tree_node", "value": {}}),
+                json!({"kind": "tree_node", "value": {"role": "history", "children": {"children": []}}}),
             ),
         ];
         for version in ["0.18.2".parse().unwrap(), SolidCraftVersion::default()] {
