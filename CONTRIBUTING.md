@@ -390,3 +390,123 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
 5. Write `docs/<format>.md`: what converts, what does not yet, and which upstream gaps stand
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),
    [docs/json.md](docs/json.md) (`input.format`) and the MCP tool descriptions.
+
+## Environment variables for development
+
+The [user environment reference](docs/command-line.md#environment-variables) covers
+runtime settings and platform paths. The controls below are for builds, tests,
+screenshots, debug fault injection, and communication between worker processes.
+Leave them unset for ordinary conversions. Build-time values require rebuilding;
+setting them when launching a binary has no effect. Defaults describe unset values.
+
+<!-- environment-reference -->
+| Variable | Effect | Default |
+|---|---|---|
+| `CARGO_BIN_EXE_dutchman` | Cargo-provided path to the dutchman test executable. | Provided by Cargo for integration tests. |
+| `CARGO_BIN_EXE_dutchman-launcher` | Cargo-provided path to the dutchman-launcher test executable. | Provided by Cargo for integration tests. |
+| `CARGO_BIN_EXE_dutchman-mcp` | Cargo-provided path to the dutchman-mcp test executable. | Provided by Cargo for integration tests. |
+| `CARGO_MANIFEST_DIR` | Cargo-provided build directory and test fixture base. | Provided by Cargo; required by compile-time reads. |
+| `CARGO_PKG_VERSION` | Cargo-provided package version compiled into program metadata. | Provided by Cargo. |
+| `CARGO_TARGET_TMPDIR` | Cargo-provided integration test scratch directory. | Provided by Cargo for those tests. |
+| `DUTCHMAN_AI_SCREENSHOT_CHILD` | Internal screenshot test child marker for ai screenshot. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_ARCHIVE_LEAVES` | Comma-separated archive measurement leaf counts. | 16,64,255. |
+| `DUTCHMAN_ARCHIVE_MEASURE` | Set the archive measurement output. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_ARCHIVE_PATH` | Set the archive measurement input. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_ARCHIVE_RUNS` | Archive measurement repetitions per row. | 5. |
+| `DUTCHMAN_BATCH_SHOTS_CHILD` | Internal screenshot test child marker for batch shots. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_CADMPEG_VERSION` | Build-time cadmpeg identity in reports. | Generated from Cargo.lock; unknown if unavailable. |
+| `DUTCHMAN_CHECKED_OUTPUT` | Internal worker JSON describing the parent's checked output destination. | No inherited destination check. |
+| `DUTCHMAN_COMMIT` | Build-time commit identity in reports; build script accepts a hexadecimal value. | GITHUB_SHA, then no commit identity. |
+| `DUTCHMAN_CONTROL_SCREENSHOTS` | Control screenshot output directory. | Skip optional control screenshots. |
+| `DUTCHMAN_COPPER_SHOTS_CHILD` | Internal screenshot test child marker for copper shots. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_DERIVED_ARTIFACT` | Set the derived Onshape test artifact output. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_DESIGNS_HEADER_CHILD` | Internal screenshot test child marker for designs header. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_DIAGNOSE_TEST_FAULT` | Debug injection: select a diagnosis fault. | No injected fault. |
+| `DUTCHMAN_DIAGNOSTICS_TEST_HOLD` | Debug injection: hold diagnostic progress. | No injected hold. |
+| `DUTCHMAN_DRAWING_SCREENSHOT_CHILD` | Internal screenshot test child marker for drawing screenshot. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_DXF_CHECK_OUTPUT` | Set the DXF inspection output. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_E2E_ENDPOINT` | Set the end-to-end test server. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_FIT_CHILD` | Internal screenshot test child marker for fit. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_FREECAD_BLESS` | Rewrite FreeCAD test expectations when present. | Compare existing expectations. |
+| `DUTCHMAN_FUSION_SHOT_LANGUAGE` | Select the language for fusion screenshot tests. | Skip the optional language screenshot test. |
+| `DUTCHMAN_GUI_MISSING_CLI_PREVIEW` | Isolate the missing-CLI preview test subprocess. | Parent test launches the isolated child. |
+| `DUTCHMAN_GUI_OPTION_ONLY` | Limit Onshape screenshots to the option view when present. | Capture all views. |
+| `DUTCHMAN_GUI_SCREENSHOTS` | Screenshot test output directory. | Required by screenshot tests that run; optional tests skip when absent. |
+| `DUTCHMAN_GUI_SCREENSHOT_CHILD` | Internal screenshot test child marker for gui screenshot. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_INTERNAL_TELEMETRY_PARENT` | Internal worker marker: 1 prevents duplicate telemetry counts. | The process records eligible events itself. |
+| `DUTCHMAN_LAYOUT_SHOTS_CHILD` | Internal screenshot test child marker for layout shots. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_MEASURE_AFTER` | Set the after measurement build. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_MEASURE_BEFORE` | Set the before measurement build. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_MEASURE_CORPUS` | Set the measurement corpus directory. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_MEASURE_INVENTORY` | Set the measurement inventory JSON. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_MEASURE_LANE` | Set the measurement output directory. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_MEMBER_PROGRESS` | Internal worker switch: any value emits member progress. | No member observer. |
+| `DUTCHMAN_MODULE_SHOTS_CHILD` | Internal screenshot test child marker for module shots. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_NARROW_TEST_ABORT_AFTER` | Debug injection: abort narrowing after this many trials. | No injected abort. |
+| `DUTCHMAN_NIGHTLY_VERSION` | Build-time version string override. | Package version with optional prerelease suffix. |
+| `DUTCHMAN_NOTES_SHOT_LANGUAGE` | Select the language for notes screenshot tests. | Skip the optional language screenshot test. |
+| `DUTCHMAN_ONSHAPE_AUTH_RELAY` | Override the Onshape authorization relay URL. | https://auth.dutchmancad.xyz/onshape. |
+| `DUTCHMAN_ONSHAPE_CLIENT_ID` | Onshape OAuth client ID, read at runtime with a compile-time fallback. | Sign-in unavailable without either value; API keys remain available. |
+| `DUTCHMAN_ONSHAPE_SHOTS_CHILD` | Internal screenshot test child marker for onshape shots. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_ONSHAPE_SHOT_LANGUAGE` | Select the language for onshape screenshot tests. | Skip the optional language screenshot test. |
+| `DUTCHMAN_OPENSCAD_SHOTS_CHILD` | Internal screenshot test child marker for openscad shots. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_PARTS_OUT` | Set the parts package test output. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_PARTS_PACKAGE` | Set the parts package test input. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_PART_POSITIONS_CHILD` | Internal screenshot test child marker for part positions. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_PLUGIN_ASSEMBLY` | Set the plugin assembly test input. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_PLUGIN_COMPONENT` | Set the plugin WebAssembly component. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_PLUGIN_FUEL` | Plugin assembly test execution fuel. | 2000000000000. |
+| `DUTCHMAN_PLUGIN_OPEN_LIMITS` | Use expanded plugin test resource limits when present. | Normal test resource limits. |
+| `DUTCHMAN_PLUGIN_PARTS_ROOT` | Set the plugin test part search directory. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_PORTABLE_TEST_ARCHIVE` | Set the portable update test ZIP. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_PRERELEASE` | Build-time prerelease suffix. | No suffix. |
+| `DUTCHMAN_PRESENT_COMPARE` | Presentation comparison screenshot path. | No comparison image. |
+| `DUTCHMAN_PRESENT_SCREENSHOTS` | Presentation screenshot output directory. | Do not save presentation screenshots. |
+| `DUTCHMAN_PRIVACY_SHOTS_CHILD` | Internal screenshot test child marker for privacy shots. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_PROGRESS_BENCH_INPUT` | Set the progress benchmark input. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_PROJECT_ZIP` | Set the project screenshot input. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_RELEASE_BUILD` | Build-time 1 enables release-only telemetry and network policy in optimized builds. | Development policy. |
+| `DUTCHMAN_REPLACE_SHOTS_CHILD` | Internal screenshot test child marker for replace shots. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_REPORT_ENDPOINT` | Build-time report upload endpoint override. | https://dutchman-reports.dutchman-cad.workers.dev/api/reports (release builds only). |
+| `DUTCHMAN_REPORT_FLOW_CASE` | Select one report flow screenshot case. | All cases. |
+| `DUTCHMAN_REPORT_FLOW_CASES` | Directory of report flow screenshot cases. | Skip optional case screenshots. |
+| `DUTCHMAN_REPORT_FLOW_SIZE` | Select 1280x800 report screenshots. | 1600x1000. |
+| `DUTCHMAN_ROBUSTNESS_SCALE` | Multiply robustness test variants by a positive integer. | 1. |
+| `DUTCHMAN_RUNLOG_RECOVERY_CHILD` | Internal screenshot test child marker for runlog recovery. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_RUNLOG_SCREENSHOT_CHILD` | Internal screenshot test child marker for runlog screenshot. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_SAMPLE_MODELS_DIR` | Set the sample test model directory. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_SAMPLE_ROOT` | Set the sample test input directory. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_SCREENSHOT_BEFORE` | Select the before view in report screenshots. | After view. |
+| `DUTCHMAN_SCREENSHOT_DEMO` | Screenshot demo fixture path. | Use the test's synthetic fixture. |
+| `DUTCHMAN_SEND_SHOTS_CHILD` | Internal screenshot test child marker for send shots. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_SETTINGS_SHOTS_CHILD` | Internal screenshot test child marker for settings shots. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_SHOT_PREFIX` | Prefix for screenshot output names. | after. |
+| `DUTCHMAN_SIGNAL_TEST_DIR` | Set the signal test synchronization directory. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_SOLIDWORKS_BLESS` | Rewrite SolidWorks test expectations when present. | Compare existing expectations. |
+| `DUTCHMAN_SYNC_SHOTS_CHILD` | Internal screenshot test child marker for sync shots. | Unset; the parent test launches its isolated child. |
+| `DUTCHMAN_SYNC_TEST_PROGRAM` | Set the Sync restart test program. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_SYNTHETIC_BUNDLE_OUT` | Set the synthetic diagnosis bundle output. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_SYNTHETIC_FAILURE_OUT` | Set the synthetic failure fixture output. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_TARGET` | Build-time target name used to find downloadable builds. | Generated by the build script from TARGET. |
+| `DUTCHMAN_TARGET_SHOT_LANGUAGE` | Select the language for target screenshot tests. | Skip the optional language screenshot test. |
+| `DUTCHMAN_TELEMETRY_TEST_DIR` | Set the telemetry subprocess test directory. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_TEST_CHECK_LOW_MEMORY` | Debug injection: simulate low memory during verification. | Measure real memory. |
+| `DUTCHMAN_TEST_DESIGN_LIMIT_MS` | Debug design timeout override in milliseconds. | Normal design timeout. |
+| `DUTCHMAN_TEST_FAIL_MODEL` | Debug injection: fail writing the model with this name. | No injected failure. |
+| `DUTCHMAN_TEST_LOW_MEMORY` | Debug injection: simulate low memory when present. | Measure real memory. |
+| `DUTCHMAN_TEST_MEMORY` | Debug memory override as held,available byte counts. | Measure real memory. |
+| `DUTCHMAN_TEST_SHARE_EXIT` | Select the share subprocess test scenario. | Skip the subprocess-only helper. |
+| `DUTCHMAN_TEST_SHARE_MOCK` | Set the share test mock server address. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_TEST_SHARE_OUTPUT` | Set the share test output file. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_TEST_SHEET_CLI` | Set the sheet conversion test CLI override. | Unset; the optional test path is skipped or must be supplied when explicitly running that test. |
+| `DUTCHMAN_TEST_SLOW_PART` | Debug injection: delay the named part. | No injected delay. |
+| `DUTCHMAN_TEST_SLOW_PART_RELEASE` | Debug slow-part release signal file. | Use the test's timed delay. |
+| `DUTCHMAN_TEST_STALL_WRITE` | Debug injection: stall output writing when present. | Write normally. |
+| `DUTCHMAN_TEST_STUCK_DESIGN` | Debug injection: stall decoding the matching design path. | Decode normally. |
+| `DUTCHMAN_UP_AXIS_CHILD` | Internal screenshot test child marker for up axis. | Unset; the parent test launches its isolated child. |
+| `GITHUB_SHA` | Build-time fallback commit identity. | No commit identity. |
+| `LOFT_792_REPRO_DIR` | Save loft reproduction test artifacts to this directory. | Do not save artifacts. |
+| `TARGET` | Cargo-provided build target triple. | Build script uses an empty string if absent. |
+| `UPDATE_GOLDEN` | Rewrite golden expectations in supporting tests when present. | Compare existing expectations. |
+| `USERNAME` | Windows credential-store test account name. | Required by that test. |
+<!-- /environment-reference -->

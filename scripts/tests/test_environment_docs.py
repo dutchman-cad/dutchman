@@ -8,6 +8,14 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
+# Unfinished features must stay out of documentation until they are enabled.
+ALLOWED_UNDOCUMENTED_PREFIXES = ('DUTCHMAN_FEATURE_',)
+REFERENCE_PAGES = ('docs/guide.md', 'docs/command-line.md', 'CONTRIBUTING.md')
+
+
+def requires_documentation(name):
+    return not name.startswith(ALLOWED_UNDOCUMENTED_PREFIXES)
+
 STRING = r'"([^"\\]*(?:\\.[^"\\]*)*)"'
 READ = re.compile(r'(?<![\w.:])(?:(?:(?:std::)?env::)?(?:var|var_os)|env_path|variable)\s*\(\s*([^\n,)]+)|\b(?:option_env|env)!\s*\(\s*([^\n,)]+)')
 CONSTANT = re.compile(r'\bconst\s+(\w+)\s*:\s*&str\s*=\s*' + STRING)
@@ -79,7 +87,7 @@ def source_names(root=ROOT, sources=None):
 
 def documented_names():
     names = set()
-    for page in ('docs/guide.md', 'docs/command-line.md'):
+    for page in REFERENCE_PAGES:
         text = (ROOT / page).read_text()
         for block in re.findall(r'<!-- environment-reference -->\n(.*?)<!-- /environment-reference -->', text, re.S):
             for line in block.splitlines():
@@ -128,10 +136,24 @@ class EnvironmentDocsTests(unittest.TestCase):
         ])
         self.assertEqual(source_names(sources={'example.rs': source}), {'DUTCHMAN_SETTING', 'HOME'})
 
+    def test_unfinished_features_are_allowed_undocumented(self):
+        self.assertFalse(requires_documentation('DUTCHMAN_FEATURE_FUTURE'))
+        self.assertTrue(requires_documentation('DUTCHMAN_FUTURE'))
+        self.assertTrue(requires_documentation('SOLIDCRAFT_CLI'))
+
+    def test_unfinished_features_stay_out_of_docs(self):
+        pages = set((ROOT / 'docs').rglob('*.md'))
+        pages.add(ROOT / 'CONTRIBUTING.md')
+        for page in sorted(pages):
+            with self.subTest(page=page.relative_to(ROOT)):
+                for prefix in ALLOWED_UNDOCUMENTED_PREFIXES:
+                    self.assertNotIn(prefix, page.read_text())
+
     def test_environment_reference_matches_source(self):
         read = source_names()
         documented = documented_names()
-        self.assertEqual(read - documented, set(), 'Environment reads missing effect/default documentation')
+        required = {name for name in read if requires_documentation(name)}
+        self.assertEqual(required - documented, set(), 'Environment reads missing effect/default documentation')
         self.assertEqual(documented - read, set(), 'Documented environment variables no longer read')
 
 
