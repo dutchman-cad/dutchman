@@ -47,6 +47,32 @@ macro_rules! texts {
 }
 
 texts! {
+    SolidCraftTitle => "solidcraft_panel.title",
+    SolidCraftMissing => "solidcraft_panel.missing",
+    SolidCraftPlaces => "solidcraft_panel.places",
+    SolidCraftHelp => "solidcraft_panel.help",
+    SolidCraftUnset => "solidcraft_panel.unset",
+    SolidCraftMissingFile => "solidcraft_panel.missing_file",
+    SolidCraftNotFound => "solidcraft_panel.not_found",
+    SolidCraftFound => "solidcraft_panel.found",
+    SolidCraftTarget => "solidcraft_panel.target" [version],
+    SolidCraftAutomatic => "solidcraft_panel.automatic" [version],
+    SolidCraftDefault => "solidcraft_panel.default" [version],
+    SolidCraftNewest => "solidcraft_panel.newest" [version],
+    SolidCraftLegacy => "solidcraft_panel.legacy",
+    SolidCraftChoose => "solidcraft_panel.choose",
+    SolidCraftDownload => "solidcraft_panel.download",
+    SolidCraftFind => "solidcraft_panel.find",
+    SolidCraftInstalled => "solidcraft_panel.installed" [version],
+    SolidCraftAppOnly => "solidcraft_panel.app_only",
+    SolidCraftUpdate => "solidcraft_panel.update",
+    ResultLosses => "result.losses",
+    ResultDetails => "result.details",
+    ResultDeveloper => "result.developer",
+    ResultInfo => "result.info",
+    ResultDegraded => "result.degraded",
+    ResultDropped => "result.dropped",
+
     BatchPerfect => "batch.perfect" [count],
     BatchOpen => "batch.open",
     BatchProblems => "batch.problems" [count],
@@ -743,6 +769,7 @@ texts! {
     SyncWindowColumnProgram => "sync_window.column_program",
     SyncWindowColumnStatus => "sync_window.column_status",
     SyncWindowColumnAction => "sync_window.column_action",
+    SyncWindowStatusOnshape => "sync_window.status_onshape",
     SyncWindowStatusChanged => "sync_window.status_changed",
     SyncWindowStatusUpdating => "sync_window.status_updating" [percent],
     SyncWindowStatusFailed => "sync_window.status_failed",
@@ -871,6 +898,16 @@ texts! {
     SendToAppConvertAgain => "send_to_app.convert_again",
     SendToAppReport => "send_to_app.report",
     SendToAppClose => "send_to_app.close",
+    /// One sentence under the heading of Dutchman Sync's first screen.
+    SyncWindowExplain => "sync_window.explain",
+    /// The line under a finished conversion offering Dutchman Sync.
+    SyncOfferNote => "sync_offer.note",
+    /// The button beside that line; it opens Dutchman Sync with the folders filled in.
+    SyncOfferButton => "sync_offer.button",
+    /// `{reason}` is the system's message, in English.
+    SyncOfferCannotOpen => "sync_offer.cannot_open" [reason],
+    /// The link beside the keep-up-to-date switch; opens the Dutchman Sync page of the guide.
+    HelpMenuAboutSync => "help_menu.about_sync",
 }
 
 /// A language the app has a catalog for.
@@ -1058,6 +1095,12 @@ pub(crate) fn board_text(source: &str) -> String {
 
 fn board_text_in(locale: Locale, source: &str) -> String {
     let ids = [
+        Text::ResultLosses,
+        Text::ResultDetails,
+        Text::ResultDeveloper,
+        Text::ResultInfo,
+        Text::ResultDegraded,
+        Text::ResultDropped,
         Text::BoardLeftOutMany,
         Text::BoardLeftOutOne,
         Text::BoardFromFile,
@@ -1086,6 +1129,18 @@ fn board_text_in(locale: Locale, source: &str) -> String {
     ids.iter()
         .find_map(|id| (text(Locale::En, *id) == source).then(|| text(locale, *id).to_owned()))
         .unwrap_or_else(|| source.to_owned())
+}
+
+/// Translate the shared report's count summary at the desktop boundary.
+pub(crate) fn result_summary(source: &str) -> String {
+    source
+        .split(' ')
+        .map(|word| {
+            let bare = word.trim_end_matches([',', ':']);
+            format!("{}{}", board_text(bare), &word[bare.len()..])
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 #[cfg(test)]

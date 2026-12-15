@@ -219,7 +219,7 @@ format provides the 0.18.2 compatibility floor. This stays `solidcraft/23` for 0
 targets too: its format 45 additions (nested Browser groups, point cloud properties and
 filters, and print faces) are not used by Dutchman. Feature mapping also respects the writer's
 target SolidCraft release: the found CLI's version capped at the default, even with verification off, else
-`DEFAULT_SOLIDCRAFT` (currently 0.52; `NEWEST_SOLIDCRAFT` is 0.63 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
+`DEFAULT_SOLIDCRAFT` (currently 0.60, `NEWEST_SOLIDCRAFT` is 0.64 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
 `WINDOW_OLDEST` (currently 0.46.0) marks the oldest release in the rolling 14-day window;
 older targets down to the floor remain accepted with the existing feature gates. The
 CLI's `--solidcraft-version x.y.z` selects a target on `convert`, `convert-all`, and `watch`.
@@ -287,7 +287,7 @@ too; ordinary histories retain their existing verification behavior.
 At the first blocking feature, the editable timeline stops. Earlier features and
 independently resolved sketches stay live in the part's own component, followed by a Remove
 of the bodies they make and the original final geometry as one visible Import named
-"Rest of the design (from <first feature not converted>)". Without SolidCraft's names for
+"Rest of the design". Without SolidCraft's names for
 those bodies (no CLI), they stay in a hidden component beside the Import instead. The original is a separate result, not an
 intermediate body on which later features could safely continue: CADIR supplies final
 geometry only. The report names the blocker and counts retained source features. If no
