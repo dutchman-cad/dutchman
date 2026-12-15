@@ -29096,3 +29096,58 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
+
+// Synthetic equal-area squares: the recorded checkpoint is the cube before a later
+// unsupported edit. The design's final body must not be used to prove this selection.
+#[test]
+fn measured_regions_use_the_feature_checkpoint_before_a_later_edit() {
+    for checkpoint in ["complete", "missing", "wrong producer", "ambiguous"] {
+        let mut model = two_square_selection();
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let nests = dutchman_core::ir_wire::to_value(&based_cube_changed_later(true).ir).unwrap();
+        let mut nest = nests["model"]["history_bodies"][0].clone();
+        let producer = wire["model"]["features"][1]["id"].clone();
+        nest["produced_by"] = if checkpoint == "wrong producer" {
+            json!("synthetic:other-feature")
+        } else {
+            producer
+        };
+        let body = nest["topology"]["body"]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        wire["model"]["features"][1]["source_properties"]["body_centers"] =
+            json!(format!("{body}:5,5,5"));
+        wire["model"]["history_bodies"] = match checkpoint {
+            "missing" => json!([]),
+            "ambiguous" => {
+                let mut second = nest.clone();
+                second["id"] = json!("synthetic:second-snapshot");
+                json!([nest, second])
+            },
+            _ => json!([nest]),
+        };
+        wire["model"]["features"].as_array_mut().unwrap().push(json!({
+            "id": "synthetic:later-edit", "ordinal": 2, "name": "Later edit",
+            "suppressed": false, "definition": {"kind": "operation", "value": {
+                "kind": "native", "value": {"kind": "Synthetic edit", "parameters": {}}
+            }}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []
+        }));
+        model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        let (_, report) = convert(
+            &model,
+            &SolidCraftWriter::new().evaluator(std::sync::Arc::new(MeasuringEvaluator::default())),
+        );
+        let extrude = &report.outcome().unwrap().features[1];
+        if checkpoint == "complete" {
+            let inferred = extrude.inferred.expect(&format!("{report:?}"));
+            assert_eq!(
+                inferred.against,
+                dutchman_core::InferredAgainst::StoredBodies
+            );
+            assert_eq!((inferred.candidates, inferred.matches), (2, 1));
+        } else {
+            assert!(extrude.inferred.is_none(), "{checkpoint}: {report:?}");
+        }
+    }
+}

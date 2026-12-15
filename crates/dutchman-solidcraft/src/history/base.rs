@@ -410,7 +410,7 @@ fn import_history_body(
 
 /// A model holding only the body of the history body `nest`, with `model`'s source and
 /// tolerances. The nest's references resolve among its own records.
-fn nested_model(model: &Model, nest: &cadmpeg_ir::history_body::HistoryBody, name: &str) -> Model {
+pub(super) fn nested_model(model: &Model, nest: &cadmpeg_ir::history_body::HistoryBody, name: &str) -> Model {
     let mut ir = cadmpeg_ir::CadIr::empty();
     ir.source.clone_from(&model.ir.source);
     ir.tolerances.clone_from(&model.ir.tolerances);

@@ -642,10 +642,12 @@ Each candidate is mapped normally and replayed in
 SolidCraft against the original final shape: body count, box, volume, and area within the check's
 tolerances, both face counts, and the largest distance between the two surfaces from
 `inspect.compare` with the source loaded beside the replay, within the box allowance of 0.01 mm
-or 2e-4 of the body's diagonal. New measured regions are tried only at the last body-building
-feature; stored body centers alone cannot prove an earlier region's shape. Exactly one match is kept, with
+or 2e-4 of the body's diagonal. Earlier measured regions can also be checked against a complete, uniquely identified one-body
+snapshot recorded at that feature. The snapshot must name the same body and producing feature;
+missing or ambiguous snapshots are refused. Later edits never supply this earlier shape.
+Stored body centers alone cannot prove an earlier region's shape. Exactly one match is kept, with
 `history/profile-region-measured`. Of several, the one alone with the source solid's face count is
-kept; otherwise it is a tie and the feature stays blocked, as it does when none matches or any
+kept; otherwise the refusal reports how many candidates tied and the feature stays blocked, as it does when none matches or any
 candidate cannot be measured. New final-shape inferences require a one-body part and a successful
 surface comparison with both face counts. Every source and replayed body must also have
 finite volume, area, complete bounds, and derived placement; unavailable comparisons or missing

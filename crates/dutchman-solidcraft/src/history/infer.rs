@@ -61,6 +61,23 @@ pub(crate) trait Host {
         self.fit(prefix, stored, final_state, true)
     }
 
+    /// Compare a newly discovered region with the state recorded at this feature.
+    /// Centres alone are not sufficient evidence for a new selection.
+    fn region_fit(
+        &mut self,
+        _feature: &Value,
+        prefix: &History,
+        stored: Option<&[crate::verify::StoredBody]>,
+        final_state: bool,
+        budget: Duration,
+    ) -> Fit {
+        if final_state {
+            self.fit_bounded(prefix, stored, true, budget)
+        } else {
+            Fit::Unknown
+        }
+    }
+
     /// Count SolidCraft's regions within the feature's remaining discovery budget.
     /// Centroids alone cannot prove selections for these regions.
     fn regions(&mut self, _prefix: &History, _sketch: u64, _budget: Duration) -> Option<usize> {
@@ -81,6 +98,31 @@ impl Host for Unmeasured {
     ) -> Fit {
         Fit::Unknown
     }
+}
+
+/// A complete one-body checkpoint, explicitly owned by this feature. Never substitute
+/// final geometry when a later feature has changed the body.
+pub(crate) fn checkpoint_model(
+    model: &dutchman_core::Model,
+    feature: &Value,
+) -> Option<dutchman_core::Model> {
+    let centers = stored_body_centers(feature)?;
+    let [_] = centers.as_slice() else {
+        return None;
+    };
+    let id = feature.get("id")?.as_str()?;
+    let entries = feature.pointer("/source_properties/body_centers")?.as_str()?;
+    let (body, _) = entries.trim_end_matches(';').rsplit_once(':')?;
+    let mut nests = model.ir.model.history_bodies.iter().filter(|nest| {
+        nest.produced_by.as_ref().is_some_and(|by| by.as_str() == id)
+            && (nest.topology.body.id.as_str() == body.trim()
+                || nest.state_of.as_ref().is_some_and(|state| state.as_str() == body.trim()))
+    });
+    let nest = nests.next()?;
+    if nests.next().is_some() {
+        return None;
+    }
+    Some(super::base::nested_model(model, nest, &model.name))
 }
 
 /// The measuring host, as the mapper takes it.
@@ -495,11 +537,6 @@ fn measured(
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
     let stored = stored_body_centers(feature);
-    // Stored body centres cannot prove an unrecorded region's shape. New measured
-    // selections require the source's final solid; the earlier two readings stay unchanged.
-    if !final_state {
-        return None;
-    }
     let started = Instant::now();
     let features = match discover(started, MEASURE_BUDGET, |_| {
         regions(feature, ctx, history, params, check, started)
@@ -510,7 +547,7 @@ fn measured(
     let total = features.len();
     let mut found: Vec<(Trial, Measure)> = Vec::new();
     let mut measured = 0usize;
-    let mut unknown = false;
+    let mut unknown = 0usize;
     // The refusal of the candidate that passed the most checks, and how far it got.
     let mut difference: Option<(u8, String)> = None;
     let mut keep = |stage: u8, why: String| {
@@ -529,6 +566,7 @@ fn measured(
         }
         let Some(trial) = Trial::map(candidate, None, ctx, history, params, &mut mapping_failure)
         else {
+            unknown += 1;
             continue;
         };
         let remaining = MEASURE_BUDGET.saturating_sub(started.elapsed());
@@ -536,7 +574,7 @@ fn measured(
             return Some(Err(deadline_reason()));
         }
         measured += 1;
-        let fit = check.fit_bounded(&trial.prefix, stored.as_deref(), final_state, remaining);
+        let fit = check.region_fit(feature, &trial.prefix, stored.as_deref(), final_state, remaining);
         if started.elapsed() >= MEASURE_BUDGET {
             return Some(Err(deadline_reason()));
         }
@@ -559,19 +597,21 @@ fn measured(
                 }
             }
             // Nothing measured at all (planning, or no SolidCraft): the earlier refusal stands.
-            Fit::Unknown if measured == 1 => return None,
-            Fit::Unknown => unknown = true,
+            Fit::Unknown => unknown += 1,
         }
     }
     if started.elapsed() >= MEASURE_BUDGET {
         return Some(Err(deadline_reason()));
     }
-    if unknown {
-        return Some(Err(
+    if unknown > 0 {
+        if found.is_empty() && difference.is_none() {
+            return None;
+        }
+        let left = found.len() + unknown;
+        return Some(Err(format!(
             "its profile region could not be inferred: some candidate regions could not be \
-             measured in SolidCraft, so no match is shown to be the only one"
-                .to_owned(),
-        ));
+             measured in SolidCraft; at least {left} of {total} candidates remain, so no match is shown to be the only one"
+        )));
     }
     let matches = found.len();
     if matches > 1 {

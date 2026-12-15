@@ -1837,6 +1837,46 @@ impl history::infer::Host for Measuring<'_, '_> {
         )
     }
 
+    fn region_fit(
+        &mut self,
+        feature: &Value,
+        prefix: &history::History,
+        stored: Option<&[verify::StoredBody]>,
+        final_state: bool,
+        budget: Duration,
+    ) -> history::infer::Fit {
+        if final_state {
+            return self.fit_bounded(prefix, stored, true, budget);
+        }
+        let Some(checkpoint) = history::infer::checkpoint_model(self.model, feature) else {
+            return history::infer::Fit::Unknown;
+        };
+        let started = dutchman_core::time::Instant::now();
+        let Ok(step) = step::restate(&checkpoint, &mut Report::default()) else {
+            return history::infer::Fit::Unknown;
+        };
+        let remaining = budget.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return history::infer::Fit::Unknown;
+        }
+        let fit = self.writer.bounded_profile_check(
+            &checkpoint,
+            prefix,
+            &step,
+            None,
+            true,
+            remaining,
+            self.progress,
+        );
+        match fit {
+            history::infer::Fit::Matches(mut measure) => {
+                measure.against = dutchman_core::InferredAgainst::StoredBodies;
+                history::infer::Fit::Matches(measure)
+            }
+            other => other,
+        }
+    }
+
     fn regions(
         &mut self,
         prefix: &history::History,
