@@ -28,3 +28,11 @@ crates/dutchman-solidcraft/src/drawing.rs	=centre	SolidCraft drawing.note.add al
 crates/dutchman-gui/src/batch_summary.rs	=colour	source format keyword matched in loss codes, not text we write
 skills/dutchman-converting/SKILL.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
 docs/mcp.md	`neighbours`	MCP tool argument alias listed in the parameter inventory
+crates/dutchman/src/mcp.rs	older spelling `neighbours`	legacy MCP argument name, still accepted
+crates/dutchman/tests/mcp.rs	=neighbours	legacy MCP argument name, tested for compatibility
+crates/dutchman-core/src/parts.rs	with_neighbours	public Rust function name in a documentation link
+crates/dutchman-gui/src/fusion_export/job.rs	writes `cancelled`	legacy Fusion exporter protocol state, still accepted
+crates/dutchman-solidcraft/tests/drawing.rs	=centre	SolidCraft drawing.note.add align value
+crates/dutchman-web/tests/packaging.rs	=licence.txt	existing font license filename used by release packaging
+crates/dutchman-web/tests/packaging.rs	=licences	existing release archive directory name
+crates/dutchman-web/tests/packaging.rs	=fixture/licences/dependency-MIT.txt	existing release archive path checked by the packaging test

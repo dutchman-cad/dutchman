@@ -308,6 +308,10 @@ artifact has lost its executable bit, so `chmod +x` the programs.
 
 ## Code style
 
+Use American English in documentation, Rust strings, comments, and test function names.
+Run `python3 scripts/check-american-english.py` to check spelling. Keep stable interface
+names and quoted external text in `scripts/american-english-allowlist.txt`, with a reason.
+
 - **Never crash.** A damaged or unexpected file must come back as an error, never a panic.
   The workspace lints deny `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
   `unreachable!` and slice indexing outside tests, and forbid `unsafe`. Use `Result`, `?`,
