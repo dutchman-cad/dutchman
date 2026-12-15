@@ -4,6 +4,10 @@ Every file here is a synthetic test input from cadmpeg (<https://github.com/cadm
 Apache-2.0; its donated FreeCAD corpus is CC0-1.0), or a CC0 CAD Fixture Recipes model.
 None is a real design.
 
+The text report goldens in `crates/dutchman/tests/golden/conversion-losses*.txt`
+come from the report authored in `crates/dutchman/tests/report_text.rs` for a
+synthetic two-body design. No CAD file or external design data is used.
+
 | File | What it is | Where it came from |
 |---|---|---|
 | `generated_unit_cube.f3d` | A generated Fusion archive holding one solid 10 mm cube (one body, six faces). | Copied unchanged from cadmpeg `main` at `f816fb00fb54` (cadmpeg PR #257), `crates/cadmpeg-codec-f3d/tests/golden/fixtures/`. |
