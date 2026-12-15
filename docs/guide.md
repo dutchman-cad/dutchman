@@ -1872,3 +1872,10 @@ geometry still require the existing source-body confirmation.
 
 Native body operand limits and diagnostic scripts are described in
 [native body operands](native-body-reference.md).
+
+Lofts with native-option maps can rebuild from their decoded sections and shape controls.
+The report lists the option keys as notes; Dutchman does not interpret those options.
+The rebuilt geometry must match the original in SolidCraft before it replaces the original.
+If verification is unavailable or disabled, the editable history stays hidden beside the
+visible original. Unsupported source settings and ambiguous loft controls still keep their
+named refusal.

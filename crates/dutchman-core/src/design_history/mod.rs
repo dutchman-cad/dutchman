@@ -1219,7 +1219,7 @@ impl Rows {
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);
-                    if label == "datum" {
+                    if matches!(label, "datum" | "loft") {
                         if let Some(options) = payload(operation)
                             .get("native_options")
                             .and_then(Value::as_object)
@@ -1230,7 +1230,12 @@ impl Rows {
                                 &header.name,
                                 "design-history/native-options-kept",
                                 format!(
-                                    "datum provenance kept as notes: {}",
+                                    "{} kept as notes: {}",
+                                    if label == "datum" {
+                                        "datum provenance"
+                                    } else {
+                                        "loft native options; rebuilt geometry requires verification"
+                                    },
                                     options.keys().cloned().collect::<Vec<_>>().join(", ")
                                 ),
                             );

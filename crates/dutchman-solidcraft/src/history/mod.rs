@@ -98,6 +98,7 @@ pub(crate) struct History {
     pub(crate) pattern_replay_required: bool,
     /// Newly mapped topological picks cannot replace the original after an inconclusive check.
     pub(crate) topological_replay_required: bool,
+    pub(crate) native_loft_replay_required: bool,
     /// Source features that became SolidCraft features or needed none.
     pub(crate) mapped: usize,
     /// Of those, the ones that needed no feature: a component insert, a joint, a default plane.
@@ -1172,6 +1173,7 @@ pub(crate) struct Context<'a> {
     pattern_features: BTreeMap<String, Vec<String>>,
     pattern_replay_required: bool,
     topological_replay_required: bool,
+    native_loft_replay_required: bool,
     /// The source bodies the history makes under their own names: (CADIR body id, name).
     named_bodies: Vec<(String, String)>,
     /// Ids in `named_bodies` that name, as a second id, a body another id already names: a
@@ -1275,6 +1277,7 @@ impl<'a> Context<'a> {
             pattern_features: BTreeMap::new(),
             pattern_replay_required: false,
             topological_replay_required: false,
+            native_loft_replay_required: false,
             named_bodies: Vec::new(),
             body_aliases: std::collections::BTreeSet::new(),
             unnamed_bodies: false,
@@ -2690,6 +2693,7 @@ fn map_into(
     history.next_id = ctx.next_id;
     history.pattern_replay_required = ctx.pattern_replay_required;
     history.topological_replay_required = ctx.topological_replay_required;
+    history.native_loft_replay_required = ctx.native_loft_replay_required;
     history.blends = std::mem::take(&mut ctx.blends);
     Ok(history)
 }

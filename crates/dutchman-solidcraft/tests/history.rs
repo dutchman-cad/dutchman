@@ -1013,6 +1013,60 @@ fn a_loft_between_sketch_profiles_becomes_a_solidcraft_loft() {
     );
 }
 
+// Add typed source options before reading the synthetic document, never to writer output.
+fn native_option_loft(top: f64) -> Model {
+    let mut model = loft_history(top, |_| {});
+    let mut wire = serde_json::to_value(&model.ir).unwrap();
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["definition"]["operation"]["kind"] == "loft")
+        .unwrap();
+    feature["definition"]["operation"]["value"]["native_options"] = json!({
+        "test:loft_mode": {"kind":"bool","value":{"kind":"literal","value":true}}
+    });
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn native_option_loft_without_verification_keeps_the_original_visible() {
+    let (_, report) = convert(
+        &native_option_loft(10.0),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert_eq!(report.outcome().unwrap().mode, Mode::PartialHistory);
+    assert!(history_line(&report).contains("kept hidden beside the original"));
+    assert!(report.losses().iter().any(|loss| {
+        loss.code.as_deref() == Some("design-history/native-options-kept")
+            && loss.detail.contains("test:loft_mode")
+    }));
+}
+
+#[test]
+fn solidcraft_native_option_loft_keeps_only_matching_geometry() {
+    let Some(cli) = solidcraft() else { return };
+    for (top, matches) in [(10.0, true), (4.0, false)] {
+        let (_, report) = convert(
+            &native_option_loft(top),
+            &SolidCraftWriter::new().verification(Verification::With(cli.clone())),
+        );
+        if matches {
+            assert!(matches!(
+                report.outcome().unwrap().check,
+                Check::Verified
+            ));
+        } else {
+            assert_ne!(report.outcome().unwrap().mode, Mode::History);
+            assert!(!matches!(
+                report.outcome().unwrap().check,
+                Check::Verified
+            ));
+        }
+    }
+}
+
 /// Audit only decoded CADIR settings; this does not infer Inventor's native end conditions.
 #[test]
 fn loft_settings_audit_preserves_source_order_and_two_section_mode() {

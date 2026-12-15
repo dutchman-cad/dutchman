@@ -2632,3 +2632,8 @@ says "its target face is not stated in the file; Dutchman used the one face at t
 No match or several matches remain feature refusals.
 An unread hole body target recovered from a unique input body instead adds an
 `info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
+
+Loft native-option maps also emit `design-history/native-options-kept` at info severity.
+The subject names the loft, and the detail lists the option keys and states that rebuilt
+geometry requires verification. This note does not assert that verification succeeded;
+consult the conversion outcome. Without verification, the original remains visible.

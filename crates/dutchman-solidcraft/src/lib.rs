@@ -455,7 +455,9 @@ impl SolidCraftWriter {
     }
 
     fn keep_unverified_history_hidden(&self, history: &history::History) -> bool {
-        self.keep_unverified_hidden() || history.topological_replay_required
+        self.keep_unverified_hidden()
+            || history.topological_replay_required
+            || history.native_loft_replay_required
     }
 
     /// How long each SolidCraft evaluation may run before the check gives up.

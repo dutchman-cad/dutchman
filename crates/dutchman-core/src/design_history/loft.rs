@@ -189,7 +189,7 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         if value
             .get(key)
             .and_then(Value::as_object)
-            .is_none_or(|m| !m.is_empty())
+            .is_none()
         {
             return Err("loft native options are not supported yet".into());
         }
@@ -245,6 +245,20 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         sections.push(point(end)?);
     }
     let mut out = json!({"sections":sections});
+    if let Some(options) = value
+        .get("native_options")
+        .and_then(Value::as_object)
+        .filter(|m| !m.is_empty())
+    {
+        out["native_option_names"] = json!(options.keys().collect::<Vec<_>>());
+    }
+    if value
+        .get("source_settings")
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty())
+    {
+        return Err("loft native options are not supported yet".into());
+    }
     let object = out.as_object_mut().ok_or("a loft row cannot be formed")?;
     let shape = value
         .get("shape")

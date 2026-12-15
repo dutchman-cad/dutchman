@@ -43,12 +43,12 @@ fn operand(doc: &Value) -> Result<Value, String> {
     normalize(op, &selections)
 }
 #[test]
-fn projects_source_operands_and_refuses_unknown_options() {
+fn projects_source_operands_and_refuses_unknown_settings() {
     let doc = document();
     let row = operand(&doc).unwrap();
     assert!(row.is_object());
     let mut doc = doc;
-    doc["design"]["features"][2]["definition"]["operation"]["value"]["native_options"] =
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["source_settings"] =
         json!({"unknown":true});
     assert!(operand(&doc).is_err());
 }
