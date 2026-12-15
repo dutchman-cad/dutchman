@@ -526,6 +526,8 @@ Bindings to consumed or removed Fusion geometry have a separate explanation. “
 no geometry the STEP writer can write” means the decoded target exists, but its shape cannot
 be carried through STEP. Compare the named part with the source design when reviewing these losses.
 
+<a id="tool-formats"></a>
+
 `formats` lists all recognized formats, their status `words`,
 and what Dutchman converts. Inputs without geometry support or a codec in this build
 return a failure describing the reader's current capability. Creo and NX `.prt` inputs
@@ -533,6 +535,12 @@ are distinguished by contents. CATIA, Creo, NX, Creo View, Alibre Design, Rhino,
 path. Each conversion report's `input` also carries `words`, `program`, and `extension`.
 Status words are `reads geometry`, `opens, no geometry yet`, `recognized, not read yet`,
 or `open it in SolidCraft directly` for IGES (`.igs`, `.iges`). IGES is recognized and
+<a id="tool-convert"></a>
+
+<a id="tool-convert_all"></a>
+
+<a id="tool-inspect"></a>
+
 refused before decoding by `inspect`, `convert`, and `convert_all`, with `error.message`:
 `Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import).`
 Batch results retain that refusal; IGES does not trigger the CLI or GUI fixtures invitation.
@@ -546,6 +554,8 @@ For `inspect`, `ok: true` means the file was read. Check `conversion.possible` a
 `conversion.reason` before converting: inspection can succeed even when conversion cannot.
 Unreadable occurrence positions return `ok: false` with partial verification and
 completeness counts even when the file was read successfully.
+
+<a id="tool-contents"></a>
 
 `contents` lists a file's bodies (kind, name, hidden), its feature timeline (kind, name,
 suppressed) and its parameters (name, value, unit, expression, owning feature), and gives each
@@ -719,6 +729,8 @@ change replay order: the neutral ordinal controls it.
 | `convert` | `input`, `output` (optional for `dry_run`), and optionally `threads`, `preset`, `history`, `sketches`, `joints`, `no_memory_check`, `dry_run`, `import_only`, `verify`, `solidcraft`, `solidcraft_version`, `verify_timeout`, `stand_up`, `no_stand_up`, `overwrite`, `project`, `search` | `dutchman.convert/1` | the `output` file and required linked-design companions |
 | `convert_all` | `inputs`, `out_dir`, and optionally `jobs`, `timeout`, `max_memory_mb`, `journal`, `report_anon`, `report_salt`, `report_key`, `threads`, `preset`, `history`, `sketches`, `joints`, `no_memory_check`, `import_only`, `verify`, `solidcraft`, `solidcraft_version`, `verify_timeout`, `stand_up`, `no_stand_up`, `overwrite`, `project`, `search` | `dutchman.convert-all/1` | designs and the default log inside `out_dir`, plus `journal`, `report_anon`, and `report_key` at their specified paths |
 | `formats` | none | `dutchman.formats/1` | nothing |
+<a id="tool-read_report"></a>
+
 | `read_report` | `input` (saved report or its design) | `dutchman.convert/1` plus `loss_groups`, with private local names and paths | nothing |
 
 The formats report includes each reader's status and cadmpeg's published headline
@@ -1086,6 +1098,8 @@ without repeating the decode. Fusion archives also record anonymous `member_clas
 timings for nested scanning, layer classification, and reference metadata extraction before
 the first member decode starts. See [diagnostic fields](json.md#dutchmandiagnostics1).
 
+<a id="tool-repro"></a>
+
 ## `repro`: make a minimum reproduction
 
 ```json
@@ -1119,11 +1133,23 @@ CLI locally for detailed errors. Paths supplied as arguments stay on the local m
 
 | Tool | Required arguments | Behavior |
 |---|---|---|
+<a id="tool-diagnose"></a>
+
 | `diagnose` | `input`, `out` | Rank parts; return the anonymous report. |
+<a id="tool-diagnose_narrow"></a>
+
 | `diagnose_narrow` | `input`, `out` | Rank, isolate, and bisect; resume from checkpoints; return signature, known-problem advice, and recipe. |
+<a id="tool-convert_part"></a>
+
 | `convert_part` | `input`, `part` | Try a numbered part and discard output geometry. |
+<a id="tool-stop_at_feature"></a>
+
 | `stop_at_feature` | `input`, `part`, `feature` | Try history through that feature; 0 tries stored shape only. |
+<a id="tool-same_failure"></a>
+
 | `same_failure` | `input`, `out` | Check a small rebuild against the original signature in out. |
+<a id="tool-make_report"></a>
+
 | `make_report` | `input`, `out` | Write the checked small file and anonymous facts to a local ZIP; send nothing. |
 
 All except `make_report` accept `time_limit` (whole seconds or, for example, `30s` or `5m`) and a positive
@@ -1132,6 +1158,8 @@ All except `make_report` accept `time_limit` (whole seconds or, for example, `30
 The other tools use the existing diagnose, narrow, same-failure, and made-report schemas,
 with local `paths` omitted. No tool submits a report. The local report ZIP has the fixed
 name `diagnose/dutchman-report.zip` under `out`; ask the user to review it before sharing.
+<a id="tool-doctor"></a>
+
 Use `doctor` for folder checks, as described below.
 
 See the [paste-in prompt](troubleshooting.md#diagnose-with-an-assistant).
@@ -1160,6 +1188,8 @@ by signature. Checkpoints, converted designs, and the local key stay in `out`.
 
 `diagnose` also accepts `step_path`, `part`, `memory_mb`, and `narrow`. Its anonymous
 `report` includes the STEP comparison; `narrow: true` returns the same recipe and
+<a id="tool-compare_step"></a>
+
 known-problem results as `diagnose_narrow`. Both ranking tools and `compare_step` accept
 `memory_mb` (at least 256) as an alternative to `memory_limit_mb`; supply only one.
 `compare_step` takes `input`, optional `step_path`, `part`, `time_limit`, and either
@@ -1181,9 +1211,13 @@ pairs never enter the tool result.
 
 <a id="report-preview-and-sending"></a>
 Converted files are reportable too. For lost features, wrong placement, or missing colors,
+<a id="tool-report_preview"></a>
+
 call `report_preview` with a fresh `folder`, the file's diagnostic `report_id`, its
 `source_format` (for example `f3d`) and `signature: "converted-with-problem"`. This prepares
 an anonymous summary without opening or sending the design. Review the returned `metadata`
+<a id="tool-report_submit"></a>
+
 with the user, then call `report_submit` with `choice: "summary"` only after consent.
 There is no description field in the supported anonymous envelope; use the private DM
 or GitHub form for a description without private names or paths.
@@ -1194,6 +1228,8 @@ The CLI equivalents are `dutchman report --folder FOLDER --report-id ID --source
 `report_preview` takes `folder` and, for a new report, `report_id`, `source_format`
 and `signature`. Reuse the diagnostic file id. The result shows parts and sizes,
 never bundle contents or claim secrets. `metadata` shows the exact summary envelope with
+<a id="tool-extract_repro"></a>
+
 default consent. Use the folder saved by `extract_repro` to
 preview a proven bundle; a new report without a bundle offers summary. Nothing is sent.
 `report_submit` takes `folder`, `choice` (`bundle` or `summary`), `public_test`
@@ -1214,6 +1250,8 @@ Its **Send** button becomes **Retry** after a delivery failure.
 
 `extract_repro` takes absolute `input` and `out` paths, with optional `time_limit` and
 `memory_limit_mb` as for diagnose. It cuts, proves, and shrinks a local reproduction bundle
+<a id="tool-verify_repro"></a>
+
 without narrowing. `verify_repro` takes the absolute `folder` containing the saved
 `bundle.json.gz` and `prepared.json` and rechecks its signature. Both return anonymous
 results: availability or reproduction status, sizes, signature hash, and the manifest;
@@ -1299,6 +1337,8 @@ existing named loss and final STEP geometry; region holes use closed-boundary
 containment and closed-form line/conic intersections, never area or finite samples.
 
 ## Fetch an Onshape snapshot
+
+<a id="tool-onshape_fetch"></a>
 
 `onshape_fetch` accepts `document_url` (required), `out` (optional file path),
 `version` (optional immutable Onshape version ID), `bearer_token_file` (optional private

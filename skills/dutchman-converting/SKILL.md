@@ -152,7 +152,7 @@ An Info note counts bodies left out from other configurations and names the save
 bodies with unknown membership stay.
 
 Dutchman converts native CAD files into SolidCraft designs. Use the `dutchman-mcp` tools when
-they are connected (`inspect`, `contents`, `convert`, `convert_all`, `formats`, `repro`); otherwise run the
+they are connected ([`inspect`](../../docs/mcp.md#tool-inspect), [`contents`](../../docs/mcp.md#tool-contents), [`convert`](../../docs/mcp.md#tool-convert), [`convert_all`](../../docs/mcp.md#tool-convert_all), [`formats`](../../docs/mcp.md#tool-formats), [`repro`](../../docs/mcp.md#tool-repro)); otherwise run the
 `dutchman` command with `--json`. Both return the same reports, described in Dutchman's
 `docs/json.md`.
 
@@ -162,7 +162,7 @@ to lose: the report says, at Info level, “This part holds an imported solid; t
 feature history to bring over”. A part made only of stored geometry is geometry without
 history, with no flattened-history warning.
 
-For `convert`, `convert-all`, `inspect`, and `watch`, progress goes to stderr: stage and
+For [`convert`](../../docs/mcp.md#tool-convert), `convert-all`, [`inspect`](../../docs/mcp.md#tool-inspect), and `watch`, progress goes to stderr: stage and
 design updates plus a still-working heartbeat every five seconds with elapsed time.
 `--json` makes these `dutchman.progress/1` JSON lines; parse stdout as the final report
 (or the existing watch-event stream). `--quiet` suppresses progress. Desktop file cards
@@ -278,7 +278,7 @@ The core slices components in parallel and reuses identical empty holder models.
 parts prepare independently and enter the design in the original order, preserving the
 design and loss order; worker failures retry serially. Native decoding remains serial.
 Batch `jobs` limits simultaneous files, while `threads` limits part workers per file.
-The CLI equivalent is `--threads N` on `convert`, `convert-all`, and `watch`.
+The CLI equivalent is `--threads N` on [`convert`](../../docs/mcp.md#tool-convert), `convert-all`, and `watch`.
 `no_memory_check` does not remove the part-worker memory cap.
 
 Use `preset: "standard"` by default. `fast` keeps geometry at the selected placements,
@@ -290,7 +290,7 @@ under `history` explaining the choice. `history: false` (also `import_only: true
 history stay; with joints off, the selected placements stay. FreeCAD output honors history
 only, not the sketch or joint choices.
 
-Before a costly conversion, call `convert` with `dry_run: true`; omit `output` if desired.
+Before a costly conversion, call [`convert`](../../docs/mcp.md#tool-convert) with `dry_run: true`; omit `output` if desired.
 This pre-reads metadata and bounded ZIP directory information without decoding or
 writing. Read `estimate` (`peak_bytes`, integer `seconds`, fractional `seconds_exact`, legacy `band`, `memory_band`, nullable `time_band`, or `null`), `choices`
 (`preset`, `history`, `sketches`, `joints`), and `fits` (boolean or unknown `null`).
@@ -351,15 +351,15 @@ workers, reduced for dense parts or a large retained preparation queue.
   user decide what to share; suggest a small design they made themselves for the purpose.
 - **Use absolute paths.** Paths are on the machine running the server; a relative one is read
   against the server's working directory.
-- **Don't overwrite without asking.** `convert` replaces an existing output file and
-  `convert_all` replaces same-named designs in `out_dir`. Write to a new file or folder
+- **Don't overwrite without asking.** [`convert`](../../docs/mcp.md#tool-convert) replaces an existing output file and
+  [`convert_all`](../../docs/mcp.md#tool-convert_all) replaces same-named designs in `out_dir`. Write to a new file or folder
   (for example `converted/` next to the originals) unless the user said otherwise.
 - **Say "convert", not "import".** The result is a SolidCraft design; the user's file is not
   changed.
 
 ## 1. Check the format
 
-Call `formats` for the installed build's formats, status `words` and `converts`.
+Call [`formats`](../../docs/mcp.md#tool-formats) for the installed build's formats, status `words` and `converts`.
 Its `level` adds cadmpeg's published headline (`L0`–`L9`), or `null` when none is
 published; reader status still determines whether conversion can be attempted.
 Fusion, Inventor, SolidWorks parts, FreeCAD, CATIA, NX, Creo View, Alibre Design, Rhino, ACIS, STEP, OpenSCAD scripts and offline Onshape bundles
@@ -390,7 +390,7 @@ It reads Altium `.PcbDoc` / `.PrjPcb` and KiCad 9 and 10 `.kicad_pcb` boards (fi
 version 20241229 or later). Open older KiCad boards in KiCad 9 or 10 and save first.
 Settings can update the module into the per-user modules folder.
 
-What the installed build converts is what its `formats` says; check it rather than this
+What the installed build converts is what its [`formats`](../../docs/mcp.md#tool-formats) says; check it rather than this
 list when unsure.
 
 For anything else, don't try workarounds such as renaming the file. Tell the user plainly:
@@ -418,7 +418,7 @@ For anything else, don't try workarounds such as renaming the file. Tell the use
 
 ## 2. Inspect first
 
-Call `inspect` with `input`. It writes nothing. Read:
+Call [`inspect`](../../docs/mcp.md#tool-inspect) with `input`. It writes nothing. Read:
 
 - `conversion.possible` and `conversion.reason`: whether conversion can succeed and why it
   cannot. `ok: true` means inspection succeeded, even when conversion is impossible.
@@ -490,7 +490,7 @@ part has one body. Its history won't carry across (the fillet's input edges can'
 so you'll get the solid shape without the feature history."
 
 When someone asks what a file holds (its bodies, its features, its parameters) or which
-features would carry across, call `contents` with `input`. It writes nothing, runs no
+features would carry across, call [`contents`](../../docs/mcp.md#tool-contents) with `input`. It writes nothing, runs no
 SolidCraft, and returns `dutchman.contents/1`. Verdicts target the newest SolidCraft
 release known to the build, without looking for an installed CLI:
 
@@ -507,7 +507,7 @@ with records already present in child parts counted once.
 - `parameters.items`: `name`, `value` with `unit` (`mm`, `deg`, or none), `expression` as the
   source wrote it, and the owning `feature`.
 
-Like `inspect`, its reply holds the file's private names: keep it local.
+Like [`inspect`](../../docs/mcp.md#tool-inspect), its reply holds the file's private names: keep it local.
 
 Sheet-metal histories map base flanges and full-edge flanges on unchanged rectangular base
 sheets when their own input-edge midpoint, tangent, and vertices prove the pick. Fixed
@@ -526,7 +526,7 @@ A bend without its mapped attached plate remains blocked.
 
 ## 3. Convert
 
-- One file: `convert` with `input` and `output` (ending in `.sc`; legacy `.solidcraft`
+- One file: [`convert`](../../docs/mcp.md#tool-convert) with `input` and `output` (ending in `.sc`; legacy `.solidcraft`
   and `.solvecraft` names also work). Default names use `.solidcraft` for targets before
   SolidCraft 0.25.1.
 - Folder outputs keep paths relative to each input folder, so `in/ProjectA/part.f3d`
@@ -535,12 +535,12 @@ A bend without its mapped attached plate remains blocked.
   into an explicit output folder reuses the paths and replaces designs unless overwrite
   is disabled. Identical companions are reused; edited companions cause a conflict and
   are kept. Single-file output paths are unchanged.
-- Many files or a folder: `convert_all` with `inputs` and `out_dir`. One failure does not stop
+- Many files or a folder: [`convert_all`](../../docs/mcp.md#tool-convert_all) with `inputs` and `out_dir`. One failure does not stop
   the rest; the call is an error when any file failed, and each file has its own report in
   `results`.
   Designs and the default log go inside `out_dir`; optional `journal`, `report_anon`, and
   `report_key` files go to their specified paths, which may be outside it.
-- `solidcraft_version: "0.25.1"` (CLI `--solidcraft-version 0.25.1` on `convert`,
+- `solidcraft_version: "0.25.1"` (CLI `--solidcraft-version 0.25.1` on [`convert`](../../docs/mcp.md#tool-convert),
   `convert-all`, or `watch`) chooses the target release. It must be x.y.z and at least
   0.18.2. The default is the found CLI's version capped at the default, else the default
   (currently 0.60), even with CLI `--no-verify` or MCP `verify: false`.
@@ -564,7 +564,7 @@ original opens in its CAD program, point the user to Dutchman's
 form (for a whole library, the **Library test report** form and
 `docs/testing-your-library.md`). It asks for the format, the versions, the operating system,
 what was expected and what happened, and an anonymous report for that one file:
-`convert_all` with only that file in `inputs` and a `report_anon` path (or `dutchman
+[`convert_all`](../../docs/mcp.md#tool-convert_all) with only that file in `inputs` and a `report_anon` path (or `dutchman
 convert-all --out-dir converted --report-anon report-anon.json /abs/part.f3d`). The user
 reads that report before pasting it; ordinary JSON, logs, the journal, the key, and the salt
 stay private. The issue goes on Dutchman even when the report says
@@ -596,8 +596,8 @@ design rebuilt by hand, or their GitHub login for a pull request).
 Only synthetic files, anonymous reports, and code may be shared after review and permission.
 
 When conversion hangs or gets killed, enable a live diagnostic log **before** retrying:
-MCP `convert`/`convert_all` accept `diagnostics: "/abs/run.jsonl"`, or
-`diagnostics_default: true` for an automatically named log. CLI `convert`, `convert-all`,
+MCP [`convert`](../../docs/mcp.md#tool-convert)/[`convert_all`](../../docs/mcp.md#tool-convert_all) accept `diagnostics: "/abs/run.jsonl"`, or
+`diagnostics_default: true` for an automatically named log. CLI [`convert`](../../docs/mcp.md#tool-convert), `convert-all`,
 and `watch` accept `--diagnostics PATH` or `--diagnostics-default`. Explicit files append;
 default folders retain ten timestamp logs. They are Windows
 `%LOCALAPPDATA%\Dutchman\diagnostics\`, macOS `~/Library/Logs/Dutchman/`, and Linux
@@ -657,7 +657,7 @@ Never remove or change the quarantine attribute.
   flag; numerical `eval` includes hidden editable bodies in its body count and totals.
   Compare the visible bodies with the source's final bodies.
 - For full history or an import, check `body_count` against `geometry.bodies` from
-  `inspect`, that no timeline entry has an `error` or meshing warning, and that area
+  [`inspect`](../../docs/mcp.md#tool-inspect), that no timeline entry has an `error` or meshing warning, and that area
   and volume are plausible for the part (ask
   the user for a known dimension if you have nothing to compare with).
 - A face-count difference alone does not establish a defect: SolidCraft can merge faces on
@@ -902,8 +902,8 @@ joints are reported while stored placements are retained.
 
 ### FreeCAD output (experimental)
 
-When FreeCAD is the requested destination, pass `to: "freecad"` to `convert` or
-`convert_all`; use an output path ending in `.FCMacro` for a single conversion. The CLI
+When FreeCAD is the requested destination, pass `to: "freecad"` to [`convert`](../../docs/mcp.md#tool-convert) or
+[`convert_all`](../../docs/mcp.md#tool-convert_all); use an output path ending in `.FCMacro` for a single conversion. The CLI
 form is `dutchman convert INPUT --to freecad -o OUTPUT.FCMacro`. This does not require the
 FreeCAD input feature. Tell the user to run the result in FreeCAD with **Macro > Macros… >
 Execute**, or `freecadcmd OUTPUT.FCMacro`, then save the document as `.FCStd` if needed.
@@ -997,7 +997,7 @@ says the retry was not needed. Do not suggest repeating a long decode to bypass 
 
 Use this when a conversion fails and the original file must stay private.
 
-1. Run `dutchman repro FILE --out FRESH_FOLDER`, or MCP `repro` with `input` and `out`.
+1. Run `dutchman repro FILE --out FRESH_FOLDER`, or MCP [`repro`](../../docs/mcp.md#tool-repro) with `input` and `out`.
    A kit with `status: no_failure_to_reproduce` means this conversion succeeded; stop
    and explain that there is no failure to reproduce in this run.
 2. Read `kit/anonymous.json` and `kit/next-steps.md`. Use `kit/local-key.json` only in
@@ -1008,7 +1008,7 @@ Use this when a conversion fails and the original file must stay private.
    Do not read, upload or paste the original design, geometry, ordinary logs or journals.
 3. Explain the stage, finding-code set, counts and narrowing limits. Coach one CAD step
    at a time using `next-steps.md`: start a new design, build a simple body, save it,
-   and rerun `repro` into another fresh folder. Let the user do the native CAD operations
+   and rerun [`repro`](../../docs/mcp.md#tool-repro) into another fresh folder. Let the user do the native CAD operations
    unless they have asked for local CAD automation. Do not claim a feature caused a
    geometry check merely because it references the final body.
 4. Compare each candidate with the original anonymous report. Keep the same failure
@@ -1039,7 +1039,7 @@ synthetic example and a prompt usable with any chat assistant or MCP client.
 
 ## Project inputs
 
-`convert_all` accepts ZIP projects in `inputs`, using private bounded extraction (10,000
+[`convert_all`](../../docs/mcp.md#tool-convert_all) accepts ZIP projects in `inputs`, using private bounded extraction (10,000
 entries, 4 GiB). It reads Inventor and SolidWorks assembly references, converts assemblies
 no other assembly references with their project parts, then converts unused parts. Adjacent same-name
 STEP exports are fallbacks when native conversion fails. Read the batch `plan` and the
@@ -1055,20 +1055,20 @@ the ZIP directory is allocated; entry budgets count every declared entry.
 
 ### Anonymous narrowing and rebuilds
 
-Use MCP `diagnose_narrow(input, out)` to rank, isolate and bisect with checkpoints. Results
+Use MCP [`diagnose_narrow(input, out)`](../../docs/mcp.md#tool-diagnose_narrow) to rank, isolate and bisect with checkpoints. Results
 include a numbered recipe for Fusion, Inventor, SolidWorks and FreeCAD and any exact shipped
 known-failure advice. Prefer a workaround when one is reported. For individual trials use
-`convert_part(input, part, neighbors?)` and `stop_at_feature(input, part, feature,
-neighbors?)`; output geometry is discarded. Trial feature 0 keeps stored shape only.
-`diagnose(input, out)` ranks without narrowing. These tools accept `time_limit` and
+[`convert_part(input, part, neighbors?)`](../../docs/mcp.md#tool-convert_part) and [`stop_at_feature(input, part, feature,
+neighbors?)`](../../docs/mcp.md#tool-stop_at_feature); output geometry is discarded. Trial feature 0 keeps stored shape only.
+[`diagnose(input, out)`](../../docs/mcp.md#tool-diagnose) ranks without narrowing. These tools accept `time_limit` and
 `memory_limit_mb`; their responses exclude names, paths and geometry.
 
 Ask the user to rebuild the candidate recipe with simple round sizes. Run
-`same_failure(input=<small file>, out=<original results>)`, explain any differences, and
-only then `make_report(input=<checked small file>, out=<original results>)`. The ZIP is
+[`same_failure(input=<small file>, out=<original results>)`](../../docs/mcp.md#tool-same_failure), explain any differences, and
+only then [`make_report(input=<checked small file>, out=<original results>)`](../../docs/mcp.md#tool-make_report). The ZIP is
 local at `out/diagnose/dutchman-report.zip` and contains geometry. Do not read the design,
 local-key.json or the ZIP into model context. Have the user review it locally and choose
-what to share. No diagnostic tool sends anything. Use `doctor` for folder checks, as described below.
+what to share. No diagnostic tool sends anything. Use [`doctor`](../../docs/mcp.md#tool-doctor) for folder checks, as described below.
 
 ## Folder doctor and matching STEP
 
@@ -1087,17 +1087,17 @@ numbers; child holders do not. Solid regions reduced to open sheets add a counte
 Degraded geometry line; intended sheets do not. Doctor includes anonymous placement
 counts and findings for empty placements and solids reduced to sheets.
 
-For a folder or ZIP, use MCP `doctor` (`input`, `out`, optional `jobs`, total `memory_mb`,
+For a folder or ZIP, use MCP [`doctor`](../../docs/mcp.md#tool-doctor) (`input`, `out`, optional `jobs`, total `memory_mb`,
 per-part `time_limit`, `step_path`, `part`) or `dutchman doctor FOLDER --out CHECKED
 --jobs 2 --memory-mb 8192 --json`. Repeat the same command to resume. Only top-level
 `report.json` is anonymous; checkpoints, the local key and converted designs stay private.
 Findings group signatures locally with counts; broad categories are candidates only.
 
-MCP `diagnose` accepts `input`, `out`, optional `narrow`, `step_path`, `part`,
+MCP [`diagnose`](../../docs/mcp.md#tool-diagnose) accepts `input`, `out`, optional `narrow`, `step_path`, `part`,
 `time_limit`, `memory_mb` (or `memory_limit_mb`, never both). Durations accept whole
 seconds or strings such as `30s`. `narrow: true` retains the recipe and known-problem
-results of `diagnose_narrow`; ordinary diagnosis returns an anonymous `report` wrapper.
-`compare_step` accepts the same measurement arguments without
+results of [`diagnose_narrow`](../../docs/mcp.md#tool-diagnose_narrow); ordinary diagnosis returns an anonymous `report` wrapper.
+[`compare_step`](../../docs/mcp.md#tool-compare_step) accepts the same measurement arguments without
 `out` or `narrow`. CLI: `dutchman diagnose FILE --step EXPORT.step --out CHECKED`.
 Unambiguous same-name adjacent STEP exports are discovered automatically. Tool output
 contains anonymous numbers only. STEP body numbers differ from assembly diagnose part
@@ -1118,7 +1118,7 @@ snapshot pairs may accompany flags when SolidCraft supports them; never attach t
 to an anonymous public report. A file check's Target part buttons save a local target.
 
 For a converted result with missing features, wrong placement or missing colors, use a
-fresh report folder with `report_preview`, the diagnostic file id, source format and
+fresh report folder with [`report_preview`](../../docs/mcp.md#tool-report_preview), the diagnostic file id, source format and
 `signature: "converted-with-problem"`. Review its `metadata`; submit only summary after
 explicit consent. CLI users can preview with `dutchman report --folder FOLDER --report-id ID
 --source-format f3d --signature converted-with-problem` and send after review with
@@ -1136,9 +1136,9 @@ Partial history says **Partly converted**; geometry-only or flattened results sa
 degraded content needs review.
 Failure narrowing is for failed files.
 
-For report sending, call `report_preview` first and show the user the choices, part
+For report sending, call [`report_preview`](../../docs/mcp.md#tool-report_preview) first and show the user the choices, part
 roles and sizes. Never show or transmit bundle contents through an assistant. Call
-`report_submit` with `explicit_yes: true` only after the user's explicit yes to that
+[`report_submit`](../../docs/mcp.md#tool-report_submit) with `explicit_yes: true` only after the user's explicit yes to that
 report, its bundle/summary choice and separate public-test permission. The public-test
 box defaults false. Whole-file sending uses the private Discord steps. On delivery failure
 keep the local report; retry later only when the user asks. **Review and send report** opens
@@ -1153,9 +1153,9 @@ app cannot be inferred. The build version is included alongside this information
 
 When no proven bundle exists choose summary or the private Discord steps.
 
-For a check failure, `dutchman diagnose INPUT --bundle --out OUT` or MCP `extract_repro`
-cuts and proves a private local fragment without narrowing. MCP `verify_repro` rechecks
-the saved report folder. Review `report_preview`: it shows only the manifest, roles and
+For a check failure, `dutchman diagnose INPUT --bundle --out OUT` or MCP [`extract_repro`](../../docs/mcp.md#tool-extract_repro)
+cuts and proves a private local fragment without narrowing. MCP [`verify_repro`](../../docs/mcp.md#tool-verify_repro) rechecks
+the saved report folder. Review [`report_preview`](../../docs/mcp.md#tool-report_preview): it shows only the manifest, roles and
 sizes. Bundles contain numeric geometry and default to the bundle choice when available.
 Obtain explicit consent for sending. The complete multipart request must fit 25 MiB, including metadata and overhead;
 bundles reserve 64 KiB below that cap. Check `bundle_sendable` in the preview and
@@ -1209,11 +1209,11 @@ the saved report or the log. The paths, the report and any reproduction geometry
 do not upload files or file an issue without the person's permission, and ask before
 sending anything anywhere.
 
-If a local MCP client is already connected, optional `read_report(input)` reads the same
+If a local MCP client is already connected, optional [`read_report(input)`](../../docs/mcp.md#tool-read_report) reads the same
 saved report without decoding; `.sc` resolves to the adjacent `.report.json` and explicit
 `.failed.json` works too. It returns every original field plus `loss_groups` entries with
 `code`, `stage`, `count`, and original `losses`. Unlike anonymous diagnostic tools, this
-local tool returns private paths, names and messages, like `convert` and `inspect`.
+local tool returns private paths, names and messages, like [`convert`](../../docs/mcp.md#tool-convert) and [`inspect`](../../docs/mcp.md#tool-inspect).
 Keep the report and reply local; do not put them in an issue or remote assistant.
 
 ### Assembly placements
@@ -1273,7 +1273,7 @@ decode.
 
 ## Onshape fetch
 
-For the user's own Onshape document, `onshape_fetch` or
+For the user's own Onshape document, [`onshape_fetch`](../../docs/mcp.md#tool-onshape_fetch) or
 `dutchman onshape fetch URL --out FILE --max-calls 50 --json` saves raw API responses
 in a private `.onshape-bundle`; it does not convert CAD. Inputs are `document_url`,
 optional `out`, `version` (immutable version ID), `bearer_token_file` (local path), `max_calls`, and `min_interval`. Read
@@ -1375,8 +1375,8 @@ See [the JSON report reference](../../docs/json.md) for the matching values.
 
 ## Counts-only anonymous reports
 
-Use `--report-counts --report-anon FILE` with `convert` or `convert-all` to write
-`dutchman.report-counts/1`. For MCP `convert_all`, set `report_counts: true` and
+Use `--report-counts --report-anon FILE` with [`convert`](../../docs/mcp.md#tool-convert) or `convert-all` to write
+`dutchman.report-counts/1`. For MCP [`convert_all`](../../docs/mcp.md#tool-convert_all), set `report_counts: true` and
 `report_anon` to the destination. This opt-in profile holds counts and fixed categories;
 it has no messages, file IDs, names, paths, dimensions or geometry. It cannot use
 `report_salt` or `report_key`. Source version bands remain `unknown` when unavailable.
@@ -1401,9 +1401,9 @@ Library planning outcomes used by preflight keep empty output ids with
 
 A design is stood up by default when its source states Y-up, or when a SolidWorks
 part or assembly has no recorded axis and uses its Y-up convention; `--keep-axes` never
-rotates. Use `--stand-up` with `convert` or `convert-all` to always rotate a design +90°
-about +X, so its +Y axis becomes SolidCraft's +Z axis. For MCP `convert` and
-`convert_all`, use `stand_up: true` or `no_stand_up: true`; the two options
+rotates. Use `--stand-up` with [`convert`](../../docs/mcp.md#tool-convert) or `convert-all` to always rotate a design +90°
+about +X, so its +Y axis becomes SolidCraft's +Z axis. For MCP [`convert`](../../docs/mcp.md#tool-convert) and
+[`convert_all`](../../docs/mcp.md#tool-convert_all), use `stand_up: true` or `no_stand_up: true`; the two options
 cannot be combined. This changes the saved design's orientation, while history
 checks use the source coordinates.
 

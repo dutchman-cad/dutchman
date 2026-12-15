@@ -51,7 +51,10 @@ Copy-Item -Recurse dutchman\skills\dutchman-converting $HOME\.claude\skills\
 ## Maintaining
 
 When a tool, an argument, a report field or a message these files describe changes, update
-them in the same pull request.
+them in the same pull request. The `skills` integration test checks command and option
+names against clap; `skills_name_registered_mcp_tools` checks tool links against the
+server’s registered tools. Link MCP tool references to `docs/mcp.md#tool-NAME` so
+the check can distinguish tools from report fields and SolidCraft tools.
 
 The [SolidCraft component front end](../docs/plugin.md) uses a host-drawn options form and
 returns SolidCraft's loss report with `dutchman.plugin.loss/1` details; the conversion skill's CLI/MCP workflow is unchanged.
