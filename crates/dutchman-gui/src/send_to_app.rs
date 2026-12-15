@@ -610,9 +610,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Unlinked.sc");
         synthetic_design(&path, "solidcraft-container/1");
-        let mut design = Design::open_with_time_formatter(path, |_| {
-            Some("Nov 28 14:02".into())
-        });
+        let mut design = Design::open_with_time_formatter(path, |_| Some("Nov 28 14:02".into()));
         design.locale = Locale::De;
         let mut harness = egui_kittest::Harness::builder()
             .with_size(egui::vec2(1280.0, 800.0))
