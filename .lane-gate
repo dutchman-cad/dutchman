@@ -1,0 +1,2 @@
+-p dutchman
+test inspect_json_fields_are_documented
