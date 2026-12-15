@@ -742,7 +742,19 @@ fn formats_json_matches_golden() {
     let out = dutchman(&["formats", "--json"]);
     assert!(out.status.success(), "{out:?}");
     assert!(out.stderr.is_empty(), "{out:?}");
-    let actual = String::from_utf8(out.stdout).unwrap();
+    // The circuit-board and FreeCAD rows follow optional build features (docs/json.md,
+    // "Fields that vary by build"), so their status and wording are left out of the golden.
+    let mut report: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    for row in report["formats"].as_array_mut().unwrap() {
+        if matches!(
+            row["id"].as_str(),
+            Some("module_board" | "freecad_document")
+        ) {
+            row["status"] = "varies by build".into();
+            row["converts"] = "varies by build".into();
+        }
+    }
+    let actual = serde_json::to_string_pretty(&report).unwrap() + "\n";
     let golden =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/formats.golden.json");
     if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
