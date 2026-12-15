@@ -7,8 +7,11 @@ converted, what was written (editable history or geometry), which features did n
 losses as Info, Degraded, or Dropped, with a link to download its design. Repeated losses of
 one kind share a line with their count ("13 notes: …"); the JSON report keeps each one. When
 the server has no `solidcraft-cli`, the page says so once, above the cards. **Download all** gets
-every design in one zip. The page waits for the final results; it does not stream conversion
-stages, design counts, or elapsed-time heartbeats.
+every design in one zip. After the upload is saved, the browser opens a job page that says “Still working” while
+conversion runs or waits its turn. It checks again automatically; refreshing or reopening
+that address does not submit another conversion. Keep the job address to return to the
+results. It does not stream conversion stages or design counts. The JSON upload API
+continues to wait for the final report.
 
 It converts exactly as `dutchman convert-all` does, each file in a process of its own, stopped
 when it runs past its time or memory limit. Uploads and designs stay on the server, and are

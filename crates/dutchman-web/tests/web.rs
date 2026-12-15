@@ -90,6 +90,75 @@ fn text(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 
+/// Wait only in tests that assert the finished page.
+async fn finished_page(app: &Router, uri: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            let response = send(app, get(uri)).await;
+            if !response.1.contains_key(header::REFRESH) {
+                return response;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[cfg(debug_assertions)]
+#[tokio::test]
+async fn slow_conversion_survives_refresh_without_a_second_job() {
+    use std::time::Duration;
+    let data = tempfile::tempdir().unwrap();
+    let app = dutchman_web::router(Config {
+        data_dir: data.path().to_path_buf(),
+        base_path: "/dutchman".to_owned(),
+        conversion_delay: Duration::from_secs(2),
+        ..Config::default()
+    });
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let (status, headers, _) = tokio::time::timeout(
+        Duration::from_secs(1),
+        send(
+            &app,
+            post(
+                "/dutchman/convert",
+                form(&[], &[("files", "cube.f3d", cube)]),
+            ),
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, StatusCode::SEE_OTHER);
+    let uri = format!("/dutchman/{}", headers[header::LOCATION].to_str().unwrap());
+    for _ in 0..3 {
+        let (status, headers, body) = send(&app, get(&uri)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(headers[header::REFRESH], "2");
+        assert_eq!(headers[header::CACHE_CONTROL], "no-store");
+        assert!(text(&body).contains("Still working"));
+        assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 1);
+    }
+    let (status, headers, body) = finished_page(&app, &uri).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!headers.contains_key(header::REFRESH));
+    assert!(text(&body).contains("1 converted, 0 failed"));
+    assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 1);
+    let before = std::fs::read_dir(data.path())
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap()
+        .path()
+        .join("report.json");
+    let modified = std::fs::metadata(&before).unwrap().modified().unwrap();
+    let _ = finished_page(&app, &uri).await;
+    assert_eq!(
+        std::fs::metadata(before).unwrap().modified().unwrap(),
+        modified
+    );
+}
+
 #[tokio::test]
 async fn the_page_offers_the_formats_that_convert() {
     let data = tempfile::tempdir().unwrap();
@@ -178,7 +247,7 @@ async fn the_form_redirects_to_its_results_and_failures_are_shown() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     let location = headers[header::LOCATION].to_str().unwrap().to_owned();
     assert!(location.starts_with("jobs/"), "{location}");
-    let (status, _, page) = send(&app, get(&format!("/{location}"))).await;
+    let (status, _, page) = finished_page(&app, &format!("/{location}")).await;
     assert_eq!(status, StatusCode::OK);
     let page = text(&page);
     assert!(page.contains("0 converted, 1 failed"), "{page}");
@@ -591,7 +660,7 @@ async fn a_base_path_serves_every_page_under_it() {
     assert_eq!(status, StatusCode::SEE_OTHER);
     let location = headers[header::LOCATION].to_str().unwrap().to_owned();
     assert!(location.starts_with("jobs/"), "{location}");
-    let (status, _, page) = send(&app, get(&format!("/dutchman/{location}"))).await;
+    let (status, _, page) = finished_page(&app, &format!("/dutchman/{location}")).await;
     assert_eq!(status, StatusCode::OK);
     let page = text(&page);
     let link = page
@@ -757,7 +826,7 @@ async fn a_failed_file_offers_the_private_steps_with_its_message() {
     let upload = form(&[], &[("files", "Secret.f3d", b"not a design".to_vec())]);
     let (_, headers, _) = send(&app, post("/convert", upload)).await;
     let location = headers[header::LOCATION].to_str().unwrap().to_owned();
-    let (_, _, page) = send(&app, get(&format!("/{location}"))).await;
+    let (_, _, page) = finished_page(&app, &format!("/{location}")).await;
     let page = text(&page);
     for wanted in [
         "Join our Discord",
