@@ -565,17 +565,15 @@ Mac with labels `self-hosted`, `macOS`, `dutchman-release`; do not put these lab
 runners used by other repositories. `scripts/assign-release-mac.py` assigns at most
 one job per online, idle runner, with GUI compilation first, then the other native
 links, then architecture archives and the universal disk image. All remaining jobs
-use GitHub. Fork pull requests cannot receive a slot. Another active release or CI
-run is treated conservatively as a reservation. This is a snapshot, not a lease:
-keep these runners dedicated to release builds and disable them for maintenance.
+use GitHub. Fork pull requests cannot receive a slot, and neither does a run that
+starts while another release build is active. This is a snapshot, not a lease: keep
+these runners dedicated to release builds.
 
-The runner-list API requires repository administration read access. If the workflow
-token cannot list runners, configure secret `MAC_RUNNER_TOKEN` with that read access
-and Actions read access; use a narrowly scoped repository token. Without it, or on
-any lookup error or truncated response, we use GitHub. The token is passed only to
-the Ubuntu selector, never to the Mac build jobs.
+`MAC_RELEASE_ONLINE` is the number of those runners that are online and idle, kept
+current by the fleet like `FLYER_ONLINE`. A workflow token cannot list runners, so an
+unset or unreadable value counts as none and every job uses GitHub.
 
-Before enabling the variable, provision the following on both runner images:
+Before enabling the variable, provision the following on each Mac:
 
 - Apple silicon macOS with full Xcode selected by `xcode-select`, its licence accepted,
   and SDK/linker support for Apple silicon and Intel. We use the selected developer
@@ -591,7 +589,7 @@ Before enabling the variable, provision the following on both runner images:
   keychain creation is needed. No build step requires sudo. The sudo commands in
   the generated installation instructions are text for the user, not CI commands.
 
-Each Mac job clears the checkout before checkout and in an `always()` final step,
+On our own Macs each job clears the checkout before checkout and in an `always()` final step,
 uses a fresh temporary home, and places Cargo builds outside the checkout. It also
 removes its temporary home, Cargo and Rust homes and build files on exit. Runner
 administration must additionally install job-start/job-completed cleanup hooks (or
@@ -601,9 +599,10 @@ forced termination or host failure. Do not return an interrupted runner to servi
 until that cleanup completes. No signing secrets belong on this account.
 
 `Retry unacquired release jobs` observes completed `Release builds` runs for RC tags.
-On attempt 1 only, we rerun failed jobs if there is at least one unsuccessful job
-and every unsuccessful job was cancelled with no runner and zero steps. A real
-failure, skipped job, or cancellation after runner assignment prevents a retry.
+On attempt 1 only, we rerun the failed jobs if at least one job was cancelled with no
+runner and zero steps and every other job passed. Jobs skipped because they need the
+dropped one, and the `required` summary job, don't count against it. A real failure, or
+a job cancelled after it got a runner, prevents a retry.
 Attempt 2 never retries itself. Only this observer grants `actions: write`; it uses
 trusted default-branch scripts and never executes code or artifacts from the
 completed run. Manual investigation remains necessary for all other cancellations.

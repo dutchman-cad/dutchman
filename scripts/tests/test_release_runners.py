@@ -17,15 +17,11 @@ retry = load('rerun-unacquired-release')
 
 
 class ReleaseMac(unittest.TestCase):
-    def assign(self, count=1, **changes):
-        env = dict(MAC_RELEASE='1', EVENT='push', GITHUB_REPOSITORY='we/repo', GITHUB_RUN_ID='1')
+    def assign(self, count=1, runs=(), **changes):
+        env = dict(MAC_RELEASE='1', MAC_RELEASE_ONLINE=str(count), EVENT='push',
+                   GITHUB_REPOSITORY='we/repo', GITHUB_RUN_ID='1')
         env.update(changes)
-        def read(path):
-            if '/runners?' in path:
-                return dict(total_count=count, runners=[dict(status='online', busy=False,
-                    labels=[dict(name=n) for n in mac.LABELS])] * count)
-            return dict(total_count=0, workflow_runs=[])
-        return mac.assign(env, read)
+        return mac.assign(env, lambda path: dict(total_count=len(runs), workflow_runs=list(runs)))
 
     def test_capacity_and_priority(self):
         for count in range(12):
@@ -40,23 +36,18 @@ class ReleaseMac(unittest.TestCase):
     def test_lookup_failure(self):
         def fail(path):
             raise OSError('offline')
-        self.assertEqual(mac.assign(dict(MAC_RELEASE='1', EVENT='push'), fail), [])
+        env = dict(MAC_RELEASE='1', MAC_RELEASE_ONLINE='1', EVENT='push')
+        self.assertEqual(mac.assign(env, fail), [])
 
-    def test_busy_offline_and_other_release(self):
-        env = dict(MAC_RELEASE='1', EVENT='push', GITHUB_RUN_ID='1')
-        for status, busy in [('offline', False), ('online', True)]:
-            def read(path):
-                if '/runners?' in path:
-                    return dict(total_count=1, runners=[dict(status=status, busy=busy,
-                        labels=[dict(name=n) for n in mac.LABELS])])
-                return dict(total_count=0, workflow_runs=[])
-            self.assertEqual(mac.assign(env, read), [])
-        def reserved(path):
-            if '/runners?' in path:
-                return dict(total_count=1, runners=[dict(status='online', busy=False,
-                    labels=[dict(name=n) for n in mac.LABELS])])
-            return dict(total_count=1, workflow_runs=[dict(id=2, path='.github/workflows/release-build.yml')])
-        self.assertEqual(mac.assign(env, reserved), [])
+    def test_unknown_count_means_none(self):
+        for value in ('', '0', '-1', 'two'):
+            self.assertEqual(self.assign(MAC_RELEASE_ONLINE=value), [])
+
+    def test_only_another_release_holds_the_mac(self):
+        release = dict(id=2, path='.github/workflows/release-build.yml')
+        self.assertEqual(self.assign(runs=[release]), [])
+        self.assertEqual(self.assign(runs=[dict(release, id=1)]), mac.JOBS[:1])
+        self.assertEqual(self.assign(runs=[dict(id=3, path='.github/workflows/ci.yml')]), mac.JOBS[:1])
 
 
 class RetryRelease(unittest.TestCase):
@@ -66,6 +57,13 @@ class RetryRelease(unittest.TestCase):
 
     def test_dropped_jobs(self):
         self.assertTrue(retry.should_rerun(self.run, [self.drop, dict(status='completed', conclusion='success')]))
+
+    def test_what_a_dropped_job_takes_down_with_it(self):
+        jobs = [self.drop, dict(status='completed', conclusion='success', name='plan'),
+                dict(status='completed', conclusion='failure', name='required'),
+                dict(status='completed', conclusion='skipped', name='build')]
+        self.assertTrue(retry.should_rerun(self.run, jobs))
+        self.assertFalse(retry.should_rerun(self.run, jobs[1:]))
 
     def test_real_failure(self):
         self.assertFalse(retry.should_rerun(self.run, [self.drop, dict(status='completed', conclusion='failure')]))

@@ -4,7 +4,6 @@ import json
 import os
 import subprocess
 
-LABELS = {'self-hosted', 'macOS', 'dutchman-release'}
 # Compile jobs dominate packaging time; GUI links are the slowest.
 JOBS = [f'{target}/{program}' for program in
         ('dutchman-gui', 'dutchman', 'dutchman-mcp', 'dutchman-sync')
@@ -25,12 +24,11 @@ def assign(env, read=api):
     if env.get('HEAD_REPO', repo) != repo:
         return []
     try:
-        runners = read(f'repos/{repo}/actions/runners?per_page=100')
-        if runners['total_count'] >= 100:
+        # Online, idle release Macs, kept current from outside: a job's token cannot list
+        # runners. Unset or not a number counts as none.
+        idle = int(env.get('MAC_RELEASE_ONLINE') or 0)
+        if idle < 1:
             return []
-        idle = sum(r['status'] == 'online' and r['busy'] is False and
-                   LABELS <= {label['name'] for label in r['labels']}
-                   for r in runners['runners'])
         # Outputs are not visible through the jobs API. Treat another active release
         # as a reservation, even before its matrix jobs appear. Includes queued runs.
         for status in ('queued', 'in_progress', 'waiting', 'pending', 'requested'):
@@ -38,8 +36,8 @@ def assign(env, read=api):
             if runs['total_count'] >= 100:
                 return []
             if any(str(r['id']) != env.get('GITHUB_RUN_ID') and
-                   (r['path'] == '.github/workflows/release-build.yml' or
-                    r['path'] == '.github/workflows/ci.yml') for r in runs['workflow_runs']):
+                   r['path'] == '.github/workflows/release-build.yml'
+                   for r in runs['workflow_runs']):
                 return []
         return JOBS[:idle]
     except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):

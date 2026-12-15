@@ -118,7 +118,8 @@ jobs:
         id: mac
         env:
           MAC_RELEASE: ${{ vars.MAC_RELEASE }}
-          GH_TOKEN: ${{ secrets.MAC_RUNNER_TOKEN || github.token }}
+          MAC_RELEASE_ONLINE: ${{ vars.MAC_RELEASE_ONLINE }}
+          GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           TARGETS: ${{ inputs.targets }}
@@ -188,8 +189,9 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates curl git build-essential \
             pkg-config python3 libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
             libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+      # Only a reused Mac needs this; GitHub's start clean and keep their build cache.
       - name: Start a clean Mac job
-        if: runner.os == 'macOS'
+        if: runner.environment == 'self-hosted'
         shell: bash
         run: |
           set -euo pipefail
@@ -217,7 +219,7 @@ jobs:
           targets: ${{ matrix.platform.target }}
       - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.3
         with:
-          cache-targets: ${{ runner.os != 'macOS' }}
+          cache-targets: ${{ runner.environment != 'self-hosted' }}
           shared-key: release-${{ matrix.platform.target }}
           save-if: false
       - name: Build one program or the updater test harness
@@ -254,7 +256,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 3
       - name: Clean Mac job files
-        if: always() && runner.os == 'macOS'
+        if: always() && runner.environment == 'self-hosted'
         shell: bash
         run: |
           python3 - <<'PYMAC'
@@ -269,7 +271,6 @@ jobs:
                           else:
                               child.unlink()
           PYMAC
-
 
   build:
     needs: [plan, native-build]
@@ -409,8 +410,9 @@ jobs:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
     runs-on: ${{ contains(fromJSON(needs.plan.outputs.mac_jobs), format('archive/{0}', matrix.target)) && fromJSON('["self-hosted", "macOS", "dutchman-release"]') || 'macos-latest' }}
     steps:
+      # Only a reused Mac needs this; GitHub's start clean and keep their build cache.
       - name: Start a clean Mac job
-        if: runner.os == 'macOS'
+        if: runner.environment == 'self-hosted'
         shell: bash
         run: |
           set -euo pipefail
@@ -439,10 +441,10 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           pattern: native-${{ matrix.target }}-*
-          path: ${{ env.CARGO_TARGET_DIR }}/${{ matrix.target }}/release
+          path: ${{ env.CARGO_TARGET_DIR || 'target' }}/${{ matrix.target }}/release
           merge-multiple: true
       - name: Restore executable permissions
-        run: chmod +x "$CARGO_TARGET_DIR"/${{ matrix.target }}/release/dutchman*
+        run: chmod +x "${CARGO_TARGET_DIR:-target}"/${{ matrix.target }}/release/dutchman*
       - name: Package
         run: |
           version=$(cargo metadata --format-version 1 --no-deps \
@@ -450,7 +452,7 @@ jobs:
           if [[ '${{ matrix.target }}' == x86_64-apple-darwin ]]; then
             export SKIP_RUN=1
           fi
-          archive=$(scripts/package-archive.sh ${{ matrix.target }} "dutchman-${version}-${{ matrix.target }}" "v$version" "$CARGO_TARGET_DIR/${{ matrix.target }}/release")
+          archive=$(scripts/package-archive.sh ${{ matrix.target }} "dutchman-${version}-${{ matrix.target }}" "v$version" "${CARGO_TARGET_DIR:-target}/${{ matrix.target }}/release")
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
       - name: Smoke packaged electronics board conversion
         shell: bash
@@ -469,8 +471,8 @@ jobs:
             dist/${{ env.ARCHIVE }}.sha256
           retention-days: 30
 
-  # Reuse the checked archives for the universal archive and disk image; no second Rust build.      - name: Clean Mac job files
-        if: always() && runner.os == 'macOS'
+      - name: Clean Mac job files
+        if: always() && runner.environment == 'self-hosted'
         shell: bash
         run: |
           python3 - <<'PYMAC'
@@ -486,13 +488,14 @@ jobs:
                               child.unlink()
           PYMAC
 
-
+  # Reuse the checked archives for the universal archive and disk image; no second Rust build.
   macos:
     needs: [plan, macos-build]
     runs-on: ${{ contains(fromJSON(needs.plan.outputs.mac_jobs), 'universal') && fromJSON('["self-hosted", "macOS", "dutchman-release"]') || 'macos-latest' }}
     steps:
+      # Only a reused Mac needs this; GitHub's start clean and keep their build cache.
       - name: Start a clean Mac job
-        if: runner.os == 'macOS'
+        if: runner.environment == 'self-hosted'
         shell: bash
         run: |
           set -euo pipefail
@@ -545,7 +548,7 @@ jobs:
             dist/*.dmg.sha256
           retention-days: 30
       - name: Clean Mac job files
-        if: always() && runner.os == 'macOS'
+        if: always() && runner.environment == 'self-hosted'
         shell: bash
         run: |
           python3 - <<'PYMAC'
@@ -560,7 +563,6 @@ jobs:
                           else:
                               child.unlink()
           PYMAC
-
 
   plugin:
     needs: plan

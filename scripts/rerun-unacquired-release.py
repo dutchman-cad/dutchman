@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Retry an RC once only when all unsuccessful jobs never acquired a runner."""
+"""Retry a release candidate once when its only fault is jobs that no machine picked up."""
 import json
 import os
 import re
@@ -12,11 +12,17 @@ def should_rerun(run, jobs):
             not re.fullmatch(r'v.*-rc\..+', run.get('head_branch', '')) or
             not jobs or any(j.get('status') != 'completed' for j in jobs)):
         return False
-    unsuccessful = [j for j in jobs if j.get('conclusion') != 'success']
-    return bool(unsuccessful) and all(
-        j.get('conclusion') == 'cancelled' and j.get('runner_name') in ('', None)
-        and j.get('runner_id') in (0, None) and j.get('steps') == []
-        for j in unsuccessful)
+    dropped = [j for j in jobs if never_started(j)]
+    # A dropped job skips the jobs that need it and fails the summary job. Neither is a fault of
+    # its own; every other job must have passed.
+    others = [j for j in jobs if not never_started(j) and j.get('conclusion') != 'skipped'
+              and j.get('name') != 'required']
+    return bool(dropped) and all(j.get('conclusion') == 'success' for j in others)
+
+
+def never_started(job):
+    return (job.get('conclusion') == 'cancelled' and job.get('runner_name') in ('', None)
+            and job.get('runner_id') in (0, None) and job.get('steps') == [])
 
 
 def main():
