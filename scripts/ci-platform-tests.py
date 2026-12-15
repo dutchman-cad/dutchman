@@ -27,8 +27,9 @@ MODULES = re.compile(r'^crates/dutchman/src/(?:onshape(?:/|\.rs$)|share_|report_
 
 
 def changed_lines(before, after):
-    return [line[2:] for line in difflib.ndiff(before.splitlines(), after.splitlines())
-            if line.startswith(('- ', '+ '))]
+    matcher = difflib.SequenceMatcher(None, before.splitlines(), after.splitlines(), autojunk=False)
+    return [line for tag, a, b, c, d in matcher.get_opcodes() if tag != 'equal'
+            for line in matcher.a[a:b] + matcher.b[c:d]]
 
 
 def windows_required(path, before, after):
