@@ -120,6 +120,16 @@ impl Curve {
             (Self::Line(a, b), Self::Line(c, d)) => {
                 !near(a, b) && ((near(a, c) && near(b, d)) || (near(a, d) && near(b, c)))
             }
+            // CADIR angles need not share a parameter origin. A full-turn
+            // offset describes the same bounded arc, including its direction.
+            // Require exact periodic equality here; nearby arcs are not duplicates.
+            (Self::Round(c, r, a, b, closed), Self::Round(d, s, x, y, other_closed)) => {
+                c == d
+                    && r == s
+                    && closed == other_closed
+                    && (a - x).rem_euclid(TAU) == 0.
+                    && (b - y).rem_euclid(TAU) == 0.
+            }
             _ => self == other,
         }
     }

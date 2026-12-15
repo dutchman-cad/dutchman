@@ -3174,3 +3174,113 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
     assert!(error.contains("cut-list"), "{error}");
     assert!(error.contains("body-producing"), "{error}");
 }
+
+#[test]
+fn fragment_closure_uses_only_the_uniquely_selected_cadir_boundary() {
+    use std::f64::consts::{PI, TAU};
+    let line = |a: (f64, f64), b: (f64, f64)| {
+        json!({"kind":"line","value":{"start":{"u":a.0,"v":a.1},
+            "end":{"u":b.0,"v":b.1}}})
+    };
+    let arc = |x: f64, a: f64, b: f64| {
+        json!({"kind":"arc","value":{"center":{"u":x,"v":0.},
+            "radius":2.,"start":a,"end":b}})
+    };
+    let pick = |i: usize, k: u64, n: u64| {
+        json!({"entity":format!("test:design:sketch-entity#closure{i}"),
+            "fragment":{"index":k,"count":n}})
+    };
+    let square = |gap: f64| {
+        vec![
+            line((0., 0.), (4., 0.)),
+            line((4. + gap, 0.), (4., 4.)),
+            line((4., 4.), (0., 4.)),
+            line((0., 4.), (0., 0.)),
+        ]
+    };
+    let four: Vec<_> = (0..4).map(|i| pick(i, 0, 1)).collect();
+    let mut duplicate = square(0.);
+    duplicate.push(line((4., 0.), (0., 0.)));
+    let mut duplicate_picks = four.clone();
+    duplicate_picks.push(pick(4, 0, 1));
+    let mut junction = square(0.);
+    junction.push(line((4., 0.), (6., -2.)));
+    let mut ambiguous = four.clone();
+    ambiguous.push(pick(4, 0, 1));
+    let mut two_regions = square(0.);
+    two_regions.extend([
+        line((4., 0.), (6., -2.)),
+        line((6., -2.), (6., 0.)),
+        line((6., 0.), (4., 0.)),
+    ]);
+    let cases = vec![
+        (
+            "two regions sharing a vertex",
+            two_regions,
+            (0..7).map(|i| pick(i, 0, 1)).collect(),
+            false,
+        ),
+        ("reversed duplicate", duplicate, duplicate_picks, true),
+        (
+            "periodic duplicate arc",
+            vec![
+                arc(0., 0., PI),
+                arc(0., TAU, TAU + PI),
+                line((-2., 0.), (2., 0.)),
+            ],
+            vec![pick(0, 0, 1), pick(1, 0, 1), pick(2, 0, 1)],
+            true,
+        ),
+        (
+            "tangent arcs",
+            vec![
+                arc(0., PI / 2., 3. * PI / 2.),
+                arc(4., -PI / 2., PI / 2.),
+                line((0., -2.), (4., -2.)),
+                line((4., 2.), (0., 2.)),
+            ],
+            four.clone(),
+            true,
+        ),
+        ("sub-tolerance gap", square(5e-8), four.clone(), true),
+        ("above-tolerance gap", square(2e-7), four.clone(), false),
+        ("unselected T branch", junction.clone(), four.clone(), true),
+        ("selected T branch", junction, ambiguous, false),
+        (
+            "trimmed carrier",
+            vec![
+                line((0., 0.), (8., 0.)),
+                line((4., 0.), (4., 4.)),
+                line((4., 4.), (0., 4.)),
+                line((0., 4.), (0., 0.)),
+            ],
+            vec![pick(0, 0, 2), pick(1, 0, 1), pick(2, 0, 1), pick(3, 0, 1)],
+            true,
+        ),
+    ];
+    for (name, geometries, boundary, accepted) in cases {
+        let (sketch, _) = square_sketch(1, 1);
+        let entities = geometries
+            .into_iter()
+            .enumerate()
+            .map(|(i, geometry)| {
+                json!({"id":format!("test:design:sketch-entity#closure{i}"),"sketch":sketch_id(1),
+                    "definition":{"kind":"free","value":geometry},
+                    "roles":[],"native_options":{},"source_settings":{}})
+            })
+            .collect();
+        let mut op = extrude(1, Some(blind(3.)), new_body());
+        op["value"]["profile"] = json!({"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[{"target":{"kind":"sketch_region",
+                "value":{"sketch":sketch_id(1),"region":{"outer":boundary,"holes":[]}}}}]}});
+        let mut ir = design_only(vec![feature(1, name, op)], vec![(sketch, entities)], None);
+        let mut report = Report::default();
+        let written = project(&mut ir, &mut report).unwrap();
+        assert_eq!(
+            written.unprojected == 0,
+            accepted,
+            "{name}: {:?}",
+            report.losses()
+        );
+    }
+}
