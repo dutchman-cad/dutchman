@@ -36,6 +36,10 @@ name that feature for each kind.
 
 ## Parts (`.sldprt`)
 
+If a part ends early or its storage header cannot be read, Dutchman says the file
+looks incomplete. Open the original in SolidWorks, save it again, and convert the
+saved copy. The reader detail comes from cadmpeg and is kept for diagnosis.
+
 A solid region with closed internal voids goes through the STEP fallback as one solid with
 its cavities. When cadmpeg cannot write a void or the outer shell as a closed shell, the
 region is refused with a named solid/void relationship reason, because separate shell imports

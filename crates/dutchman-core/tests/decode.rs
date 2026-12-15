@@ -641,3 +641,60 @@ fn solidworks_synthetic_parts_and_assemblies_report_y_up_convention() {
         assert!(!dutchman_core::Orientation::KeepAxes.stands_up(found));
     }
 }
+
+#[test]
+fn solidworks_truncated_parts_explain_how_to_recover() {
+    let bytes = std::fs::read(fixture("solidworks_cube.sldprt")).unwrap();
+    for end in [0, 1, 8, 64, 511, 512, 1024, bytes.len() / 2] {
+        let error = read_bytes(
+            Format::SolidWorksPart,
+            Path::new("cut.SLDPRT"),
+            &bytes[..end],
+            &mut Report::default(),
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("looks incomplete"),
+            "cut at {end}: {message}"
+        );
+        assert!(
+            message.contains("save it again"),
+            "cut at {end}: {message}"
+        );
+        assert!(
+            !message.to_lowercase().contains("invalid"),
+            "cut at {end}: {message}"
+        );
+    }
+}
+
+#[test]
+fn solidworks_damaged_storage_headers_explain_how_to_recover() {
+    let original = std::fs::read(fixture("solidworks_cube.sldprt")).unwrap();
+    // Damage the storage signature and header fields in memory only.
+    for offset in [0, 4, 8] {
+        let mut bytes = original.clone();
+        bytes[offset] ^= 0xff;
+        let error = read_bytes(
+            Format::SolidWorksPart,
+            Path::new("header.SLDPRT"),
+            &bytes,
+            &mut Report::default(),
+        )
+        .unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("looks incomplete"),
+            "header at {offset}: {message}"
+        );
+        assert!(
+            message.contains("save it again"),
+            "header at {offset}: {message}"
+        );
+        assert!(
+            !message.to_lowercase().contains("invalid"),
+            "header at {offset}: {message}"
+        );
+    }
+}
