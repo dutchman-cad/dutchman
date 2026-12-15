@@ -421,6 +421,8 @@ only unsupported files exits 0 and says "No designs were found," with a pointer 
 `dutchman formats` for the supported file extensions. `--jobs N` sets how many files
 only when every file converted, else 1. If a converter crashes or is killed, that file
 is recorded as failed and the batch continues with the next file. The message says
+only when every file converted, else 1. If a converter crashes or is killed before writing a complete report, that file
+is recorded as failed and the batch continues with the next file. For an unexplained crash or kill, the message says
 "the converter stopped unexpectedly; try --max-memory or report it". Set
 `--max-memory MB` to stop a worker before it exceeds that memory limit, or report
 repeated failures using an anonymous report. `--jobs N` sets how many files

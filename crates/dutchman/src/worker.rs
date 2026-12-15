@@ -290,6 +290,10 @@ pub fn run_if_worker() -> Option<ExitCode> {
         )
     });
     println!("{report}");
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DUTCHMAN_TEST_EXIT_AFTER_REPORT").is_some() {
+        return Some(ExitCode::from(3));
+    }
     Some(ExitCode::SUCCESS)
 }
 
@@ -933,17 +937,14 @@ fn convert_once(
         };
         let report = match stopped {
             Stopped::Exited(status) => match serde_json::from_str::<Value>(text.trim()) {
-                Ok(report) if status.success() && report.is_object() => report,
+                Ok(report) if report.is_object() => report,
                 _ => {
                     let printed = tail.lock().map(|tail| tail.clone()).unwrap_or_default();
                     let failed_design = reading
                         .lock()
                         .ok()
                         .and_then(|reading| reading.failed_design.clone());
-                    let (code, detail) = describe_exit(status, &printed, at);
-                    let mut message = format!(
-                        "the converter stopped unexpectedly; try --max-memory or report it. {detail}"
-                    );
+                    let (code, mut message) = describe_exit(status, &printed, at);
                     if let Some(design) = failed_design {
                         message.push_str(&format!(
                             "; a design inside the archive could not be read: {design}"
@@ -1052,10 +1053,15 @@ fn describe_exit(
         } else {
             format!(" {name}")
         };
+        let advice = if signal == 15 {
+            ""
+        } else {
+            "the converter stopped unexpectedly; try --max-memory or report it. "
+        };
         return (
             format!("signal_{signal}"),
             format!(
-                "the converter stopped unexpectedly (signal {signal}{named}{why}) while at the                  {stage} stage"
+                "{advice}the converter stopped unexpectedly (signal {signal}{named}{why}) while at the                  {stage} stage"
             ),
         );
     }
@@ -1077,10 +1083,15 @@ fn describe_exit(
                 .last()
                 .map(|line| format!(": {}", line.trim()))
                 .unwrap_or_default();
+            let advice = if printed.is_empty() {
+                "the converter stopped unexpectedly; try --max-memory or report it. "
+            } else {
+                ""
+            };
             (
                 format!("exit_{code}"),
                 format!(
-                    "the converter stopped unexpectedly (exit code {code}, no report{said}) while \
+                    "{advice}the converter stopped unexpectedly (exit code {code}, no report{said}) while \
                      at the {stage} stage"
                 ),
             )
