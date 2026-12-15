@@ -462,7 +462,7 @@ async fn convert_in(
         Problem::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             format!(
-                "Uploads are limited to {} MB. Convert fewer files at once.",
+                "Uploads are limited to {} MB. Convert fewer files at once, or convert large files locally with `dutchman convert input_file -o output.sc`.",
                 app.config.max_upload >> 20
             ),
         )

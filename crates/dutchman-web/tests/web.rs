@@ -307,6 +307,54 @@ async fn uploads_over_the_limit_are_refused() {
     assert!(text(&body).contains("Uploads are limited to"));
 }
 
+/// Generate the synthetic payload a chunk at a time, without allocating the whole upload.
+fn streamed_oversize_upload(uri: &str, field: &str) -> Request<Body> {
+    use tokio::io::AsyncReadExt as _;
+
+    let prefix = format!(
+        "--{BOUNDARY}\r\nContent-Disposition: form-data; name=\"{field}\"; filename=\"large.f3d\"\r\n\r\n"
+    );
+    let suffix = format!("\r\n--{BOUNDARY}--\r\n");
+    let reader = std::io::Cursor::new(prefix.into_bytes())
+        .chain(tokio::io::repeat(b'x').take(3 << 20))
+        .chain(std::io::Cursor::new(suffix.into_bytes()));
+    let mut request = post(uri, Vec::new());
+    *request.body_mut() = Body::from_stream(tokio_util::io::ReaderStream::new(reader));
+    request
+}
+
+#[tokio::test]
+async fn streamed_oversize_uploads_explain_the_limit_and_local_conversion() {
+    let data = tempfile::tempdir().unwrap();
+    let app = dutchman_web::router(Config {
+        data_dir: data.path().to_path_buf(),
+        max_upload: 1 << 20,
+        ..Config::default()
+    });
+    for uri in ["/convert", "/api/convert"] {
+        // A file hits the configured payload limit; an ignored field hits the outer
+        // multipart body limit (which allows an extra MB for multipart overhead).
+        for field in ["files", "ignored"] {
+            let (status, headers, body) = send(&app, streamed_oversize_upload(uri, field)).await;
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{}", text(&body));
+            let message = if uri == "/api/convert" {
+                assert_eq!(headers[header::CONTENT_TYPE], "application/json");
+                let problem: Value = serde_json::from_slice(&body).unwrap();
+                problem["error"].as_str().unwrap().to_owned()
+            } else {
+                text(&body)
+            };
+            assert!(message.contains("Uploads are limited to 1 MB."), "{message}");
+            assert!(message.contains("convert large files locally"), "{message}");
+            assert!(
+                message.contains("dutchman convert input_file -o output.sc"),
+                "{message}"
+            );
+            assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
+        }
+    }
+}
+
 #[tokio::test]
 async fn downloads_stay_inside_their_job() {
     let data = tempfile::tempdir().unwrap();
