@@ -249,14 +249,13 @@ impl Includes {
                 "more than {MAX_INCLUDES} included files; Dutchman reads at most that many"
             ));
         }
-        let missing = |this: &mut Self| {
-            this.skip(
-                LIBRARY_MISSING,
-                format!("`{name}` is not in the script's folder. Copy it next to the script to convert what it adds; the modules it defines are left out"),
-            )
+        let missing = || {
+            Err(format!(
+                "`{name}` could not be read from the script's folder. Copy the missing file next to the script and try again"
+            ))
         };
         let Ok(found) = std::fs::canonicalize(root.join(relative)) else {
-            return missing(self);
+            return missing();
         };
         if !found.starts_with(&root) {
             return self.skip(
@@ -265,13 +264,13 @@ impl Includes {
             );
         }
         let Ok(file) = std::fs::File::open(&found) else {
-            return missing(self);
+            return missing();
         };
         let Ok(meta) = file.metadata() else {
-            return missing(self);
+            return missing();
         };
         if !meta.is_file() {
-            return missing(self);
+            return missing();
         }
         let mut bytes = Vec::new();
         if file
@@ -279,7 +278,7 @@ impl Includes {
             .read_to_end(&mut bytes)
             .is_err()
         {
-            return missing(self);
+            return missing();
         }
         if bytes.len() as u64 > MAX_INCLUDE_BYTES {
             return Err(format!(
@@ -349,7 +348,7 @@ mod tests {
         let path = script(
             dir.path(),
             "main.scad",
-            "include <part.scad>\nuse <MCAD/boxes.scad>\ninclude <../outside.scad>\ninclude </etc/passwd>\npeg();\n",
+            "include <part.scad>\ninclude <../outside.scad>\ninclude </etc/passwd>\npeg();\n",
         );
         let (model, report) = convert(&path);
         let document = model.unwrap().openscad.unwrap();
@@ -359,7 +358,6 @@ mod tests {
             .iter()
             .filter_map(|loss| loss.code.as_deref())
             .collect();
-        assert!(codes.contains(&LIBRARY_MISSING), "{codes:?}");
         assert_eq!(
             codes
                 .iter()
@@ -368,6 +366,24 @@ mod tests {
             2,
             "{codes:?}"
         );
+    }
+
+    #[test]
+    fn missing_include_and_use_name_the_file_and_line() {
+        let dir = tempfile::tempdir().unwrap();
+        for directive in ["include", "use"] {
+            let path = script(
+                dir.path(),
+                "main.scad",
+                &format!(
+                    "// Synthetic missing dependency.\n\n{directive} <missing.scad>\ncube(2);\n"
+                ),
+            );
+            let (model, _) = convert(&path);
+            let error = model.err().unwrap().to_string();
+            assert!(error.contains("missing.scad"), "{error}");
+            assert!(error.contains("line 3,"), "{error}");
+        }
     }
 
     #[test]
