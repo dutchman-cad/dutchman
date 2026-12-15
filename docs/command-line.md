@@ -222,6 +222,11 @@ with its status (`mapped`, `not_needed`, `left_out`, or `blocked`, with the reas
 blocked one), and the loss report. `inspect --json` prints the same as a
 `dutchman.inspect/1` report.
 
+If the format is recognized but cannot be read yet, plain-text `inspect` says
+“not supported yet,” names the format, and points to `dutchman formats` and
+[the supported formats](formats.md). An unknown extension gets the same support
+pointers. Both refusals exit with code `1`; a successful inspection exits with `0`.
+
 ## List what a file holds: contents
 
 `contents` reads a file and lists its bodies, its feature timeline and its parameters, with
