@@ -978,7 +978,7 @@ fn complete_step_cube_still_reads() {
 }
 
 #[test]
-fn step_without_solids_or_surfaces_does_not_write_a_design() {
+fn step_without_solids_or_surfaces_says_what_it_lacks() {
     struct RecordingWriter(std::cell::Cell<bool>);
     impl dutchman_core::Writer for RecordingWriter {
         fn extension(&self) -> &'static str {
@@ -1010,15 +1010,24 @@ fn step_without_solids_or_surfaces_does_not_write_a_design() {
         let path = scratch(&format!("no_solids_{name}.step"), text.as_bytes());
         let output = path.with_extension("sc");
         let writer = RecordingWriter(std::cell::Cell::new(false));
-        let error = dutchman_core::convert(&path, &output, &writer).unwrap_err();
-        let message = error.to_string();
+        // Nothing readable is an error and writes nothing; readable points or curves convert
+        // with the same advice in the report.
+        let message = match dutchman_core::convert(&path, &output, &writer) {
+            Err(error) => {
+                assert!(!writer.0.get());
+                assert!(!output.exists());
+                error.to_string()
+            }
+            Ok(report) => {
+                assert!(writer.0.get());
+                format!("{:?}", report.losses())
+            }
+        };
         assert!(
             message.contains("No solids or surfaces were found"),
             "{message}"
         );
         assert!(message.contains("Export solid bodies"), "{message}");
-        assert!(!writer.0.get());
-        assert!(!output.exists());
     }
 }
 

@@ -1738,6 +1738,5 @@ incomplete and asks you to export it again from the source application. The
 message keeps cadmpeg's explanation, including the line where reading stopped
 when cadmpeg supplies one.
 
-STEP files containing only points, curves, or empty assembly records cannot produce a design.
-Conversion reports that no solids or surfaces were found and leaves the final output unwritten.
-Export solid bodies or surfaces from the source CAD program, then convert the new STEP file.
+When a STEP file holds no solids or surfaces, only points, curves, or empty assembly records,
+Dutchman says so in the error or the conversion report. Export solid bodies or surfaces from the source CAD program, then convert the new STEP file.
