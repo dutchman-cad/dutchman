@@ -87,7 +87,9 @@ fn tools_list_matches_golden() {
                "clientInfo": {"name": "test", "version": "0"}}),
     );
     let mut server_info = init["result"]["serverInfo"].clone();
-    assert!(server_info["version"].as_str().is_some_and(|v| !v.is_empty()));
+    assert!(server_info["version"]
+        .as_str()
+        .is_some_and(|v| !v.is_empty()));
     server_info["version"] = json!("<version>");
     client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
     let listed = client.request("tools/list", json!({}));
@@ -138,8 +140,7 @@ fn convert_timeout_names_the_limit_and_leaves_no_output() {
     assert!(message.contains("DUTCHMAN_DESIGN_TIME_LIMIT"), "{message}");
     assert!(message.contains("more minutes"), "{message}");
     assert!(message.contains("convert again"), "{message}");
-    let text: Value =
-        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    let text: Value = serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
     assert_eq!(&text, report);
     assert!(!output.exists());
     assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
