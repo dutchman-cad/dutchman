@@ -224,7 +224,7 @@ saved configuration. Bodies with unknown membership are kept. No schema fields c
 
 `convert --json`, `convert-all --json`, `inspect --json`, `contents --json`, and `watch --json` write progress
 as one JSON object per line on stderr.
-Stdout remains the existing final report (or watch-event stream), with no progress objects
+Stdout remains the existing final report, with no progress objects
 embedded or appended.
 `--quiet` suppresses progress. Stage changes, running-step changes, and design completions emit events immediately;
 a running read or conversion also emits a heartbeat every five seconds. Events are ordered per file;
@@ -1358,8 +1358,8 @@ one stops the features after it; `contents` names the check and goes on mapping 
 
 ## Watch events: `dutchman.watch-event/1`
 
-`dutchman watch INBOX --out-dir DIR --json` streams newline-delimited JSON, one object
-per completed attempt. There is no enclosing array or final batch report. Each object has:
+`dutchman watch INBOX --out-dir DIR --json` writes events as newline-delimited JSON
+on stderr, one object per completed attempt. Each event has:
 
 | Field | Meaning |
 |---|---|
@@ -2550,3 +2550,17 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+## Watch and Sync results
+
+With `--json`, every command writes exactly one JSON document to stdout. Progress,
+warnings, and Watch and Sync events go to stderr. Default text output is unchanged.
+Watch and Sync write a final result when they exit, including when no files need work:
+
+```json
+{"schema":"dutchman.watch/1","ok":true,"error":null}
+```
+
+Sync uses `dutchman.sync/1`. `ok` is false if work failed or the command could not run;
+`error` is a setup or service error string, or null. Per-file failures are described by
+the existing `dutchman.watch-event/1` and `dutchman.sync-event/1` events on stderr.

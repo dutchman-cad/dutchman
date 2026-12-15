@@ -610,6 +610,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(message) => {
+                    if json {
+                        print_json(&serde_json::json!({"ok": false, "error": message}));
+                    }
                     eprintln!("{message}");
                     ExitCode::FAILURE
                 }
@@ -1001,22 +1004,15 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        Command::Watch(command) => match dutchman::watch::run_with_progress(command, quiet) {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::FAILURE,
-            Err(err) => {
-                eprintln!("dutchman: {err}");
-                ExitCode::FAILURE
-            }
-        },
-        Command::Sync(command) => match dutchman::sync::run(&command) {
-            Ok(true) => ExitCode::SUCCESS,
-            Ok(false) => ExitCode::FAILURE,
-            Err(err) => {
-                eprintln!("dutchman: {err}");
-                ExitCode::FAILURE
-            }
-        },
+        Command::Watch(command) => {
+            let as_json = command.json;
+            let result = dutchman::watch::run_with_progress(command, quiet);
+            service_result("dutchman.watch/1", as_json, result)
+        }
+        Command::Sync(command) => {
+            let result = dutchman::sync::run(&command);
+            service_result("dutchman.sync/1", command.json, result)
+        }
         Command::External(args) => {
             let mut args = args.into_iter();
             let name = args.next().unwrap_or_default();
@@ -1827,6 +1823,24 @@ struct Output {
     json: bool,
     verbose: bool,
     quiet: bool,
+}
+
+fn service_result(schema: &str, as_json: bool, result: Result<bool, String>) -> ExitCode {
+    if as_json {
+        print_json(&serde_json::json!({
+            "schema": schema,
+            "ok": result.as_ref().is_ok_and(|ok| *ok),
+            "error": result.as_ref().err(),
+        }));
+    }
+    match result {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::FAILURE,
+        Err(error) => {
+            eprintln!("dutchman: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 fn share_failure(message: &str, as_json: bool) -> ExitCode {

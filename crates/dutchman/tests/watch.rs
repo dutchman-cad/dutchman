@@ -86,9 +86,10 @@ impl Drained {
 }
 
 fn events(output: &Output) -> Vec<serde_json::Value> {
-    String::from_utf8_lossy(&output.stdout)
+    String::from_utf8_lossy(&output.stderr)
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["schema"] == "dutchman.watch-event/1")
         .collect()
 }
 
@@ -114,7 +115,8 @@ fn nested_conversion_hash_restart_and_changed_content() {
     let progress: Vec<serde_json::Value> = std::str::from_utf8(&first.stderr)
         .unwrap()
         .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .filter(|event| event["schema"] == "dutchman.progress/1")
         .collect();
     assert!(!progress.is_empty());
     assert!(progress

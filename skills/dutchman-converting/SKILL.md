@@ -164,8 +164,8 @@ history, with no flattened-history warning.
 
 For `convert`, `convert-all`, `inspect`, and `watch`, progress goes to stderr: stage and
 design updates plus a still-working heartbeat every five seconds with elapsed time.
-`--json` makes these `dutchman.progress/1` JSON lines; parse stdout as the final report
-(or the existing watch-event stream). `--quiet` suppresses progress. Desktop file cards
+`--json` makes these `dutchman.progress/1` JSON lines; parse stdout as the final report.
+`--quiet` suppresses progress. Desktop file cards
 show the same information, with a determinate bar when the design total is known. Fusion
 `.f3z` updates show stage and elapsed time without a percentage; diagnostic member decode
 attempts can repeat and do not establish a unique design completion count. MCP and web conversions return only their final reports; no
@@ -940,8 +940,8 @@ Polling defaults to 5 seconds and settling to 10 seconds (`--interval`, `--settl
 conversion flags. The inbox is only read. Results and `dutchman.convert/1` report sidecars
 (`.report.json` or `.failed.json`) go under OUTPUT with relative folders preserved.
 Existing unrelated outputs are skipped. SHA-256 state in `.dutchman-watch.json` prevents
-retries of recorded content, including failures, after restart. `--json` is an NDJSON stream
-of `dutchman.watch-event/1`, not a batch report. Ctrl-C/SIGTERM allows running work a
+retries of recorded content, including failures, after restart. `--json` writes one final `dutchman.watch/1` result on stdout and streams
+`dutchman.watch-event/1` events on stderr. Ctrl-C/SIGTERM allows running work a
 30-second grace period and saves state. This command has no MCP counterpart.
 
 FreeCAD TechDraw drawing output is available from the CLI:
