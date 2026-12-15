@@ -2004,6 +2004,27 @@ mod tests {
     }
 
     #[test]
+    fn conversion_losses_repeat_in_json_and_text() {
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+        let dir = tempfile::tempdir().unwrap();
+        let writer = dutchman_solidcraft::SolidCraftWriter::new()
+            .verification(dutchman_solidcraft::Verification::Off);
+        let convert = |name: &str| {
+            let report = dutchman_core::convert(&input, &dir.path().join(name), &writer).unwrap();
+            let rows = losses(&report);
+            assert!(rows.as_array().unwrap().len() > 1);
+            (report.losses().to_vec(), json!({"losses": rows}))
+        };
+        let (first_losses, first) = convert("first.solidcraft");
+        let (second_losses, second) = convert("second.solidcraft");
+        assert_eq!(first_losses, second_losses);
+        assert_eq!(first, second);
+        assert_eq!(listed_losses(&first, true), listed_losses(&second, true));
+        assert_eq!(full_log(&first, "converted"), full_log(&second, "converted"));
+    }
+
+    #[test]
     fn placement_counts_accumulate_and_keep_fallbacks_separate() {
         use dutchman_core::{PartPositionCounts, PartPositions};
         let mut report = Report::default();
