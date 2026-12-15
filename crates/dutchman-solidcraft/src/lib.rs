@@ -52,10 +52,10 @@ use serde_json::{json, Value};
 
 pub use verify::{
     cached_solidcraft_version, chosen_cli, discover, find_cli, flatpak_app_of, search_report,
-    solidcraft_minor, solidcraft_status, solidcraft_version, target_loses_history, usable_cli,
-    version_timed_out, Discovery, NoCli, Place, SolidCraftVersion, Verification, VersionGate,
-    CLI_ENV, DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT, NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT,
-    VOLUME_TOLERANCE, WINDOW_OLDEST,
+    solidcraft_minor, solidcraft_status, solidcraft_version, target_loses_history,
+    target_version_notice, usable_cli, version_timed_out, Discovery, NoCli, Place,
+    SolidCraftVersion, Verification, VersionGate, CLI_ENV, DEFAULT_SOLIDCRAFT, DEFAULT_TIMEOUT,
+    NEWEST_SOLIDCRAFT, OLDEST_SOLIDCRAFT, VOLUME_TOLERANCE, WINDOW_OLDEST,
 };
 
 #[cfg(not(target_family = "wasm"))]
@@ -193,8 +193,14 @@ impl SolidCraftWriter {
         }
         #[cfg(not(target_family = "wasm"))]
         {
-            verify::usable_cli(verification)
-                .map(|path| std::sync::Arc::new(CliEvaluator::new(path)) as _)
+            let path = verify::usable_cli(verification)?;
+            if let Some(found) = verify::solidcraft_version(verification) {
+                if let Some(notice) = verify::target_version_notice(self.resolved_version(), &found)
+                {
+                    eprintln!("{notice}");
+                }
+            }
+            Ok(std::sync::Arc::new(CliEvaluator::new(path)) as _)
         }
         #[cfg(target_family = "wasm")]
         {
@@ -668,7 +674,7 @@ impl SolidCraftWriter {
     ) -> Result<Vec<u8>, Error> {
         let references = references.filter(|_| self.sketches);
         document::report_unmapped(model, references, report);
-        let design = container::Container::new(step.as_bytes())?;
+        let design = container::Container::for_model(model, step)?;
         let mut doc = document::import_design(model, design.step_blob(), self.should_stand_up());
         let looks = history::imported(model, step, report, false)?;
         document::import_looks(&mut doc, &looks);
@@ -712,7 +718,7 @@ impl SolidCraftWriter {
         let mut design = if live == Live::Whole {
             container::Container::empty()
         } else {
-            container::Container::new(step.as_bytes())?
+            container::Container::for_model(model, step)?
         };
         let mut history = history.clone();
         history.preserve_import_names();
@@ -2472,7 +2478,7 @@ impl Writer for SolidCraftWriter {
                 );
                 std::borrow::Cow::Borrowed(text.as_str())
             }
-            None => std::borrow::Cow::Owned(step::restate(model, report)?),
+            None => std::borrow::Cow::Owned(step::restate_for_imports(model, report)?),
         };
         let (bytes, outcome) = if self.import_only {
             report.push(
