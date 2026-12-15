@@ -3,6 +3,10 @@
 //! Exit codes: 0 when the design was converted (or inspected), 1 when it could not be, 2 for a
 //! usage error or memory-budget refusal. See `docs/json.md` for the `--json` reports.
 
+#[cfg(test)]
+#[path = "cli/guide_tests.rs"]
+mod guide_tests;
+
 use crate as dutchman;
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
