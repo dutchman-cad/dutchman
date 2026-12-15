@@ -4707,3 +4707,60 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+#[test]
+fn convert_refuses_the_input_as_explicit_output_without_writing() {
+    for replace in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("cube.f3d");
+        std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+        let original = std::fs::read(&input).unwrap();
+        let mut args = vec![
+            "convert",
+            input.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ];
+        if replace {
+            args.push("--replace");
+        }
+        let out = dutchman(&args);
+        assert!(!out.status.success());
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(message.contains("is the input file"), "{message}");
+        assert!(message.contains("will not be overwritten"), "{message}");
+        assert_eq!(std::fs::read(&input).unwrap(), original);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}
+
+#[test]
+fn convert_all_refuses_same_folder_and_extension_before_writing() {
+    for replace in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("synthetic.FCStd");
+        // A synthetic placeholder: refusal must happen before decoding or invoking FreeCAD.
+        let original = b"synthetic source that must remain untouched";
+        std::fs::write(&input, original).unwrap();
+        let journal = dir.path().join("journal.jsonl");
+        let mut args = vec![
+            "convert-all",
+            dir.path().to_str().unwrap(),
+            "--out-dir",
+            dir.path().to_str().unwrap(),
+            "--to",
+            "fcstd",
+            "--journal",
+            journal.to_str().unwrap(),
+        ];
+        if replace {
+            args.push("--replace");
+        }
+        let out = dutchman(&args);
+        assert!(!out.status.success());
+        let message = String::from_utf8_lossy(&out.stderr);
+        assert!(message.contains("is the input file"), "{message}");
+        assert!(message.contains("will not be overwritten"), "{message}");
+        assert_eq!(std::fs::read(&input).unwrap(), original);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+}

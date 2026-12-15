@@ -328,6 +328,12 @@ pub fn convert_all_with_progress(
     settings: &Settings,
     on_progress: &(dyn Fn(&Path, dutchman_core::ProgressEvent) + Send + Sync),
 ) -> Result<Value, String> {
+    // Refuse before creating diagnostics, a journal, or any output.
+    let mut proposed = plan(inputs, out_dir).jobs;
+    prepare_options(&mut proposed, options);
+    for job in &proposed {
+        crate::check_output_is_not_input(&job.input, &job.output)?;
+    }
     let owns_log = options.diagnostics_default && options.diagnostics.is_none();
     let mut prepared = options.clone();
     crate::diagnostics::prepare(&mut prepared, workers(settings.jobs))?;
@@ -372,6 +378,10 @@ fn convert_all_prepared(
         description: project_plan,
     } = plan(inputs, out_dir);
     prepare_options(&mut work, options);
+    // Refuse before numbering outputs, opening the journal, or starting any job.
+    for job in &work {
+        crate::check_output_is_not_input(&job.input, &job.output)?;
+    }
     let mut journal = match &settings.journal {
         Some(path) => Some(Journal::open(path)?),
         None => None,
