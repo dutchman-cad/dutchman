@@ -77,6 +77,49 @@ impl Client {
 }
 
 #[test]
+fn documented_tools_match_tools_list() {
+    let mut client = Client::start();
+    let response = client.request("tools/list", json!({}));
+    client.finish();
+    let names: Vec<&str> = response["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap())
+        .collect();
+    let docs = include_str!("../../../docs/mcp.md");
+    let table = docs
+        .split_once("| Tool | Arguments | Returns | Writes |\n")
+        .expect("docs/mcp.md must have a tools table")
+        .1
+        .split("\n\n")
+        .next()
+        .unwrap();
+    let documented: Vec<&str> = table
+        .lines()
+        .skip(1) // Table separator.
+        .map(|row| {
+            row.strip_prefix("| `")
+                .and_then(|cell| cell.split_once("` |"))
+                .expect("each tools table row must start with a backtick-quoted name")
+                .0
+        })
+        .collect();
+    assert_eq!(
+        documented, names,
+        "docs/mcp.md must follow tools/list exactly"
+    );
+    for name in names {
+        let heading = format!("### `{name}`");
+        assert_eq!(
+            docs.lines().filter(|line| *line == heading).count(),
+            1,
+            "docs/mcp.md must have exactly one section headed {heading}"
+        );
+    }
+}
+
+#[test]
 fn an_mcp_client_converts_through_dutchman() {
     let dir = tempfile::tempdir().unwrap();
     let mut client = Client::start();
