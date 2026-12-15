@@ -103,6 +103,11 @@ pinned cadmpeg encoders from `cadmpeg_ir::examples::unit_cube()`. Face names are
 as in cadmpeg's Rhino measured-geometry tests, because that writer does not carry face
 names. No generated interchange files are stored here.
 
+`dutchman/tests/mcp.rs::inspect_matches_cli_json_for_a_generated_step` also builds
+`cadmpeg_ir::examples::unit_cube()` with the pinned cadmpeg STEP encoder in a temporary
+folder. It compares the complete CLI inspection report with both MCP report representations;
+no external design or stored STEP fixture is used.
+
 The circular extrude-extent tests in `dutchman-solidcraft/tests/history.rs` build
 CADIR in Rust on cadmpeg's example cube, adding generic circle/arc/line trims and
 rigid placements. Their engine replay cases construct disc and half-disc sketches.

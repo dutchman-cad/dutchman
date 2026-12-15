@@ -115,6 +115,56 @@ fn convert_timeout_names_the_limit_and_leaves_no_output() {
 }
 
 #[test]
+fn inspect_matches_cli_json_for_a_generated_step() {
+    use cadmpeg_ir::codec::write::{target::TargetRequest, EncodeInput};
+    use cadmpeg_registry::{build_encoder, Format};
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cube.step");
+    let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    let encoder = build_encoder(Format::Step);
+    let (_, target) = encoder.targets().default().unwrap();
+    let plan = encoder
+        .plan(EncodeInput::new(&ir, None).with_target(TargetRequest::Explicit(target.id.as_str())))
+        .unwrap();
+    let mut bytes = Vec::new();
+    plan.write_to(&mut bytes).unwrap();
+    std::fs::write(&input, bytes).unwrap();
+
+    let output = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .args(["inspect", "--json"])
+        .arg(&input)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let cli: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(cli["schema"], "dutchman.inspect/1");
+    assert_eq!(cli["ok"], true);
+    assert_eq!(cli["geometry"]["bodies"], 1);
+    assert_eq!(cli["geometry"]["faces"], 6);
+    assert_eq!(cli["conversion"]["possible"], true);
+
+    let mut client = Client::start();
+    let init = client.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "test", "version": "0"}}),
+    );
+    assert!(init.get("error").is_none(), "{init}");
+    client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let reply = client.call("inspect", json!({"input": input}));
+    assert_eq!(reply["isError"], false, "{reply}");
+    // Only the documented MCP envelope differs; compare every report field and value.
+    assert_eq!(reply["structuredContent"], cli);
+    let content = reply["content"].as_array().unwrap();
+    assert_eq!(content.len(), 1);
+    assert_eq!(content[0]["type"], "text");
+    let text: Value = serde_json::from_str(content[0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(text, cli);
+    client.finish();
+}
+
+#[test]
 fn an_mcp_client_converts_through_dutchman() {
     let dir = tempfile::tempdir().unwrap();
     let mut client = Client::start();

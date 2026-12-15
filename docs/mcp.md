@@ -827,6 +827,11 @@ with `content` shortened to `…`.
 
 Inspect a file:
 
+The `inspect` report matches `dutchman inspect --json` for the same input and search
+options. MCP adds the JSON-RPC reply and tool-result envelope: `structuredContent`
+holds the report, `content` holds the same report as JSON text, and `isError` is
+true when the report's `ok` is false.
+
 ```json
 {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"inspect","arguments":{"input":"/home/me/designs/solidworks_cube.sldprt"}}}
 ```
