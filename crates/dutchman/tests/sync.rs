@@ -297,6 +297,63 @@ fn records_are_found_in_subfolders() {
 }
 
 #[test]
+fn sync_json_events_match_golden() {
+    let (dir, _input, _output) = converted();
+    for name in ["changed", "missing"] {
+        let input = dir.path().join(format!("in/{name}.f3d"));
+        let output = dir.path().join(format!("out/{name}.sc"));
+        std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+        let result = dutchman(&[
+            "convert",
+            "--json",
+            "--no-verify",
+            "--solidcraft-version",
+            "0.44.1",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+        ]);
+        assert!(result.status.success(), "{}", text(&result));
+    }
+    // A changed source whose design was edited must be reported without replacing it.
+    // This also exercises a failed event without depending on decoder error wording.
+    std::fs::write(dir.path().join("in/changed.f3d"), b"changed synthetic source").unwrap();
+    std::fs::write(dir.path().join("out/changed.sc"), b"edited synthetic design").unwrap();
+    std::fs::rename(
+        dir.path().join("in/missing.f3d"),
+        dir.path().join("missing-away.f3d"),
+    )
+    .unwrap();
+    let out = dir.path().join("out");
+    let before: Vec<_> = folder_listing(&out)
+        .iter()
+        .map(|name| (name.clone(), std::fs::read(out.join(name)).unwrap()))
+        .collect();
+
+    let result = sync(&dir, &["--json"]);
+    assert_eq!(result.status.code(), Some(1), "{}", text(&result));
+    let mut events: Vec<Value> = text(&result)
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let root = dir.path().to_string_lossy().replace('\\', "/");
+    for event in &mut events {
+        assert!(event["elapsed_ms"].is_u64(), "{event}");
+        event["elapsed_ms"] = 0.into();
+        for field in ["path", "message"] {
+            let value = event[field].as_str().unwrap().replace('\\', "/");
+            event[field] = value.replace(&root, "<ROOT>").into();
+        }
+    }
+    let expected: Vec<Value> =
+        serde_json::from_str(include_str!("fixtures/sync-events.golden.json")).unwrap();
+    assert_eq!(events, expected);
+    assert_eq!(folder_listing(&out).len(), before.len());
+    for (name, bytes) in before {
+        assert_eq!(std::fs::read(out.join(name)).unwrap(), bytes);
+    }
+}
+
+#[test]
 fn json_events_carry_the_schema_and_the_conversion_report() {
     let (dir, input, _output) = converted();
     let result = sync(&dir, &["--json"]);
