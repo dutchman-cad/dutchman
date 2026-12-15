@@ -270,6 +270,11 @@ artifact has lost its executable bit, so `chmod +x` the programs.
 
 ## Code style
 
+Run `python3 scripts/check-safe-output.py` when changing direct file writes. Allowances in
+`scripts/safe-output-allowlist.txt` must match current counts exactly: lower them when calls
+are removed, or remove the entry when the count reaches zero. The check reports the exact
+number to set for unused allowances.
+
 - **Never crash.** A damaged or unexpected file must come back as an error, never a panic.
   The workspace lints deny `unwrap`, `expect`, `panic!`, `todo!`, `unimplemented!`,
   `unreachable!` and slice indexing outside tests, and forbid `unsafe`. Use `Result`, `?`,
