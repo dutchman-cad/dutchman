@@ -1170,6 +1170,23 @@ The same fields as `convert` except `output` (with `completeness` for an assembl
 }
 ```
 
+Every field `inspect --json` writes for a file that reads is listed here by its full path
+(`[]` marks the entries of an array). Fields that appear only for some files, such as
+`source_version`, `up_axis`, `completeness`, and `names`, are described under
+`dutchman.convert/1`.
+
+| Fields | Meaning |
+|---|---|
+| `schema`, `ok` | The schema name, and whether the file was read with no unplaced parts. |
+| `version`, `commit`, `solidcraft_target`, `os`, `arch` | The build identity, as in `dutchman.convert/1`. `solidcraft_target` is `null`: inspection chooses no target. |
+| `input.path`, `input.format`, `input.format_name`, `input.program`, `input.extension`, `input.words` | The input file and what Dutchman recognized, as in `dutchman.convert/1`. |
+| `geometry.bodies`, `geometry.faces` | How many bodies and faces were read, whether or not they can be written. |
+| `conversion.possible`, `conversion.reason` | Whether converting the file would succeed, and why not when it would fail (`null` otherwise). |
+| `mode`, `verification.status`, `verification.reason` | The result converting would have, as in `dutchman.convert/1`. |
+| `history.mapped`, `history.total`, `history.rebuilt`, `history.needing`, `history.reapplied`, `history.features` | The history counts and rows, as in `dutchman.convert/1`. |
+| `history.features[].name`, `history.features[].kind`, `history.features[].status`, `history.features[].reason`, `history.features[].ordinal`, `history.features[].variant`, `history.features[].output_ids`, `history.features[].output_match` | The fields every feature row has. `output_ids` is empty and `output_match` is `not_written`, because inspection writes no design. |
+| `losses`, `losses[].level`, `losses[].code`, `losses[].subject`, `losses[].message`, `losses[].stage`, `losses[].upstream`, `losses[].summary`, `losses[].shown_by_default` | What reading and mapping the file lost, as in `dutchman.convert/1`. |
+
 `conversion.possible` is `false` when converting the file would fail, with `reason` saying
 why, for example a design whose only geometry is a sketch: "the model has no solids or surfaces
 SolidCraft can import". `geometry` counts what was read, whether or not it can be written.

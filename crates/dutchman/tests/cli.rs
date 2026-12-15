@@ -576,6 +576,74 @@ fn inspect_json_shows_what_would_map_without_writing() {
     );
 }
 
+/// Every field path in `value`, with `[]` for array entries: `history.features[].name`.
+fn field_paths(
+    prefix: &str,
+    value: &serde_json::Value,
+    out: &mut std::collections::BTreeSet<String>,
+) {
+    match value {
+        serde_json::Value::Object(map) => {
+            for (key, child) in map {
+                let path = if prefix.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{prefix}.{key}")
+                };
+                out.insert(path.clone());
+                field_paths(&path, child, out);
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                field_paths(&format!("{prefix}[]"), item, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn inspect_json_fields_are_documented() {
+    let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    let encoder = cadmpeg_registry::build_encoder(cadmpeg_registry::Format::Step);
+    let (_, target) = encoder.targets().default().unwrap();
+    let plan = encoder
+        .plan(
+            cadmpeg_ir::codec::write::EncodeInput::new(&ir, None).with_target(
+                cadmpeg_ir::codec::write::target::TargetRequest::Explicit(target.id.as_str()),
+            ),
+        )
+        .unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("synthetic.step");
+    let mut bytes = Vec::new();
+    plan.write_to(&mut bytes).unwrap();
+    std::fs::write(&input, bytes).unwrap();
+    let out = dutchman(&["inspect", "--json", input.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let report = json_of(&out);
+    assert_eq!(report["schema"], "dutchman.inspect/1");
+
+    // A documented path is a code span in docs/json.md; a top-level field may stand alone.
+    let docs = include_str!("../../../docs/json.md");
+    let mut spans = std::collections::BTreeSet::new();
+    for (index, span) in docs.split('`').enumerate() {
+        if index % 2 == 1 {
+            for token in span.split(|c: char| c == ',' || c.is_whitespace()) {
+                spans.insert(token.trim_matches(['"', ':']).to_owned());
+            }
+        }
+    }
+    let mut paths = std::collections::BTreeSet::new();
+    field_paths("", &report, &mut paths);
+    let undocumented: Vec<&String> = paths.iter().filter(|path| !spans.contains(*path)).collect();
+    assert!(
+        undocumented.is_empty(),
+        "docs/json.md does not document these inspect --json fields: {undocumented:?}"
+    );
+}
+
 #[test]
 fn inspect_json_names_what_blocks_a_solidworks_history() {
     let out = dutchman(&["inspect", "--json", &fixture("body_history.sldprt")]);
