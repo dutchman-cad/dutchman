@@ -120,4 +120,4 @@ A script is refused, never run without bounds. The limits are counters, not cloc
 
 The reader is new and does not yet cover all of OpenSCAD: forward references between
 variables, some overloaded searches and the exact lexical scope of `use` are
-among the gaps its own README lists. A script that trips one fails with a line and column.
+among the gaps its own README lists. A script that trips one fails with a line and column and a sentence on what to do next: fix that line, or export a STEP file from OpenSCAD and convert that. A construct the reader does not evaluate is reported as "not supported yet" with its line, and the rest of the script still converts.
