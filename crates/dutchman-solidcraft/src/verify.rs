@@ -552,7 +552,7 @@ pub fn chosen_cli(chosen: &Path) -> Result<PathBuf, String> {
 pub const OLDEST_SOLIDCRAFT: [u64; 3] = [0, 18, 2];
 
 /// The newest minor known at build time. Patch releases need no constant update.
-pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 62];
+pub const NEWEST_SOLIDCRAFT: [u64; 2] = [0, 63];
 
 /// The minor targeted when no CLI or explicit target says otherwise. It trails the newest
 /// minor while that release's evaluation is too slow for routine verification.
@@ -611,6 +611,8 @@ pub enum VersionGate {
     /// geometry. Every target before it already loses split-face history, so it adds no history
     /// notice.
     SquareFaceChamfer,
+    /// Negative source revolve angles composed with the proven sketch sweep side.
+    SignedRevolve,
     /// Extrude From and To Object on a flat face at a slant to the sketch.
     SlantedFaceExtent,
     /// Planar extrude face picks evaluated from circular or classified trims.
@@ -644,6 +646,9 @@ pub enum VersionGate {
     /// distance from the extrude's start to the plane. Blind extents predate the window; the
     /// gate starts at the oldest release of the support window.
     WorkPlaneExtent,
+    /// Corner Join (`sheet_corner_join`) between two edge flanges. SolidCraft has it since
+    /// 0.51.0; the gate starts at the oldest release of the support window.
+    CornerJoin,
 }
 
 impl VersionGate {
@@ -669,6 +674,7 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
+            Self::SignedRevolve => SolidCraftVersion::V0_53_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
@@ -677,6 +683,7 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
+            Self::CornerJoin => SolidCraftVersion::V0_53_0,
         }
     }
 
@@ -5918,6 +5925,32 @@ mod version_tests {
     }
 
     #[test]
+    fn target_063_keeps_062_writer_capabilities() {
+        // SolidCraft 0.63 lists no design-format change; writer gates stay unchanged.
+        let target: SolidCraftVersion = "0.63.0".parse().unwrap();
+        let previous: SolidCraftVersion = "0.62.0".parse().unwrap();
+        assert!(VersionGate::MultiSideTaper.supported(target));
+        assert!(VersionGate::MultiSideTaper.supported(previous));
+        for gate in [
+            VersionGate::TransformFace,
+            VersionGate::EntryRecessTip,
+            VersionGate::ConePrimitive,
+            VersionGate::SketchProfileCoil,
+            VersionGate::MirrorChain,
+            VersionGate::HistoryBody,
+            VersionGate::SplitFaces,
+            VersionGate::ScopedBodies,
+            VersionGate::ClosedCircleBlend,
+            VersionGate::MoveBody,
+            VersionGate::UnifiedThread,
+        ] {
+            assert_eq!(gate.supported(target), gate.supported(previous));
+        }
+        assert_eq!(target.extension(), previous.extension());
+        assert!(!loses_history_before_split_faces(target));
+    }
+
+    #[test]
     fn minor_status_preserves_patch_sensitive_writer_rules() {
         for (found, status) in [
             ("0.27.0", "current"),
@@ -5974,7 +6007,10 @@ mod version_tests {
             ("0.62.0", "current"),
             ("0.62.1", "current"),
             ("0.62.9", "current"),
-            ("0.63.0", "newer"),
+            ("0.63.0", "current"),
+            ("0.63.1", "current"),
+            ("0.63.9", "current"),
+            ("0.64.0", "newer"),
             ("0.17.99", "too_old"),
         ] {
             assert_eq!(

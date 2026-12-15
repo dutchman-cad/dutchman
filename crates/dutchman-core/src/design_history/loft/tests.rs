@@ -32,6 +32,7 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let positions = BTreeMap::from([("a", 0), ("b", 1), ("loft", 2)]);
     let projected = Sketches::new(design);
     let selections = Selections {
+        faces: &|_| Err("this document has no input topology".to_owned()),
         projected: &projected,
         sketches: &sketches,
         entities: &entities,
@@ -70,13 +71,19 @@ fn unread_topological_edge_rails_keep_the_named_refusal() {
 #[test]
 fn selected_section_regions_survive_projection_and_keep_timeline_checks() {
     let mut doc = document();
-    let region = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[{"entity":"test:design:entity#1"}],"holes":[]}}}}]}});
+    doc["design"]["sketch_entities"] = json!([crate::design_history::tests::typed_region_carrier(
+        "test:design:sketch#1",
+        "test:design:sketch-entity#1",
+        "circle",
+        json!({"center":{"u":0.,"v":0.},"radius":5.})
+    )]);
+    let region = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[{"entity":"test:design:sketch-entity#1"}],"holes":[]}}}}]}});
     doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] =
         region;
     let row = operand(&doc).unwrap();
     assert_eq!(
         row["sections"][0]["value"],
-        json!({"kind":"sketch_profiles","value":{"sketch":"test:design:sketch#1","profiles":[0]}})
+        json!({"kind":"sketch_regions","value":{"sketch":"test:design:sketch#1","regions":[{"kind":"loops","outer":0,"holes":[]}]}})
     );
     doc["design"]["sketches"][0]["owner"] = json!("loft");
     assert!(operand(&doc).unwrap_err().contains("not available before"));

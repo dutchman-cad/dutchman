@@ -27,7 +27,9 @@ pub(super) fn project(
         .iter()
         .map(|(k, v)| (k.as_str(), *v))
         .collect();
+    let faces = |selection: &Value| super::body::historical(Some(selection), feature, plan);
     let selections = Selections {
+        faces: &faces,
         projected: _sketches,
         sketches: &sketches,
         entities: &entities,
@@ -53,6 +55,8 @@ fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
 }
 
 struct Selections<'a> {
+    /// Proves a face section's picks against the loft's input topology.
+    faces: &'a dyn Fn(&Value) -> Result<Value, String>,
     projected: &'a Sketches<'a>,
     sketches: &'a BTreeMap<&'a str, &'a Value>,
     entities: &'a BTreeMap<&'a str, &'a Value>,
@@ -104,6 +108,15 @@ impl Selections<'_> {
             .as_array()
             .filter(|p| !p.is_empty())
             .ok_or("a loft selection is empty")?;
+        if !path && picks.iter().any(|pick| pick.get("resolved").is_some()) {
+            // A face section keeps its input membership proof; the replay proves the face.
+            let held = json!({"at": selection.get("at"), "picks": selection.get("picks")});
+            let mut row = (self.faces)(&held)?;
+            row.as_object_mut()
+                .ok_or("a loft face section cannot be formed")?
+                .insert("kind".into(), json!("historical_faces"));
+            return Ok(row);
+        }
         let mut sketch = None;
         let mut curves = Vec::new();
         for pick in picks {
@@ -127,9 +140,10 @@ impl Selections<'_> {
                 }) {
                     return Err("a loft section crosses sketches or mixes selection kinds".into());
                 }
-                return Ok(super::sketch::whole_loops_as_profiles(
-                    self.projected.selected(selection, owner),
-                ));
+                return Ok(self.projected.selected(selection, owner));
+            }
+            if !path && kind(target) == Some("native") && picks.len() == 1 {
+                return Ok(json!({"kind":"native","value":"design native section"}));
             }
             let id = payload(target)
                 .as_str()
@@ -138,7 +152,7 @@ impl Selections<'_> {
                 self.sketch(id)?;
                 return Ok(json!({"kind":"sketch","value":id}));
             }
-            if !path || kind(target) != Some("sketch_entity") {
+            if kind(target) != Some("sketch_entity") {
                 return Err("this loft section selection is not supported yet".into());
             }
             let entity = self
@@ -152,6 +166,12 @@ impl Selections<'_> {
             }
             sketch = Some(owner);
             curves.push(id);
+        }
+        if !path {
+            let owner = sketch.ok_or("a loft section has no sketch")?;
+            return Ok(
+                json!({"kind":"sketch_entities","value":{"sketch":owner,"entities":curves}}),
+            );
         }
         Ok(json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves}}))
     }
@@ -192,10 +212,13 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         {
             return Err("loft point configurations are not supported yet".into());
         }
-        let v = p
-            .get("resolved")
-            .and_then(super::json::vector)
-            .ok_or("a loft point section has no resolved position")?;
+        // A point the source names without a position is refused by the writer by name.
+        let Some(position) = p.get("resolved") else {
+            return Ok(json!({"kind":"point","value":{"kind":"native_point",
+                "value":"unresolved design point"}}));
+        };
+        let v =
+            super::json::vector(position).ok_or("a loft point section has no resolved position")?;
         Ok(json!({"kind":"point","value":{"kind":"point","value":super::json::xyz(v)}}))
     };
     if let Some(start) = value.get("start") {

@@ -163,7 +163,11 @@ fn information_plane(sketch: &Value) -> Mapping<Value> {
     )
 }
 
-fn attachment_frame(feature: &Value, support: &Value, stored: Option<&Value>) -> Mapping<Value> {
+pub(super) fn attachment_frame(
+    feature: &Value,
+    support: &Value,
+    stored: Option<&Value>,
+) -> Mapping<Value> {
     let stored_plane = stored.map(information_plane).transpose()?;
     // Legacy bundles may already carry an explicit plane in their feature response.
     let plane = stored_plane.as_ref().or_else(|| feature.get("plane"))

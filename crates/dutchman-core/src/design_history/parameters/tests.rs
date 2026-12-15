@@ -300,3 +300,224 @@ fn a_reference_the_design_does_not_state_declines_the_scope() {
     );
     assert_eq!(result.source, Source::Declined);
 }
+
+fn scoped(id: &str, scope: &str, value: Option<f64>) -> Value {
+    let mut row = json!({"id": id, "scope": scope, "name": "Depth",
+        "kind": {"kind": "quantity", "value": {"length":1,"mass":0,"angle":0,"time":0}},
+        "unit": [{"symbol":"mm","power":1}], "definition": {"kind":"driven"}});
+    if let Some(value) = value {
+        row["value"] = json!({"kind":"number","value":value});
+    }
+    row
+}
+
+#[test]
+fn a_binding_finds_its_parameter_in_every_scope_and_id_form() {
+    let root = "f3d:model:parameter#1";
+    let component = "f3d:model:parameter#2";
+    let member = "f3d:abc.f3d@model:parameter#3:Stream.dat261";
+    let design = json!({"parameters": [
+        scoped(root, "root", Some(1.0)),
+        scoped(component, "component", Some(2.0)),
+        scoped(member, "component", Some(3.0)),
+        scoped("f3d:other.f3d@model:parameter#9", "component", Some(4.0)),
+        scoped("f3d:model:parameter#9", "root", Some(5.0)),
+        scoped("f3d:model:parameter#8", "root", None),
+    ]});
+    let value = |kind: &str, id: &str| {
+        bound(&design, &json!({"kind": kind, "value": id}))
+            .map(|found| found.map(|found| (found.name, found.value)))
+    };
+    // A literal binds nothing; a parameter of the root or of a component scope is found.
+    assert_eq!(
+        bound(&design, &json!({"kind":"literal","value":3.0})),
+        Ok(None)
+    );
+    assert_eq!(value("parameter", root), Ok(Some(("Depth".into(), 1.0))));
+    assert_eq!(
+        value("parameter", component),
+        Ok(Some(("Depth".into(), 2.0)))
+    );
+    // The member-document-qualified form, as stated and without its qualifier.
+    assert_eq!(value("negated", member), Ok(Some(("Depth".into(), -3.0))));
+    assert_eq!(
+        value("parameter", "f3d:model:parameter#3:Stream.dat261"),
+        Ok(Some(("Depth".into(), 3.0)))
+    );
+    assert_eq!(
+        value("parameter", "f3d:abc.f3d@model:parameter#2"),
+        Ok(Some(("Depth".into(), 2.0)))
+    );
+    // Two parameters that differ only by qualifier are not guessed between.
+    assert!(value("parameter", "f3d:model:parameter#9")
+        .unwrap()
+        .is_some());
+    assert!(value("parameter", "f3d:third.f3d@model:parameter#9")
+        .unwrap_err()
+        .contains("ambiguous"));
+    // Never a guess: no such parameter, and no resolved value.
+    assert!(value("parameter", "f3d:model:parameter#7")
+        .unwrap_err()
+        .contains("missing"));
+    assert!(value("parameter", "f3d:model:parameter#8")
+        .unwrap_err()
+        .contains("no resolved value"));
+}
+
+#[test]
+fn quantity_literals_keep_the_expression_and_its_parameter_reference() {
+    assert_eq!(
+        expression_units("Width / 2 + 0.005[m]"),
+        "Width / 2 + 0.005 m"
+    );
+    assert_eq!(expression_units("2[ul] * Width"), "2 ul * Width");
+    assert_eq!(
+        expression_units("Width[m] + 1[unknown]"),
+        "Width[m] + 1[unknown]"
+    );
+}
+
+#[test]
+fn a_structural_group_does_not_discard_the_scopes_parameters() {
+    for native_kind in ["fcstd:tree_node", "fcstd:unknown"] {
+        let view = ReadView::from_test_document(json!({"model":{},"design":{
+            "scopes":[{"definition":"part","roots":["group","body"]}],
+            "containers":[
+                {"kind":"ordered","value":{"id":"body","kind":"timeline","members":[
+                    {"kind":"feature","value":"pad"}]}},
+                {"kind":"unordered","value":{"id":"group","kind":"group","members":[
+                    {"kind":"feature","value":"sheet"}]}}
+            ],
+            "features":[{"id":"pad","name":"Pad"},
+                {"id":"sheet","name":"Sheet","definition":{"operation":{
+                    "kind":"native","value":{"kind":native_kind}}}}],
+            "parameters":[parameter("width",0,Some("sheet"))]
+        }}));
+        let result = read(&view, "part");
+        if native_kind.ends_with(":tree_node") {
+            assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+            assert_eq!(result.rows.len(), 1);
+            assert_eq!(result.rows[0].entry.expression, "size / 2");
+            assert_eq!(result.rows[0].owner.as_deref(), Some("sheet"));
+        } else {
+            assert_eq!(result.source, Source::Declined);
+        }
+    }
+}
+
+#[test]
+fn length_display_units_do_not_change_canonical_caches_or_bound_dimensions() {
+    for unit in ["mm", "cm", "m", "in", "ft"] {
+        let mut row = parameter("p", 0, None);
+        row["unit"][0]["symbol"] = json!(unit);
+        row["value"]["value"] = json!(25.4);
+        let result = read(&document(vec![row.clone()]), "part");
+        assert_eq!(result.source, Source::Design);
+        assert_eq!(result.rows[0].display_unit, Some(unit));
+        assert_eq!(result.rows[0].entry.unit, Some("mm"));
+        assert_eq!(
+            result.rows[0].entry.value,
+            Some(ParameterAmount::Number(25.4))
+        );
+        let design = json!({"parameters":[row]});
+        assert_eq!(
+            bound(&design, &json!({"kind":"parameter","value":"p"}))
+                .unwrap()
+                .unwrap()
+                .value,
+            25.4
+        );
+    }
+}
+
+#[test]
+fn undeclared_quantity_units_use_canonical_display_and_bind_canonical_values() {
+    for (quantity, cache, unit) in [
+        (Quantity::LENGTH, 7.0, Some("mm")),
+        (Quantity::ANGLE, std::f64::consts::FRAC_PI_2, Some("rad")),
+        (Quantity::REAL, 3.0, None),
+    ] {
+        let mut row = parameter("p", 0, None);
+        row["kind"] = serde_json::to_value(ValueKind::Quantity(quantity)).unwrap();
+        row.as_object_mut().unwrap().remove("unit");
+        row["value"]["value"] = json!(cache);
+        let result = read(&document(vec![row.clone()]), "part");
+        assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+        assert_eq!(
+            result.rows[0].entry.value,
+            Some(ParameterAmount::Number(cache))
+        );
+        assert_eq!(result.rows[0].entry.unit, unit);
+        assert_eq!(result.rows[0].display_unit, unit);
+        let design = json!({"parameters":[row]});
+        let binder = Binder::new(&design);
+        assert_eq!(
+            binder
+                .number(&json!({"kind":"parameter","value":"p"}))
+                .unwrap(),
+            cache
+        );
+    }
+}
+
+#[test]
+fn declared_units_keep_their_display_and_validation() {
+    let mut row = parameter("p", 0, None);
+    row["unit"] = json!([{"symbol":"in","power":1}]);
+    let result = read(&document(vec![row.clone()]), "part");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows[0].display_unit, Some("in"));
+    assert_eq!(result.rows[0].entry.unit, Some("mm"));
+    assert_eq!(
+        result.rows[0].entry.value,
+        Some(ParameterAmount::Number(7.0))
+    );
+    row["unit"] = json!([{"symbol":"rad","power":1}]);
+    assert_eq!(read(&document(vec![row]), "part").source, Source::Declined);
+}
+
+#[test]
+fn composite_and_unsupported_quantities_still_decline_without_units() {
+    for quantity in [
+        json!({"length":2,"mass":0,"angle":0,"time":0}),
+        json!({"length":1,"mass":0,"angle":0,"time":-1}),
+        json!({"length":0,"mass":1,"angle":0,"time":0}),
+    ] {
+        let mut row = parameter("p", 0, None);
+        row["kind"]["value"] = quantity;
+        row.as_object_mut().unwrap().remove("unit");
+        let result = read(&document(vec![row]), "part");
+        assert_eq!(result.source, Source::Declined);
+        assert!(
+            matches!(result.fallback, Some(Fallback::Incomplete(ref reason))
+            if reason.contains("quantity is not supported yet"))
+        );
+    }
+}
+
+#[test]
+fn composite_declared_units_keep_the_existing_fallback() {
+    let mut row = parameter("p", 0, None);
+    row["kind"]["value"] = json!({"length":2,"mass":0,"angle":0,"time":0});
+    row["unit"] = json!([{"symbol":"mm","power":2}]);
+    assert_eq!(read(&document(vec![row]), "part").source, Source::Declined);
+}
+
+#[test]
+fn retaining_parameters_without_sketches_requires_an_explicit_capability() {
+    let mut row = parameter("p", 0, None);
+    assert!(!read(&document(vec![row.clone()]), "part").rows[0].retain_without_sketches);
+    for enabled in [false, true] {
+        row.as_object_mut().unwrap().insert(
+            "source_settings".to_owned(),
+            json!({
+                "dutchman:retain_without_sketches":{"kind":"bool",
+                    "value":{"kind":"literal","value":enabled}}
+            }),
+        );
+        assert_eq!(
+            read(&document(vec![row.clone()]), "part").rows[0].retain_without_sketches,
+            enabled
+        );
+    }
+}

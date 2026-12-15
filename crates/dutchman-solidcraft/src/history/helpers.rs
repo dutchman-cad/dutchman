@@ -8,7 +8,14 @@ use dutchman_core::{Report, Severity};
 pub(super) fn is_helper(feature: &Value) -> bool {
     matches!(
         super::operation_kind(feature),
-        Some("binder" | "datum_point" | "datum_coordinate_system" | "datum_axis" | "datum_plane")
+        Some(
+            "binder"
+                | "datum_point"
+                | "datum_coordinate_system"
+                | "datum_frame"
+                | "datum_axis"
+                | "datum_plane"
+        )
     ) || (super::operation_kind(feature) == Some("native")
         && operation(feature)
             .get("kind")
@@ -356,7 +363,7 @@ mod tests {
 
     #[test]
     fn resolved_sketches_carry_used_datum_placements() {
-        for kind in ["datum_point", "datum_coordinate_system"] {
+        for kind in ["datum_point", "datum_coordinate_system", "datum_frame"] {
             for resolved in [true, false] {
                 let wire = json!({"features": [helper(json!({"kind": kind, "value": {}})),
                     user(json!({"kind": "sketch", "value": {"sketch": {"kind": "planar", "sketch": "s"}}}))],
@@ -396,7 +403,7 @@ mod tests {
 
     #[test]
     fn resolved_pattern_axes_need_no_datum_feature() {
-        for kind in ["datum_point", "datum_coordinate_system"] {
+        for kind in ["datum_point", "datum_coordinate_system", "datum_frame"] {
             for pattern in [
                 json!({"kind": "circular", "axis_origin": {"x": 0, "y": 0, "z": 0},
                 "axis_dir": {"x": 0, "y": 0, "z": 1}, "angle": std::f64::consts::TAU, "count": 3}),
@@ -415,6 +422,35 @@ mod tests {
                     resolved
                 );
             }
+        }
+    }
+
+    #[test]
+    fn typed_native_binders_keep_used_geometry_proofs() {
+        for kind in [
+            "PartDesign::SubShapeBinder",
+            "PartDesign::ShapeBinder",
+            "fcstd:PartDesign::SubShapeBinder",
+            "fcstd:PartDesign::ShapeBinder",
+        ] {
+            let binder = helper(json!({"kind":"native","value":{"kind":kind}}));
+            assert!(is_helper(&binder), "{kind}");
+            let consumer = user(json!({"kind":"sketch","value":{
+                "sketch":{"kind":"planar","sketch":"test:model:sketch#1"}}}));
+            let wire = json!({"features":[binder.clone(),consumer]});
+            let error = map(&binder, &Context::testing(&wire), &mut Report::default())
+                .err()
+                .unwrap();
+            assert!(
+                error.contains("a binder used by a later feature is not mapped yet"),
+                "{error}"
+            );
+            let unused = json!({"features":[binder.clone()]});
+            assert!(map(&binder, &Context::testing(&unused), &mut Report::default()).is_ok());
+        }
+        for kind in ["other:PartDesign::ShapeBinder", "fcstd:UnknownShapeBinder"] {
+            let other = helper(json!({"kind":"native","value":{"kind":kind}}));
+            assert!(!is_helper(&other), "{kind}");
         }
     }
 }

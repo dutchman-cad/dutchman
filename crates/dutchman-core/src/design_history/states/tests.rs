@@ -51,6 +51,43 @@ fn history(evaluations: impl FnOnce(&Value, &Value) -> Vec<Value>) -> CadIr {
 }
 
 #[test]
+fn captured_tools_supplement_state_outputs_without_duplicating_bodies() {
+    for distinct in [false, true] {
+        let ir = history(|earlier, nothing| {
+            let tool_records = if distinct {
+                serde_json::from_str::<Value>(
+                    &serde_json::to_string(earlier)
+                        .unwrap()
+                        .replace("synthetic:earlier:", "synthetic:tool:"),
+                )
+                .unwrap()
+            } else {
+                earlier.clone()
+            };
+            let mut tool = state(3, 1, &tool_records);
+            tool["of"] = json!({"kind":"tool","value":feature_id(1)});
+            vec![state(1, 1, earlier), state(2, 2, nothing), tool]
+        });
+        let made = made_by(&ir, &feature_id(1));
+        assert_eq!(made.len(), if distinct { 2 } else { 1 }, "{made:?}");
+        assert_eq!(made[0].id, "synthetic:earlier:body#0");
+        for body in &made {
+            let records = topology(&ir, body).unwrap();
+            assert!(records
+                .bodies
+                .iter()
+                .any(|record| record.id.as_str() == body.id));
+            assert!(!records.faces.is_empty());
+        }
+        if distinct {
+            assert_eq!(made[1].id, "synthetic:tool:body#0");
+        } else {
+            assert_eq!(made[0].evaluation, "test:design:evaluation#1");
+        }
+    }
+}
+
+#[test]
 fn a_body_only_a_stored_state_holds_is_the_one_its_feature_made() {
     let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
     let made = made_by(&ir, &feature_id(1));
@@ -199,4 +236,228 @@ fn feature_and_body_reads_share_one_resolution_per_evaluation() {
     let second = index.records("test:design:evaluation#1").unwrap();
     assert!(std::rc::Rc::ptr_eq(&first, &second));
     assert_eq!(index.resolved.borrow().len(), 2);
+}
+
+#[test]
+fn evaluation_lookup_visits_only_the_requested_position_at_scale() {
+    let ir = history(|_, _| Vec::new());
+    let scope = ir.design.scopes.first().unwrap();
+    let records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+    for n in [64, 256, 1024] {
+        let evaluations: Vec<cadmpeg_ir::design::evaluation::Evaluation> = (1..=n)
+            .map(|i| serde_json::from_value(state(i, i, &records)).unwrap())
+            .collect();
+        let index = super::Evaluations::new(&evaluations);
+        // Reverse order makes a whole-document scan examine a quadratic number
+        // of candidates. Repeated reads model several picks of each feature.
+        for i in (1..=n).rev() {
+            let position = cadmpeg_ir::design::refs::Position::After(
+                cadmpeg_ir::design::refs::Member::Feature(
+                    serde_json::from_value(json!(feature_id(i))).unwrap(),
+                ),
+            );
+            for _ in 0..4 {
+                let found = index.at(scope, &position).unwrap();
+                assert_eq!(found.id.as_str(), format!("test:design:evaluation#{i}"));
+                assert!(std::ptr::eq(
+                    found,
+                    *index.ids.get(found.id.as_str()).unwrap()
+                ));
+            }
+        }
+        assert_eq!(index.visited.get(), n as usize * 4);
+    }
+}
+
+#[test]
+fn evaluation_indexes_keep_the_first_matching_duplicate() {
+    let ir = history(|_, _| Vec::new());
+    let scope = ir.design.scopes.first().unwrap();
+    let records = serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+    let mut no_content = state(1, 1, &records);
+    no_content.as_object_mut().unwrap().remove("content");
+    let evaluations = vec![
+        serde_json::from_value(no_content).unwrap(),
+        serde_json::from_value(state(1, 1, &records)).unwrap(),
+        serde_json::from_value(state(2, 1, &records)).unwrap(),
+    ];
+    let index = super::Evaluations::new(&evaluations);
+    let position =
+        cadmpeg_ir::design::refs::Position::After(cadmpeg_ir::design::refs::Member::Feature(
+            serde_json::from_value(json!(feature_id(1))).unwrap(),
+        ));
+    assert!(std::ptr::eq(
+        index.at(scope, &position).unwrap(),
+        &evaluations[1]
+    ));
+    assert!(std::ptr::eq(
+        *index.ids.get("test:design:evaluation#1").unwrap(),
+        &evaluations[0]
+    ));
+}
+
+#[test]
+fn historical_output_bindings_require_the_producers_stored_geometry() {
+    for captured in [false, true] {
+        let ir = history(|earlier, nothing| {
+            if captured {
+                vec![state(1, 1, earlier), state(2, 2, nothing)]
+            } else {
+                Vec::new()
+            }
+        });
+        let mut wire = serde_json::to_value(&ir).unwrap();
+        wire["design"]["names"] = json!([[{"kind":"body","value":"synthetic:earlier:body#0"},
+            {"name":{"kind":"generated","value":{"kind":"body","feature":feature_id(1),"role":{"kind":"body"}}}}]]);
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let (rows, _) = crate::design_history::project(&ir, &mut crate::Report::default()).unwrap();
+        let base = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(1))
+            .unwrap();
+        assert_eq!(
+            base["outputs"],
+            if captured {
+                json!(["synthetic:earlier:body#0"])
+            } else {
+                json!([])
+            }
+        );
+    }
+}
+
+/// The Base Feature's evaluation is in one stream/scope; the blend and an
+/// intervening unevaluated feature are in another. Only the global order connects them.
+fn cross_stream_blend() -> Value {
+    let ir = crate::design_history::tests::two_scopes(
+        vec![
+            feature(1, "Base", extrude(1, Some(blind(5.0)), new_body())),
+            feature(
+                2,
+                "Unevaluated",
+                crate::design_history::tests::native("test:edit"),
+            ),
+            feature(
+                3,
+                "Fillet",
+                json!({"kind":"fillet","value":{
+                "sets":[{"kind":"edges","edges":{"at":{"kind":"input"},
+                    "picks":{"kind":"named","value":[{"target":{"kind":"feature_result","value":feature_id(1)},
+                        "resolved":[{"kind":"edge","value":"synthetic:earlier:edge#0"}]}]}},
+                    "section":{"size":{"kind":"radius","value":{"kind":"literal","value":1.0}}},
+                    "hold":[null,null]}],
+                "controls":{"corners":[],"limits":[],"transitions":[]},
+                "native_options":{},"source_settings":{}}}),
+            ),
+        ],
+        vec![square_sketch(1, 1)],
+        &[2, 3],
+    );
+    let records = elsewhere(&ir);
+    let edge = records["edges"][0]["id"].clone();
+    let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+    wire["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]
+        ["picks"]["value"][0]["resolved"][0]["value"] = edge;
+    wire["design"]["evaluations"] = json!([state(1, 1, &records)]);
+    wire
+}
+
+fn projected_blend(wire: Value) -> Value {
+    let ir = crate::ir_wire::from_value(wire).unwrap();
+    let (rows, _) = crate::design_history::project(&ir, &mut crate::Report::default()).unwrap();
+    rows["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == feature_id(3))
+        .unwrap()["definition"]["value"]
+        .clone()
+}
+
+#[test]
+fn blend_input_uses_the_nearest_global_evaluation_across_streams() {
+    let wire = cross_stream_blend();
+    let edge =
+        wire["design"]["evaluations"][0]["content"]["delta"]["records"]["edges"][0]["id"].clone();
+    let operation = projected_blend(wire.clone());
+    assert_eq!(operation["kind"], "fillet", "{operation}");
+    assert_eq!(
+        operation["value"]["groups"][0]["edges"]["value"]["edges"],
+        json!([edge])
+    );
+    // An evaluation at or after the consumer cannot supply its input, even if it
+    // contains exactly the requested ids.
+    let mut only_later = wire.clone();
+    only_later["design"]["evaluations"][0]["of"]["value"]["value"]["value"] = json!(feature_id(3));
+    only_later["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
+    assert_eq!(projected_blend(only_later)["kind"], "native");
+    let mut missing_ids = wire.clone();
+    missing_ids["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]
+        ["picks"]["value"][0]["resolved"][0]["value"] = json!("test:brep:edge#missing");
+    assert_eq!(projected_blend(missing_ids)["kind"], "native");
+    // A newer evaluated boundary supersedes the old one. Never search farther
+    // back just to find ids that are absent from the nearest state.
+    let mut nearer = wire;
+    let geometry =
+        serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+    let mut evaluation = state(2, 2, &geometry);
+    evaluation["scope"] = json!("test:design:product-definition#2");
+    nearer["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .push(evaluation);
+    assert_eq!(projected_blend(nearer)["kind"], "native");
+}
+
+#[test]
+fn pinned_blend_input_honors_the_exact_position_without_fallback() {
+    let mut wire = cross_stream_blend();
+    let at = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}}});
+    wire["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]["at"] =
+        at;
+    let geometry =
+        serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+    let mut evaluation = state(2, 2, &geometry);
+    evaluation["scope"] = json!("test:design:product-definition#2");
+    wire["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .push(evaluation);
+    assert_eq!(projected_blend(wire.clone())["kind"], "fillet");
+    // The pin exists, but its geometry has none of the requested ids.
+    wire["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]["at"]
+        ["value"]["value"]["value"] = json!(feature_id(2));
+    assert_eq!(projected_blend(wire.clone())["kind"], "native");
+    // Removing the pinned evaluation must not fall back to the older Base Feature.
+    wire["design"]["evaluations"].as_array_mut().unwrap().pop();
+    assert_eq!(projected_blend(wire)["kind"], "native");
+}
+
+#[test]
+fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
+    let wire = cross_stream_blend();
+    let mut ambiguous = wire.clone();
+    let mut duplicate = ambiguous["design"]["evaluations"][0].clone();
+    duplicate["id"] = json!("test:design:evaluation#2");
+    ambiguous["design"]["evaluations"]
+        .as_array_mut()
+        .unwrap()
+        .push(duplicate);
+    assert_eq!(projected_blend(ambiguous.clone())["kind"], "native");
+
+    let at = json!({"kind":"pinned","value":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}}});
+    ambiguous["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]
+        ["at"] = at.clone();
+    assert_eq!(projected_blend(ambiguous)["kind"], "native");
+
+    let mut future = wire;
+    future["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]["at"] =
+        at;
+    future["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]["at"]
+        ["value"]["value"]["value"] = json!(feature_id(3));
+    future["design"]["evaluations"][0]["of"]["value"]["value"]["value"] = json!(feature_id(3));
+    future["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
+    assert_eq!(projected_blend(future)["kind"], "native");
 }

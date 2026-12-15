@@ -24,6 +24,11 @@ pub struct Parameter {
     pub cell: Option<String>,
     /// The parameters its expression names, by identity, in order of first use.
     pub dependencies: Vec<String>,
+    /// The declared length display unit, or the canonical display unit when undeclared.
+    /// Evaluated values remain in canonical units.
+    pub display_unit: Option<&'static str>,
+    /// Explicit source capability to retain parameters without mapped sketches.
+    pub retain_without_sketches: bool,
     pub entry: ParameterEntry,
 }
 
@@ -218,6 +223,25 @@ fn complete(scope: Scope<'_>, members: &[&String]) -> Result<Vec<Parameter>, Str
             owner: owner.map(|(_, id)| id.to_owned()),
             cell: cell.map(str::to_owned),
             dependencies,
+            display_unit: if unit == Some("mm") {
+                match row.pointer("/unit/0/symbol").and_then(Value::as_str) {
+                    Some("mm") => Some("mm"),
+                    Some("cm") => Some("cm"),
+                    Some("m") => Some("m"),
+                    Some("in") => Some("in"),
+                    Some("ft") => Some("ft"),
+                    _ if row.get("unit").is_none() => Some("mm"),
+                    _ => None,
+                }
+            } else if unit == Some("rad") {
+                Some("rad")
+            } else {
+                None
+            },
+            retain_without_sketches: row
+                .pointer("/source_settings/dutchman:retain_without_sketches/value/value")
+                .and_then(Value::as_bool)
+                == Some(true),
             entry: ParameterEntry {
                 name: name.into(),
                 value,
@@ -252,26 +276,28 @@ fn amount(row: &Value) -> Result<(Option<ParameterAmount>, Option<&'static str>)
         .map_err(|e| e.to_string())?;
     let display = match declared {
         ValueKind::Quantity(quantity) => {
-            let unit = unit.ok_or("a quantity parameter has no unit")?;
-            if unit.0.len() > 16 {
-                return Err("a parameter unit has too many factors".into());
-            }
-            // Admit the simple dimensions legacy readers represent; composite units fall back.
-            let matches = if quantity == Quantity::REAL {
-                unit.0.is_empty()
-            } else {
-                unit.0.len() == 1
-                    && unit.0.first().is_some_and(|factor| {
-                        factor.power.get() == 1 && factor.symbol.canonical().1 == quantity
-                    })
-            };
-            if !matches {
-                return Err("a parameter unit does not match its quantity".into());
+            if let Some(unit) = &unit {
+                if unit.0.len() > 16 {
+                    return Err("a parameter unit has too many factors".into());
+                }
+                // A declaration must still match. Its absence says nothing about
+                // the cache, which the schema stores in canonical units.
+                let matches = if quantity == Quantity::REAL {
+                    unit.0.is_empty()
+                } else {
+                    unit.0.len() == 1
+                        && unit.0.first().is_some_and(|factor| {
+                            factor.power.get() == 1 && factor.symbol.canonical().1 == quantity
+                        })
+                };
+                if !matches {
+                    return Err("a parameter unit does not match its quantity".into());
+                }
             }
             if quantity == Quantity::LENGTH {
                 Some("mm")
             } else if quantity == Quantity::ANGLE {
-                Some("deg")
+                Some(if unit.is_some() { "deg" } else { "rad" })
             } else if quantity == Quantity::REAL {
                 None
             } else {
@@ -493,7 +519,30 @@ fn render(
             return Err("a parameter expression is too long".into());
         }
     }
-    Ok(out)
+    Ok(expression_units(&out))
+}
+
+/// Spell bracketed quantity literals in the expression syntax the history view uses.
+fn expression_units(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some((before, after)) = rest.split_once('[') {
+        out.push_str(before);
+        if before.chars().last().is_some_and(|c| c.is_ascii_digit()) {
+            if let Some((unit, tail)) = after.split_once(']') {
+                if matches!(unit, "mm" | "cm" | "m" | "in" | "ft" | "deg" | "rad" | "ul") {
+                    out.push(' ');
+                    out.push_str(unit);
+                    rest = tail;
+                    continue;
+                }
+            }
+        }
+        out.push('[');
+        rest = after;
+    }
+    out.push_str(rest);
+    out
 }
 
 /// A dimension bound to a parameter, read as the number the design resolved it to.
@@ -503,6 +552,43 @@ pub(super) struct Bound {
     pub name: String,
     /// The resolved value in design units (millimetres, radians), negated for a negated binding.
     pub value: f64,
+}
+
+/// The id without its member-document qualifier: `f3d:<document>@model:parameter#1` and
+/// `f3d:model:parameter#1` name the same parameter of a document read on its own and read as
+/// a member of an assembly.
+pub(super) fn unqualified(id: &str) -> std::borrow::Cow<'_, str> {
+    match id.split_once(':') {
+        Some((codec, rest)) => match rest.split_once('@') {
+            Some((member, local)) if !member.contains(':') => {
+                std::borrow::Cow::Owned(format!("{codec}:{local}"))
+            }
+            _ => std::borrow::Cow::Borrowed(id),
+        },
+        None => std::borrow::Cow::Borrowed(id),
+    }
+}
+
+/// The parameter row `id` names, in whichever scope of the design holds it: the row of that
+/// exact id, else the one row that differs from it only by a member-document qualifier.
+fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
+    let all = || super::json::rows(design, "parameters");
+    let mut exact = all().filter(|row| text(row, "id") == Some(id));
+    if let Some(row) = exact.next() {
+        return match exact.next() {
+            None => Ok(row),
+            Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
+        };
+    }
+    let wanted = unqualified(id);
+    let mut near = all().filter(|row| text(row, "id").is_some_and(|c| unqualified(c) == wanted));
+    let row = near
+        .next()
+        .ok_or_else(|| format!("dimension parameter {id} is missing"))?;
+    match near.next() {
+        None => Ok(row),
+        Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
+    }
 }
 
 /// The parameter a dimension binds, by identity, with the value the design resolved it to.
@@ -518,14 +604,7 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
     let id = payload(dimension)
         .as_str()
         .ok_or("a dimension has no parameter id")?;
-    let mut matches =
-        super::json::rows(design, "parameters").filter(|row| text(row, "id") == Some(id));
-    let row = matches
-        .next()
-        .ok_or_else(|| format!("dimension parameter {id} is missing"))?;
-    if matches.next().is_some() {
-        return Err(format!("dimension parameter {id} is ambiguous"));
-    }
+    let row = find(design, id)?;
     let name = text(row, "name").unwrap_or(id);
     let (cache, _) =
         amount(row).map_err(|reason| format!("the parameter {name} is not readable: {reason}"))?;

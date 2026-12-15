@@ -1,4 +1,4 @@
 ### History
 
-- Name the missing design-layer attachment and bend pairing data when attached plates cannot keep editable history.
-- docs/guide.md explains the current design-history limitation.
+- Restore attached sheet-metal plates and their paired bends when the design layer states their profiles and input edges.
+- docs/guide.md and docs/agents/solidworks.md describe the supported mapping and remaining limits.
