@@ -531,6 +531,9 @@ fn selection_kind(pick: &Value) -> Option<&Value> {
 
 fn normalize(operation: &Value) -> Result<Value, String> {
     let value = payload(operation);
+    // Split replay does not prove kept-side semantics. The writer uses stored
+    // vertices only to name both pieces; that is not a rebuilt-result check.
+    // Keep opaque options refused even when their values look like typed facts.
     for key in ["native_options", "source_settings"] {
         if value
             .get(key)

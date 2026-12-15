@@ -3174,3 +3174,58 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
     assert!(error.contains("cut-list"), "{error}");
     assert!(error.contains("body-producing"), "{error}");
 }
+
+#[test]
+fn split_box_native_options_do_not_prove_the_kept_side() {
+    // Public encoder-generated cube; the plane crosses its middle at z = 5.
+    let cube = cadmpeg_ir::examples::unit_cube().unwrap();
+    let wire = crate::ir_wire::to_value(&cube).unwrap();
+    let body = wire["geometry"]["bodies"][0]["id"].clone();
+    let selection = |kind: &str, id: Value| {
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":kind,"value":id}}]}})
+    };
+    let plane = datum(
+        1,
+        "Split plane",
+        "plane",
+        construction(json!({"origin":xyz([0.0, 0.0, 5.0]),
+            "normal":xyz([0.0, 0.0, 1.0]), "x_axis":xyz([1.0, 0.0, 0.0])})),
+    );
+    let split = json!({"kind":"split","value":{"native_options":{},"source_settings":{},
+        "mode":{"kind":"by_tools","targets":selection("body", body),
+            "tools":{"kind":"geometry","tools":selection("feature_result", json!(feature_id(1))),
+                "extend":{"kind":"off"}},"method":{"kind":"intersect"}}}});
+    let mut ir = design_only(
+        vec![plane.clone(), feature(2, "Split", split.clone())],
+        vec![],
+        None,
+    );
+    let mut report = Report::default();
+    project(&mut ir, &mut report).unwrap();
+    assert_eq!(operation(&rows(&ir)[1])["kind"], "split_body");
+
+    // A matching flag and an opposite flag are equally opaque. Neither may
+    // bypass the refusal, even when the typed kept side is also supplied.
+    for native_side in [false, true] {
+        let mut candidate = split.clone();
+        candidate["value"]["mode"]["kept"] =
+            json!({"kind":"side","side":{"kind":"literal","value":false}});
+        candidate["value"]["native_options"] = json!({"test:reverse_side":{
+            "kind":"bool","value":{"kind":"literal","value":native_side}}});
+        let mut ir = design_only(
+            vec![plane.clone(), feature(2, "Split", candidate)],
+            vec![],
+            None,
+        );
+        let geometry = serde_json::to_value(&ir.geometry).unwrap();
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        assert_eq!(super::json::kind(operation(&rows(&ir)[1])), Some("native"));
+        assert!(report.losses().iter().any(|loss| {
+            loss.code.as_deref() == Some(CODE_FEATURE)
+                && loss.detail.contains("split native_options is not supported yet")
+        }));
+        assert_eq!(serde_json::to_value(&ir.geometry).unwrap(), geometry);
+    }
+}
