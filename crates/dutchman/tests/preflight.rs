@@ -262,7 +262,7 @@ fn planning_budgets_discard_forecasts_and_never_write_output() {
                 "--feature-limit",
                 "features observed",
             ),
-            _ => unreachable!(),
+            other => panic!("no budget detail expected for {other:?}"),
         };
         assert!(detail.contains(name), "{detail}");
         assert!(detail.contains(option), "{detail}");
