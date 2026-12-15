@@ -816,7 +816,10 @@ fn convert_once(
     options.no_link_record = true;
     // The supervisor owns scratch: a killed worker cannot run TempDir destructors.
     // Keep this guard until after the child and its output readers have finished.
-    let scratch = match tempfile::Builder::new().prefix("dutchman-worker-").tempdir() {
+    let scratch = match tempfile::Builder::new()
+        .prefix("dutchman-worker-")
+        .tempdir()
+    {
         Ok(scratch) => scratch,
         Err(err) => {
             return (
@@ -2044,7 +2047,10 @@ mod output_kept_tests {
         assert_eq!(report["ok"], false);
         let scratch = std::fs::read_to_string(input).unwrap();
         assert!(!scratch.is_empty());
-        assert!(!Path::new(&scratch).exists(), "worker scratch left: {scratch}");
+        assert!(
+            !Path::new(&scratch).exists(),
+            "worker scratch left: {scratch}"
+        );
     }
 
     /// The progress line a fake child prints when it reaches the write stage.

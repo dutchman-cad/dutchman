@@ -336,7 +336,10 @@ fn convert_names_missing_output_folder_and_explains_creation() {
         assert!(message.contains(&folder.display().to_string()), "{message}");
         assert!(message.contains("does not exist"), "{message}");
         assert!(message.contains("Dutchman does not create it"), "{message}");
-        assert!(message.contains("Create the folder and try again"), "{message}");
+        assert!(
+            message.contains("Create the folder and try again"),
+            "{message}"
+        );
         assert!(!folder.exists());
         assert!(!output.exists());
     }
@@ -458,7 +461,10 @@ fn convert_read_only_input(read_only_folder: bool) {
         std::fs::metadata(&input).unwrap().modified().unwrap(),
         source_modified
     );
-    assert_eq!(std::fs::metadata(protected).unwrap().permissions(), read_only);
+    assert_eq!(
+        std::fs::metadata(protected).unwrap().permissions(),
+        read_only
+    );
     let entries: Vec<_> = std::fs::read_dir(&inputs)
         .unwrap()
         .map(|entry| entry.unwrap().path())
@@ -4868,7 +4874,10 @@ fn conversion_temp_cleanup(batch: bool, broken: bool) {
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .collect();
-    assert!(remaining.is_empty(), "temporary folders left: {remaining:?}");
+    assert!(
+        remaining.is_empty(),
+        "temporary folders left: {remaining:?}"
+    );
 }
 
 #[test]
