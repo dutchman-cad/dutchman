@@ -502,3 +502,7 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The SolidWorks incomplete-file tests in `tests/decode.rs` cut
+`solidworks_cube.sldprt` at several byte counts and damage storage-header bytes in
+memory. They use the generated fixture documented above and add no native files.

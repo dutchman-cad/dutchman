@@ -1935,6 +1935,12 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
             "{cause}. The ACIS body could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
         ));
     }
+    if recovery && format == Format::SolidWorksPart {
+        return Error::Decode(format!(
+            "This SolidWorks file looks incomplete. Open the original in SolidWorks, save it again, \
+             and convert the saved copy. Reader detail: {cause}"
+        ));
+    }
     if recovery {
         Error::Decode(format!(
             "{cause}. The file may be incomplete or not a {} file; download or copy it again, \
