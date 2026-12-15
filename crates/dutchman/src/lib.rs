@@ -846,6 +846,20 @@ pub fn convert_options_with_progress(
     })
 }
 
+/// Describe a dangling input link without replacing the user's spelling of its path.
+pub(crate) fn missing_link(input: &Path) -> Option<String> {
+    let target = std::fs::read_link(input).ok()?;
+    let error = std::fs::metadata(input).err()?;
+    if error.kind() != std::io::ErrorKind::NotFound {
+        return None;
+    }
+    Some(format!(
+        "symbolic link {} points to missing target {}; restore the target or choose another input",
+        input.display(),
+        target.display()
+    ))
+}
+
 pub(crate) fn convert_options_with_observer(
     input: &Path,
     output: &Path,
@@ -855,6 +869,9 @@ pub(crate) fn convert_options_with_observer(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
     observer: Option<std::sync::Arc<dyn dutchman_core::MemberObserver>>,
 ) -> Value {
+    if let Some(message) = missing_link(input) {
+        return json::failure(json::CONVERT, json::input(input), &message);
+    }
     dutchman_core::activity::record(&dutchman_core::activity::Event::Read { path: input });
     if tool_library::is_library(input) {
         return tool_library::convert(input, output, replace);
