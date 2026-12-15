@@ -546,3 +546,7 @@ No external STEP file or design is used.
 The missing OpenSCAD dependency tests in `src/openscad.rs` and
 `crates/dutchman/tests/cli.rs` generate scripts in code with a missing
 `include` or `use` on line 3 and a generic cube. No external designs are used.
+The DXF in `synthetic_dxf_report_explains_that_reading_sheets_is_not_supported_yet`
+(`crates/dutchman/tests/drawings.rs`) is authored in code from generic DXF group
+pairs: a line, an arc, a circle, a text note, and a block definition. It uses no
+external design.
