@@ -2347,10 +2347,10 @@ and the rebuild error. The remaining design is checked again before writing.
 
 Variable-radius fillets retain `variable fillets need a proven chain direction: their
 radius stations are not bound to a source start vertex, which is not supported yet` for
-unproven directions. On SolidCraft 0.52 and newer, explicitly linear or smooth whole-chain
-stations map on a proven open, straight chain when every station agrees on reversal or a
+unproven directions. On SolidCraft 0.60 and newer, whole-chain stations that are
+explicitly linear or smooth map on a proven open, straight chain when every station agrees on reversal or a
 stated start vertex has a cached point at exactly one open end. Earlier targets report that
-variable fillets need SolidCraft 0.52 or newer. Missing interpolation, curved chains, and
+variable fillets need SolidCraft 0.60 or newer. Missing interpolation, curved chains, and
 ambiguous selections remain refused. Carrier sample order alone does not supply a start
 binding. Refusals retain the editable prefix and original final geometry; no report fields
 or schemas change.

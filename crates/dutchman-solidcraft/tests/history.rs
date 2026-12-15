@@ -25547,7 +25547,7 @@ fn directed_variable_fillet(
 #[test]
 fn variable_fillet_maps_symmetric_stations_and_stated_open_ends() {
     let symmetric = [(0.0, 0.5), (0.5, 1.5), (1.0, 0.5)];
-    for version in ["0.52.0", "0.60.0", "0.65.0"] {
+    for version in ["0.60.0", "0.65.0"] {
         for reverse in [false, true] {
             for law in ["linear", "smooth"] {
                 for (radii, start) in [
@@ -25623,15 +25623,15 @@ fn variable_fillet_keeps_ambiguous_laws_and_older_targets_refused() {
             symmetric.as_slice(),
             None,
             Some("linear"),
-            "0.51.2",
-            "need SolidCraft 0.52 or newer",
+            "0.59.0",
+            "need SolidCraft 0.60 or newer",
         ),
         (
             symmetric.as_slice(),
             None,
             Some("linear"),
             "0.18.2",
-            "need SolidCraft 0.52 or newer",
+            "need SolidCraft 0.60 or newer",
         ),
     ] {
         let model = directed_variable_fillet(radii, start, law, false);
@@ -25769,7 +25769,7 @@ fn solidcraft_replays_variable_fillet_stations_from_either_open_end() {
     let text = String::from_utf8(output.stdout).unwrap();
     let version: dutchman_solidcraft::SolidCraftVersion =
         text.split_whitespace().last().unwrap().parse().unwrap();
-    if version < dutchman_solidcraft::SolidCraftVersion::V0_52_0 {
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
         return;
     }
     for radii in [
@@ -25784,7 +25784,7 @@ fn solidcraft_replays_variable_fillet_stations_from_either_open_end() {
                 let mut bytes = Vec::new();
                 SolidCraftWriter::new()
                     .verification(Verification::Off)
-                    .target_version(Some("0.52.0".parse().unwrap()))
+                    .target_version(Some("0.60.0".parse().unwrap()))
                     .write(&model, &mut bytes, &mut Report::default())
                     .unwrap();
                 let actual = volumes(&cli, &bytes);

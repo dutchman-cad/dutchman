@@ -1443,7 +1443,7 @@ turned off remains unchecked.
 
 Variable-radius fillets with an unproven chain direction report `variable fillets need
 a proven chain direction: their radius stations are not bound to a source start vertex,
-which is not supported yet` when neither direction can be proven. On SolidCraft 0.52
+which is not supported yet` when neither direction can be proven. On SolidCraft 0.60
 and newer, a variable law on a proven open, straight chain can stay editable when every
 station agrees on reversal, or when the document states a start vertex with a cached point
 at exactly one open end. The document must state linear or smooth interpolation and

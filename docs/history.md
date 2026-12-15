@@ -324,7 +324,7 @@ chamfer's edges on circles of the source's final body. A selection on several
 bodies becomes one chamfer per body, and each is flipped on its own when SolidCraft's first
 face (the one facing up most) would put the cut elsewhere on that body. A chamfer face the final body lost, an edge whose faces SolidCraft
 cannot tell apart (or, at a full circle, are not such a plane and cylinder), and SolidCraft
-cutting it elsewhere either way round are refused, saying which. Variable fillets on a proven open, straight chain map on SolidCraft 0.52 and newer
+cutting it elsewhere either way round are refused, saying which. Variable fillets on a proven open, straight chain map on SolidCraft 0.60 and newer
 when every station agrees on reversal or a stated start vertex has a cached point at
 exactly one open end. Whole-chain fractions and explicit linear or smooth interpolation
 are required. Other chains retain the named direction refusal; carrier sample order

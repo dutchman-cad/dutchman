@@ -980,7 +980,7 @@ fn variable_style(
     out: &mut Map<String, Value>,
 ) -> Result<(), String> {
     if !crate::VersionGate::VariableFillet.supported(ctx.target_version) {
-        return Err("variable fillets need SolidCraft 0.52 or newer; earlier targets have no proven radius-station mapping yet".into());
+        return Err("variable fillets need SolidCraft 0.60 or newer; earlier targets have no proven radius-station mapping yet".into());
     }
     let law = group.get("radius").ok_or(VARIABLE_DIRECTION)?;
     let points = law
