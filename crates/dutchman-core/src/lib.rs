@@ -81,7 +81,7 @@ pub use format::Format;
 pub use locate::{PartSearch, MAX_SEARCHED};
 pub use memory::available_memory;
 pub use progress::{
-    elapsed, FeatureGuard, FeatureStep, MeasureGuard, MemberEvent, MemberObserver, Progress,
+    elapsed, elapsed_ms, FeatureGuard, FeatureStep, MeasureGuard, MemberEvent, MemberObserver, Progress,
     ProgressEvent, RunningStep, StepGuard, StepKind,
 };
 
