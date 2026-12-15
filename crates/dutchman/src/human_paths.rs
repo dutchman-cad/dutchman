@@ -21,8 +21,7 @@ fn shorten(value: &str, home: &str) -> String {
         let before = value.get(..start).and_then(|s| s.chars().next_back());
         let after = value.get(end..).and_then(|s| s.chars().next());
         let boundary = |c: char| c.is_whitespace() || "\"'`()[]{}:,;".contains(c);
-        if before.is_none_or(boundary)
-            && after.is_none_or(|c| c == '/' || c == '\\' || boundary(c))
+        if before.is_none_or(boundary) && after.is_none_or(|c| c == '/' || c == '\\' || boundary(c))
         {
             if let Some(prefix) = value.get(offset..start) {
                 out.push_str(prefix);
@@ -56,9 +55,6 @@ mod tests {
             assert_eq!(shorten(other, home), other);
         }
         assert_eq!(shorten(home, home), "~");
-        assert_eq!(
-            shorten("C:\\Users\\person\\a", "C:\\Users\\person"),
-            "~\\a"
-        );
+        assert_eq!(shorten("C:\\Users\\person\\a", "C:\\Users\\person"), "~\\a");
     }
 }
