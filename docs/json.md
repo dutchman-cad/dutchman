@@ -1864,6 +1864,9 @@ checks passed. `files` contains numbered `file`, `converted`, `check_status`,
 `target_part`, `placement_checks`, `history_replay` (conversion verification status),
 and `step_comparison`. `planning_failed` counts planning errors without names.
 `budget` records actual `jobs`, total `memory_bytes` and `per_worker_bytes`.
+`network_checks` has `status: "skipped"` and a plain `reason`: doctor runs
+local checks only, requires no network access, and sends nothing. This skip does
+not change `ok` or prevent the per-file checks from completing.
 `advisory: true` requires review. `findings` groups a `dutchman.signature/1` signature,
 `count` and numbered `occurrences` (`file`, nullable `part`). A broad signature only
 suggests related failures. Checkpoints contain private conversion results and paths;

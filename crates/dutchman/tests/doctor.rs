@@ -171,3 +171,88 @@ printf '{"bodies":[{"name":"private-cli-name","volume_mm3":%s,"area_mm2":600,"bb
     );
     assert!(!anonymous.to_string().contains("private"));
 }
+
+#[test]
+fn doctor_finishes_offline_and_reports_each_check() {
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("project");
+    let out = dir.path().join("checked");
+    std::fs::create_dir(&input).unwrap();
+    std::fs::copy(fixture(), input.join("cube.f3d")).unwrap();
+    // File-backed output avoids a full pipe blocking the child before it exits.
+    let stdout = dir.path().join("stdout.json");
+    let stderr = dir.path().join("stderr.txt");
+    let mut cmd = command();
+    cmd.arg("doctor")
+        .arg(&input)
+        .arg("--out")
+        .arg(&out)
+        .args([
+            "--jobs",
+            "1",
+            "--memory-mb",
+            "2048",
+            "--no-verify",
+            "--preset",
+            "fast",
+            "--json",
+        ])
+        .stdout(Stdio::from(std::fs::File::create(&stdout).unwrap()))
+        .stderr(Stdio::from(std::fs::File::create(&stderr).unwrap()));
+    // TEST-NET-1 is reserved for documentation and cannot be a real proxy.
+    for key in [
+        "HTTP_PROXY",
+        "HTTPS_PROXY",
+        "ALL_PROXY",
+        "http_proxy",
+        "https_proxy",
+        "all_proxy",
+    ] {
+        cmd.env(key, "http://192.0.2.1:9");
+    }
+    cmd.env("NO_PROXY", "").env("no_proxy", "");
+    let mut child = cmd.spawn().unwrap();
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("Doctor did not finish offline within 60 seconds");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert!(
+        status.success(),
+        "{}",
+        std::fs::read_to_string(stderr).unwrap()
+    );
+    let result: Value = serde_json::from_slice(&std::fs::read(stdout).unwrap()).unwrap();
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["network_checks"]["status"], "skipped");
+    assert_eq!(
+        result["network_checks"]["reason"],
+        "Doctor runs local checks only. No network access is needed, and nothing was sent."
+    );
+    let files = result["files"].as_array().unwrap();
+    assert_eq!(files.len(), 1);
+    let file = &files[0];
+    assert_eq!(file["converted"], true);
+    assert_eq!(file["check_status"], "complete");
+    for check in [
+        "placement_checks",
+        "geometry_checks",
+        "step_comparison",
+        "history_replay",
+    ] {
+        assert!(file.get(check).is_some(), "Missing check: {check}");
+    }
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(out.join("report.json")).unwrap()).unwrap();
+    assert_eq!(saved["network_checks"], result["network_checks"]);
+}

@@ -1007,7 +1007,8 @@ the input folder. Default output is a stable sibling named `designs (Doctor)`.
 Only `checked/report.json` is anonymous. Converted designs, `local-key.json` and
 `private-checkpoints/` stay private. Findings are grouped locally by signature with
 counts. A broad error category is a candidate group, not proof of the same defect.
-Nothing is sent. Review advisory findings before making a report.
+Nothing is sent. Doctor works without network access; its report marks network
+checks as skipped and explains why. Review advisory findings before making a report.
 
 `dutchman diagnose big.f3z --step big.step --out checked` compares stored geometry
 against an export of the same design. An unambiguous same-name `.step` or `.stp`
