@@ -9,6 +9,10 @@
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[allow(dead_code)]
+#[path = "../../test-support/golden.rs"]
+mod golden_support;
+
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
@@ -1871,7 +1875,11 @@ fn a_sketch_and_extrude_history_is_written() {
     if std::env::var_os("UPDATE_GOLDEN").is_some() {
         std::fs::write(&golden, &pretty).unwrap();
     }
-    assert_eq!(pretty, std::fs::read_to_string(&golden).unwrap());
+    golden_support::assert_golden(
+        &pretty,
+        &std::fs::read_to_string(&golden).unwrap(),
+        "cube history document",
+    );
 }
 
 #[test]

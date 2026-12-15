@@ -35,6 +35,10 @@ mod step;
 mod tolerances;
 pub use tolerances::report as verification_tolerances;
 #[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../test-support/golden.rs"]
+mod golden_support;
+#[cfg(test)]
 mod testing;
 mod thumbnail;
 mod verdicts;

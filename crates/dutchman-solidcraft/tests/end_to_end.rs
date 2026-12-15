@@ -6,6 +6,10 @@
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
+#[allow(dead_code)]
+#[path = "../../test-support/golden.rs"]
+mod golden_support;
+
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
 
@@ -121,11 +125,10 @@ fn converts_to_an_import(file: &str) {
         std::fs::write(&golden, &pretty).unwrap();
     }
     let expected = std::fs::read_to_string(&golden).unwrap();
-    assert_eq!(
-        pretty,
-        expected,
-        "document.json differs from {}",
-        golden.display()
+    golden_support::assert_golden(
+        &pretty,
+        &expected,
+        &format!("document.json differs from {}", golden.display()),
     );
 }
 

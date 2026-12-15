@@ -263,7 +263,7 @@ fn synthetic_histories_match_macro_goldens() {
             std::fs::write(path, &script).unwrap();
             continue;
         }
-        assert_eq!(script, golden, "{kind}");
+        crate::golden_support::assert_golden(&script, golden, kind);
     }
 }
 
