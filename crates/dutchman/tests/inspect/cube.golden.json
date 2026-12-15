@@ -1,0 +1,69 @@
+{
+  "arch": "<arch>",
+  "commit": "<commit>",
+  "conversion": {
+    "possible": true,
+    "reason": null
+  },
+  "geometry": {
+    "bodies": 1,
+    "faces": 6
+  },
+  "history": {
+    "features": [],
+    "mapped": 0,
+    "needing": 0,
+    "reapplied": 0,
+    "rebuilt": 0,
+    "total": 0
+  },
+  "input": {
+    "extension": "step",
+    "format": "step",
+    "format_name": "STEP (.step, .stp)",
+    "path": "cube.step",
+    "program": "STEP",
+    "words": "reads geometry"
+  },
+  "losses": [
+    {
+      "code": null,
+      "level": "Info",
+      "message": "0 parts placed as last shown in the original program (0 directly bound, 0 holders derived from displayed children), 0 at current poses, 0 as first placed (smart); first-placement reasons: 0 without a current pose, 0 ambiguous, 0 unsupported, 0 joint checks, 0 bounds checks, 0 inserted-design checks; 0 holder conflicts",
+      "shown_by_default": false,
+      "stage": "map",
+      "subject": "part positions",
+      "summary": "Parts were placed with the position rule chosen for this conversion.",
+      "upstream": null
+    }
+  ],
+  "mode": "import",
+  "ok": true,
+  "os": "<os>",
+  "part_positions": {
+    "assumed": [],
+    "bound_displayed": 0,
+    "current": 0,
+    "derived_holders": 0,
+    "displayed": 0,
+    "fallbacks": {
+      "ambiguous": 0,
+      "bounds": 0,
+      "instances": 0,
+      "joints": 0,
+      "no_current_pose": 0,
+      "unsupported": 0
+    },
+    "first_placed": 0,
+    "holder_conflicts": 0,
+    "mode": "smart",
+    "total": 0
+  },
+  "schema": "dutchman.inspect/1",
+  "solidcraft_target": null,
+  "verification": {
+    "reason": "the design carries no feature history",
+    "status": "not_applicable"
+  },
+  "version": "<version>"
+}
