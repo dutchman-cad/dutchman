@@ -563,7 +563,9 @@ fn inbox_polling_waits_for_size_changes_and_handles_rename_and_deletion() {
     let lines = events(&result);
     assert_eq!(lines.len(), 2, "{lines:?}");
     for path in ["growing.scad", name] {
-        assert!(lines.iter().any(|e| e["path"] == path && e["event"] == "converted"));
+        assert!(lines
+            .iter()
+            .any(|e| e["path"] == path && e["event"] == "converted"));
     }
     assert!(!out.join("deleted.sc").exists());
     assert!(!out.join("deleted.failed.json").exists());
@@ -584,8 +586,12 @@ fn inbox_same_stem_different_extensions_keep_separate_results() {
     assert_eq!(result.status.code(), Some(1));
     let lines = events(&result);
     assert_eq!(lines.len(), 2, "{lines:?}");
-    assert!(lines.iter().any(|e| e["path"] == "part.scad" && e["event"] == "converted"));
-    assert!(lines.iter().any(|e| e["path"] == "part.f3d" && e["event"] == "failed"));
+    assert!(lines
+        .iter()
+        .any(|e| e["path"] == "part.scad" && e["event"] == "converted"));
+    assert!(lines
+        .iter()
+        .any(|e| e["path"] == "part.f3d" && e["event"] == "failed"));
     assert!(out.join("part.failed.json").exists());
     assert!(out.join("part-2.sc").exists());
     let report: serde_json::Value =
