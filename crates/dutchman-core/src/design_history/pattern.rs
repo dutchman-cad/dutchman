@@ -524,7 +524,10 @@ fn stated_direction(construction: &Value) -> Option<[f64; 3]> {
                 return None;
             }
             let picks = selection.pointer("/picks/value")?.as_array()?;
-            if picks.iter().any(|pick| pick.get("context").is_some() || pick.get("domain").is_some()) {
+            if picks
+                .iter()
+                .any(|pick| pick.get("context").is_some() || pick.get("domain").is_some())
+            {
                 return None;
             }
             match picks.as_slice() {
@@ -536,7 +539,8 @@ fn stated_direction(construction: &Value) -> Option<[f64; 3]> {
                     let witness = pick.get("witness")?;
                     match relation {
                         "parallel" | "coincident" => witness.get("direction").and_then(vector),
-                        "perpendicular" => witness.get("surface")
+                        "perpendicular" => witness
+                            .get("surface")
                             .filter(|surface| kind(surface) == Some("plane"))
                             .and_then(|surface| surface.get("normal"))
                             .and_then(vector),
@@ -553,7 +557,11 @@ fn stated_direction(construction: &Value) -> Option<[f64; 3]> {
     if !length.is_finite() || length <= 1e-12 {
         return None;
     }
-    let sign = if input.get("reversed").and_then(Value::as_bool).unwrap_or(false) {
+    let sign = if input
+        .get("reversed")
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
+    {
         -1.0
     } else {
         1.0
@@ -903,10 +911,13 @@ mod tests {
     }
 
     fn witnessed(witnesses: Vec<Value>) -> Value {
-        let picks: Vec<Value> = witnesses.into_iter().map(|mut witness| {
-            witness["curves"] = json!([]);
-            json!({"target": {"kind": "native"}, "witness": witness})
-        }).collect();
+        let picks: Vec<Value> = witnesses
+            .into_iter()
+            .map(|mut witness| {
+                witness["curves"] = json!([]);
+                json!({"target": {"kind": "native"}, "witness": witness})
+            })
+            .collect();
         json!({"kind": "picks", "value": {"at": {"kind": "input"},
             "picks": {"kind": "named", "value": picks}}})
     }
@@ -919,38 +930,67 @@ mod tests {
 
     #[test]
     fn direction_from_edge_witness() {
-        check_direction(witnessed(vec![json!({"direction": xyz([0.0, 1.0, 0.0])})]), "parallel");
+        check_direction(
+            witnessed(vec![json!({"direction": xyz([0.0, 1.0, 0.0])})]),
+            "parallel",
+        );
     }
 
     #[test]
     fn direction_from_axis() {
-        check_direction(built("axis", json!({"origin": xyz([0.0; 3]),
-            "direction": xyz([0.0, 1.0, 0.0])})), "parallel");
+        check_direction(
+            built(
+                "axis",
+                json!({"origin": xyz([0.0; 3]),
+            "direction": xyz([0.0, 1.0, 0.0])}),
+            ),
+            "parallel",
+        );
     }
 
     #[test]
     fn direction_from_face_normal() {
-        check_direction(witnessed(vec![json!({"surface": {"kind": "plane",
+        check_direction(
+            witnessed(vec![json!({"surface": {"kind": "plane",
             "origin": xyz([0.0; 3]), "normal": xyz([0.0, 1.0, 0.0]),
-            "u_axis": xyz([1.0, 0.0, 0.0])}})]), "perpendicular");
+            "u_axis": xyz([1.0, 0.0, 0.0])}})]),
+            "perpendicular",
+        );
     }
 
     #[test]
     fn direction_from_two_points() {
-        check_direction(witnessed(vec![json!({"point": xyz([2.0, 3.0, 4.0])}),
-            json!({"point": xyz([2.0, 8.0, 4.0])})]), "coincident");
+        check_direction(
+            witnessed(vec![
+                json!({"point": xyz([2.0, 3.0, 4.0])}),
+                json!({"point": xyz([2.0, 8.0, 4.0])}),
+            ]),
+            "coincident",
+        );
     }
 
     #[test]
     fn direction_from_stated_sketch_line_segment() {
-        check_direction(built("curve", json!({"kind": "segment",
-            "start": xyz([2.0, 3.0, 4.0]), "end": xyz([2.0, 8.0, 4.0])})), "parallel");
+        check_direction(
+            built(
+                "curve",
+                json!({"kind": "segment",
+            "start": xyz([2.0, 3.0, 4.0]), "end": xyz([2.0, 8.0, 4.0])}),
+            ),
+            "parallel",
+        );
     }
 
     #[test]
     fn stated_direction_preserves_reversal_and_cached_results() {
-        let mut first = constructed_run(built("axis", json!({"origin": xyz([0.0; 3]),
-            "direction": xyz([0.0, 1.0, 0.0])})), "parallel");
+        let mut first = constructed_run(
+            built(
+                "axis",
+                json!({"origin": xyz([0.0; 3]),
+            "direction": xyz([0.0, 1.0, 0.0])}),
+            ),
+            "parallel",
+        );
         first["direction"]["inputs"][0]["reversed"] = json!(true);
         let result = project(json!({"kind": "linear", "value": {"first": first.clone()}})).unwrap();
         assert_eq!(result["pattern"]["direction"], xyz([0.0, -1.0, 0.0]));
@@ -961,14 +1001,23 @@ mod tests {
 
     #[test]
     fn incomplete_direction_keeps_named_refusal() {
-        let mut first = constructed_run(built("axis", json!({"origin": xyz([0.0; 3]),
-            "direction": xyz([0.0, 1.0, 0.0])})), "parallel");
+        let mut first = constructed_run(
+            built(
+                "axis",
+                json!({"origin": xyz([0.0; 3]),
+            "direction": xyz([0.0, 1.0, 0.0])}),
+            ),
+            "parallel",
+        );
         first["direction"]["after"] = json!([{"kind": "reverse"}]);
         assert!(stated_direction(&first["direction"]).is_none());
         first["direction"]["after"] = json!([]);
         first["direction"]["inputs"][0]["reference"] = witnessed(vec![]);
         let reason = project(json!({"kind": "linear", "value": {"first": first}})).unwrap_err();
-        assert!(reason.contains("it states no resolved direction"), "{reason}");
+        assert!(
+            reason.contains("it states no resolved direction"),
+            "{reason}"
+        );
     }
 
     #[test]
