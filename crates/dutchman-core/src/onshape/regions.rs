@@ -2385,21 +2385,23 @@ mod circle_trim_tests {
     fn circle_trim_uses_unique_segment_crossings_and_stored_tangency() {
         let native = "synthetic-sketch";
         let entity = |name: &str, geometry: Value| json!({"id":id("entity", &format!("{native}/{name}")), "geometry":geometry});
-        let mut model = History::default();
-        model.sketch_entities = vec![
-            entity(
-                "round",
-                json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":2.0}),
-            ),
-            entity(
-                "contact",
-                json!({"kind":"circle","center":{"u":3.0,"v":0.0},"radius":1.0}),
-            ),
-            entity(
-                "cut",
-                json!({"kind":"line","start":{"u":0.0,"v":1.0},"end":{"u":0.0,"v":3.0}}),
-            ),
-        ];
+        let mut model = History {
+            sketch_entities: vec![
+                entity(
+                    "round",
+                    json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":2.0}),
+                ),
+                entity(
+                    "contact",
+                    json!({"kind":"circle","center":{"u":3.0,"v":0.0},"radius":1.0}),
+                ),
+                entity(
+                    "cut",
+                    json!({"kind":"line","start":{"u":0.0,"v":1.0},"end":{"u":0.0,"v":3.0}}),
+                ),
+            ],
+            ..History::default()
+        };
         model
             .sketch_constraints
             .push(json!({"definition":{"kind":"tangent",
@@ -2624,25 +2626,27 @@ mod split_circle_sense_tests {
     fn tagged_trim_vertices_partition_one_circle_once_with_a_hole() {
         let native = "split-circle";
         let entity = |name: &str, geometry: Value| json!({"id":id("entity", &format!("{native}/{name}")),"geometry":geometry});
-        let mut model = History::default();
-        model.sketch_entities = vec![
-            entity(
-                "round",
-                json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":2.0}),
-            ),
-            entity(
-                "east",
-                json!({"kind":"line","start":{"u":1.0,"v":0.0},"end":{"u":3.0,"v":0.0}}),
-            ),
-            entity(
-                "north",
-                json!({"kind":"line","start":{"u":0.0,"v":1.0},"end":{"u":0.0,"v":3.0}}),
-            ),
-            entity(
-                "west",
-                json!({"kind":"line","start":{"u":-1.0,"v":0.0},"end":{"u":-3.0,"v":0.0}}),
-            ),
-        ];
+        let model = History {
+            sketch_entities: vec![
+                entity(
+                    "round",
+                    json!({"kind":"circle","center":{"u":0.0,"v":0.0},"radius":2.0}),
+                ),
+                entity(
+                    "east",
+                    json!({"kind":"line","start":{"u":1.0,"v":0.0},"end":{"u":3.0,"v":0.0}}),
+                ),
+                entity(
+                    "north",
+                    json!({"kind":"line","start":{"u":0.0,"v":1.0},"end":{"u":0.0,"v":3.0}}),
+                ),
+                entity(
+                    "west",
+                    json!({"kind":"line","start":{"u":-1.0,"v":0.0},"end":{"u":-3.0,"v":0.0}}),
+                ),
+            ],
+            ..History::default()
+        };
         let source = |name| json!({"entityType":"EDGE","historyType":"CREATION","queryType":"SKETCH_ENTITY","operationId":[format!("{native}.wireOp")],"sketchEntityId":name});
         let vertex = |partner, side| json!([{"entityType":"VERTEX","historyType":"CREATION","queryType":"INTERSECT","operationId":[format!("{native}.imprint")],"derivedFrom":[source("round"),source(partner)]},side]);
         let mut edges = Vec::new();
