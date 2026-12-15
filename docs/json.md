@@ -963,7 +963,7 @@ drawing extensions, and batch wrapper fields retain their separate contracts.
 | `completeness.placed_empty` | unsigned integer | Empty leaf placements. | When assembly completeness is recorded. |
 | `completeness.placements` | unsigned integer | Total recorded placements. | When assembly completeness is recorded. |
 | `completeness.unplaced` | object | Map from part names to unsigned unproven-position counts. | When assembly completeness is recorded. |
-| `estimate` | object or null | Pre-read RAM and time estimate; peak_bytes and seconds are unsigned integers, seconds_exact and band are numbers, memory_band and time_band are numbers or null; see estimate details above. | When conversion options are attached; null if unavailable. |
+| `estimate` | object or null | Pre-read RAM and time estimate; peak_bytes and seconds are unsigned integers, seconds_exact and band are numbers; memory_band and time_band are numbers or null; see estimate details above. | When conversion options are attached; null if unavailable. |
 | `history` | object | History mapping outcome. | When an outcome is recorded. |
 | `history.features` | array of objects | One outcome per source feature. | When history is reported. |
 | `history.features[]` | object | Source feature mapping outcome. | For each source feature. |
