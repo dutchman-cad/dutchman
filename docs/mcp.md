@@ -1,5 +1,9 @@
 # The MCP server
 
+`tools/list` describes the default for every optional input, including automatic
+selection and omitted outputs. Fixed string choices are listed in each parameter’s
+`enum`. These descriptions do not change conversion defaults.
+
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
 and then its unused parts. Nested placement, visibility, and suppression
