@@ -502,3 +502,10 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+STEP length-unit regressions in `dutchman-solidcraft/src/step.rs` build a unit cube
+with `cadmpeg_ir::examples::unit_cube()` and cadmpeg's AP214 encoder entirely in
+memory. They replace its millimeter declaration with meters or a conversion-based
+inch declaration, adding a synthetic millimeter conversion measure. The unmapped
+unit case uses an authored context-dependent unit named `workshop_length`.
+No external STEP file or design is used.
