@@ -115,7 +115,8 @@ pub(super) fn resolve(construction: &Value) -> Option<Value> {
             _ => return None,
         }
     }
-    origin.iter().all(|v| v.is_finite()).then(|| {
-        json!({"origin":xyz(origin),"normal":xyz(normal),"x_axis":xyz(x)})
-    })
+    origin
+        .iter()
+        .all(|v| v.is_finite())
+        .then(|| json!({"origin":xyz(origin),"normal":xyz(normal),"x_axis":xyz(x)}))
 }

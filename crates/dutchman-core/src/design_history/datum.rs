@@ -336,12 +336,22 @@ mod construction_tests {
         // Entirely synthetic CADIR. The frame is explicit rather than inferred from a
         // source method name or the arbitrary parameter origin of a supporting face.
         for (origin, after, expected, normal) in [
-            ([2.0, 3.0, 4.0], json!([
-                {"kind":"translate","value":{"axis":"z","distance":literal(-2.0)}}
-            ]), [2.0, 3.0, 2.0], [0.0, 0.0, 1.0]),
-            ([2.0, 3.0, 4.0], json!([
-                {"kind":"rotate","value":{"axis":"x","angle":literal(std::f64::consts::FRAC_PI_2)}}
-            ]), [2.0, 3.0, 4.0], [0.0, -1.0, 0.0]),
+            (
+                [2.0, 3.0, 4.0],
+                json!([
+                    {"kind":"translate","value":{"axis":"z","distance":literal(-2.0)}}
+                ]),
+                [2.0, 3.0, 2.0],
+                [0.0, 0.0, 1.0],
+            ),
+            (
+                [2.0, 3.0, 4.0],
+                json!([
+                    {"kind":"rotate","value":{"axis":"x","angle":literal(std::f64::consts::FRAC_PI_2)}}
+                ]),
+                [2.0, 3.0, 4.0],
+                [0.0, -1.0, 0.0],
+            ),
             ([2.0, 3.0, 5.0], json!([]), [2.0, 3.0, 5.0], [0.0, 0.0, 1.0]),
             ([0.0, 0.0, 2.0], json!([]), [0.0, 0.0, 2.0], [0.0, 0.0, 1.0]),
         ] {
@@ -382,8 +392,7 @@ mod construction_tests {
             let mut c = construction([0.0; 3], json!([]));
             match mutation {
                 "parameter" => {
-                    c["inputs"][0]["value"]["value"]["x"] =
-                        json!({"kind":"parameter","value":"p"});
+                    c["inputs"][0]["value"]["value"]["x"] = json!({"kind":"parameter","value":"p"});
                 }
                 "axes" => c["inputs"][2] = c["inputs"][1].clone(),
                 "mode" => c["mode"] = json!({}),

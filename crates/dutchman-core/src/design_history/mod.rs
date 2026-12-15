@@ -29,10 +29,10 @@ mod datum;
 mod dress_up;
 mod extent;
 mod json;
-mod plane;
 #[allow(dead_code)]
 mod move_face;
 mod ops;
+mod plane;
 // `parameters::read`, the scoped reader, has no converter caller yet; the projection uses `Binder`.
 #[allow(dead_code)]
 mod parameters;
