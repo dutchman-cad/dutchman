@@ -796,5 +796,5 @@ shown by their help; shared conversion options also apply to `doctor` and
 | `--verify` | Check FreeCAD macro output by running FreeCAD headlessly. |
 | `-V` | Print the build version. |
 | `-h` | Show help for the command. |
-| `--bundle` | With `diagnose`, prepare and check a private reproduction bundle; it is not narrowed or sent. |
+| `--bundle` | Used with `diagnose`: builds a private reproduction bundle to check; the bundle is not narrowed or sent. |
 | `--report-counts` | With `convert` or `convert-all`, write only counts and fixed categories to the anonymous report; requires `--report-anon` and conflicts with `--report-salt` and `--report-key`. |
