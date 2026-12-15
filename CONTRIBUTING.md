@@ -137,6 +137,12 @@ select SolidCraft 0.18.2 round trips. Mock servers use `accept_blocking` from
 `crates/dutchman/tests/support/net.rs`; include that module by path in test targets.
 The helper bounds accepting by a deadline and restores blocking reads on every platform.
 
+The Unix web integration test `concurrent_uploads_keep_their_results_and_queue_the_third`
+wraps the real web conversion worker in a bounded barrier. It verifies that the default two
+conversion slots can run together, a third upload waits, and each job keeps its own result
+page, report, design download, and ZIP archive. It uses the existing synthetic cube fixture
+and requests different output formats to detect crossed downloads.
+
 Windows, macOS, ARM64, Rust 1.88, WebAssembly, SolidCraft round trips (including 0.18.2),
 Voron placements and Docker images run after merge on main, nightly, on tags and by hand.
 Platform-only breaks are caught on main right after merge instead of before.
