@@ -5112,13 +5112,13 @@ fn an_aborted_worker_fails_one_file_and_the_batch_carries_on() {
     assert_eq!(results.len(), 2);
     assert_eq!(results[0]["ok"], false);
     assert_eq!(results[0]["error"]["kind"], "worker_exit");
-    assert!(results[0]["error"]["message"].as_str().unwrap().starts_with(
-        "the converter stopped unexpectedly; try --max-memory or report it"
-    ));
+    assert!(results[0]["error"]["message"]
+        .as_str()
+        .unwrap()
+        .starts_with("the converter stopped unexpectedly; try --max-memory or report it"));
     assert_eq!(results[1]["ok"], true, "{report}");
     assert!(output.join("next.sc").is_file());
 }
-
 
 /// Pin the ordinary batch exit codes documented in docs/guide.md.
 #[test]
@@ -5144,8 +5144,7 @@ fn convert_all_exit_code_matrix() {
                 .unwrap();
             }
             for index in 0..bad {
-                std::fs::write(input.join(format!("unreadable-{index}.f3d")), [0xff; 256])
-                    .unwrap();
+                std::fs::write(input.join(format!("unreadable-{index}.f3d")), [0xff; 256]).unwrap();
             }
             if skipped > 0 {
                 std::fs::write(input.join("notes.txt"), b"Synthetic folder notes").unwrap();

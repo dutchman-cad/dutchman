@@ -37,17 +37,13 @@ fn interrupted_batch_child() {
             if input.file_stem().is_some_and(|name| name == "second") {
                 // Block inside the same atomic writer used by conversions, after bytes
                 // have reached disk but before publishing the final output name.
-                dutchman_core::safe_output::write_with(
-                    &output.join("second.sc"),
-                    false,
-                    |file| {
-                        file.write_all(b"unfinished synthetic output")?;
-                        std::fs::write(folder.join("ready"), [])?;
-                        loop {
-                            std::thread::park();
-                        }
-                    },
-                )
+                dutchman_core::safe_output::write_with(&output.join("second.sc"), false, |file| {
+                    file.write_all(b"unfinished synthetic output")?;
+                    std::fs::write(folder.join("ready"), [])?;
+                    loop {
+                        std::thread::park();
+                    }
+                })
                 .unwrap();
             }
         },
@@ -85,7 +81,10 @@ fn sigint_keeps_finished_batch_outputs_and_explains_resume() {
     let deadline = Instant::now() + Duration::from_secs(60);
     while !folder.path().join("ready").exists() {
         assert!(child.0.try_wait().unwrap().is_none(), "batch exited early");
-        assert!(Instant::now() < deadline, "batch never reached pending write");
+        assert!(
+            Instant::now() < deadline,
+            "batch never reached pending write"
+        );
         std::thread::sleep(Duration::from_millis(10));
     }
     let finished = folder.path().join("output/first.sc");
@@ -144,5 +143,8 @@ fn sigint_keeps_finished_batch_outputs_and_explains_resume() {
     std::io::Read::read_to_string(child.0.stderr.as_mut().unwrap(), &mut message).unwrap();
     assert!(message.contains("Conversion interrupted"), "{message}");
     assert!(message.contains("same convert-all command"), "{message}");
-    assert!(message.contains("same --journal path to resume"), "{message}");
+    assert!(
+        message.contains("same --journal path to resume"),
+        "{message}"
+    );
 }
