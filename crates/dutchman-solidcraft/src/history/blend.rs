@@ -1014,10 +1014,16 @@ fn recover_sample(
                 };
                 (near(a, c) && near(b, d)) || (near(a, d) && near(b, c))
             });
-            let faces = partial.and_then(|p| p.get("faces")).and_then(Value::as_array)
+            let faces = partial
+                .and_then(|p| p.get("faces"))
+                .and_then(Value::as_array)
                 .filter(|f| f.len() == 2 && f.first() != f.get(1))
-                .is_some_and(|f| sample.get("faces").and_then(Value::as_array)
-                    .is_some_and(|g| g.len() == 2 && f.iter().all(|id| g.contains(id))));
+                .is_some_and(|f| {
+                    sample
+                        .get("faces")
+                        .and_then(Value::as_array)
+                        .is_some_and(|g| g.len() == 2 && f.iter().all(|id| g.contains(id)))
+                });
             if identity || ends || faces {
                 // Count candidates before testing completeness: an unsupported second
                 // carrier is still an ambiguity, never permission to choose the first.
@@ -1100,7 +1106,9 @@ pub(super) fn historical(
         }
         let recovered;
         let sample = if stored.is_some_and(|s| {
-            ["interior", "start", "end", "tangent"].iter().all(|key| v3(s.get(*key)).is_some())
+            ["interior", "start", "end", "tangent"]
+                .iter()
+                .all(|key| v3(s.get(*key)).is_some())
         }) {
             stored.ok_or("its selected input edge has no geometry")?
         } else {
@@ -1109,11 +1117,14 @@ pub(super) fn historical(
             } else {
                 None
             };
-            recovered.as_ref().or(stored).ok_or(if geometry.is_empty() {
-                "its input edge geometry is missing"
-            } else {
-                "its selected input edge has no geometry"
-            })?
+            recovered
+                .as_ref()
+                .or(stored)
+                .ok_or(if geometry.is_empty() {
+                    "its input edge geometry is missing"
+                } else {
+                    "its selected input edge has no geometry"
+                })?
         };
         let point = v3(sample.get("interior")).ok_or("its input edge midpoint is missing")?;
         let ends = (
@@ -4194,7 +4205,8 @@ mod tests {
                     !ambiguous || evidence == "identity",
                     "{evidence}"
                 );
-                model["feature_input_topologies"][1]["body_writers"][0]["writer"] = json!("changed");
+                model["feature_input_topologies"][1]["body_writers"][0]["writer"] =
+                    json!("changed");
                 assert!(historical(&feature, &picks(&["a"]), &Context::testing(&model)).is_err());
             }
         }
