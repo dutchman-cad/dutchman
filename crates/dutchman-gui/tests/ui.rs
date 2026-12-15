@@ -63,6 +63,68 @@ fn harness() -> Harness<'static, App> {
     h
 }
 
+/// Navigate through the real focus chain: never assign focus or send an accessibility click.
+fn keyboard_activate(h: &mut Harness<'static, App>, label: &str) {
+    for _ in 0..120 {
+        if h.get_by_label(label).accesskit_node().is_focused() {
+            h.key_press(egui::Key::Enter);
+            h.run_steps(4);
+            return;
+        }
+        h.key_press(egui::Key::Tab);
+        h.run_steps(2);
+    }
+    panic!("Tab did not reach {label}");
+}
+
+#[test]
+fn keyboard_main_actions_work_with_tab_and_enter() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static REVEALED: AtomicBool = AtomicBool::new(false);
+    for width in [760.0, 1280.0] {
+        for theme in [ThemePreference::Light, ThemePreference::Dark] {
+            let work = tempfile::tempdir().unwrap();
+            let input = work.path().join("cube.f3d");
+            std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+            let out = work.path().join("out");
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(width, 800.0))
+                .build_eframe(|cc| test_app(cc));
+            h.ctx.set_theme(theme);
+            h.state_mut().set_files_picker_for_test(move |sender, ctx| {
+                sender
+                    .send(dutchman_gui::worker::Message::Picked {
+                        pick: dutchman_gui::worker::Pick::Files,
+                        paths: vec![input.clone()],
+                    })
+                    .unwrap();
+                ctx.request_repaint();
+            });
+            h.state_mut().set_out_dir(out.clone());
+            h.state_mut().set_verify(false);
+            h.state_mut().set_file_manager(|path| {
+                assert_eq!(path.file_name().unwrap(), "cube.sc");
+                assert!(path.exists());
+                REVEALED.store(true, Ordering::SeqCst);
+                Ok(())
+            });
+            h.run_steps(8);
+            assert!(h.state().inputs_for_test().is_empty());
+            keyboard_activate(&mut h, "Add files…");
+            assert_eq!(h.state().inputs_for_test().len(), 1);
+            keyboard_activate(&mut h, "Convert");
+            wait_for_conversion(&mut h);
+            assert_eq!(h.state().rows()[0].status, Status::Converted);
+            assert!(out.join("cube.sc").exists());
+            REVEALED.store(false, Ordering::SeqCst);
+            keyboard_activate(&mut h, "Show in folder");
+            assert!(REVEALED.load(Ordering::SeqCst));
+            keyboard_activate(&mut h, "Settings");
+            assert!(h.query_by_label("Show the Donate button").is_some());
+        }
+    }
+}
+
 /// Presses Convert and runs the window until the run is over.
 fn convert(harness: &mut Harness<'static, App>) {
     harness.run_steps(8);
