@@ -119,11 +119,7 @@ pub(crate) fn map(
         if !axial && !path_normal {
             return Err("helix sweep section is not supported yet: its profile must lie in a plane containing the helix axis or perpendicular to the start path tangent".into());
         }
-        if center
-            .iter()
-            .zip(expected)
-            .any(|(a, b)| (a - b).abs() > 1e-6)
-        {
+        if !start_matches(rel, expected, base, signed_axis) {
             return Err("helix sweep section is not supported yet: its center does not match the helix radius and start angle".into());
         }
     }
@@ -193,6 +189,32 @@ pub(crate) fn map(
         );
     }
     Ok(out)
+}
+
+/// A native-curve fit can perturb the radial dimension; it must not move the
+/// source section or disguise an angular/axial mismatch. Use the sketch circle
+/// itself for the emitted section and admit at most 0.01% radial fit error.
+fn start_matches(relative_center: V3, expected: V3, base: V3, axis: V3) -> bool {
+    let expected_rel: V3 = std::array::from_fn(|i| {
+        expected.get(i).copied().unwrap_or(0.0) - base.get(i).copied().unwrap_or(0.0)
+    });
+    let radial = |v: V3| -> V3 {
+        let along = dot(v, axis);
+        std::array::from_fn(|i| {
+            v.get(i).copied().unwrap_or(0.0) - along * axis.get(i).copied().unwrap_or(0.0)
+        })
+    };
+    let actual_side = radial(relative_center);
+    let expected_side = radial(expected_rel);
+    let actual_radius = dot(actual_side, actual_side).sqrt();
+    let expected_radius = dot(expected_side, expected_side).sqrt();
+    let Some((a, b)) = unit(actual_side).zip(unit(expected_side)) else {
+        return false;
+    };
+    (dot(relative_center, axis) - dot(expected_rel, axis)).abs() <= 1e-6
+        && dot(a, b) > 0.0
+        && dot(cross(a, b), cross(a, b)).sqrt() <= 1e-7
+        && (actual_radius - expected_radius).abs() <= (expected_radius * 1e-4).max(1e-6)
 }
 
 /// The sketch the coil takes its profile from. SolidCraft needs the profile on a plane through
@@ -433,6 +455,18 @@ fn dimension(
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod path_tests {
     use super::*;
+
+    #[test]
+    fn fitted_start_radius_does_not_replace_the_exact_section_or_hide_angle_errors() {
+        let axis = [0.0, 0.0, 1.0];
+        let expected = [11.9996, 0.0, 3.0];
+        let base = [0.0, 0.0, 3.0];
+        assert!(start_matches([12.0, 0.0, 0.0], expected, base, axis));
+        assert!(!start_matches([12.02, 0.0, 0.0], expected, base, axis));
+        assert!(!start_matches([0.0, 12.0, 0.0], expected, base, axis));
+        assert!(!start_matches([-12.0, 0.0, 0.0], expected, base, axis));
+        assert!(!start_matches([12.0, 0.0, 0.001], expected, base, axis));
+    }
 
     #[test]
     fn consumed_path_keeps_coil_law_and_refuses_incompatible_sections() {

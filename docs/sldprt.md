@@ -314,3 +314,8 @@ Helix start operands use the design layer's `start` construction: `start.radius`
 is tagged as a radius or diameter (halved to obtain the radius), and `start.angle`
 is the angular offset in radians. The axis still requires `placement.resolved`;
 an absent defining placement remains a named refusal.
+
+A fitted helix radius may differ from the exact section circle. Dutchman keeps
+the sketch circle and allows up to 0.01% radial fit discrepancy (at least
+0.000001 mm), while checking start direction and axial position separately.
+A different start angle or axial position still receives a named refusal.
