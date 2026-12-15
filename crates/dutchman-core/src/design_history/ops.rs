@@ -1134,6 +1134,92 @@ fn refuse_blend_stated(
     refuse_stated(operation, &known, named)
 }
 
+const VARIABLE_DIRECTION: &str = "variable fillets need a proven chain direction: their radius stations are not bound to a source start vertex, which is not supported yet";
+
+/// Preserve only explicitly stated chain fractions, interpolation, and a point-bound start.
+fn variable_radius(size: &Value, binder: &Binder<'_>) -> Result<Value, String> {
+    let stations = payload(size);
+    refuse_stated(stations, &["points", "law", "chain_start"], &[])?;
+    let points = stations
+        .get("points")
+        .and_then(Value::as_array)
+        .filter(|v| v.len() >= 2 && v.len() <= 256)
+        .ok_or(VARIABLE_DIRECTION)?;
+    let mut values: Vec<(f64, f64)> = Vec::new();
+    for point in points {
+        refuse_stated(point, &["at", "value"], &[])?;
+        let at = point.get("at").ok_or(VARIABLE_DIRECTION)?;
+        if kind(at) != Some("parameter")
+            || at.pointer("/value/along") != Some(&json!({"kind":"chain"}))
+        {
+            return Err(VARIABLE_DIRECTION.into());
+        }
+        refuse_stated(payload(at), &["along", "fraction"], &[])?;
+        let fraction = binder.number(payload(at).get("fraction").ok_or(VARIABLE_DIRECTION)?)?;
+        let radius = binder.number(point.get("value").ok_or(VARIABLE_DIRECTION)?)?;
+        if !(0.0..=1.0).contains(&fraction)
+            || !radius.is_finite()
+            || radius < 0.0
+            || values
+                .last()
+                .is_some_and(|(previous, _)| fraction <= *previous)
+        {
+            return Err(VARIABLE_DIRECTION.into());
+        }
+        values.push((fraction, radius));
+    }
+    if values.first().map(|p| p.0) != Some(0.0) || values.last().map(|p| p.0) != Some(1.0) {
+        return Err(VARIABLE_DIRECTION.into());
+    }
+    // Compare every station, not just the endpoint radii. Exact comparison avoids
+    // silently changing a nearly symmetric source law.
+    let symmetric = values
+        .iter()
+        .zip(values.iter().rev())
+        .all(|((a, r), (b, s))| *a == 1.0 - *b && r == s);
+    let mut start = None;
+    if let Some(selection) = stations.get("chain_start") {
+        if selection.get("at") != Some(&json!({"kind":"input"})) {
+            return Err(VARIABLE_DIRECTION.into());
+        }
+        refuse_stated(selection, &["at", "picks", "native"], &[])?;
+        let Some([pick]) = selection
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .map(Vec::as_slice)
+        else {
+            return Err(VARIABLE_DIRECTION.into());
+        };
+        refuse_stated(pick, &["target", "witness", "resolved", "native"], &[])?;
+        if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+            || pick.pointer("/target/kind").and_then(Value::as_str) != Some("entity")
+            || pick.pointer("/target/value/kind").and_then(Value::as_str) != Some("generated")
+            || pick.pointer("/target/value/value/kind").and_then(Value::as_str) != Some("vertex")
+            || pick.get("resolved").is_some_and(|resolved| {
+                !matches!(resolved.as_array().map(Vec::as_slice),
+                    Some([vertex]) if kind(vertex) == Some("vertex"))
+            })
+        {
+            return Err(VARIABLE_DIRECTION.into());
+        }
+        let point = pick
+            .pointer("/witness/point")
+            .and_then(vector)
+            .filter(|v| v.iter().all(|c| c.is_finite()))
+            .ok_or(VARIABLE_DIRECTION)?;
+        start = Some(point);
+    }
+    if !symmetric && start.is_none() {
+        return Err(VARIABLE_DIRECTION.into());
+    }
+    let law = stations
+        .get("law")
+        .and_then(kind)
+        .filter(|law| matches!(*law, "linear" | "smooth"))
+        .ok_or("variable fillets need stated linear or smooth interpolation, which is not supported yet")?;
+    Ok(json!({"kind":"variable", "points":values, "law":law, "start":start.map(xyz)}))
+}
+
 /// Preserve resolved blend groups; never infer historical picks from the final body.
 fn blend(
     kind: &str,
@@ -1240,12 +1326,7 @@ fn blend(
                             .into(),
                     );
                 }
-                Some("variable") => {
-                    return Err(
-                        "variable fillets need a proven chain direction: their radius stations are not bound to a source start vertex, which is not supported yet"
-                            .into(),
-                    )
-                }
+                Some("variable") if kind == "fillet" => variable_radius(size, binder)?,
                 _ => return Err("its blend dimension law is not supported yet".into()),
             };
             if let Some(map) = row.as_object_mut() {
@@ -1315,12 +1396,7 @@ fn blend(
             Some("distance") if kind == "chamfer" => &["distance"],
             Some("two_distances") if kind == "chamfer" => &["first", "second"],
             Some("distance_angle") if kind == "chamfer" => &["distance", "angle"],
-            Some("variable") => {
-                return Err(
-                    "variable fillets need a proven chain direction: their radius stations are not bound to a source start vertex, which is not supported yet"
-                        .to_owned(),
-                )
-            }
+            Some("variable") if kind == "fillet" => &[],
             _ => return Err("its blend dimension law is not supported yet".to_owned()),
         };
         let mut converted = dimension

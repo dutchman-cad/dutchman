@@ -590,3 +590,8 @@ feature-result target, retaining the same resolved historical edge. Native
 selection locators have a separate schema and are not interchangeable with
 arbitrary codec/text objects. Validation assertions remain strict and put their
 diagnostic rules before the large entity census in CI failure output.
+
+The variable-fillet direction tests in `crates/dutchman-solidcraft/tests/history.rs`
+construct typed CADIR operands on the existing synthetic 10 mm box before reading and
+writing it normally. Radii, station fractions, vertex witnesses, and reversed carriers
+are invented in code; no native or target sample files are included.
