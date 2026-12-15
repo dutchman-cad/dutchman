@@ -53,6 +53,7 @@ jobs:
       - uses: actions/checkout@v7
         with:
           sparse-checkout: scripts/pick-runners.sh
+          sparse-checkout-cone-mode: false
       - id: runners
         env:
           GH_TOKEN: ${{ github.token }}
