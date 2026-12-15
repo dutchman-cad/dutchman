@@ -931,7 +931,9 @@ fn material_side(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<V3> 
     const NEAR: f64 = 1e-7;
     let ordinal = feature.get("ordinal").and_then(Value::as_u64)?;
     let mut earlier = ctx.arena("features").iter().filter(|row| {
-        super::operation_kind(row) != Some("sketch")
+        // Reference geometry makes no body: an Inventor part lists its three origin planes first.
+        super::operation_kind(row)
+            .is_none_or(|kind| kind != "sketch" && !kind.starts_with("datum_"))
             && row
                 .get("ordinal")
                 .and_then(Value::as_u64)
@@ -1834,13 +1836,17 @@ mod tests {
 
     /// `mapped`, after a 10 mm box from the origin: its top face is the sketch's plane.
     fn mapped_on_box(definition: &Value) -> Value {
+        mapped_on(definition, &json!({"kind": "sketch", "value": {}}))
+    }
+
+    /// The hole mapped after a 10 mm box and one other earlier operation.
+    fn mapped_on(definition: &Value, other: &Value) -> Value {
         let model = json!({"features": [
             {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
                 "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
                     "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
                                   [0.0, 0.0, 1.0, 0.0]]}}}},
-            {"id": "other", "ordinal": 1, "definition": {"kind": "operation", "value": {
-                "kind": "sketch", "value": {}}}},
+            {"id": "other", "ordinal": 1, "definition": {"kind": "operation", "value": other}},
         ]});
         let mut ctx = Context::testing(&model);
         // The outward forms need SolidCraft 0.54.0; never depend on the test machine's default.
@@ -1882,6 +1888,25 @@ mod tests {
                 assert!(out.get("points").is_none());
             }
         }
+    }
+
+    #[test]
+    fn reference_geometry_before_a_hole_does_not_hide_the_open_side() {
+        let directed = hole(json!({"placements": [{"kind": "directed",
+            "position": {"x": 3.0, "y": 4.0, "z": 10.0},
+            "direction": {"x": 0.0, "y": 0.0, "z": 1.0}}]}));
+        for kind in [
+            "datum_plane",
+            "datum_principal_plane",
+            "datum_axis",
+            "datum_point",
+        ] {
+            let out = mapped_on(&directed, &json!({"kind": kind, "value": {}}));
+            assert_eq!(out["points"]["flip"], true, "{kind}");
+        }
+        // Any other operation could change the body, so nothing is proven after one.
+        let out = mapped_on(&directed, &json!({"kind": "fillet", "value": {}}));
+        assert!(out.get("points").is_none());
     }
 
     #[test]
