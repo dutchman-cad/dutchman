@@ -526,8 +526,7 @@ fn curve(curve: &Value) -> Result<Value, String> {
         Some("spatial") => {
             let family = kind(body).unwrap_or("unstated");
             let carrier = if family == "bounded" {
-                kind(body.pointer("/value/carrier").unwrap_or(&Value::Null))
-                    .unwrap_or("unstated")
+                kind(body.pointer("/value/carrier").unwrap_or(&Value::Null)).unwrap_or("unstated")
             } else {
                 family
             };
@@ -1516,7 +1515,7 @@ mod curve_kind_audit_tests {
                 .unwrap()
                 .unwrap();
             assert_eq!(row["geometry"]["kind"], family);
-            assert_eq!(row["geometry"]["bounds"], json!([0.2,1.2]));
+            assert_eq!(row["geometry"]["bounds"], json!([0.2, 1.2]));
         }
     }
 
