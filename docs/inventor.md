@@ -285,8 +285,8 @@ parameter as an expression; numeric sheet-rule values retain the resolved value
 and the source binding in the report.
 
 Shared history refusals identify the construction kind when it is known, for example,
-`this combine states mode (mutual), which is not projected yet`. A stated bare string,
-boolean, or object's `kind` tag is included only when it contains 1–40 ASCII letters,
-digits, underscores, or hyphens. Other values, including numbers, IDs with punctuation,
-and names with spaces, are omitted from this diagnostic. Object payloads are never
+`this combine states mode (mutual), which is not projected yet`. A boolean, an
+object's `kind` tag, or the keyword of a setting such as `mode`, `side` or `method` is
+included only when it contains 1–40 ASCII letters, digits, underscores, or hyphens. All
+other values, including names, IDs and numbers, are omitted from this diagnostic. Object payloads are never
 included. These diagnostics do not change which features convert.

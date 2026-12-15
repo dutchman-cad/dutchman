@@ -583,7 +583,7 @@ pub(super) fn refuse_stated(
     }
     for (key, value) in fields {
         if !known.contains(&key.as_str()) && stated(value) {
-            let value = refusal_value(value)
+            let value = refusal_value(key, value)
                 .map(|value| format!(" ({value})"))
                 .unwrap_or_default();
             return Err(format!(
@@ -594,13 +594,21 @@ pub(super) fn refuse_stated(
     Ok(())
 }
 
-/// Only short wire identifiers and booleans are safe to include in shared reports.
-/// Never inspect object payloads, arrays, numeric values, or source names.
-fn refusal_value(value: &Value) -> Option<&str> {
+/// Only short wire keywords and booleans are safe to include in shared reports.
+/// Never inspect object payloads, arrays, numeric values, or source names. A bare string is
+/// shown only for operands that hold a keyword: elsewhere it may be a one-word name or an id.
+fn refusal_value<'a>(key: &str, value: &'a Value) -> Option<&'a str> {
     let value = match value {
         Value::Bool(true) => "true",
         Value::Bool(false) => "false",
-        Value::String(value) => value.as_str(),
+        Value::String(value)
+            if matches!(
+                key,
+                "mode" | "kind" | "method" | "side" | "direction" | "shape" | "law" | "corner"
+            ) =>
+        {
+            value.as_str()
+        }
         Value::Object(_) => kind(value)?,
         _ => return None,
     };
@@ -2710,6 +2718,17 @@ mod stated_refusal_tests {
             assert_eq!(
                 label_refusal(None, reason),
                 format!("it states mode{suffix}, which is not projected yet")
+            );
+        }
+    }
+
+    #[test]
+    fn shared_refusals_leave_out_one_word_names_and_ids() {
+        for key in ["name", "body", "target", "label"] {
+            let reason = refuse_stated(&json!({key:"Bracket"}), &[], &[]).unwrap_err();
+            assert_eq!(
+                reason,
+                format!("it states {key}, which is not projected yet")
             );
         }
     }
