@@ -4770,8 +4770,18 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
                 })
                 .collect();
             assert_eq!(paths.len(), 2);
-            assert!(out.join("A.sc").is_file());
-            assert!(out.join(expected).is_file());
+            let listing: Vec<_> = std::fs::read_dir(&out)
+                .unwrap()
+                .map(|entry| entry.unwrap().file_name())
+                .collect();
+            assert!(
+                out.join("A.sc").is_file(),
+                "{case} replace={replace}: {listing:?} {report}"
+            );
+            assert!(
+                out.join(expected).is_file(),
+                "{case} replace={replace}: expected {expected} in {listing:?} {report}"
+            );
             let renamed = results
                 .iter()
                 .find(|r| r["output"]["note"].is_string())
