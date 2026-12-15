@@ -308,6 +308,41 @@ fn convert_reports_missing_input() {
 }
 
 #[test]
+fn convert_names_missing_output_folder_and_explains_creation() {
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join("missing folder").join("nested");
+    let output = folder.join("cube.sc");
+    let input = fixture("generated_unit_cube.f3d");
+    for json in [false, true] {
+        let mut args = vec![
+            "convert",
+            input.to_str().unwrap(),
+            output.to_str().unwrap(),
+            "--no-verify",
+        ];
+        if json {
+            args.push("--json");
+        }
+        let out = dutchman(&args);
+        assert_eq!(out.status.code(), Some(1));
+        let message = if json {
+            json_of(&out)["error"]["message"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        } else {
+            String::from_utf8_lossy(&out.stderr).into_owned()
+        };
+        assert!(message.contains(&folder.display().to_string()), "{message}");
+        assert!(message.contains("does not exist"), "{message}");
+        assert!(message.contains("Dutchman does not create it"), "{message}");
+        assert!(message.contains("Create the folder and try again"), "{message}");
+        assert!(!folder.exists());
+        assert!(!output.exists());
+    }
+}
+
+#[test]
 fn an_unreadable_archive_suggests_recovery_in_text_and_json() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("incomplete.f3d");

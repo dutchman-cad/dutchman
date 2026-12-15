@@ -96,6 +96,9 @@ See [Onshape](onshape.md#before-you-fetch).
 Omit the output to write beside the input, using its stem and the extension chosen by
 `--to`: `.sc` (default), `.FCMacro`, or `.FCStd` for model output.
 Targets before SolidCraft 0.25.1 get `.solidcraft` by default.
+For `convert`, the output folder must already exist: Dutchman does not create it.
+If it is missing, conversion fails with exit 1 and a message naming the folder.
+Create the folder and try again.
 `--to dxf` writes one `part-PageName.dxf` per TechDraw page; see
 [TechDraw drawing output](freecad.md#techdraw-to-dxf). If a model default exists, Dutchman
 writes the next free name (`part (2).sc`) and leaves it as it is. A default
