@@ -115,6 +115,11 @@ The combined build needs the desktop app's platform dependencies. Its
 See [Building and packaging](docs/install.md#building-and-packaging) for dispatch names.
 Keep argument parsing in the library entry points so both kinds of executable behave alike.
 
+The offline help-link check (`python3 scripts/check-help-links.py`) checks docs paths
+and heading anchors in help annotations, message strings, and web templates against
+`docs/`. The CLI integration test also checks strings in the built executable. Run
+this check when changing a help link or renaming a docs page or heading.
+
 Before you open a pull request, run the checks CI runs (`.github/workflows/ci.yml`):
 
 ```sh
