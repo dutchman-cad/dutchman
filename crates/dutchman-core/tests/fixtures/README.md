@@ -101,6 +101,9 @@ ACIS text/binary markers, STEP Part 21 and an IGES start record. They contain no
 data and are generated only in temporary test folders. Creo and NX signatures are passed
 to cadmpeg's detector; all other suffixes identify the format without reading the contents.
 IGES refusal tests use synthetic text and missing files to check that no decoding occurs.
+They also generate an empty input, a partial Global section, and Directory records pointing
+to an absent Parameter record in Rust. Both path and byte readers retain the same refusal;
+section and line diagnostics require IGES decoder support in cadmpeg.
 
 The STEP and Rhino conversion tests generate inputs in temporary folders with the
 pinned cadmpeg encoders from `cadmpeg_ir::examples::unit_cube()`. Face names are cleared,

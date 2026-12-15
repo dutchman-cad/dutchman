@@ -444,6 +444,50 @@ fn iges_is_recognised_and_refused_before_opening_the_file() {
     assert!(!Format::supported_names().contains("IGES"));
 }
 
+// These inputs exercise Dutchman's public boundary, which refuses IGES before
+// decoding. Section/line diagnostics belong in cadmpeg when IGES conversion is enabled.
+fn assert_incomplete_iges_is_refused(name: &str, bytes: &[u8]) {
+    let path = scratch(name, bytes);
+    for result in [
+        read(Format::Iges, &path, &mut Report::default()),
+        read_bytes(Format::Iges, &path, bytes, &mut Report::default()),
+    ] {
+        let error = result.unwrap_err();
+        assert!(matches!(
+            error,
+            Error::NotSupportedYet {
+                format: Format::Iges
+            }
+        ));
+        assert_eq!(
+            error.to_string(),
+            "Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import)."
+        );
+        assert!(!error.to_string().to_lowercase().contains("invalid"));
+    }
+}
+
+#[test]
+fn empty_iges_keeps_the_plain_refusal() {
+    assert_incomplete_iges_is_refused("empty.iges", b"");
+}
+
+#[test]
+fn iges_cut_off_mid_section_keeps_the_plain_refusal() {
+    let bytes = format!("{:<72}S{:>7}\n1H,,1H;", "Synthetic start", 1);
+    assert_incomplete_iges_is_refused("cut-off.iges", bytes.as_bytes());
+}
+
+#[test]
+fn iges_directory_past_end_keeps_the_plain_refusal() {
+    // The directory points at parameter record 99, but no parameter records follow.
+    let bytes = format!(
+        "{:<72}S{:>7}\n{:<72}G{:>7}\n{:>8}{:>8}{:56}D{:>7}\n{:>8}{:64}D{:>7}\n",
+        "Synthetic start", 1, "1H,,1H;;", 1, 110, 99, "", 1, 110, "", 2
+    );
+    assert_incomplete_iges_is_refused("directory-past-end.iges", bytes.as_bytes());
+}
+
 #[test]
 fn progress_counts_successful_documents_and_preserves_read_results() {
     use dutchman_core::{read_with_progress, PartSearch, Progress, Stage};
