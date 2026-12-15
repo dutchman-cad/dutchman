@@ -302,6 +302,20 @@ pub fn project(ir: &CadIr, report: &mut Report) -> Option<(Value, Projected)> {
 
 /// Project the serialized design through the same timeline and operation gates.
 fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Value, Projected)> {
+    let mut probe_design;
+    let design = if std::env::var_os("DUTCHMAN_FRAGMENT_PROBE").is_some() {
+        probe_design = design.clone();
+        if let Some(object) = probe_design.as_object_mut() {
+            object.insert(
+                "_fragment_probe_tolerances".into(),
+                serde_json::to_value(&ir.tolerances).unwrap_or(Value::Null),
+            );
+        }
+        &probe_design
+    } else {
+        design
+    };
+
     if without_design_history(ir) {
         return project_without_history(design, report);
     }

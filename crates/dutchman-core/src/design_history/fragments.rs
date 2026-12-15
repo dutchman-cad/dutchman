@@ -307,10 +307,20 @@ fn intersections(a: Curve, b: Curve) -> Result<Vec<P>, String> {
 /// Whole CurveRefs omit direction. Recover it from a unique endpoint chain,
 /// without turning whole carriers into trimmed operands or considering unpicked
 /// curves. Other curve families retain their existing whole-loop representation.
+#[cfg(test)]
 pub(super) fn whole_ring(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
     hole: bool,
+) -> Result<Value, String> {
+    whole_ring_with_tolerance(boundary, geometries, hole, None)
+}
+
+pub(super) fn whole_ring_with_tolerance(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+    hole: bool,
+    tolerance: Option<f64>,
 ) -> Result<Value, String> {
     let edges = boundary
         .as_array()
@@ -335,7 +345,7 @@ pub(super) fn whole_ring(
         }
         selected.insert(id.to_owned(), geometry.clone());
     }
-    let mut result = ring(boundary, &selected)?;
+    let mut result = ring_with_tolerance(boundary, &selected, tolerance)?;
     let closed_hole = hole
         && selected.len() == 1
         && selected.values().next().is_some_and(|g| {
@@ -355,9 +365,18 @@ pub(super) fn whole_ring(
     Ok(result)
 }
 
+#[cfg(test)]
 pub(super) fn ring(
     boundary: &Value,
     geometries: &BTreeMap<String, Value>,
+) -> Result<Value, String> {
+    ring_with_tolerance(boundary, geometries, None)
+}
+
+pub(super) fn ring_with_tolerance(
+    boundary: &Value,
+    geometries: &BTreeMap<String, Value>,
+    tolerance: Option<f64>,
 ) -> Result<Value, String> {
     let edges = boundary
         .as_array()
@@ -376,6 +395,8 @@ pub(super) fn ring(
                 .map_err(|e| format!("entity {id}: {e}"))
         })
         .collect::<Result<BTreeMap<_, _>, _>>()?;
+    let probe_path = std::env::var_os("DUTCHMAN_FRAGMENT_PROBE");
+    let mut probe_uses = Vec::new();
     let mut uses = Vec::new();
     for edge in edges {
         let id = text(edge, "entity").ok_or("a fragment has no carrier")?;
@@ -461,11 +482,15 @@ pub(super) fn ring(
                     || (near(*end, c.at(a)) && near(*start, c.at(b))))
                 && midpoint.is_some_and(|t| near(other.at(t), c.at((a + b) / 2.)))
         });
+        if probe_path.is_some() {
+            probe_uses.push((json!({"entity":id,"interval":[a,b]}), c.at(a), c.at(b)));
+        }
         if duplicate {
             continue;
         }
         uses.push((json!({"entity":id,"interval":[a,b]}), c.at(a), c.at(b)));
     }
+    let probe = probe_path.map(|path| (path, probe_uses));
     let (row, start, mut end) = uses.remove(0);
     let mut ordered = vec![row];
     while !uses.is_empty() {
@@ -476,6 +501,9 @@ pub(super) fn ring(
             .filter(|(_, _, p)| near(*p, end))
             .collect();
         let [(i, reverse, _)] = matches.as_slice() else {
+            if let Some((path, operands)) = &probe {
+                probe_refusal(path, operands, &uses, &curves, end, start, matches.len(), tolerance);
+            }
             return Err("fragment boundary does not close uniquely within sketch tolerance".into());
         };
         let (mut row, a, b) = uses.remove(*i);
@@ -486,9 +514,99 @@ pub(super) fn ring(
         ordered.push(row);
     }
     if !near(start, end) {
+        if let Some((path, operands)) = &probe {
+            probe_refusal(path, operands, &uses, &curves, end, start, 0, tolerance);
+        }
         return Err("fragment boundary does not close within sketch tolerance".into());
     }
     Ok(json!(ordered))
+}
+
+// Only this numeric allowlist reaches the probe file. Failure to write a probe
+// must not affect conversion. Distances use the design IR's millimetres.
+#[allow(clippy::too_many_arguments)]
+fn probe_refusal(
+    path: &std::ffi::OsStr,
+    operands: &[(Value, P, P)],
+    unused: &[(Value, P, P)],
+    curves: &BTreeMap<String, Curve>,
+    end: P,
+    start: P,
+    candidates: usize,
+    tolerance: Option<f64>,
+) {
+    use std::io::Write;
+    let distance = |a: P, b: P| (a.0 - b.0).hypot(a.1 - b.1);
+    let mut distances: Vec<_> = unused.iter().flat_map(|(_, a, b)| {
+        [distance(end, *a), distance(end, *b)]
+    }).collect();
+    distances.sort_by(f64::total_cmp);
+    let mut kinds = BTreeMap::<&str, usize>::from([
+        ("line", 0), ("arc", 0), ("circle", 0), ("spline", 0), ("other", 0),
+    ]);
+    let mut spans = Vec::new();
+    for (row, _, _) in operands {
+        let Some(c) = text(row, "entity").and_then(|id| curves.get(id)) else { continue };
+        let kind = match c {
+            Curve::Line(..) => "line",
+            Curve::Round(_, _, _, _, true) => "circle",
+            Curve::Round(..) => "arc",
+            Curve::Oval(_) => "other",
+        };
+        if let Some(count) = kinds.get_mut(kind) { *count += 1; }
+        let Some(interval) = row.get("interval").and_then(Value::as_array) else { continue };
+        let Some((a, b)) = interval.first().and_then(Value::as_f64)
+            .zip(interval.get(1).and_then(Value::as_f64)) else { continue };
+        spans.push((*c, a, b));
+    }
+    // Exact carrier bounding boxes (conics use their complete carrier bounds).
+    let mut lo = (f64::INFINITY, f64::INFINITY);
+    let mut hi = (f64::NEG_INFINITY, f64::NEG_INFINITY);
+    for c in curves.values() {
+        let (a, b) = match *c {
+            Curve::Line(a, b) => (a, b),
+            Curve::Round(c, r, ..) => ((c.0-r, c.1-r), (c.0+r, c.1+r)),
+            Curve::Oval(e) => {
+                let x = (e.axis.0 * e.radii.0).hypot(e.axis.1 * e.radii.1);
+                let y = (e.axis.1 * e.radii.0).hypot(e.axis.0 * e.radii.1);
+                ((e.center.0-x, e.center.1-y), (e.center.0+x, e.center.1+y))
+            }
+        };
+        lo = (lo.0.min(a.0).min(b.0), lo.1.min(a.1).min(b.1));
+        hi = (hi.0.max(a.0).max(b.0), hi.1.max(a.1).max(b.1));
+    }
+    // A sampled diagnostic, not a geometric proof: compare both traversal
+    // directions at 17 evenly spaced parameters, retaining the closest pair.
+    let mut deviation = f64::INFINITY;
+    for (i, (c, a, b)) in spans.iter().enumerate() {
+        for (d, x, y) in spans.iter().skip(i + 1) {
+            for reverse in [false, true] {
+                let mut maximum: f64 = 0.;
+                for k in 0..=16 {
+                    let t = f64::from(k) / 16.;
+                    let u = if reverse { 1.-t } else { t };
+                    maximum = maximum.max(distance(c.at(a+(b-a)*t), d.at(x+(y-x)*u)));
+                }
+                deviation = deviation.min(maximum);
+            }
+        }
+    }
+    let deviation = deviation.is_finite().then_some(deviation);
+    let record = json!({
+        "units":"mm", "operands":operands.len(), "operand_kinds":kinds,
+        "candidates":candidates, "unused_operands":unused.len(),
+        "nearest_endpoint_distance":distances.first(),
+        "next_endpoint_distance":distances.get(1),
+        "closure_distance":distance(end, start),
+        "near_duplicate":deviation.is_some_and(|d| d <= EPS),
+        "closest_pair_sampled_max_deviation":deviation,
+        "duplicate_samples":17, "sketch_bounding_diagonal":distance(lo, hi),
+        "sketch_bounds_use_full_carriers":true,
+        "sketch_tolerance":EPS, "document_linear_tolerance":tolerance
+    });
+    if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(file, "{record}");
+    }
 }
 
 #[cfg(test)]

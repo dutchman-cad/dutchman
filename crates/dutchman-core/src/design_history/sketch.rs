@@ -14,6 +14,7 @@ use super::json::{kind, payload, rows, text, vector, xyz};
 
 /// The planar sketches of a design, projected on demand.
 pub(super) struct Sketches<'a> {
+    probe_tolerance: Option<f64>,
     planes: BTreeMap<&'a str, Value>,
     sketches: BTreeMap<&'a str, &'a Value>,
     regions: BTreeMap<&'a str, Vec<&'a Value>>,
@@ -84,6 +85,7 @@ impl<'a> Sketches<'a> {
             })
             .collect();
         Self {
+            probe_tolerance: design.pointer("/_fragment_probe_tolerances/linear").and_then(Value::as_f64),
             planes,
             sketches,
             entities,
@@ -239,7 +241,7 @@ impl<'a> Sketches<'a> {
                     .ok_or("a boundary curve has no geometry")?,
             );
         }
-        fragments::whole_ring(boundary, &geometries, false)
+        fragments::whole_ring_with_tolerance(boundary, &geometries, false, self.probe_tolerance)
     }
 
     fn solid_boundary(&self, sketch: &str) -> Value {
@@ -575,14 +577,14 @@ impl Sketches<'_> {
         let object = result.as_object_mut().ok_or("the region is not stated")?;
         let resolve = |boundary: &Value, hole| {
             if fragmented {
-                fragments::ring(boundary, &curves)
+                fragments::ring_with_tolerance(boundary, &curves, self.probe_tolerance)
             } else if boundary
                 .as_array()
                 .is_some_and(|edges| edges.iter().any(|edge| edge.get("interval").is_some()))
             {
                 Ok(boundary.clone())
             } else {
-                fragments::whole_ring(boundary, &curves, hole)
+                fragments::whole_ring_with_tolerance(boundary, &curves, hole, self.probe_tolerance)
             }
         };
         object.insert(
@@ -626,7 +628,7 @@ impl Sketches<'_> {
                 return Some(json!([{"entity":id,"reversed":hole}]));
             }
         }
-        let ordered = fragments::ring(ring, &curves).ok()?;
+        let ordered = fragments::ring_with_tolerance(ring, &curves, self.probe_tolerance).ok()?;
         let edges = ordered.as_array()?;
         Some(json!(edges
             .iter()
