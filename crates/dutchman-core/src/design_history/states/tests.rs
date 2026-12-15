@@ -497,7 +497,11 @@ fn every_input_topology_consumer_requests_the_recorded_previous_state() {
             index.input_topology(&feature_id(2))
         }
         .unwrap();
-        assert_eq!(input["bodies"], json!(["synthetic:earlier:body#0"]), "{kind}");
+        assert_eq!(
+            input["bodies"],
+            json!(["synthetic:earlier:body#0"]),
+            "{kind}"
+        );
     }
 }
 
