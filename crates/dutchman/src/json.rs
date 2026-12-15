@@ -1518,38 +1518,9 @@ pub(crate) fn with_loss_groups(mut report: Value) -> Value {
 }
 
 pub fn losses(report: &Report) -> Value {
-    // Collection can traverse hash maps in readers and writers. Order only the report,
-    // leaving conversion decisions and the recorded sequence untouched.
-    let feature_order: BTreeMap<_, _> = report
-        .outcome()
-        .into_iter()
-        .flat_map(|outcome| outcome.features.iter())
-        .enumerate()
-        .filter_map(|(index, feature)| {
-            feature.name.as_ref().map(|name| {
-                (
-                    format!("feature \"{name}\""),
-                    (feature.ordinal.unwrap_or(u64::MAX), index),
-                )
-            })
-        })
-        .collect();
-    let mut ordered: Vec<_> = report.losses().iter().collect();
-    ordered.sort_by_key(|loss| {
-        (
-            loss.severity,
-            feature_order
-                .get(&loss.subject)
-                .copied()
-                .unwrap_or((u64::MAX, usize::MAX)),
-            &loss.detail,
-            &loss.subject,
-            &loss.code,
-            loss.stage,
-        )
-    });
-    ordered
-        .into_iter()
+    report
+        .losses()
+        .iter()
         .map(|loss| {
             let message = dutchman_core::clean_refusal(&loss.detail);
             let view = dutchman_core::plain_view(
@@ -1964,54 +1935,14 @@ mod tests {
             let report = dutchman_core::convert(&input, &dir.path().join(name), &writer).unwrap();
             let rows = losses(&report);
             assert!(rows.as_array().unwrap().len() > 1);
-            json!({"losses": rows})
+            (report.losses().to_vec(), json!({"losses": rows}))
         };
-        let first = convert("first.solidcraft");
-        let second = convert("second.solidcraft");
+        let (first_losses, first) = convert("first.solidcraft");
+        let (second_losses, second) = convert("second.solidcraft");
+        assert_eq!(first_losses, second_losses);
         assert_eq!(first, second);
         assert_eq!(listed_losses(&first, true), listed_losses(&second, true));
         assert_eq!(full_log(&first, "converted"), full_log(&second, "converted"));
-    }
-
-    #[test]
-    fn loss_order_does_not_depend_on_collection_order() {
-        let mut first = feature("extrude", FeatureStatus::Blocked);
-        first.name = Some("Z first".into());
-        first.ordinal = Some(1);
-        let mut second = feature("fillet", FeatureStatus::Blocked);
-        second.name = Some("A second".into());
-        second.ordinal = Some(2);
-        let notes = [
-            (Severity::Dropped, "body", "missing"),
-            (Severity::Degraded, "feature \"A second\"", "a message"),
-            (Severity::Degraded, "feature \"Z first\"", "z message"),
-            (Severity::Degraded, "feature \"Z first\"", "a message"),
-            (Severity::Info, "history", "no history"),
-        ];
-        let build = |reverse: bool| {
-            let mut report = Report::default();
-            report.set_outcome(Outcome {
-                mode: Mode::Import,
-                check: Check::Unverified("synthetic".into()),
-                features: vec![first.clone(), second.clone()],
-            });
-            let mut rows = notes.to_vec();
-            if reverse {
-                rows.reverse();
-            }
-            for (severity, subject, message) in rows {
-                report.push(severity, subject, message);
-            }
-            losses(&report)
-        };
-        let ordered = build(false);
-        assert_eq!(ordered, build(true));
-        assert_eq!(ordered[0]["level"], "Info");
-        assert_eq!(ordered[1]["subject"], "feature \"Z first\"");
-        assert_eq!(ordered[1]["message"], "a message");
-        assert_eq!(ordered[2]["message"], "z message");
-        assert_eq!(ordered[3]["subject"], "feature \"A second\"");
-        assert_eq!(ordered[4]["level"], "Dropped");
     }
 
     #[test]
