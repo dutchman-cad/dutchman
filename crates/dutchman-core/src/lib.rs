@@ -957,10 +957,6 @@ fn convert_impl(
             output.display()
         )));
     }
-    safe_output::check_writable(output).map_err(|source| Error::Io {
-        path: output.to_path_buf(),
-        source,
-    })?;
     if !replace && output.exists() {
         return Err(Error::OutputExists {
             path: output.to_path_buf(),

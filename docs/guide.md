@@ -316,8 +316,9 @@ or `editable history, unverified`). After progress updates, the lines on stderr 
 [below](#reading-the-loss-report). Long notes are cut to their first sentence, marked `…`;
 `--verbose` prints them whole. An existing file at the output is never
 replaced: the design is written to the next free name (`part (2).sc`), and its reports
-beside it carry the same number. `--replace` replaces it. If the requested output is read-only, conversion refuses
-and names that file, even with `--replace`; make it writable or choose another output. Nothing is written when the
+beside it carry the same number. `--replace` replaces it. If writing fails because the output is read-only, the error names the file
+and suggests making it writable or choosing another output. On Linux and macOS,
+`--replace` can still replace a read-only file when the folder permits it. Nothing is written when the
 conversion fails.
 
 Replacing a design is atomic: a failed conversion keeps the old design.

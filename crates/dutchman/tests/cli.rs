@@ -1123,7 +1123,7 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
 
 #[cfg(unix)]
 #[test]
-fn converting_onto_a_readonly_output_refuses_with_or_without_replace() {
+fn replacing_a_readonly_output_still_succeeds() {
     use std::os::unix::fs::PermissionsExt;
 
     let dir = tempfile::tempdir().unwrap();
@@ -1131,23 +1131,19 @@ fn converting_onto_a_readonly_output_refuses_with_or_without_replace() {
     std::fs::write(&output, b"SENTINEL").unwrap();
     std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o444)).unwrap();
     let cube = fixture("synthetic_cube.ipt");
-    for replace in [false, true] {
-        let mut args = vec!["convert", "--no-verify", &cube, output.to_str().unwrap()];
-        if replace {
-            args.push("--replace");
-        }
-        let out = dutchman(&args);
-        assert!(!out.status.success(), "{out:?}");
-        let error = String::from_utf8_lossy(&out.stderr);
-        assert!(error.contains("read-only"), "{error}");
-        assert!(error.contains(output.to_str().unwrap()), "{error}");
-        assert_eq!(std::fs::read(&output).unwrap(), b"SENTINEL");
-        assert_eq!(
-            std::fs::metadata(&output).unwrap().permissions().mode() & 0o777,
-            0o444
-        );
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-    }
+    let out = dutchman(&[
+        "convert",
+        "--no-verify",
+        &cube,
+        output.to_str().unwrap(),
+        "--replace",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(std::fs::read(&output).unwrap().starts_with(b"PK"));
+    assert_eq!(
+        std::fs::metadata(&output).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
     std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
 
