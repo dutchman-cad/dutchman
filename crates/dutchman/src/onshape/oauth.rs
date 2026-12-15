@@ -472,6 +472,8 @@ impl TokenStore {
             Ok(false)
         } else {
             self.file.save(&text)?;
+            // A rotated token in the fallback must not be shadowed by an older keychain entry.
+            let _ = self.system.forget();
             Ok(true)
         }
     }
