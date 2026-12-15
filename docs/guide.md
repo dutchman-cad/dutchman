@@ -314,6 +314,12 @@ replaced: the design is written to the next free name (`part (2).sc`), and its r
 beside it carry the same number. `--replace` replaces it. Nothing is written when the
 conversion fails.
 
+File-access errors on stderr include the path, the system reason, and a suggested
+next step. Check the path for a missing file, check permissions for an unreadable
+file or unwritable output folder, or export a supported format for an unknown
+file type. These conversion failures return exit code 1; bad option values return
+exit code 2 and show command usage.
+
 Inventor attached sheet-metal plates and their bends can keep editable history on an unchanged
 L-shaped or notched base. The plate must span one proven straight profile edge at 90 degrees;
 see [sheet-metal limits](history.md#sheet-metal). Unproven picks or base perimeters with curved,
