@@ -168,6 +168,13 @@ where `SOLIDCRAFT_CLI` points:
 SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test history --test assembly
 ```
 
+The desktop keyboard regression test uses `egui_kittest` to reach Add files, Convert,
+Show in folder, and Settings with Tab and Enter at narrow and wide window sizes in both
+themes. Run it with `cargo test -p dutchman-gui --test ui
+keyboard_main_actions_work_with_tab_and_enter`. File selection and folder launches use
+injected handlers; conversion uses the synthetic cube fixture. Keep these tests on the
+real focus chain rather than assigning focus or clicking accessibility nodes.
+
 ### Build Dutchman against a local cadmpeg
 
 The workspace `Cargo.toml` pins every cadmpeg crate it names directly (`cadmpeg-codec-f3d`,
