@@ -502,3 +502,7 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+Project ZIP path safety tests in `crates/dutchman-web/src/upload.rs` build their ZIPs
+in code with `zip::ZipWriter`, using arbitrary entry names and short text payloads.
+They contain no CAD designs.
