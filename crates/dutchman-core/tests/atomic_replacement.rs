@@ -39,8 +39,8 @@ fn atomic_replacement_keeps_old_design_when_conversion_fails_midway() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("design.sc");
     std::fs::write(&output, b"old design").unwrap();
-    let input = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/generated_unit_cube.f3d");
+    let input =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/generated_unit_cube.f3d");
     let mut writer = PartialWriter {
         output: output.clone(),
         fail: true,
