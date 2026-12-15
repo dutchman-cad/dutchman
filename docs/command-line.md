@@ -528,6 +528,9 @@ modification time is at least `--settle` seconds old; future timestamps always w
 `--settle 0` for files already uploaded. Files still growing wait for another settle period.
 On Windows, files locked by another program wait for a later scan instead of producing
 a failure. With `--once`, a locked file is left for the next invocation.
+Files renamed into the inbox and saves that replace an input by renaming a temporary file
+are picked up on later scans. Each new content hash at an input path converts once;
+renaming identical bytes over the same input does not convert them again.
 The inbox is only read: mount it read-only in a container if desired. Choose a separate
 output folder, with neither folder inside the other and no symbolic links in output subfolders.
 
