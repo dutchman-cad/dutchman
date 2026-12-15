@@ -580,6 +580,11 @@ pub enum VersionGate {
     PinchedRegion,
     /// Planar face translation and rotation with a replay proof.
     TransformFace,
+    /// Shells that remove no face, leaving a closed hollow body. 0.18.2 refuses an empty
+    /// face set; the gate starts at 0.54.0, the oldest release in the window when it was
+    /// mapped, and the replay check proves it on newer CLIs. Like `MoveBody`, it does not
+    /// count towards the general history notice.
+    ClosedShell,
     /// Linked Insert Design with cached bodies and a source file.
     LinkedDesign,
     /// Thin walls verified against the current SolidCraft document format.
@@ -655,6 +660,7 @@ impl VersionGate {
             Self::UnifiedThread => SolidCraftVersion::V0_50_0,
             Self::TransformFace => SolidCraftVersion::V0_52_0,
             Self::MoveBody => SolidCraftVersion::V0_45_0,
+            Self::ClosedShell => SolidCraftVersion::V0_54_0,
             Self::Draft => SolidCraftVersion::V0_46_1,
             Self::PinchedRegion => SolidCraftVersion::V0_54_0,
             Self::HoleSketchPointSide => SolidCraftVersion::V0_54_0,
@@ -5412,6 +5418,13 @@ mod version_tests {
             assert!(gate.supported(SolidCraftVersion::V0_40_0));
         }
         assert!(target_loses_history("0.39.0".parse().unwrap()));
+    }
+
+    #[test]
+    fn closed_shells_start_at_the_oldest_release_in_their_window() {
+        let at = |version: &str| VersionGate::ClosedShell.supported(version.parse().unwrap());
+        assert!(!at("0.53.9"));
+        assert!(at("0.54.0"));
     }
 
     #[test]

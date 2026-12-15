@@ -12,6 +12,8 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let points = match selection.get("kind").and_then(Value::as_str) {
         Some("historical") => face_profile::interior_points(feature,
             selection.get("value").unwrap_or(&Value::Null), ctx)?,
+        // No removed face: a closed hollow shell of its target body.
+        Some("faces") if selection.get("value").and_then(Value::as_array).is_some_and(Vec::is_empty) => Vec::new(),
         found @ Some("native" | "unresolved") => return Err(super::unsupported_selection("face", found)),
         Some("historical_partial") => return Err("some shell input faces are not resolved yet".to_owned()),
         _ => return Err("shell requires faces from its own input topology; final-body faces are not supported yet".to_owned()),
@@ -44,6 +46,19 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     } else {
         default_target(feature, selection, ctx)?
     };
+    if points.is_empty() {
+        // An empty face list is a closed shell only beside a body the source names itself:
+        // decoders also give an empty list when they could not tell the removed faces apart.
+        if body.is_none() || definition.get("bodies").is_none_or(Value::is_null) {
+            return Err("a closed shell's target body is not resolved".to_owned());
+        }
+        if !crate::VersionGate::ClosedShell.supported(ctx.target_version) {
+            return Err(format!(
+                "a shell that removes no face is written for SolidCraft 0.54 or newer (target {})",
+                ctx.target_version.minor()
+            ));
+        }
+    }
     let id = ctx.id();
     let mut out = json!({"id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Shell{id}")),
@@ -234,5 +249,35 @@ mod tests {
         model["feature_input_topologies"][0]["body_writers"] = json!([]);
         let ctx = Context::testing(&model);
         assert_eq!(target(&faces("one", &["top"]), &ctx).unwrap(), None);
+    }
+
+    #[test]
+    fn an_empty_face_set_is_a_closed_shell_of_its_target_body() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("cube".into(), "Cube".into()));
+        let definition = |bodies: Value| {
+            json!({"removed_faces": {"kind": "faces", "value": []},
+            "bodies": bodies, "thickness": 1.0, "outward": false})
+        };
+        let shell = map(
+            &json!({"id": "shell"}),
+            &definition(json!({"kind": "bodies", "value": ["cube"]})),
+            &mut ctx,
+        )
+        .unwrap();
+        assert_eq!(shell["faces"], json!([]));
+        assert_eq!(shell["body"], "Cube");
+        // A closed shell needs the source to name its body, even when the history holds one
+        // named body: an empty face list without one may only mean the faces were not told
+        // apart.
+        assert!(
+            map(&json!({"id": "shell"}), &definition(Value::Null), &mut ctx)
+                .unwrap_err()
+                .contains("target body is not resolved")
+        );
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        assert!(map(&json!({"id": "shell"}), &definition(Value::Null), &mut ctx).is_err());
     }
 }

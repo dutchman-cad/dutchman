@@ -29096,3 +29096,60 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
+
+/// A shell that removes no face leaves its body a closed hollow solid.
+#[test]
+fn a_shell_removing_no_face_hollows_its_body() {
+    let model = modifying(json!({"kind": "shell", "value": {
+        "bodies": cube_body(), "removed_faces": {"kind": "faces", "value": []},
+        "thickness": 1.0, "outward": false}}));
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_54_0)),
+    );
+    let shell = document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| f["type"] == "shell")
+        .unwrap_or_else(|| panic!("{}", history_line(&report)));
+    assert_eq!(shell["faces"], json!([]));
+    assert_eq!(shell["body"], "unit cube", "{}", history_line(&report));
+    // Older targets keep the stored result.
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some(dutchman_solidcraft::SolidCraftVersion::V0_53_0)),
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "shell"));
+    assert!(
+        history_line(&report).contains("removes no face is written for SolidCraft 0.54 or newer"),
+        "{}",
+        history_line(&report)
+    );
+    // On a CLI the gate allows, the replay of the default target's shell has the hollow volume.
+    if let Some(cli) = solidcraft().filter(|cli| {
+        dutchman_solidcraft::VersionGate::ClosedShell.supported(
+            dutchman_solidcraft::SolidCraftVersion::detected(&Verification::With(cli.clone())),
+        )
+    }) {
+        let got = volumes(
+            &cli,
+            &written_with(
+                &model,
+                &SolidCraftWriter::new().verification(Verification::Off),
+            )
+            .0,
+        );
+        assert_eq!(got.len(), 1, "{got:?}");
+        let expected = 1000.0 - 8.0 * 8.0 * 8.0;
+        assert!((got[0] - expected).abs() < 1.0, "{got:?} vs {expected}");
+    }
+}
