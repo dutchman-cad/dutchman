@@ -3049,6 +3049,8 @@ mod help_contract_tests {
             .iter()
             .any(|error| error.contains("example nested missing:")));
         assert!(errors.iter().any(|error| error.contains("start uppercase")));
-        assert!(errors.iter().any(|error| error.contains("end with a period")));
+        assert!(errors
+            .iter()
+            .any(|error| error.contains("end with a period")));
     }
 }
