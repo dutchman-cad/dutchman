@@ -1,3 +1,3 @@
 ### Command line and install
 
-- Refuse conversion onto a read-only output, name the file, and leave it untouched, even with `--replace`.
+- Explain failed writes to read-only outputs with the file name and how to proceed, while preserving successful replacements.

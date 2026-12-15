@@ -286,20 +286,20 @@ pub fn with_checked<T>(path: &Path, checked: Option<&CheckedOutput>, run: impl F
     run()
 }
 
-/// Refuses an existing read-only output, including when the directory permits replacement.
-/// Missing outputs are allowed; other metadata errors retain their original cause.
-pub fn check_writable(path: &Path) -> std::io::Result<()> {
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.permissions().readonly() => Err(std::io::Error::new(
+// Inspect permissions only after a write fails: Unix can replace a read-only file.
+fn write_error(path: &Path, error: std::io::Error) -> std::io::Error {
+    if error.kind() == std::io::ErrorKind::PermissionDenied
+        && std::fs::metadata(path).is_ok_and(|metadata| metadata.permissions().readonly())
+    {
+        std::io::Error::new(
             std::io::ErrorKind::PermissionDenied,
             format!(
                 "{}: the file is read-only; make it writable or choose another output",
                 path.display()
             ),
-        )),
-        Ok(_) => Ok(()),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
+        )
+    } else {
+        error
     }
 }
 
@@ -325,7 +325,8 @@ fn write_with_mode(
 ) -> std::io::Result<()> {
     // Only looked at while the activity log records, so the usual write is unchanged.
     let replacing = replace && crate::activity::recording() && path.try_exists().unwrap_or(false);
-    write_unrecorded(path, replace, retire_old, private, fill)?;
+    write_unrecorded(path, replace, retire_old, private, fill)
+        .map_err(|error| write_error(path, error))?;
     crate::activity::record(&if replacing {
         crate::activity::Event::Replace { path }
     } else {
@@ -341,7 +342,6 @@ fn write_unrecorded(
     private: Option<u32>,
     fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
-    check_writable(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -375,7 +375,6 @@ fn write_unrecorded(
     }
     temporary.as_file().sync_all()?;
     let _publication = PENDING.lock().unwrap_or_else(|error| error.into_inner());
-    check_writable(path)?;
     if replace && !retire_old {
         return temporary.persist(path).map(drop).map_err(|e| e.error);
     }
@@ -750,29 +749,52 @@ mod absent_output_contract {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 mod readonly_tests {
     #[test]
-    fn readonly_mode_prevents_atomic_replacement() {
+    fn permission_denied_on_a_readonly_target_has_a_plain_message() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.sc");
+        std::fs::write(&path, b"original").unwrap();
+        let original = std::fs::metadata(&path).unwrap().permissions();
+        let mut readonly = original.clone();
+        readonly.set_readonly(true);
+        std::fs::set_permissions(&path, readonly).unwrap();
+        let error = super::write_error(
+            &path,
+            std::io::Error::from(std::io::ErrorKind::PermissionDenied),
+        );
+        assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "{}: the file is read-only; make it writable or choose another output",
+                path.display()
+            )
+        );
+        let error = super::write_error(&path, std::io::Error::from_raw_os_error(2));
+        assert_eq!(error.raw_os_error(), Some(2));
+        std::fs::set_permissions(&path, original).unwrap();
+        let error = super::write_error(&path, std::io::Error::from_raw_os_error(13));
+        assert_eq!(error.raw_os_error(), Some(13));
+        assert_eq!(std::fs::read(&path).unwrap(), b"original");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn readonly_mode_allows_atomic_replacement() {
         use std::os::unix::fs::PermissionsExt;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("synthetic.sc");
         std::fs::write(&path, b"original").unwrap();
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
-        for replace in [false, true] {
-            let error = super::write(&path, b"converted", replace).unwrap_err();
-            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
-            assert!(error.to_string().contains("read-only"));
-            assert_eq!(std::fs::read(&path).unwrap(), b"original");
-            assert_eq!(
-                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
-                0o444
-            );
-            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        }
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
         super::write(&path, b"converted", true).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), b"converted");
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
     }
 }
