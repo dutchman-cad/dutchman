@@ -1,6 +1,6 @@
 """Jobs that can run on the shared self-hosted 'flyer' runners must not change those runners.
 
-The six flyer runners share one user and one ~/.cargo. A job there must not install a toolchain or
+The flyer runners share one user and one ~/.cargo. A job there must not install a toolchain or
 extra targets or components beyond the default profile (that changed the default toolchain
 for later jobs), and Swatinem/rust-cache must be
 skipped there: its post step cleans ~/.cargo/bin, which removed the shared rustup.
@@ -40,16 +40,14 @@ GUARD = "if [ -d .git ]; then git config --local --unset-all core.sparseCheckout
 
 
 class FlyerJobs(unittest.TestCase):
-    def test_light_jobs_clear_a_leftover_partial_checkout_first(self):
+    def test_flyer_jobs_clear_a_leftover_partial_checkout_first(self):
         checked = 0
-        for name, block in jobs((WORKFLOWS / "ci.yml").read_text()):
-            runs_on = re.search(r"^    runs-on:(.*)$", block, flags=re.M)
-            if not runs_on or "flyer-light" not in runs_on.group(1):
-                continue
-            if "- uses: actions/checkout" not in block:
-                continue
-            checked += 1
-            self.assertIn(GUARD, block.split("- uses: actions/checkout", 1)[0], name)
+        for path in sorted(WORKFLOWS.glob("*.yml")):
+            for name, block in jobs(path.read_text()):
+                if not can_use_flyer(block) or "- uses: actions/checkout" not in block:
+                    continue
+                checked += 1
+                self.assertIn(GUARD, block.split("- uses: actions/checkout", 1)[0], f"{path.name} {name}")
         self.assertGreater(checked, 0)
 
     def test_the_guard_restores_files_that_checkout_leaves_missing(self):
