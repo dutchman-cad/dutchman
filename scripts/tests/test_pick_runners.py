@@ -20,16 +20,23 @@ FAKE_GH = textwrap.dedent(
     if data.get("fail"):
         sys.exit(1)
     path = sys.argv[2]
+    with open(os.environ["FAKE_GH_CALLS"], "a") as calls:
+        calls.write(path + "\\n")
     jq = sys.argv[sys.argv.index("--jq") + 1]
     m = re.search(r"runs/(\\d+)/jobs", path)
-    if m:
+    if "git/matching-refs/" in path:
+        if data.get("refs_fail"):
+            sys.exit(1)
+        doc = data.get("refs", [])
+    elif m:
         jobs = data["jobs"].get(m.group(1), [])
         doc = {"jobs": jobs, "total_count": data.get("job_count", len(jobs))}
     else:
         status = re.search(r"status=(\\w+)", path).group(1)
         runs = data["runs"].get(status, [])
         doc = {"total_count": data.get("run_count", len(runs)), "workflow_runs": [
-            {"id": i, "path": data.get("workflow", ".github/workflows/ci.yml")} for i in runs]}
+            {"id": i, "path": data.get("workflow", ".github/workflows/ci.yml"),
+             **data.get("metadata", {}).get(str(i), {})} for i in runs]}
     out = subprocess.run(["jq", "-r", jq], input=json.dumps(doc), capture_output=True, text=True)
     sys.stdout.write(out.stdout)
     sys.exit(out.returncode)
@@ -43,13 +50,14 @@ def job(status, *labels, name=""):
 
 class PickRunners(unittest.TestCase):
     def pick(self, data, token="t", slots=None, run_id="1", online="6"):
-        with tempfile.TemporaryDirectory() as tmp:
+        with tempfile.TemporaryDirectory(dir=os.environ.get("TMPDIR")) as tmp:
             gh = Path(tmp) / "gh"
             gh.write_text(FAKE_GH)
             gh.chmod(0o755)
             (Path(tmp) / "data.json").write_text(json.dumps(data))
             env = {
                 "PATH": f"{tmp}:{os.environ['PATH']}",
+                "FAKE_GH_CALLS": str(Path(tmp) / "calls"),
                 "FAKE_GH_DATA": str(Path(tmp) / "data.json"),
                 "GITHUB_REPOSITORY": "o/r",
                 "GITHUB_RUN_ID": run_id,
@@ -63,6 +71,8 @@ class PickRunners(unittest.TestCase):
                 env["FLYER_ONLINE"] = online
             done = subprocess.run(["bash", str(SCRIPT)], env=env, capture_output=True, text=True)
             self.assertEqual(done.returncode, 0, done.stderr)
+            calls = Path(tmp) / "calls"
+            self.calls = calls.read_text().splitlines() if calls.exists() else []
             lines = (Path(tmp) / "out").read_text().split()
             return dict(line.split("=", 1) for line in lines)
 
@@ -157,6 +167,50 @@ class PickRunners(unittest.TestCase):
                     self.assertEqual(picked["flyer_free"], str(free), (label, status, count))
                     self.assertEqual(picked["flyer"], "true" if free >= 1 else "false")
                     self.assertEqual(picked["flyer_spare"], "true" if free >= 2 else "false")
+
+    def merge_data(self, *jobs):
+        return {"runs": {"in_progress": [2]}, "jobs": {"2": list(jobs)},
+                "metadata": {"2": {"event": "merge_group",
+                                   "head_branch": "gh-readonly-queue/main/pr-7-abc123"}}}
+
+    def test_dead_merge_group_excludes_only_waiting_heavy_jobs(self):
+        for label in ("flyer", "flyer-wasm"):
+            data = self.merge_data(job("queued", "self-hosted", label),
+                                   job("waiting", "self-hosted", label),
+                                   job("in_progress", "self-hosted", label),
+                                   job("waiting", "self-hosted", "macOS"))
+            picked = self.pick(data)
+            self.assertEqual(picked["flyer_free"], "3")
+            self.assertEqual(picked["mac"], "false")
+
+    def test_live_or_uncertain_merge_groups_still_count(self):
+        branch = "refs/heads/gh-readonly-queue/main/pr-7-abc123"
+        for extra in ({"refs": [{"ref": branch}]}, {"refs_fail": True},
+                      {"refs": {}}, {"refs": [{}]}, {"refs": [{"ref": 3}]},
+                      {"refs": [{"ref": "refs/heads/main"}]}):
+            data = self.merge_data(job("waiting", "self-hosted", "flyer"))
+            data.update(extra)
+            self.assertEqual(self.pick(data)["flyer_free"], "3", extra)
+
+    def test_ref_lookup_is_lazy_and_cached_including_failure(self):
+        for status in ("in_progress", "completed"):
+            data = self.merge_data(job(status, "self-hosted", "flyer"))
+            self.pick(data)
+            self.assertFalse(any("matching-refs" in call for call in self.calls))
+        for metadata in ({}, {"event": "push", "head_branch": "gh-readonly-queue/main/pr-7-abc123"},
+                         {"event": "merge_group", "head_branch": "main"}):
+            data = self.merge_data(job("queued", "self-hosted", "flyer"))
+            data["metadata"]["2"] = metadata
+            self.assertEqual(self.pick(data)["flyer_free"], "3")
+            self.assertFalse(any("matching-refs" in call for call in self.calls))
+        for fail in (False, True):
+            data = self.merge_data(job("queued", "self-hosted", "flyer"))
+            data["runs"]["in_progress"].append(3)
+            data["jobs"]["3"] = data["jobs"]["2"]
+            data["metadata"]["3"] = data["metadata"]["2"]
+            data["refs_fail"] = fail
+            self.assertEqual(self.pick(data)["flyer_free"], "2" if fail else "4")
+            self.assertEqual(sum("matching-refs" in call for call in self.calls), 1)
 
     def test_jobs_fill_the_runners_that_are_online(self):
         data = {"runs": {"in_progress": [2]},

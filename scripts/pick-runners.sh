@@ -5,7 +5,7 @@
 # GitHub-hosted.
 #
 # Reads the jobs of this repository's queued and running workflow runs with the job's own
-# GITHUB_TOKEN (needs `actions: read`), and counts the jobs that hold, or wait for, our runners:
+# GITHUB_TOKEN (needs `actions: read` and `contents: read`), and counts the jobs that hold, or wait for, our runners:
 #   mac=true    no job holds or may be about to request our Mac runner
 #   flyer_free=N  free slots on our heavy flyer runners: FLYER_SLOTS (default 4), or FLYER_ONLINE
 #               when fewer are online, less the jobs that run on, or wait for, one of them.
@@ -44,13 +44,15 @@ runs=$(
   for status in in_progress queued; do
     gh api "repos/$repo/actions/runs?status=$status&per_page=100" --jq '
       if .total_count >= 100 then error("run list may be truncated")
-      else .workflow_runs[] | [.id, .path] | @tsv end' || exit 1
+      else .workflow_runs[] | [.id, .path, (.event // "-"), (.head_branch // "-")] | @tsv end' || exit 1
   done
 ) || pick false 0 "cannot list runs"
 
 mac_jobs=0
 flyer_jobs=0
-while IFS=$'\t' read -r run workflow; do
+queue_refs_loaded=false
+queue_refs=""
+while IFS=$'\t' read -r run workflow event branch; do
   [ -n "$run" ] || continue
   [ "$run" = "$self" ] && continue
   counts=$(gh api "repos/$repo/actions/runs/$run/jobs?filter=latest&per_page=100" --jq '
@@ -61,11 +63,31 @@ while IFS=$'\t' read -r run workflow; do
     [.jobs[] | select(.status == "in_progress" or .status == "queued" or .status == "waiting")
              | select((.labels // []) | index("self-hosted"))] as $ours
     | [.jobs[] | select(mac_name)] as $mac
-    | "\([$ours[] | select((.labels // []) | index("macOS"))] + [$mac[] | select(.status != "completed")] | unique | length) \([$ours[] | select(.labels | (index("flyer") or index("flyer-wasm")))] | length) \([.jobs[] | select((.name == "changes" or .name == "resolve" or .name == "runners") and .status == "completed")] | length) \($mac | length)"
+    | "\([$ours[] | select((.labels // []) | index("macOS"))] + [$mac[] | select(.status != "completed")] | unique | length) \([$ours[] | select(.labels | (index("flyer") or index("flyer-wasm")))] | length) \([.jobs[] | select((.name == "changes" or .name == "resolve" or .name == "runners") and .status == "completed")] | length) \($mac | length) \([$ours[] | select((.status == "queued" or .status == "waiting") and (.labels | (index("flyer") or index("flyer-wasm"))))] | length)"
     end
   ') || pick false 0 "cannot read jobs of run $run"
-  read -r m f picked seen <<<"$counts"
-  [[ "$m" =~ ^[0-9]+$ && "$f" =~ ^[0-9]+$ && "$picked" =~ ^[0-9]+$ && "$seen" =~ ^[0-9]+$ ]] || pick false 0 "unexpected answer for run $run"
+  read -r m f picked seen waiting <<<"$counts"
+  [[ "$m" =~ ^[0-9]+$ && "$f" =~ ^[0-9]+$ && "$picked" =~ ^[0-9]+$ && "$seen" =~ ^[0-9]+$ && "$waiting" =~ ^[0-9]+$ ]] || pick false 0 "unexpected answer for run $run"
+  # Only a missing merge queue ref proves these waiting heavy jobs obsolete.
+  # Keep running jobs, Mac reservations, and anything uncertain counted.
+  if [ "$event" = merge_group ] && [[ "$branch" =~ ^gh-readonly-queue/main/pr-[0-9]+-[0-9a-f]+$ ]] && [ "$waiting" -gt 0 ]; then
+    if [ "$queue_refs_loaded" = false ]; then
+      queue_refs_loaded=true
+      # Matching refs returns the whole matching namespace (not a paginated list).
+      # contents: read permits this read-only Git refs endpoint. Cache failures too.
+      queue_refs=$(gh api "repos/$repo/git/matching-refs/heads/gh-readonly-queue/" --jq '
+        if type != "array" then error("unexpected refs answer")
+        elif any(.[]; (.ref | type) != "string") then error("missing ref")
+        elif any(.[]; (.ref | startswith("refs/heads/gh-readonly-queue/") | not)) then error("unexpected ref")
+        else "verified", (.[].ref) end
+      ') || queue_refs=""
+    fi
+    if [[ "$queue_refs" = verified || "$queue_refs" = verified$'\n'* ]]; then
+      if [[ $'\n'"$queue_refs"$'\n' != *$'\n'"refs/heads/$branch"$'\n'* ]]; then
+        f=$((f - waiting))
+      fi
+    fi
+  fi
   # Job outputs are not exposed by the jobs API. A completed picker with no Mac
   # job yet is an unknown reservation: prefer GitHub until the job becomes visible.
   case "$workflow" in
