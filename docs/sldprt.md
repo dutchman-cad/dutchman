@@ -302,3 +302,7 @@ the fallback.
 An additional root containing body-producing or unknown operations prevents
 projection with a reason naming that root. Root names alone never establish that
 a tree is safe to project alongside the model timeline.
+
+Assembly placement counts describe source component occurrences; the document container does not add an occurrence.
+
+Part lookup accepts case-insensitive file names and stored Windows paths. When a referenced part cannot be found, the report names the missing file: add it to the assembly’s folder and convert again. A similarly named file with another extension or a configuration of another part is not automatically substituted.
