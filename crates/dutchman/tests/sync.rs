@@ -260,7 +260,10 @@ fn changes_to_both_copies_name_the_design_and_explain_the_choice() {
             event["message"].as_str().unwrap().to_owned()
         };
         assert!(message.contains(output.to_str().unwrap()), "{message}");
-        assert!(message.contains("Neither copy was overwritten"), "{message}");
+        assert!(
+            message.contains("Neither copy was overwritten"),
+            "{message}"
+        );
         assert!(message.contains("To keep the destination"), "{message}");
         assert!(message.contains("different output path"), "{message}");
         assert!(message.contains("To use the source instead"), "{message}");
