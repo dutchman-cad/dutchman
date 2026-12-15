@@ -68,6 +68,7 @@ pub(crate) fn decode_with_progress(
     progress: Option<&crate::Progress<'_>>,
 ) -> Result<Model, Error> {
     let codec_id = format.codec_id().ok_or(Error::NotSupportedYet { format })?;
+    let original = bytes;
     let recovered = recover_fusion_archive(format, bytes);
     let bytes = recovered
         .as_ref()
@@ -93,6 +94,7 @@ pub(crate) fn decode_with_progress(
         )))
     });
     let result = finish_recovered(recovered.as_ref(), result, report);
+    let result = explain_cut_short(format, original, result);
     explain_missing_geometry(format, bytes, result)
 }
 
@@ -112,6 +114,26 @@ fn explain_missing_geometry(
                 ))),
                 None => result,
             }
+        }
+        other => other,
+    }
+}
+
+/// A Fusion archive cut off before any whole part could be kept says so, and to export it again,
+/// in place of the generic container failure.
+fn explain_cut_short(
+    format: Format,
+    original: &[u8],
+    result: Result<Model, Error>,
+) -> Result<Model, Error> {
+    match result {
+        Err(Error::Decode(_))
+            if matches!(format, Format::FusionArchive | Format::FusionMultiDocument)
+                && crate::fusion_archive::cut_short(original) =>
+        {
+            Err(Error::EmptyExport(
+                crate::fusion_archive::cut_short_message(),
+            ))
         }
         other => other,
     }
@@ -195,6 +217,7 @@ pub(crate) fn planned(
         features: std::cell::Cell::new(0),
         stop: std::cell::Cell::new(None),
     };
+    let original = bytes;
     let recovered = recover_fusion_archive(format, bytes);
     let bytes = recovered
         .as_ref()
@@ -219,6 +242,7 @@ pub(crate) fn planned(
         ))
     });
     let result = finish_recovered(recovered.as_ref(), result, report);
+    let result = explain_cut_short(format, original, result);
     let model = match limits.stop.get() {
         Some(PlanningStop::Features) => Err(PlanningError::FeatureBudget),
         Some(PlanningStop::Time) => Err(PlanningError::TimeBudget),
