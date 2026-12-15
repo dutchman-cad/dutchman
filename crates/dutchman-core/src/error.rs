@@ -23,6 +23,9 @@ pub enum Error {
         bytes: u64,
         limit: u64,
     },
+    /// The input has no bytes at all, whatever its extension says.
+    #[error("{}: this file is empty. Save or download it again, then convert the new copy.", path.display())]
+    EmptyFile { path: PathBuf },
     /// The input's extension names no format Dutchman knows.
     #[error(
         "{}: Dutchman does not convert this kind of file. It converts {}.",
@@ -81,6 +84,7 @@ impl Error {
             | Error::Io { .. }
             | Error::NotAFile { .. }
             | Error::TooLarge { .. }
+            | Error::EmptyFile { .. }
             | Error::UnknownFormat { .. }
             | Error::OutputExists { .. }
             | Error::WrongOutputExtension { .. }
@@ -159,6 +163,7 @@ impl Error {
             Self::Io { .. } => "io",
             Self::NotAFile { .. } => "not_a_file",
             Self::TooLarge { .. } => "too_large",
+            Self::EmptyFile { .. } => "empty_file",
             Self::UnknownFormat { .. } => "unknown_format",
             Self::NotSupportedYet { .. } => "not_supported_yet",
             Self::OutputExists { .. } => "output_exists",

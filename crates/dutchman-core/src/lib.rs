@@ -742,6 +742,11 @@ pub fn read_bytes(
     if !format.can_convert() {
         return Err(Error::NotSupportedYet { format });
     }
+    if bytes.is_empty() {
+        return Err(Error::EmptyFile {
+            path: name.to_path_buf(),
+        });
+    }
     if bytes.len() as u64 > MAX_INPUT_BYTES {
         return Err(Error::TooLarge {
             path: name.to_path_buf(),
@@ -1108,6 +1113,11 @@ fn check_input(input: &Path) -> Result<(), Error> {
     })?;
     if !meta.is_file() {
         return Err(Error::NotAFile {
+            path: input.to_path_buf(),
+        });
+    }
+    if meta.len() == 0 {
+        return Err(Error::EmptyFile {
             path: input.to_path_buf(),
         });
     }

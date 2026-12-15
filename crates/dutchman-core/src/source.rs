@@ -58,6 +58,9 @@ pub fn read_with_progress(
                 return Err(Error::NotSupportedYet { format });
             }
             let bytes = reader(path, crate::MAX_INPUT_BYTES)?;
+            if bytes.is_empty() {
+                return Err(Error::EmptyFile { path: path.into() });
+            }
             if bytes.len() as u64 > crate::MAX_INPUT_BYTES {
                 return Err(Error::TooLarge {
                     path: path.into(),

@@ -169,6 +169,27 @@ fn convert_reports_unreadable_solidworks_assembly_cleanly() {
 }
 
 #[test]
+fn an_empty_file_of_any_supported_extension_says_it_is_empty() {
+    for extension in ["f3d", "ipt", "sldprt", "par", "step"] {
+        let input = scratch(&format!("empty-file.{extension}"));
+        std::fs::write(&input, b"").unwrap();
+        let output = scratch(&format!("empty-file-{extension}.sc"));
+
+        let out = dutchman(&["convert", input.to_str().unwrap(), output.to_str().unwrap()]);
+
+        assert_eq!(out.status.code(), Some(1), "{extension}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("this file is empty"), "{extension}: {stderr}");
+        assert!(
+            stderr.contains("Save or download it again"),
+            "{extension}: {stderr}"
+        );
+        assert!(!stderr.contains("cannot read"), "{extension}: {stderr}");
+        assert!(!output.exists(), "{extension}: no output file is created");
+    }
+}
+
+#[test]
 fn iges_is_refused_before_decoding_in_text_and_json() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("out.solidcraft");
