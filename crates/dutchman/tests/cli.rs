@@ -4775,3 +4775,74 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+#[cfg(feature = "freecad")]
+#[test]
+fn convert_all_progress_counts_match_the_five_file_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("inputs");
+    std::fs::create_dir(&inputs).unwrap();
+    // All CAD inputs are existing, documented synthetic fixtures. The partial
+    // source has a failed Fillet while retaining geometry that can be converted.
+    for (source, name) in [
+        ("generated_unit_cube.f3d", "first.f3d"),
+        ("synthetic_cube.ipt", "second.ipt"),
+        ("freecad_preexisting_error.FCStd", "partial.FCStd"),
+        ("empty_export.step", "empty.step"),
+    ] {
+        std::fs::copy(fixture(source), inputs.join(name)).unwrap();
+    }
+    std::fs::write(inputs.join("unsupported.txt"), b"synthetic unsupported input").unwrap();
+    // Exercise both serial and concurrent progress aggregation.
+    for jobs in ["1", "2"] {
+        let out_dir = dir.path().join(format!("out-{jobs}"));
+        let out = dutchman(&[
+            "convert-all",
+            "--json",
+            "--no-verify",
+            "--jobs",
+            jobs,
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            inputs.to_str().unwrap(),
+        ]);
+        let report = json_of(&out);
+        assert_eq!(out.status.code(), Some(1), "{report}");
+        assert_eq!(report["converted"], 3, "{report}");
+        assert_eq!(report["failed"], 1, "{report}");
+        assert_eq!(report["skipped"], 1, "{report}");
+        let results = report["results"].as_array().unwrap();
+        assert!(results.iter().any(|r| r["source_errors"]["count"] == 1));
+        let total = ["converted", "failed", "skipped"]
+            .iter()
+            .map(|key| report[key].as_u64().unwrap())
+            .sum::<u64>();
+        assert_eq!(total, 5);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let events: Vec<serde_json::Value> = stderr
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        let counts: Vec<_> = events
+            .iter()
+            .filter_map(|e| {
+                e["job"]["done"]
+                    .as_u64()
+                    .map(|done| (done, e["job"]["total"].as_u64().unwrap()))
+            })
+            .collect();
+        assert!(!counts.is_empty(), "{stderr}");
+        assert!(counts
+            .iter()
+            .all(|&(done, planned)| done <= planned && planned == total));
+        assert!(counts.windows(2).all(|pair| pair[0].0 <= pair[1].0));
+        assert_eq!(counts.last(), Some(&(total, total)));
+        let summary = dutchman::batch::text(&report, false);
+        assert!(
+            summary.contains("3 converted, 1 failed, 1 skipped"),
+            "{summary}"
+        );
+        let log = std::fs::read_to_string(out_dir.join("dutchman.log")).unwrap();
+        assert!(log.ends_with("3 converted, 1 failed, 1 skipped\n"), "{log}");
+    }
+}

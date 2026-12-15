@@ -252,6 +252,10 @@ Older workers can omit both fields; readers treat them as unknown.
 
 Batch path plans have no decoded feature estimates, so each planned root design
 contributes one unit (reported in millionths for fractional assembly work).
+For `convert-all`, the batch total also includes skipped files and planning failures,
+which count as completed when discovery finishes. The final `job.done` and `job.total`
+therefore equal the sum of the report's `converted`, `failed`, and `skipped` counts.
+Partial conversions count once, under the same outcome as in the final report.
 
 `running` is an additive, nullable object. Older workers may omit it; consumers should
 fall back to `stage`. It describes the longest-running current step across part workers.

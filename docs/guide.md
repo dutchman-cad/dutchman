@@ -748,6 +748,8 @@ and the current part's feature timeline. The job label separates input files fro
 planned designs: "Job: file 1 of 1 · design 2 of 5", including the file count for a
 single input. Under the Part bar, the step reads "Building history: 0 s" without
 repeating the part name. Single-part cards retain their existing step wording.
+CLI `convert-all` progress includes skipped files and planning failures as completed
+inputs, so its final file count matches the converted, failed, and skipped summary.
 The job bar weights source features when
 available, with one unit for a design without a feature count.
 
