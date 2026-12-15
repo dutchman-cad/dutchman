@@ -308,7 +308,7 @@ Known selected region loops can also define the island. Complete recorded input
 bounds take precedence over a generous envelope of stored geometry, mapped sketches
 and stated sweep lengths. That fallback adds ten envelope diagonals of clearance
 and stays editable only after its result matches a recorded checkpoint or final solid.
-Unresolved profiles, missing bounds and results not proved receive separate reasons;
+Unresolved profiles, missing bounds, and results not proved receive separate reasons;
 Dutchman keeps the original geometry. The cut stays directional, preserving material
 behind its starting plane. Directed hole placements can start from an
 earlier resolved datum plane; an entry face selection takes precedence. Datum
