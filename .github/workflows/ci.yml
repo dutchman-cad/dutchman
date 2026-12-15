@@ -819,7 +819,7 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
-  # Docs-only changes skip the build jobs above; the tests that read README.md and docs/formats.md
+  # Docs-only changes skip the build jobs above; the tests that read README.md and the guides
   # still check them against the program.
   docs:
     needs: changes
@@ -866,6 +866,7 @@ jobs:
           shared-key: test-ubuntu-latest-debug
           save-if: false
       - run: cargo test --locked -p dutchman --test readme
+      - run: cargo test --locked -p dutchman --lib cli::guide_tests
       - run: cargo test --locked -p dutchman --test cli formats_markdown_matches_the_formats_page
 
   # macOS runs for Rust changes in the merge queue and on main, and for pull requests that touch
