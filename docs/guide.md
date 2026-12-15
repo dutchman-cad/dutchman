@@ -120,7 +120,8 @@ Thin walls map from stored thicknesses, side, and direction controls, and a prov
 sole input-body selection for modifying operations. Missing or contradictory controls
 retain the final STEP geometry with `onshape/extrude.thin-not-supported`.
 Repeated ellipse carriers use solved chord endpoints and intersection records to retain distinct trimmed regions.
-Asymmetric chamfers explain the missing input reference-face ordering.
+Asymmetric chamfers map when the source body proves a unique face order and
+SolidCraft replay confirms the cut. Ambiguous orders retain the final geometry with a named reason.
 Unproven open dividers and exhausted cumulative region-recovery budgets produce
 `onshape/history.not-supported` before writing, including with verification off.
 Simplify the sketch or split the bundle when the recovery budget is exhausted;

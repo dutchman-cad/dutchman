@@ -17186,6 +17186,14 @@ fn asymmetric_chamfers() -> Vec<(Value, (f64, f64))> {
         (angle, (1.0, tan30)),
         (distances.clone(), (3.0, 1.0)),
         (distances, (1.0, 3.0)),
+        (
+            json!({"kind": "two_distances", "first": 3.0, "second": 1.0}),
+            (3.0, 1.0),
+        ),
+        (
+            json!({"kind": "two_distances", "first": 3.0, "second": 1.0}),
+            (1.0, 3.0),
+        ),
     ]
 }
 
@@ -17212,11 +17220,18 @@ fn solidcraft_cuts_unequal_chamfers_on_the_faces_the_source_shows() {
         let (document, _) = convert(&model, &writer);
         let chamfer = &document["features"][2];
         assert_eq!(chamfer["type"], "chamfer");
-        assert_eq!(chamfer["distance"], "1 mm");
         if spec["kind"] == "two_distances" {
-            assert_eq!(chamfer["distance2"], "3 mm");
+            assert_eq!(
+                chamfer["distance"],
+                format!("{} mm", spec["first"].as_f64().unwrap())
+            );
+            assert_eq!(
+                chamfer["distance2"],
+                format!("{} mm", spec["second"].as_f64().unwrap())
+            );
             assert!(chamfer.get("angle").is_none());
         } else {
+            assert_eq!(chamfer["distance"], "1 mm");
             let degrees: f64 = chamfer["angle"]
                 .as_str()
                 .unwrap()
