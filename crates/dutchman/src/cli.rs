@@ -2840,3 +2840,7 @@ mod integration_exit_contract {
         assert!(value["formats"].is_array());
     }
 }
+
+#[cfg(test)]
+#[path = "skill_options_tests.rs"]
+mod skill_options_tests;

@@ -268,6 +268,15 @@ The script needs the `gh` command, signed in, and prints the path of the unpacke
 To fetch by hand: `gh run download <run> -n <artifact>`; a downloaded
 artifact has lost its executable bit, so `chmod +x` the programs.
 
+Skill paragraphs mentioning long CLI options carry a hidden `cli-options` comment.
+Name the clap command path (`root`, `convert`, or `onshape fetch`); separate commands
+with ` | ` when every option applies to each. For mixed paragraphs, use groups such
+as `convert: part,json; diagnose: out,json`. Every mentioned option must be covered.
+Only options belonging to SolidCraft or the electronics module use the explicit
+`external:solidcraft-cli` or `external:electronics-module` scopes. The
+`skill_options_exist_on_their_commands` test checks all `skills/*/SKILL.md` files
+against the CLI command tree, including aliases and inherited global options.
+
 ## Code style
 
 - **Never crash.** A damaged or unexpected file must come back as an error, never a panic.
