@@ -4808,3 +4808,97 @@ fn convert_all_progress_counts_match_the_five_file_summary() {
         assert!(log.ends_with("3 converted, 1 failed, 1 skipped\n"), "{log}");
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn symlink_inputs_keep_the_requested_paths() {
+    use std::os::unix::fs::symlink;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir(&real).unwrap();
+    std::fs::copy(fixture("synthetic_cube.ipt"), real.join("cube.ipt")).unwrap();
+    let file_link = dir.path().join("chosen.ipt");
+    let folder_link = dir.path().join("chosen-folder");
+    symlink("real/cube.ipt", &file_link).unwrap();
+    symlink("real", &folder_link).unwrap();
+    for command in ["convert", "convert-all"] {
+        for input in [&file_link, &folder_link] {
+            let output = dir.path().join(format!(
+                "{command}-{}",
+                input.file_name().unwrap().to_str().unwrap()
+            ));
+            let output = if command == "convert" && input == &file_link {
+                output.with_extension("sc")
+            } else {
+                output
+            };
+            let mut args = vec!["--json", "--no-verify"];
+            args.insert(0, command);
+            if command == "convert-all" {
+                args.push("--out-dir");
+            }
+            // convert takes input then output; convert-all takes --out-dir then input.
+            if command == "convert" {
+                args.extend([input.to_str().unwrap(), output.to_str().unwrap()]);
+            } else {
+                args.extend([output.to_str().unwrap(), input.to_str().unwrap()]);
+            }
+            let out = dutchman(&args);
+            assert!(out.status.success(), "{:?}", out);
+            let report = json_of(&out);
+            let result = if command == "convert-all" || input == &folder_link {
+                assert_eq!(report["converted"], 1);
+                &report["results"][0]
+            } else {
+                &report
+            };
+            let expected = if input == &folder_link {
+                input.join("cube.ipt")
+            } else {
+                input.clone()
+            };
+            assert_eq!(result["input"]["path"], expected.to_str().unwrap());
+            assert!(std::path::Path::new(result["output"]["path"].as_str().unwrap()).is_file());
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_inputs_name_a_missing_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let link = dir.path().join("chosen.ipt");
+    std::os::unix::fs::symlink("missing.ipt", &link).unwrap();
+    for command in ["convert", "convert-all"] {
+        let output = dir.path().join(format!("{command}.sc"));
+        let args = if command == "convert" {
+            vec![
+                command,
+                "--json",
+                link.to_str().unwrap(),
+                output.to_str().unwrap(),
+            ]
+        } else {
+            vec![
+                command,
+                "--json",
+                "--out-dir",
+                output.to_str().unwrap(),
+                link.to_str().unwrap(),
+            ]
+        };
+        let out = dutchman(&args);
+        assert_eq!(out.status.code(), Some(1));
+        let report = json_of(&out);
+        let result = if command == "convert-all" {
+            &report["results"][0]
+        } else {
+            &report
+        };
+        assert_eq!(result["input"]["path"], link.to_str().unwrap());
+        let message = result["error"]["message"].as_str().unwrap();
+        assert!(message.contains(link.to_str().unwrap()), "{message}");
+        assert!(message.contains("missing target missing.ipt"), "{message}");
+    }
+}

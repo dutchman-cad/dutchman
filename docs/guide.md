@@ -230,6 +230,11 @@ A project ZIP may wrap its files in a single top-level folder. ZIPs inside a pro
 ZIP are not supported yet: the report names each one and asks you to extract it
 and pass its folder separately. Supported files beside nested ZIPs are still planned.
 
+File and folder inputs may be symbolic links. Reports keep the path you supplied,
+including the link's name. A broken link reports its name and missing target; restore
+the target or choose another input. Folder searches still skip symbolic links found
+inside the folder to avoid loops.
+
 Folders and project ZIPs can be passed directly to `dutchman convert` or `convert-all`.
 The default output is a new `Project (SolidCraft)` folder beside the input. Project planning
 selects top-level Inventor and SolidWorks assemblies by their references, converts them

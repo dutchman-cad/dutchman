@@ -877,6 +877,14 @@ fn plan_with_zip_detection(
         }
     }
     for input in inputs {
+        if let Some(message) = crate::missing_link(input) {
+            problems.push(report::failure(
+                report::CONVERT,
+                report::input(input),
+                &message,
+            ));
+            continue;
+        }
         if input.is_file() && is_lock_file(input) {
             continue;
         }
