@@ -11,6 +11,8 @@ only on GitHub-hosted runners and the job checks the runner's toolchain instead.
 """
 from pathlib import Path
 import re
+import subprocess
+import tempfile
 import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -34,7 +36,49 @@ def can_use_flyer(block):
     return bool(runs_on) and "flyer" in runs_on.group(1)
 
 
+GUARD = "if [ -d .git ]; then git config --local --unset-all core.sparseCheckout || true; fi"
+
+
 class FlyerJobs(unittest.TestCase):
+    def test_light_jobs_clear_a_leftover_partial_checkout_first(self):
+        checked = 0
+        for name, block in jobs((WORKFLOWS / "ci.yml").read_text()):
+            runs_on = re.search(r"^    runs-on:(.*)$", block, flags=re.M)
+            if not runs_on or "flyer-light" not in runs_on.group(1):
+                continue
+            if "- uses: actions/checkout" not in block:
+                continue
+            checked += 1
+            self.assertIn(GUARD, block.split("- uses: actions/checkout", 1)[0], name)
+        self.assertGreater(checked, 0)
+
+    def test_the_guard_restores_files_that_checkout_leaves_missing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            def git(*args, check=True):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com",
+                                       *args], cwd=tmp, check=check, capture_output=True, text=True)
+
+            def checkout():
+                # The commands actions/checkout runs on a reused clone.
+                git("sparse-checkout", "disable")
+                git("config", "--local", "--unset-all", "extensions.worktreeConfig", check=False)
+                git("checkout", "--force", "HEAD")
+
+            git("init", "-q")
+            for name in ("kept.txt", "missing.txt"):
+                (Path(tmp) / name).write_text(name)
+            git("add", "-A")
+            git("commit", "-qm", "files")
+            git("config", "core.sparseCheckout", "true")
+            (Path(tmp) / ".git/info").mkdir(exist_ok=True)
+            (Path(tmp) / ".git/info/sparse-checkout").write_text("kept.txt\n")
+            git("read-tree", "-mu", "HEAD")
+            checkout()
+            self.assertFalse((Path(tmp) / "missing.txt").exists())
+            subprocess.run(["bash", "-c", GUARD], cwd=tmp, check=True)
+            checkout()
+            self.assertTrue((Path(tmp) / "missing.txt").exists())
+
     def test_flyer_jobs_skip_rust_cache_and_toolchain_installs(self):
         checked = 0
         for path in sorted(WORKFLOWS.glob("*.yml")):
