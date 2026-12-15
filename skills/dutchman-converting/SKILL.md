@@ -765,6 +765,13 @@ dutchman convert --json /abs/part.f3d /abs/converted/part.sc
 dutchman convert-all --json --out-dir /abs/converted /abs/project
 ```
 
+When explicitly named files share an output name, the first keeps that name and
+later inputs get `-2`, `-3`, and so on before the extension. For example,
+`first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
+folder. This also applies to `a.step` and `a.STEP`, and with `--replace`.
+Each JSON `results` entry maps `input.path` to the actual `output.path`.
+Existing files can require an additional free-name suffix.
+
 Exit codes: 0 converted, 1 could not convert (report has `ok: false`), 2 usage error.
 
 FreeCAD signed horizontal and vertical sketch distances convert to positive dimension

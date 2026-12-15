@@ -1106,6 +1106,13 @@ converted and not reported one by one, and `skipped_by_extension` counts them by
 the files whose reports came from `--journal` rather than a new conversion. `ok` is `true` only
 when every file converted; the exit code is then 0, else 1.
 
+When explicitly named files share an output name, the first keeps that name and
+later inputs get `-2`, `-3`, and so on before the extension. For example,
+`first/part.f3d second/part.f3d` produces `part.sc` and `part-2.sc` in the output
+folder. This also applies to `a.step` and `a.STEP`, and with `--replace`.
+Each JSON `results` entry maps `input.path` to the actual `output.path`.
+Existing files can require an additional free-name suffix.
+
 For numbered `.prt.N` saves found in a directory, only the highest numeric revision per
 part in that folder is converted. `skipped_revisions` lists each older save as
 `{"path": "bracket.prt.3", "newer": "bracket.prt.7"}` (full paths as supplied).

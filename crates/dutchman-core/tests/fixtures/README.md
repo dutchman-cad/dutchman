@@ -502,3 +502,7 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The `convert_all_keeps_flattened_duplicate_names_and_reports_each_output` CLI test
+copies `generated_unit_cube.f3d` above unchanged into two temporary subfolders
+to exercise colliding output names. No additional CAD fixture is stored.
