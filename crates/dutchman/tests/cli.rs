@@ -169,6 +169,38 @@ fn convert_reports_unreadable_solidworks_assembly_cleanly() {
 }
 
 #[test]
+fn convert_synthetic_igs_directs_to_solidcraft_without_writing_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("synthetic.igs");
+    let output = dir.path().join("converted").join("design.solidcraft");
+    // Authored empty IGES envelope; refusal must not depend on geometry decoding.
+    let contents = format!(
+        "{:<72}S      1\n{:<72}T      1\n",
+        "Synthetic IGES refusal test", "S      1G      0D      0P      0"
+    );
+    std::fs::write(&input, &contents).unwrap();
+
+    let out = dutchman(&["convert", input.to_str().unwrap(), output.to_str().unwrap()]);
+
+    // docs/formats.md documents exit 1 and this exact menu path.
+    assert_eq!(out.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8(out.stderr).unwrap(),
+        "dutchman: Dutchman doesn't convert IGES yet: open it in SolidCraft directly (File > Import).\n"
+    );
+    assert_eq!(
+        String::from_utf8(out.stdout).unwrap(),
+        "IGES .igs: open it in SolidCraft directly\n"
+    );
+    let remaining: Vec<_> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(remaining, vec![input.clone()]);
+    assert_eq!(std::fs::read_to_string(input).unwrap(), contents);
+}
+
+#[test]
 fn iges_is_refused_before_decoding_in_text_and_json() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("out.solidcraft");
