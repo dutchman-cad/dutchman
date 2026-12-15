@@ -387,7 +387,10 @@ async fn a_request_that_is_not_a_form_is_a_plain_error() {
     let (status, _, body) = send(&app, request).await;
     assert_eq!(status, StatusCode::UNSUPPORTED_MEDIA_TYPE);
     let error: Value = serde_json::from_slice(&body).unwrap();
-    assert!(error["error"].as_str().unwrap().contains("multipart/form-data"));
+    assert!(error["error"]
+        .as_str()
+        .unwrap()
+        .contains("multipart/form-data"));
 
     let request = Request::post("/convert").body(Body::empty()).unwrap();
     let (status, _, page) = send(&app, request).await;
