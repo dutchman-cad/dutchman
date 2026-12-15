@@ -552,7 +552,10 @@ fn placement(
                             if dot(sub(position, point), normal).abs() > 1e-7
                                 || dot(direction, normal) >= 0.0
                             {
-                                return Err("its placement does not drill into its start face plane".to_owned());
+                                return Err(
+                                    "its placement does not drill into its start face plane"
+                                        .to_owned(),
+                                );
                             }
                             return Ok((position, direction, None));
                         }

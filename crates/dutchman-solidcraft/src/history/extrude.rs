@@ -327,15 +327,20 @@ pub(crate) fn map(
         let start = definition.get("start").ok_or("its start is malformed")?;
         let slanted = crate::VersionGate::SlantedFaceExtent.supported(ctx.target_version);
         let (point, tilted) =
-            super::faces::pick(ctx, feature, start.get("face"), sketch.normal, slanted)
-                .or_else(|reason| {
-                    let (point, normal) = super::faces::start_plane(ctx, feature, start.get("face"))
-                        .map_err(|_| reason)?;
+            super::faces::pick(ctx, feature, start.get("face"), sketch.normal, slanted).or_else(
+                |reason| {
+                    let (point, normal) =
+                        super::faces::start_plane(ctx, feature, start.get("face"))
+                            .map_err(|_| reason)?;
                     if dot(normal, sketch.normal).abs() < ALONG_NORMAL {
-                        return Err("a start face plane not parallel to the sketch is not supported yet".to_owned());
+                        return Err(
+                            "a start face plane not parallel to the sketch is not supported yet"
+                                .to_owned(),
+                        );
                     }
                     Ok((point, false))
-                })?;
+                },
+            )?;
         // A slanted start has no single height: no flat-cap proof applies to its far end.
         slanted_start = tilted;
         start_height = point

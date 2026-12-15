@@ -29154,12 +29154,7 @@ fn split_planar_start_faces_use_the_stated_plane() {
                 .unwrap()
                 .iter()
                 .find(|f| f["name"] == name);
-            assert_eq!(
-                mapped.is_some(),
-                carrier == 1,
-                "{}",
-                history_line(&report)
-            );
+            assert_eq!(mapped.is_some(), carrier == 1, "{}", history_line(&report));
             if carrier == 1 {
                 let mapped = mapped.unwrap();
                 if hole {
