@@ -318,6 +318,68 @@ fn a_missing_source_is_reported_and_nothing_changes() {
     assert_eq!(std::fs::read(&record_path).unwrap(), record);
 }
 
+/// A second design, `in/other.f3d` converted to `out/other.sc`, beside the one `converted` made.
+fn convert_second(dir: &tempfile::TempDir) -> (PathBuf, PathBuf) {
+    let input = dir.path().join("in/other.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+    let output = dir.path().join("out/other.sc");
+    let result = dutchman(&[
+        "convert",
+        "--json",
+        "--no-verify",
+        "--solidcraft-version",
+        "0.44.1",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+    ]);
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    (input, output)
+}
+
+#[test]
+fn a_deleted_or_moved_source_is_named_and_the_other_sources_keep_syncing() {
+    let (dir, input, output) = converted();
+    let (other_input, other_output) = convert_second(&dir);
+    let record_path = output.with_file_name("part.link.json");
+    let (design, record) = (
+        std::fs::read(&output).unwrap(),
+        std::fs::read(&record_path).unwrap(),
+    );
+    let before = design_without_times(&other_output);
+    // One source moves, so it is gone from where the record looks; the other is saved again.
+    std::fs::create_dir_all(dir.path().join("moved")).unwrap();
+    std::fs::rename(&input, dir.path().join("moved/part.f3d")).unwrap();
+    let saved = dir.path().join("saved.f3d");
+    resave(&other_input, &saved);
+    std::fs::rename(&saved, &other_input).unwrap();
+
+    for round in 0..2 {
+        let result = sync(&dir, &[]);
+        assert!(result.status.success(), "{}", text(&result));
+        let out = text(&result);
+        let missing = out
+            .lines()
+            .find(|line| line.starts_with("source missing part.sc"))
+            .unwrap_or_else(|| panic!("{out}"));
+        // The line says which source is gone.
+        assert!(missing.contains("part.f3d"), "{missing}");
+        if round == 0 {
+            assert!(out.contains("updated other.sc"), "{out}");
+            assert_source_mark(&other_output, &other_input);
+            assert_eq!(design_without_times(&other_output), before);
+        } else {
+            assert!(out.contains("unchanged other.sc"), "{out}");
+        }
+        // The last converted output and its record are never removed or rewritten.
+        assert_eq!(std::fs::read(&output).unwrap(), design);
+        assert_eq!(std::fs::read(&record_path).unwrap(), record);
+    }
+}
+
 #[test]
 fn records_are_found_in_subfolders() {
     let (dir, _input, _output) = converted();
