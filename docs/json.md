@@ -24,6 +24,10 @@ the full path on hover. The path and estimate share one paragraph that wraps as 
 keeping the complete sentence visible at every window width. The compact header keeps the
 default window’s controls in view. Estimate values in commands, tools, and JSON reports are unchanged.
 
+<a id="loss-onshape-history-not-supported"></a>
+
+<a id="loss-onshape-member-not-supported"></a>
+
 Onshape history dependencies follow consumed operands in their stored order. Deterministic
 body, face, and edge selections need a unique earlier producer proved by rollback
 transitions; unresolved or ambiguous producers retain `onshape/history.not-supported`.
@@ -44,6 +48,12 @@ The desktop app also accepts pasted files, paths, Onshape links, and confirmed H
 downloads; see [pasting files and links](desktop.md#paste-files-and-links).
 **Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
+
+<a id="loss-design-reference-frozen"></a>
+
+<a id="loss-onshape-history-part-not-matched"></a>
+
+<a id="loss-onshape-sketch-constraint-not-supported"></a>
 
 Onshape bundles add the format identifier `onshape_bundle` and extension
 `onshape-bundle` to the existing format fields and listings. Existing report
@@ -71,6 +81,8 @@ Derived Boolean conversion requires an explicit stored `keepTools` boolean. Miss
 contradictory choices retain `onshape/history.not-supported`; later records still convert.
 Captured studio responses are checked against their own manifest microversion, independently
 of the root studio. Fetch a new bundle when the reported reference evidence is missing.
+
+<a id="loss-onshape-extrude-thin-not-supported"></a>
 
 An active custom FeatureScript feature uses that same Degraded loss code, with the
 feature name as `subject` and a message naming the lack of complete per-feature body
@@ -176,6 +188,8 @@ same schema as folder inputs. Counts describe the project inventory before refer
 Those parts do not get separate results. Paired STEP exports are included in the STEP
 count and identified as fallbacks.
 
+<a id="loss-project-step-fallback"></a>
+
 When native conversion fails and a same-name adjacent STEP export is tried, its
 `dutchman.convert/1` result adds `native_failure`, containing the full original native
 conversion report. The result's `input` describes the STEP export and its `output` uses
@@ -199,6 +213,8 @@ content and as text, with `isError` set when `ok` is false. The schema is named 
 added: none is renamed, retyped, or removed. A change that would break a reader gets a new
 version (`dutchman.convert/2`).
 
+<a id="loss-history-modeled-thread-retained"></a>
+
 Sketch losses describe unresolved distance operands and ambiguous curve-only coincidences
 specifically, including dimension values that match neither the line nor its finite endpoint. Cosmetic thread blockers distinguish missing diameter/pitch from historical
 faces without input surface geometry. Unspecified modeled construction, when an annotation
@@ -214,6 +230,8 @@ with tolerance allowances cannot be reproduced by the target modeled thread. The
 `blocked`; it is not counted as rebuilt or replaced with a cosmetic thread. The imported
 final geometry retains the helical shape. Existing loss fields and schema remain unchanged.
 
+
+<a id="loss-dutchman-configuration-inactive-bodies-left-out"></a>
 
 When bodies belonging only to inactive configurations are left out, `losses` includes an
 Info entry with code `dutchman/configuration.inactive-bodies-left-out`, subject
@@ -294,6 +312,16 @@ respectively, even when the archive finishes reading. Separate assembly files re
 completed documents with an unknown total. A heartbeat says the worker is running, without
 claiming that the decoder completed more work. Final report schemas remain unchanged.
 MCP and the web app return their final reports without a progress stream.
+
+<a id="loss-design-history-construction-unstated"></a>
+
+<a id="loss-design-history-feature-not-projected"></a>
+
+<a id="loss-design-history-not-projected"></a>
+
+<a id="loss-design-history-projected"></a>
+
+<a id="loss-design-history-rolled-back"></a>
 
 A CADIR v11 history stated only in the design layer is projected into model history
 before the history is written: sketches and extrudes and revolves of whole sketches
@@ -410,6 +438,12 @@ sketches."
 Default SolidCraft paths use `.sc`; targets before 0.25.1 use `.solidcraft`.
 Explicit output paths keep their given extension. The container format stays `solidcraft/23`.
 
+<a id="loss-dutchman-assembly-bodies-without-occurrences"></a>
+
+<a id="loss-history-left-out-for-checks"></a>
+
+<a id="loss-history-profile-region-mismatch"></a>
+
 | Field | Meaning |
 |---|---|
 | `ok` | `true` when the design was written with no unplaced parts. An output can be written with `ok: false` and partial verification when occurrence positions could not be read; the conversion CLI returns exit status 1. See `completeness`. |
@@ -445,6 +479,8 @@ Explicit output paths keep their given extension. The container format stays `so
 | `names` | Every name the conversion met, sorted: the paths and folders it read from, and the names the design gives its parts, components, bodies, features, sketches, parameters, and properties. For tools that take names out of a report before it is shared (the anonymous report does); absent when there were none. |
 | `losses` | What did not survive intact. `level` is `Info` (no effect on geometry), `Degraded` (carried in a weaker form) or `Dropped` (left out). `code` is a stable cadmpeg or Dutchman loss code when available, else `null`; `subject` says what was affected; `message` is for people. `stage` and `upstream` say where it arose (below). `summary` is one plain sentence for the person who opens the design: what is missing or different and, when there is something to do, what to do; for a note without a plain sentence it is the `message`. `shown_by_default` is `false` for notes that change nothing the person sees (records STEP has no place for, a placement statistic or any other count of nothing); the app, plugin, and command line leave those out of their default view, and the app's Details, and keep them in the saved full log or behind `--verbose`. Every note stays in `losses`, and `code`, `subject`, and `message` are unchanged. |
 
+<a id="loss-step-topology-region-solid-reduced-to-sheet"></a>
+
 An empty leaf retains its component and joints and adds a `Degraded` loss whose
 `subject` is `part N`, using the anonymous catalog number from `diagnose` and `--part`.
 Assembly holders are not empty leaves. A STEP finding with code
@@ -476,6 +512,8 @@ independent sketches may remain. Numerical `eval` also includes legitimate hidde
 prefix bodies; use `document.inspect` body `visible` flags for final-shape comparisons.
 
 When confirming an inferred profile against stored bodies, Dutchman also compares available per-body volumes using the final verification's relative volume tolerance, and face counts when both sides provide them. A mismatch refuses the inferred region and names the differing measure in its reason. Missing measures keep the existing center check.
+
+<a id="loss-history-body-mismatch"></a>
 
 A partial history that replays but whose bodies differ from what the source stores at the same
 point adds a `Degraded` loss with code `history/body-mismatch`, and `verification.reason` says
@@ -515,10 +553,14 @@ when SolidCraft confirms it: the full history matches the original, or, in a par
 replay holds the bodies the source stores at that point. Otherwise the history stops before it,
 saying its profile is the whole of a sketch with several profiles.
 
+<a id="loss-history-coil-profile-moved"></a>
+
 A helical sweep whose profile sketch is on a plane across the coil's axis is rewritten on a plane
 through the axis, because SolidCraft 0.51 needs that. The loss `history/coil-profile-moved` has level
 `Info`, names the helical sweep in `subject`, and says the sketch's dimensions were not kept. A profile
 already on a plane through the axis keeps its sketch and gets no such loss.
+
+<a id="loss-history-profile-region-inferred"></a>
 
 An unresolved `sketch_selection` may retain a candidate built from selected neutral curve ids or
 its carrier sketch only after the same source body comparison confirms it. The loss
@@ -529,6 +571,8 @@ A failed or unavailable check blocks the feature with `its inferred profile regi
 the source body check`. Trimmed regions select interior points from their directed boundary
 intervals; an unclosed or ambiguous boundary blocks with `its trimmed profile boundary does not
 close unambiguously or has no unambiguous interior point`. These add no report fields.
+
+<a id="loss-history-profile-selection-confirmed"></a>
 
 Retained sketch loops beside a historical-face fallback are candidate regions, not an exact
 selection. When the fallback cannot map or its replay differs, a unique loop subset may be kept
@@ -544,6 +588,8 @@ Slanted face starts and ends require a target of SolidCraft 0.44 or newer; older
 targets report the release requirement in `history.features[].reason` and retain
 the final geometry. No report fields or schema versions change.
 
+<a id="loss-history-extent-face-inferred"></a>
+
 `history/extent-face-inferred` has level `Degraded` and names the extrude in
 `subject`. On SolidCraft 0.52 or newer, a final new-body blind extrude whose
 circular starting-face reference disagrees with its source checkpoint can retain
@@ -552,6 +598,8 @@ must be measured within one 120 s deadline; complete body measurements and direc
 surface comparisons confirm the unique replacement. Unknown measurements and
 ties keep a named blocker. This code identifies the inferred start; it adds no
 report fields and does not use the profile/edge `inferred` object.
+
+<a id="loss-history-body-scope-confirmed"></a>
 
 `history/body-scope-confirmed` has level `Info`, names the extrude in `subject`,
 and says that the source body check confirmed its selected target bodies. It is
@@ -577,6 +625,8 @@ map directly to all regions. Without source-confirmed inference the feature is
 the sketch's one stored loop yet: other solid curves remain` or report the failed
 source body check. Later features stay behind that blocker, with the final shape
 and reference sketches retained. Report fields are unchanged.
+
+<a id="loss-history-profile-region-measured"></a>
 
 When neither candidate is confirmed, every region of the carrier sketch the selection can name is
 measured in SolidCraft ([fusion.md](fusion.md)). A unique match is kept with the `Degraded` loss
@@ -867,6 +917,8 @@ A mesh body that is kept appears as an `info` row in `report.losses`, subject `g
 "mesh kept as a mesh body (N triangles)", and `verification.status` for a design of meshes alone is
 `not_applicable`. No report fields or error kinds are added. The refusal for FreeCAD and SolidWorks
 output of meshes alone is reported at `error.stage: "write"`.
+
+<a id="loss-f3d-design-mesh-only-untransferred"></a>
 
 When cadmpeg reports `f3d/design.mesh-only-untransferred` for a Fusion design with no decoded
 B-rep bodies or placed components (its only bodies are meshes, and none of them could be
@@ -1674,6 +1726,8 @@ categories and the size and SHA-256 of the input, and no names or paths. `local-
 
 ## `dutchman.signature/1`
 
+<a id="loss-kit-anonymous-json"></a>
+
 `FOLDER/diagnose/signature.json`, and `narrowing.signature` in `kit/anonymous.json`. It says what
 kind of thing failed and how. Every value is a fixed category or a count of loops: it holds no
 name, path, identity, or dimension, and is safe to share. The type is
@@ -1775,11 +1829,15 @@ the broad category alone does not establish equivalent failures. Mapping, restat
 any replay run together as one writer operation; this API cannot retry them separately.
 Unsupported stages are stated in `limits`.
 
+<a id="loss-kit-local-key-json"></a>
+
 `kit/local-key.json` uses `dutchman.repro-local/1`, with `warning: "Do not share"` and
 the private `input` path, `source_document` name (or null), `members` (tested archive ordinals and names), and `ordinals`: selected steps with `unit`, `ordinal`, `total`, `parent_step` (zero-based index
 of the preceding scope, or null), `name` (or null) and a local lookup hint. Ordinals use
 CADIR arena order; native CAD programs may show a different order. Names come directly
 from the source model. This file must stay local.
+
+<a id="loss-kit-next-steps-md"></a>
 
 `kit/next-steps.md` contains fixed recipes chosen by finding code and carrier kinds,
 anonymous ordinal lookup instructions, limits, and exactly what may be sent. A recipe
@@ -1978,7 +2036,283 @@ geometry. It is a whole document attachment; it is not a minimal reproduction.
 No fields or consent values change. Oversize archives remain available through
 the private-send card.
 
+### Loss code links
+
+Each literal loss code documented here has an explicit anchor. Build a link as
+`json.md#loss-` followed by the code with `/` and `.` replaced by `-`; for example,
+`json.md#loss-history-body-mismatch`. These anchors are independent of headings.
+Text and desktop reports do not add links yet; their output is unchanged.
+
+The additional reader and writer codes below describe the affected source record or
+mapping step. Always read the loss's message for the affected item, evidence, and
+next step. cadmpeg can supply other codes, and OpenSCAD constructs use dynamically
+formed `openscad/<construct>` codes; those are not a closed enumeration.
+
+<a id="loss-camtools-tool-holders-not-converted"></a>
+
+`camtools/tool.holders-not-converted` — Tool holders are not converted yet.
+
+<a id="loss-f3d-assembly-components-external"></a>
+
+`f3d/assembly.components-external` — The assembly refers to components stored outside this file.
+
+<a id="loss-f3d-assembly-local-occurrence-envelope-native"></a>
+
+`f3d/assembly.local-occurrence-envelope-native` — A local occurrence envelope is retained in native form.
+
+<a id="loss-f3d-assembly-local-occurrence-path-pose-unresolved"></a>
+
+`f3d/assembly.local-occurrence-path-pose-unresolved` — A local occurrence path could not be resolved to a position.
+
+<a id="loss-f3d-assembly-stored-frame-occurrence"></a>
+
+`f3d/assembly.stored-frame-occurrence` — An occurrence uses its stored frame.
+
+<a id="loss-f3d-configuration-active-row-unbound"></a>
+
+`f3d/configuration.active-row-unbound` — The active configuration row could not be bound to the model.
+
+<a id="loss-f3d-configuration-member-unassigned"></a>
+
+`f3d/configuration.member-unassigned` — A member could not be assigned to a configuration.
+
+<a id="loss-f3d-container-missing-geometry-stream"></a>
+
+`f3d/container.missing-geometry-stream` — The file has no expected geometry stream.
+
+<a id="loss-f3d-design-intent-undecoded"></a>
+
+`f3d/design.intent-undecoded` — Some design intent could not be decoded.
+
+<a id="loss-f3d-dimension-companion-untyped"></a>
+
+`f3d/dimension.companion-untyped` — A companion dimension record has no decoded type.
+
+<a id="loss-f3d-feature-definition-incomplete"></a>
+
+`f3d/feature.definition-incomplete` — The decoded feature definition is incomplete.
+
+<a id="loss-f3d-feature-extrude-profile-sketch-absent"></a>
+
+`f3d/feature.extrude-profile-sketch-absent` — The extrude has no resolved profile sketch.
+
+<a id="loss-f3d-feature-profile-selection-native"></a>
+
+`f3d/feature.profile-selection-native` — The profile selection remains in native form.
+
+<a id="loss-f3d-feature-scope-payload-uninterpreted"></a>
+
+`f3d/feature.scope-payload-uninterpreted` — The feature scope payload could not be interpreted.
+
+<a id="loss-f3d-feature-timeline-undecoded"></a>
+
+`f3d/feature.timeline-undecoded` — The feature timeline could not be decoded.
+
+<a id="loss-f3d-geometry-brep-blob-undecoded"></a>
+
+`f3d/geometry.brep-blob-undecoded` — A boundary representation payload could not be decoded.
+
+<a id="loss-f3d-geometry-not-transferred"></a>
+
+`f3d/geometry.not-transferred` — Some source geometry was not transferred.
+
+<a id="loss-f3d-geometry-nurbs-surface-carrier"></a>
+
+`f3d/geometry.nurbs-surface-carrier` — Geometry uses a NURBS surface carrier; the message describes its limits.
+
+<a id="loss-f3d-history-record-framing-failed"></a>
+
+`f3d/history.record-framing-failed` — The reader could not determine the boundaries of a history record.
+
+<a id="loss-f3d-material-not-transferred"></a>
+
+`f3d/material.not-transferred` — Materials and appearances were not carried over.
+
+<a id="loss-f3d-parameter-expression-unbound"></a>
+
+`f3d/parameter.expression-unbound` — A parameter expression could not be bound to its inputs.
+
+<a id="loss-f3d-parameter-record-unparsed"></a>
+
+`f3d/parameter.record-unparsed` — A parameter record could not be parsed.
+
+<a id="loss-f3d-sketch-curve-unprojected"></a>
+
+`f3d/sketch.curve-unprojected` — A sketch curve was not projected into the neutral model.
+
+<a id="loss-f3d-sketch-name-composed-from-feature-ordinal"></a>
+
+`f3d/sketch.name-composed-from-feature-ordinal` — The sketch name is derived from its feature position number.
+
+<a id="loss-f3d-source-archive-entry-unreadable"></a>
+
+`f3d/source.archive-entry-unreadable` — An entry in the source archive could not be read.
+
+<a id="loss-f3d-source-manifest-metadata-unresolved"></a>
+
+`f3d/source.manifest-metadata-unresolved` — Some manifest metadata could not be resolved.
+
+<a id="loss-f3d-source-unindexed-records-retained"></a>
+
+`f3d/source.unindexed-records-retained` — Records without an index entry are retained in native form.
+
+<a id="loss-f3d-xref-placement-identity-assumed"></a>
+
+`f3d/xref.placement-identity-assumed` — An external reference has an assumed identity placement.
+
+<a id="loss-f3d-xref-placement-undecoded"></a>
+
+`f3d/xref.placement-undecoded` — An external reference placement could not be decoded.
+
+<a id="loss-history-thread-face-resize-unproven"></a>
+
+`history/thread-face-resize-unproven` — The resized thread face could not be proved against the source.
+
+<a id="loss-inventor-rse-segment-pair-untyped"></a>
+
+`inventor/rse.segment-pair-untyped` — An RSe segment pair has no decoded type.
+
+<a id="loss-inventor-source-kernel-history-unclosed"></a>
+
+`inventor/source.kernel-history-unclosed` — The source kernel history could not be closed.
+
+<a id="loss-openscad-color-mixed"></a>
+
+`openscad/color-mixed` — One solid has parts of different colors; SolidCraft colors a body, so the first color is used.
+
+<a id="loss-openscad-customizer-comment"></a>
+
+`openscad/customizer-comment` — A true/false variable written as 1 or 0; a renamed parameter; a `$` setting such as `$fn`, which is not a parameter; customizer details kept in a comment.
+
+<a id="loss-openscad-empty-solid"></a>
+
+`openscad/empty-solid` — A solid with no volume, or one a transform flattens, builds nothing.
+
+<a id="loss-openscad-exact-curves"></a>
+
+`openscad/exact-curves` — Circles and spheres are exact, not polygons.
+
+<a id="loss-openscad-extrude-scale"></a>
+
+`openscad/extrude-scale` — `linear_extrude` with a twist or scale is kept as a straight extrusion at its start size.
+
+<a id="loss-openscad-extrude-twist"></a>
+
+`openscad/extrude-twist` — `linear_extrude` with a twist or scale is kept as a straight extrusion at its start size.
+
+<a id="loss-openscad-flat-shape"></a>
+
+`openscad/flat-shape` — A 2D shape outside an extrusion, or a solid inside a profile.
+
+<a id="loss-openscad-include-refused"></a>
+
+`openscad/include-refused` — An include path is absolute, uses `..`, or is a link out of the script's folder, so it was not read.
+
+<a id="loss-openscad-library-missing"></a>
+
+`openscad/library-missing` — An `include` or `use` file is not in the script's folder (a library such as MCAD or BOSL2). The modules it defines are left out.
+
+<a id="loss-openscad-non-rigid-transform"></a>
+
+`openscad/non-rigid-transform` — A scale or skew stretches a cylinder, cone, sphere, or revolve unevenly; the closest round shape is kept.
+
+<a id="loss-openscad-parameter-expression"></a>
+
+`openscad/parameter-expression` — An expression is kept as its value, because SolidCraft cannot read it or has no place for it: a variable's expression, or an argument that depends on parameters (the message names the text and the parameters).
+
+<a id="loss-openscad-parameter-flag"></a>
+
+`openscad/parameter-flag` — A true/false variable written as 1 or 0; a renamed parameter; a `$` setting such as `$fn`, which is not a parameter; customizer details kept in a comment.
+
+<a id="loss-openscad-parameter-not-numeric"></a>
+
+`openscad/parameter-not-numeric` — A variable holds text, a list, undef, or a function, which SolidCraft parameters cannot.
+
+<a id="loss-openscad-parameter-renamed"></a>
+
+`openscad/parameter-renamed` — A true/false variable written as 1 or 0; a renamed parameter; a `$` setting such as `$fn`, which is not a parameter; customizer details kept in a comment.
+
+<a id="loss-openscad-pattern-expanded"></a>
+
+`openscad/pattern-expanded` — A repeat SolidCraft's patterns cannot express is written out copy by copy.
+
+<a id="loss-openscad-pattern-too-large"></a>
+
+`openscad/pattern-too-large` — A pattern inside `rotate_extrude` has too many copies to write out.
+
+<a id="loss-openscad-polygon-invalid"></a>
+
+`openscad/polygon-invalid` — A polygon without usable points or paths.
+
+<a id="loss-openscad-polyhedron"></a>
+
+`openscad/polyhedron` — SolidCraft has no polyhedron feature and Dutchman builds no faceted solids. Export STL from OpenSCAD and open it in SolidCraft.
+
+<a id="loss-openscad-projection"></a>
+
+`openscad/projection` — `projection` has no SolidCraft feature.
+
+<a id="loss-openscad-revolve-crosses-axis"></a>
+
+`openscad/revolve-crosses-axis` — A `rotate_extrude` profile reaches across the axis.
+
+<a id="loss-openscad-special-variable"></a>
+
+`openscad/special-variable` — A true/false variable written as 1 or 0; a renamed parameter; a `$` setting such as `$fn`, which is not a parameter; customizer details kept in a comment.
+
+<a id="loss-openscad-target-too-old"></a>
+
+`openscad/target-too-old` — The solid needs a newer SolidCraft than the target (a cone before 0.24 patch 1, a turned box before 0.45).
+
+<a id="loss-openscad-unsupported-dropped"></a>
+
+`openscad/unsupported-dropped` — Such a construct holds no solid to keep.
+
+<a id="loss-openscad-unsupported-kept"></a>
+
+`openscad/unsupported-kept` — The solids inside such a construct are kept as they are, without the construct applied.
+
+<a id="loss-step-attribute-source-record-not-written"></a>
+
+`step/attribute.source-record-not-written` — A source attribute record was not written.
+
+<a id="loss-step-decode-opaque-record-preserved"></a>
+
+`step/decode.opaque-record-preserved` — An undecoded record is preserved as opaque data.
+
+<a id="loss-step-export-no-exportable-solids"></a>
+
+`step/export.no-exportable-solids` — There are no solids the STEP writer can export.
+
+<a id="loss-step-geometry-procedural-definition-not-written"></a>
+
+`step/geometry.procedural-definition-not-written` — A procedural geometry definition was not written.
+
+<a id="loss-step-native-source-record-omitted"></a>
+
+`step/native.source-record-omitted` — A native source record was omitted from the output.
+
+<a id="loss-step-topology-face-no-writable-bounds"></a>
+
+`step/topology.face-no-writable-bounds` — A face has no boundaries the STEP writer can write.
+
+<a id="loss-step-topology-metadata-not-represented"></a>
+
+`step/topology.metadata-not-represented` — Some topology metadata has no output representation.
+
 ### Appearance loss codes
+
+<a id="loss-dutchman-appearance-face-pick-missed"></a>
+
+<a id="loss-dutchman-appearance-other"></a>
+
+<a id="loss-dutchman-appearance-redundant-face"></a>
+
+<a id="loss-dutchman-appearance-target-absent"></a>
+
+<a id="loss-dutchman-appearance-unwritable-body"></a>
+
+<a id="loss-dutchman-appearance-wire"></a>
 
 Dropped appearance assignments use `dutchman/appearance.wire` (wire body or saved free
 edge), `dutchman/appearance.face-pick-missed` (face geometry has no resolved output pick),
@@ -2010,6 +2344,10 @@ Partial history says **Partly converted**; geometry-only or flattened results sa
 degraded content needs review. Report fields
 and CLI/MCP behavior are unchanged.
 ## Onshape fetch (`dutchman.onshape-fetch/1`)
+
+<a id="loss-onshape-auth"></a>
+
+<a id="loss-onshape-privacy"></a>
 
 CLI `onshape fetch --json` and MCP `onshape_fetch` share this report builder.
 All reports contain `schema`, `ok`, and `calls` (the number of HTTP attempts,
@@ -2065,6 +2403,8 @@ poll/download endpoints identify jobs/files directly. Generated files inherit th
 content pin. No bundle is written after two changing workspace captures or an
 unfinished final check. See [Onshape](onshape.md#fetching-a-document) for consistency and cache rules.
 
+<a id="loss-onshape-history-variable-evaluated"></a>
+
 Onshape assigned-variable features count as `not_needed`: their named parameters
 remain editable without adding a solid feature. Sketch-only bundles have no STEP
 reference to compare: with a SolidCraft CLI their `verification.status` is `verified` when every
@@ -2076,6 +2416,8 @@ no SolidCraft parameter can keep driven (for example a fillet radius or hole siz
 written as its evaluated value with a Degraded `onshape/history.variable-evaluated`
 loss at stage `map` naming the value. Suppressed features, including parent-suppressed
 features, do not produce these losses. Report fields and schema versions are unchanged.
+
+<a id="loss-onshape-design-operation-native"></a>
 
 `onshape/member.not-supported` identifies a skipped member, body topology table or
 sketch-information record, with that record as its subject. `onshape/design.operation-native`
@@ -2122,9 +2464,13 @@ CLI and MCP `dutchman.convert/1` schemas are unchanged. The plugin checks its me
 time budget before native decoding; a refusal returns an importer error, without output,
 and directs the user to the desktop app download.
 
+<a id="loss-history-sketch-unresolved"></a>
+
 `history/sketch-unresolved` is a `Degraded` loss naming a sketch feature in `subject` whose
 plane or 3D curves the source does not state. The feature row has status `left_out` with that
 reason, and the history continues: later features that name the sketch's curves map with them.
+
+<a id="loss-history-body-fallback-imported"></a>
 
 `history/body-fallback-imported` is a `Degraded` loss naming the feature in `subject`.
 Its stored result becomes a timeline Import and the feature row has status
@@ -2137,6 +2483,8 @@ usual refusal.
 These rows count as mapped and rebuilt, like Base Feature Imports. The source must
 supply a unique history body produced by the feature, or its final output body with
 no later active modification. Joins, cuts, and intersections remain blockers.
+
+<a id="loss-history-curved-end-imported"></a>
 
 `history/curved-end-imported` is a `Degraded` loss naming a new-body extrude in `subject`
 whose to-face or to-shape end on one curved face could not map. Its stored result becomes a
@@ -2294,6 +2642,12 @@ in the fixture sweep result record (`exit`, `reopen_exit`, `report`, `evaluation
 `failure_reason`. These records are workflow artifacts, separate from CLI report
 schemas. `run.json` records the build and manifest provenance.
 
+<a id="loss-geometry-import-failed"></a>
+
+<a id="loss-geometry-sheet-edges-split"></a>
+
+<a id="loss-history-rebuild-failed"></a>
+
 Rebuild failures use existing report fields and schema versions. A failed history feature is
 `blocked`, with its name and refusal in `reason`; `partial` or `flattened` describes the
 retained prefix and final source shape. The final opening check adds `history/rebuild-failed`
@@ -2408,6 +2762,10 @@ Circuit board results say **Converted** in green and describe the layers and par
 
 Successful board reports may include `board_summary`, a plain description of the board, overlay kinds, and component count listed in the module manifest (excluding the board substrate).
 
+<a id="loss-history-checkpoint-body-unchecked"></a>
+
+<a id="loss-history-checkpoint-unverified"></a>
+
 When checkpoint replay locates a partial-history difference, the existing
 `history/body-mismatch` loss and feature reason say
 `body differs from the source after this feature`, followed by the measured difference.
@@ -2429,6 +2787,8 @@ Circuit board bodies now default to `file`: preserve the board’s own models an
 A module’s `missing_models[].fallback: null` is accepted as an absent fallback and omitted from `board_missing_models`. Other fallback values must be `"standard"`. A row may also carry `partial` (true or false), which is kept; any other field a newer module adds to a row is dropped from `board_missing_models` instead of refusing the board, and an Info note names the fields that were ignored.
 
 
+<a id="loss-onshape-host-mismatch"></a>
+
 Onshape fetch reports additionally include `assembly_step_note` (string or null):
 a plain explanation when the optional assembly STEP could not be fetched or saved.
 Bundle success is independent of this optional export.
@@ -2443,6 +2803,8 @@ nests, Dutchman leaves out only those stored states. Each affected history step 
 number of affected steps in `message` ("N history steps' stored states left out"). These
 notes have no loss code. History checks needing those states are skipped; final-model
 check failures still refuse the design.
+
+<a id="loss-f3d-cam-not-converted"></a>
 
 When decoded Fusion CADIR contains CAM setups, operations, or tools, conversion reports
 `f3d/cam-not-converted`: CAM setups, toolpaths, and the design's tool library were not
@@ -2459,6 +2821,20 @@ When the decoded model provides no cause, it explicitly says the cause is
 unknown. The same explanation appears in the CLI history row and the app's
 history notes. Consumers must not interpret a non-null reason as a blocked status.
 
+<a id="loss-history-curved-face-hole"></a>
+
+<a id="loss-history-face-extrude-object"></a>
+
+<a id="loss-history-fillet-construction-unresolved"></a>
+
+<a id="loss-history-fillet-edge-ambiguous"></a>
+
+<a id="loss-history-terminal-cylinder-axis"></a>
+
+<a id="loss-history-thread-unit-mismatch"></a>
+
+<a id="loss-history-through-all-body-unresolved"></a>
+
 History mapping reports `history/terminal-cylinder-axis`, `history/curved-face-hole`,
 `history/through-all-body-unresolved`, `history/face-extrude-object`,
 `history/fillet-construction-unresolved`, `history/fillet-edge-ambiguous`, and
@@ -2467,6 +2843,8 @@ Degraded map-stage losses when these constructions stop editable replay. Their
 messages retain the mapper's reason and explain the missing construction evidence.
 The imported final geometry and existing history stop are unchanged. These are
 additional loss records; no fields or schema versions change.
+
+<a id="loss-history-blend-overlap-unresolved"></a>
 
 `history/blend-overlap-unresolved` reports overlapping historical blend edge groups with
 different tangent-chain settings. Their combined selection is not proven equivalent, so
@@ -2498,6 +2876,8 @@ with the existing `subject: "joints"`. Each note identifies the joint and drive
 position, and the drive name or id when available, even if the joint connectors
 cannot resolve. No report fields are added.
 
+<a id="loss-alibre-history-not-supported"></a>
+
 Alibre geometry conversion reports `alibre/history.not-supported` as a degraded
 loss only when no history rows are written: the geometry is retained, but feature
 history, sketches, and parameters are not transferred. When datums, parameters and
@@ -2511,6 +2891,8 @@ for synchronization. An absent field means the original default layer drawing.
 The `layers` command forwards the electronics module's
 `dutchman.module-layers/1` JSON list, including format, source names,
 default drawing roles, types, purposes, and item counts.
+
+<a id="loss-onshape-response"></a>
 
 For `onshape/response` errors in the Onshape fetch report (including MCP), the
 `error` object also contains `call` (a fixed endpoint category), `status` (an HTTP
@@ -2536,11 +2918,15 @@ their meanings. No blanket promise that all enums are open is implied.
 as an array of strings, and `formats` as an array of format descriptor objects.
 CLI partial outputs now use exit 3; their existing JSON shape is unchanged.
 
+<a id="loss-sldprt-geometry-carrier-approximated"></a>
+
 SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk to curved
 boundaries and recommend checking the source. They retain cadmpeg's fit evidence. The loss
 code, severity, stage, and JSON fields are unchanged; this is not a surface-faceting diagnosis.
 
 Doctor file summaries also include `solidcraft_notice`: a compatibility advisory string, or null when no advisory applies.
+
+<a id="loss-step-appearance-reduced-to-base-color"></a>
 
 Appearance mapping losses under `dutchman/appearance.other` also name omitted source
 appearance fields, including shader property keys, textures, and library/material
