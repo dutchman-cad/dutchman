@@ -486,6 +486,11 @@ fn decode_unguarded(
     if let Some(planning) = planning {
         planning.check_time()?;
     }
+    if bytes.is_empty() {
+        return Err(Error::Decode(
+            "This file is empty (0 bytes). Re-export it from the original CAD program or re-copy it, then try again.".to_owned(),
+        ));
+    }
     if format == Format::OpenScad {
         return crate::openscad::read(path, bytes, report);
     }
@@ -1913,15 +1918,25 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
     }
     if recovery {
         Error::Decode(format!(
-            "{cause}. The file may be incomplete or not a {} file; download or copy it again, \
-             or check its extension. If the original opens in {}, report it with the file's \
+            "This file may be incomplete or not a {} file; download or copy it again, \
+             or re-export it from {}. If the original opens in {}, report it with the file's \
              anonymous report: {FILE_DID_NOT_CONVERT}",
             format.name(),
+            format.family(),
             format.family()
         ))
     } else {
         Error::Decode(cause)
     }
+}
+
+/// Recovery advice when detection cannot identify a readable input.
+fn incomplete_input(format: Format) -> Error {
+    Error::Decode(format!(
+        "This file may be incomplete or not a {} file. Re-export it from {} or re-copy it, then try again.",
+        format.name(),
+        format.family()
+    ))
 }
 
 /// Picks the codec for `bytes`: the one cadmpeg recognises from the contents, or, when the
@@ -1955,7 +1970,7 @@ fn select_codec<'a>(
     };
     ctx.finish_session()
         .map_err(|err| Error::Decode(err.to_string()))?;
-    match resolved.map_err(|err| Error::Decode(err.to_string()))? {
+    match resolved.map_err(|_| incomplete_input(format))? {
         ResolvedSource::Native { codec, .. } if codec.id().as_str() == codec_id => Ok(codec),
         ResolvedSource::Native { codec, .. } => {
             let found = Format::from_codec_id(codec.id().as_str()).map_or_else(
@@ -1967,10 +1982,7 @@ fn select_codec<'a>(
                 format.name()
             )))
         }
-        ResolvedSource::Cadir | ResolvedSource::Unrecognized => Err(Error::Decode(format!(
-            "its contents are not {}",
-            format.name()
-        ))),
+        ResolvedSource::Cadir | ResolvedSource::Unrecognized => Err(incomplete_input(format)),
     }
 }
 

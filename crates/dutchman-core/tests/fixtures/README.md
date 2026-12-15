@@ -502,3 +502,8 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The CLI test `empty_and_truncated_inputs_give_recovery_advice` creates zero-byte
+files, authored STEP and ZIP header prefixes, an authored OLE signature for `.par`,
+and 32-byte prefixes of `solidworks_cube.sldprt` and `synthetic_cube.ipt` above.
+These are generated in the test directory; no private designs are used.

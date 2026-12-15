@@ -4707,3 +4707,58 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+/// All bytes are authored headers or prefixes of existing synthetic fixtures.
+#[test]
+fn empty_and_truncated_inputs_give_recovery_advice() {
+    let headers: [(&str, Vec<u8>); 5] = [
+        ("step", b"ISO-10303-21;\nHEADER;\n".to_vec()),
+        ("f3d", b"PK\x03\x04".to_vec()),
+        (
+            "sldprt",
+            std::fs::read(fixture("solidworks_cube.sldprt")).unwrap()[..32].to_vec(),
+        ),
+        (
+            "ipt",
+            std::fs::read(fixture("synthetic_cube.ipt")).unwrap()[..32].to_vec(),
+        ),
+        ("par", vec![0xd0, 0xcf, 0x11, 0xe0, 0xa1, 0xb1, 0x1a, 0xe1]),
+    ];
+    for (extension, header) in headers {
+        for bytes in [Vec::new(), header] {
+            for command in ["convert", "convert-all"] {
+                let dir = tempfile::tempdir().unwrap();
+                let input = dir.path().join(format!("input.{extension}"));
+                let output = dir.path().join("output.sc");
+                std::fs::write(&input, &bytes).unwrap();
+                let mut args = vec![command, "--no-verify", input.to_str().unwrap()];
+                args.extend(if command == "convert" {
+                    vec!["-o", output.to_str().unwrap()]
+                } else {
+                    vec!["--out-dir", output.to_str().unwrap()]
+                });
+                let result = dutchman(&args);
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&result.stdout),
+                    String::from_utf8_lossy(&result.stderr)
+                );
+                assert_eq!(
+                    result.status.code(),
+                    Some(1),
+                    "{command} {extension}: {text}"
+                );
+                let text = text.to_lowercase();
+                let description = if bytes.is_empty() {
+                    "empty"
+                } else {
+                    "incomplete"
+                };
+                assert!(text.contains(description), "{command} {extension}: {text}");
+                assert!(text.contains("export") && text.contains("copy"), "{text}");
+                assert!(!text.contains("corrupt") && !text.contains("panicked"), "{text}");
+                assert!(!output.is_file());
+            }
+        }
+    }
+}

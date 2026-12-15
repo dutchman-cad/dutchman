@@ -1706,3 +1706,8 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+Zero-byte inputs are reported as empty files. Unreadable headers or truncated files
+may be reported as incomplete. Re-export the design from the original CAD program
+or re-copy the file, then try again. Both `convert` and `convert-all` return exit
+code 1 when conversion fails; no converted design is written for that input.
