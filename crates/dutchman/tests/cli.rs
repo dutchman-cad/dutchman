@@ -3268,6 +3268,101 @@ fn diagnose_ranks_the_failing_part_first_and_part_reproduces_it_alone() {
 
 #[test]
 #[cfg(feature = "freecad")]
+fn diagnose_written_files_are_documented_and_stay_in_the_requested_folder() {
+    fn inventory(root: &std::path::Path, folder: &std::path::Path) -> Vec<PathBuf> {
+        let mut files = Vec::new();
+        for entry in std::fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.extend(inventory(root, &path));
+            } else {
+                files.push(path.strip_prefix(root).unwrap().to_path_buf());
+            }
+        }
+        files.sort();
+        files
+    }
+
+    let baseline = tempfile::tempdir().unwrap();
+    let (report, names) = diagnosed_assembly(baseline.path());
+    let (_, name) = leaf_part(&report, &names);
+    let sandbox = tempfile::tempdir().unwrap();
+    let out = sandbox.path().join("requested");
+    let input = fixture("product_assembly.FCStd");
+    let original = std::fs::read(&input).unwrap();
+    for folder in ["home", "tmp", "cache", "config", "data"] {
+        std::fs::create_dir(sandbox.path().join(folder)).unwrap();
+    }
+    let sentinel = sandbox.path().join("keep.txt");
+    std::fs::write(&sentinel, b"leave this file alone").unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .current_dir(sandbox.path())
+        .env("HOME", sandbox.path().join("home"))
+        .env("TMPDIR", sandbox.path().join("tmp"))
+        .env("TMP", sandbox.path().join("tmp"))
+        .env("TEMP", sandbox.path().join("tmp"))
+        .env("XDG_CACHE_HOME", sandbox.path().join("cache"))
+        .env("XDG_CONFIG_HOME", sandbox.path().join("config"))
+        .env("XDG_DATA_HOME", sandbox.path().join("data"))
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+        .env("DUTCHMAN_TEST_FAIL_MODEL", &name)
+        .args(["diagnose", &input, "--out", out.to_str().unwrap(), "--json"])
+        .test_output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result = json_of(&output);
+    assert_eq!(result["report"]["status"], "complete");
+    assert!(result["report"]["summary"]["failed"].as_u64().unwrap() > 0);
+
+    let files = inventory(&out, &out);
+    assert_eq!(
+        files,
+        [
+            PathBuf::from("diagnose/local-key.json"),
+            PathBuf::from("diagnose/report.json"),
+            PathBuf::from("diagnose/report.txt"),
+        ]
+    );
+    let docs = [
+        include_str!("../../../docs/guide.md"),
+        include_str!("../../../docs/json.md"),
+    ];
+    for file in &files {
+        let filename = file.file_name().unwrap().to_str().unwrap();
+        assert!(
+            docs.iter().any(|doc| doc.lines().any(|line| {
+                line.contains(&format!("`{filename}`"))
+                    && line.contains('|')
+                    && (filename != "local-key.json" || line.contains("Private"))
+            })),
+            "Describe {filename} in the guide or JSON documentation file table"
+        );
+    }
+    let mut expected: Vec<_> = files
+        .iter()
+        .map(|file| PathBuf::from("requested").join(file))
+        .collect();
+    expected.push(PathBuf::from("keep.txt"));
+    expected.sort();
+    assert_eq!(inventory(sandbox.path(), sandbox.path()), expected);
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"leave this file alone");
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+    for folder in ["home", "tmp", "cache", "config", "data"] {
+        assert_eq!(
+            std::fs::read_dir(sandbox.path().join(folder))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+}
+
+#[test]
+#[cfg(feature = "freecad")]
 fn diagnose_files_never_hold_names_paths_or_the_file_name() {
     let dir = tempfile::tempdir().unwrap();
     let (report, names) = diagnosed_assembly(dir.path());
