@@ -216,7 +216,7 @@ Scripts can use the same server. Paths are relative to the server's address, und
 | `GET /healthz` | `ok`, without a password, for health checks |
 
 ```sh
-curl -u dutchman:choose-one -F files=@part.f3d -F files=@bracket.ipt http://server:8080/api/convert
+curl -u dutchman:choose-one -F files=@part.f3d -F files=@bracket.ipt http://127.0.0.1:8080/api/convert
 ```
 
 The page itself posts to `/convert`, which sends the browser on to `/jobs/<job>`.

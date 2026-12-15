@@ -132,6 +132,11 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+The Python suite checks external links in `README.md` and `docs/**/*.md` offline.
+Use HTTPS, remove `utm_*` query parameters, and review new public hosts in
+`scripts/tests/test_external_doc_links.py`. Loopback service URLs and reserved
+`example.com`, `example.net`, and `example.org` domains are documentation examples.
+
 Pull requests and merge groups run formatting, Linux Clippy and x86_64 tests (or the
 focused docs tests), release notes, changelog and version gates. Code merge groups also build
 the shared Linux CLI/server programs and run the small railcore and robot-arm placement checks.
