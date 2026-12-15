@@ -292,12 +292,10 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let targets = boolean.get("targets").map(targets).transpose()?;
     let boolean = match kind(boolean) {
         Some("new_body") => "new_body",
-        Some("apply") => {
-            match boolean.get("op").and_then(kind) {
-                Some(k @ ("join" | "cut" | "intersect")) => k,
-                _ => return Err("its sweep combination is not supported yet".into()),
-            }
-        }
+        Some("apply") => match boolean.get("op").and_then(kind) {
+            Some(k @ ("join" | "cut" | "intersect")) => k,
+            _ => return Err("its sweep combination is not supported yet".into()),
+        },
         _ => return Err("its sweep targets are not supported yet".into()),
     };
     let path = selections.read(op.get("path").ok_or("it has no path")?, "path")?;

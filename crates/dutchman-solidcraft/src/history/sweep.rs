@@ -449,7 +449,8 @@ mod design_port_tests {
                         json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[
                             {"target":{"kind":"body","value":"body-a"}}]}})
                     };
-                    op["output"]["boolean"] = json!({"kind":"apply","op":{"kind":operation},"targets":targets});
+                    op["output"]["boolean"] =
+                        json!({"kind":"apply","op":{"kind":operation},"targets":targets});
                     legacy["shape"]["op"] = json!(operation);
                     if variant != "all_targets" {
                         legacy["targets"] = json!({"kind":"bodies","value":["body-a"]});

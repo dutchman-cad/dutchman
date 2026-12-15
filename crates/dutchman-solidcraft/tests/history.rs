@@ -23915,7 +23915,10 @@ fn a_swept_join_adds_volume_only_to_its_named_body() {
     let swept = 10.0 * 10.0 * 10.0;
     let overlap = 10.0 * 10.0 * 5.0;
     assert!((actual[0] - cube).abs() < 1e-6, "{actual:?}");
-    assert!((actual[1] - (cube + swept - overlap)).abs() < 1e-6, "{actual:?}");
+    assert!(
+        (actual[1] - (cube + swept - overlap)).abs() < 1e-6,
+        "{actual:?}"
+    );
 }
 
 /// A source join consumes the coincident second cube, leaving only the first identity.
