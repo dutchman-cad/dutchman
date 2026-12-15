@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver, Sender};
 
 use dutchman::batch::{Event, Job};
-use dutchman::choices::{estimate_text, Choices, Estimate, Preset};
+use dutchman::choices::{Choices, Estimate, Preset};
 use dutchman::present::FileView;
 use dutchman::report_policy::MessageFacts;
 use dutchman::{json, present, ConvertOptions};
@@ -175,7 +175,10 @@ fn is_known_file(path: &Path) -> bool {
 /// The reader's status line for `path`, whichever kind of file it is.
 fn status_line(path: &Path) -> Option<String> {
     dutchman_core::Format::from_path(path)
-        .map(|format| format.status_for(path))
+        .map(|format| {
+            let original = format.status_for(path);
+            original.strip_suffix(format.words()).map_or_else(|| original.clone(), |prefix| format!("{prefix}{}", crate::i18n::capability(format)))
+        })
         .or_else(|| dutchman::tool_library::status(path))
 }
 
@@ -2212,18 +2215,6 @@ impl App {
         dutchman::choices::desktop_estimate_parts(sizes, &self.options, self.checker.is_ok())
     }
 
-    fn file_estimate_text(&self, path: &Path, estimate: Estimate) -> String {
-        self.sizes
-            .iter()
-            .find(|(input, _)| input == path)
-            .and_then(|(_, sizes)| *sizes)
-            .and_then(|sizes| self.desktop_parts(sizes))
-            .map_or_else(
-                || estimate_text(estimate),
-                dutchman::choices::desktop_estimate_text,
-            )
-    }
-
     /// One complete estimate for the selection, with individual sentences on hover.
     fn selection_estimate(&self) -> Option<(String, String, bool)> {
         let estimates: Vec<_> = self
@@ -2266,10 +2257,9 @@ impl App {
                 minutes = minutes.saturating_add(stage.seconds.div_ceil(60).max(1));
                 under |= stage.seconds < 60;
             }
-            let details =
-                self.file_estimate_text(path, *estimate)
-                    .replacen(", ", " of memory and ", 1);
-            sentences.push(format!("{} needs {details} to convert.", file_name(path)));
+            let (memory, time) = crate::i18n::estimate_parts(*estimate, parts);
+            sentences.push(crate::i18n::format(crate::i18n::current_locale(), crate::i18n::Text::EstimateFile,
+                &[("name", &file_name(path)), ("memory", &memory), ("time", &time)]));
         }
         let single_file = self.inputs.len() == 1
             && self
@@ -2279,34 +2269,19 @@ impl App {
         let text = if single_file {
             sentences.first()?.clone()
         } else {
-            let rounded = estimate_text(Estimate {
-                seconds: minutes.saturating_mul(60),
-                ..total
-            });
-            let (memory, time) = rounded.split_once(", ")?;
-            let time = if under {
-                if minutes == 1 {
-                    "under a minute".to_owned()
-                } else {
-                    format!("under {minutes} min")
-                }
-            } else {
-                time.to_owned()
-            };
-            let count = estimates.len();
-            let subject = if count == 1 {
-                "1 design needs".to_owned()
-            } else {
-                format!("{count} designs need")
-            };
-            let subject = if estimates.len() < self.estimates.len() {
-                format!("For {count} designs with available estimates, conversion needs")
-            } else {
-                subject
-            };
-            format!("{subject} {memory} of memory at peak and {time} in total to convert.")
+            let locale = crate::i18n::current_locale();
+            let (memory, _) = crate::i18n::estimate_parts(total, None);
+            let time = crate::i18n::estimate_time(locale, minutes, under, total.time_band.is_some());
+            let count = estimates.len().to_string();
+            let subject_key = if estimates.len() < self.estimates.len() {
+                crate::i18n::Text::EstimatePartial
+            } else if estimates.len() == 1 { crate::i18n::Text::EstimateOne }
+            else { crate::i18n::Text::EstimateMany };
+            let subject = crate::i18n::format(locale, subject_key, &[("count", &count)]);
+            crate::i18n::format(locale, crate::i18n::Text::EstimateTotal,
+                &[("subject", &subject), ("memory", &memory), ("time", &time)])
         };
-        let mut hover = "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.".to_owned();
+        let mut hover = crate::i18n::current_text(crate::i18n::Text::EstimateHover).to_owned();
         for sentence in sentences {
             hover.push('\n');
             hover.push_str(&sentence);
@@ -3207,7 +3182,7 @@ impl App {
                 });
                 if !compact {
                     #[allow(unused_mut)]
-                    let mut subtitle = crate::SUBTITLE.to_owned();
+                    let mut subtitle = crate::i18n::current_text(crate::i18n::Text::DesktopSubtitle).to_owned();
                     #[cfg(feature = "test-support")]
                     if let Some(text) = crate::SUBTITLE_FOR_TEST.lock().ok().and_then(|t| t.clone())
                     {
@@ -3222,7 +3197,7 @@ impl App {
     /// One quiet line at the bottom of the window: the as-is notice and a link to its details.
     fn as_is_footer(&self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = *theme::palette(ui);
-        let text = (crate::FOOTER, crate::FOOTER_MORE);
+        let text = (crate::i18n::current_text(crate::i18n::Text::DesktopFooter), crate::i18n::current_text(crate::i18n::Text::DesktopMore));
         // The panel spans the whole window below both columns. A row is as tall as a button by
         // default; the footer's is as tall as its small text, so it never costs the controls room.
         ui.spacing_mut().interact_size.y = 0.0;
@@ -3251,7 +3226,7 @@ impl App {
         let p = *theme::palette(ui);
         // Every control in the row is as tall as a header button, so none sits off the line.
         ui.spacing_mut().interact_size.y = theme::HEADER_HEIGHT;
-        if report_panel::link(ui, &p, "Report a problem")
+        if report_panel::link(ui, &p, crate::i18n::current_text(crate::i18n::Text::DesktopReport))
             .on_hover_text(report_panel::QUESTION)
             .clicked()
         {
@@ -3260,15 +3235,15 @@ impl App {
         ui.add_space(theme::SPACE_2);
         let current = ui.ctx().options(|o| o.theme_preference);
         let themes = [
-            (ThemePreference::Dark, "Night"),
-            (ThemePreference::Light, "Day"),
-            (ThemePreference::System, "System"),
+            (ThemePreference::Dark, crate::i18n::current_text(crate::i18n::Text::DesktopNight)),
+            (ThemePreference::Light, crate::i18n::current_text(crate::i18n::Text::DesktopDay)),
+            (ThemePreference::System, crate::i18n::current_text(crate::i18n::Text::DesktopSystem)),
         ];
         if narrow {
             let label = match current {
-                ThemePreference::Dark => "Night",
-                ThemePreference::Light => "Day",
-                ThemePreference::System => "System",
+                ThemePreference::Dark => crate::i18n::current_text(crate::i18n::Text::DesktopNight),
+                ThemePreference::Light => crate::i18n::current_text(crate::i18n::Text::DesktopDay),
+                ThemePreference::System => crate::i18n::current_text(crate::i18n::Text::DesktopSystem),
             };
             ui.menu_button(label, |ui| {
                 for (preference, name) in themes {
@@ -3888,7 +3863,7 @@ impl App {
                 ui.add_space(theme::SPACE_2);
             }
             // The ways to add a design, grouped by where it comes from.
-            group_row(ui, &p, "From this computer", |ui| {
+            group_row(ui, &p, crate::i18n::current_text(crate::i18n::Text::DesktopComputer), |ui| {
                 let enabled = !self.running() && !self.updater.blocks_conversions();
                 if ui
                     .add_enabled(
@@ -3923,7 +3898,7 @@ impl App {
                     self.doctor = Some(crate::doctor::Page::new(None));
                 }
             });
-            group_row_labelled(ui, &p, "From a link", |ui, label_id| {
+            group_row_labelled(ui, &p, crate::i18n::current_text(crate::i18n::Text::DesktopLink), |ui, label_id| {
                 let enabled = !self.running();
                 let height = theme::control_height(ui);
                 // The field takes what the button leaves, so field and button share one row.
@@ -3961,7 +3936,7 @@ impl App {
                     ));
                 });
             }
-            group_row(ui, &p, "From Onshape", |ui| {
+            group_row(ui, &p, crate::i18n::current_text(crate::i18n::Text::DesktopOnshape), |ui| {
                 if ui
                     .button(if self.onshape.connected() {
                         crate::i18n::current_text(crate::i18n::Text::ConversionOnshapeConnected)
@@ -4704,7 +4679,7 @@ impl App {
             ui.end_row();
             ui.label("");
             let checker = match &self.checker {
-                Ok(cli) => format!("Checks with {}.", display(cli)),
+                Ok(cli) => crate::i18n::format(crate::i18n::current_locale(), crate::i18n::Text::DesktopChecks, &[("path", &display(cli))]),
                 Err(dutchman_solidcraft::NoCli::Blocked(why)) => why.clone(),
                 Err(dutchman_solidcraft::NoCli::TooOld(why)) => {
                     format!("History is written unchecked: {why}.")
@@ -5277,7 +5252,7 @@ impl App {
                     for format in dutchman_core::Format::ALL {
                         ui.horizontal_wrapped(|ui| {
                             ui.label(format.name());
-                            ui.label(format.words());
+                            ui.label(crate::i18n::capability(format));
                             if let Some(level) = format.headline_level() {
                                 ui.label(level);
                             }
@@ -8115,8 +8090,8 @@ mod tests {
             .with_size(egui::vec2(1280.0, 800.0))
             .build_eframe(|cc| App::new(cc));
         h.run_steps(4);
-        h.get_by_label("From a link").click();
-        h.get_by_label("From a link")
+        h.get_by_label(crate::i18n::current_text(crate::i18n::Text::DesktopLink)).click();
+        h.get_by_label(crate::i18n::current_text(crate::i18n::Text::DesktopLink))
             .type_text("https://cad.onshape.com/documents/aaaaaaaaaaaaaaaaaaaaaaaa");
         h.run_steps(2);
         h.get_by_label("Add link").click();
@@ -8978,7 +8953,7 @@ mod tests {
                 // Hover painted text; a wrapped paragraph's center may be blank.
                 h.hover_at(hover.unwrap());
                 h.run_steps(8);
-                let mut tooltip = "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.".to_owned();
+                let mut tooltip = crate::i18n::current_text(crate::i18n::Text::EstimateHover).to_owned();
                 for index in 0..count {
                     tooltip.push_str(&format!("\nsynthetic-{index}.f3d needs under 0.1 GB of memory and under a minute to convert."));
                 }

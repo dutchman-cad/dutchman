@@ -423,7 +423,11 @@ pub fn estimates(
         let plan = batch::plan(&inputs, std::path::Path::new(""));
         let _ = messages.send(Message::ProjectSummary {
             generation,
-            text: plan.description,
+            text: if crate::i18n::current_locale() == crate::i18n::Locale::En {
+                plan.description
+            } else {
+                crate::i18n::project_summary(&plan.jobs)
+            },
             inventor: plan
                 .jobs
                 .iter()

@@ -101,3 +101,8 @@ images and `sync-window-german-first-screen-en-de-{Day,Night}.png` comparisons u
 prefix from the Sync explanation screenshots. `sync-window-german-validation-de-{Day,Night}.png`
 shows the German message after Start is pressed without choosing a folder. These renders
 run in the screenshot workflow's `--test ui` target; the Sync unit tests remain in place.
+
+The conversion header, source rows, theme choices, footer, memory and time estimates,
+project counts, and reader capability descriptions use catalog entries. Estimates
+format numeric fields before inserting them, so German decimal commas do not alter
+file names or paths. CLI estimate and capability output stays in English.

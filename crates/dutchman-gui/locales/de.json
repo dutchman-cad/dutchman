@@ -3294,5 +3294,169 @@
   "ui.helper_18": {
     "source": "size unknown",
     "text": "Größe unbekannt"
+  },
+  "desktop.subtitle": {
+    "source": "Converts native CAD designs into SolidCraft designs.",
+    "text": "Konvertiert native CAD-Konstruktionen in SolidCraft-Konstruktionen."
+  },
+  "desktop.computer": {
+    "source": "From this computer",
+    "text": "Von diesem Computer"
+  },
+  "desktop.link": {
+    "source": "From a link",
+    "text": "Über einen Link"
+  },
+  "desktop.onshape": {
+    "source": "From Onshape",
+    "text": "Aus Onshape"
+  },
+  "desktop.system": {
+    "source": "System",
+    "text": "System"
+  },
+  "desktop.day": {
+    "source": "Day",
+    "text": "Tag"
+  },
+  "desktop.night": {
+    "source": "Night",
+    "text": "Nacht"
+  },
+  "desktop.report": {
+    "source": "Report a problem",
+    "text": "Problem melden"
+  },
+  "desktop.footer": {
+    "source": "Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case.",
+    "text": "Dutchman wird aktiv entwickelt und ohne Gewähr bereitgestellt. Bewahren Sie vorsichtshalber eine Kopie Ihrer Konstruktionen an einem anderen Ort auf."
+  },
+  "desktop.more": {
+    "source": "More",
+    "text": "Mehr"
+  },
+  "desktop.checks": {
+    "source": "Checks with {path}.",
+    "text": "Prüft mit {path}."
+  },
+  "estimate.memory_under": {
+    "source": "under {value} GB",
+    "text": "unter {value} GB"
+  },
+  "estimate.memory_about": {
+    "source": "about {value} GB",
+    "text": "etwa {value} GB"
+  },
+  "estimate.minute": {
+    "source": "under a minute",
+    "text": "unter einer Minute"
+  },
+  "estimate.minutes_under": {
+    "source": "under {value} min",
+    "text": "unter {value} Min."
+  },
+  "estimate.minutes_about": {
+    "source": "about {value} min",
+    "text": "etwa {value} Min."
+  },
+  "estimate.minutes_rough": {
+    "source": "roughly {value} min",
+    "text": "ungefähr {value} Min."
+  },
+  "estimate.file": {
+    "source": "{name} needs {memory} of memory and {time} to convert.",
+    "text": "{name} benötigt {memory} Arbeitsspeicher und {time} für die Konvertierung."
+  },
+  "estimate.one": {
+    "source": "1 design needs",
+    "text": "1 Konstruktion benötigt"
+  },
+  "estimate.many": {
+    "source": "{count} designs need",
+    "text": "{count} Konstruktionen benötigen"
+  },
+  "estimate.partial": {
+    "source": "For {count} designs with available estimates, conversion needs",
+    "text": "Für {count} Konstruktionen mit verfügbaren Schätzungen benötigt die Konvertierung"
+  },
+  "estimate.total": {
+    "source": "{subject} {memory} of memory at peak and {time} in total to convert.",
+    "text": "{subject} in der Spitze {memory} Arbeitsspeicher und insgesamt {time} für die Konvertierung."
+  },
+  "estimate.hover": {
+    "source": "Memory is the highest per-file estimate; total time is the sum of the per-file estimates. Files without estimates are excluded.",
+    "text": "Der Speicherbedarf ist die höchste Schätzung pro Datei; die Gesamtzeit ist die Summe der Schätzungen pro Datei. Dateien ohne Schätzung sind ausgeschlossen."
+  },
+  "capability.geometry": {
+    "source": "reads geometry",
+    "text": "liest Geometrie"
+  },
+  "capability.module": {
+    "source": "reads geometry with the electronics module",
+    "text": "liest Geometrie mit dem Elektronikmodul"
+  },
+  "capability.direct": {
+    "source": "open it in SolidCraft directly",
+    "text": "direkt in SolidCraft öffnen"
+  },
+  "capability.drawing": {
+    "source": "recognized, but reading its sheets isn't supported yet. The report lists what was found.",
+    "text": "erkannt; das Lesen der Zeichnungsblätter wird noch nicht unterstützt. Der Bericht listet die gefundenen Inhalte auf."
+  },
+  "capability.empty": {
+    "source": "opens, no geometry yet",
+    "text": "wird geöffnet, noch keine Geometrie"
+  },
+  "capability.unknown": {
+    "source": "recognized, not read yet",
+    "text": "erkannt, noch nicht lesbar"
+  },
+  "project.assembly": {
+    "source": "{count} assembly",
+    "text": "{count} Baugruppe"
+  },
+  "project.assemblies": {
+    "source": "{count} assemblies",
+    "text": "{count} Baugruppen"
+  },
+  "project.part": {
+    "source": "{count} part",
+    "text": "{count} Einzelteil"
+  },
+  "project.parts": {
+    "source": "{count} parts",
+    "text": "{count} Einzelteile"
+  },
+  "project.step": {
+    "source": "{count} STEP file",
+    "text": "{count} STEP-Datei"
+  },
+  "project.steps": {
+    "source": "{count} STEP files",
+    "text": "{count} STEP-Dateien"
+  },
+  "project.library": {
+    "source": "{count} tool library",
+    "text": "{count} Werkzeugbibliothek"
+  },
+  "project.libraries": {
+    "source": "{count} tool libraries",
+    "text": "{count} Werkzeugbibliotheken"
+  },
+  "project.drawing": {
+    "source": "{count} drawing",
+    "text": "{count} Zeichnung"
+  },
+  "project.drawings": {
+    "source": "{count} drawings",
+    "text": "{count} Zeichnungen"
+  },
+  "project.with_parts": {
+    "source": "; converting assemblies with their parts",
+    "text": "; Baugruppen werden mit ihren Einzelteilen konvertiert"
+  },
+  "project.fallbacks": {
+    "source": "; {count} same-name STEP exports kept as fallbacks",
+    "text": "; {count} gleichnamige STEP-Exporte als Ersatz beibehalten"
   }
 }
