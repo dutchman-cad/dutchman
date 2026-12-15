@@ -7,7 +7,7 @@ use crate::{Format, Stage};
 #[non_exhaustive]
 pub enum Error {
     /// Reading or writing a file failed.
-    #[error("{}: {source}", path.display())]
+    #[error("{}: {source}. {}", path.display(), io_next_step(source))]
     Io {
         path: PathBuf,
         #[source]
@@ -25,7 +25,7 @@ pub enum Error {
     },
     /// The input's extension names no format Dutchman knows.
     #[error(
-        "{}: Dutchman does not convert this kind of file. It converts {}.",
+        "{}: Dutchman does not convert this kind of file. It converts {}. Export a supported format from your CAD program and try again.",
         path.display(),
         Format::supported_names()
     )]
@@ -107,6 +107,15 @@ impl Error {
             | Error::Restate(_) => Some("cadmpeg"),
             _ => None,
         }
+    }
+}
+
+/// Recovery advice shared by file-access errors, without exposing Rust error types.
+fn io_next_step(error: &std::io::Error) -> &'static str {
+    match error.kind() {
+        std::io::ErrorKind::NotFound => "Check the file path and that the file or its parent folder exists, then try again.",
+        std::io::ErrorKind::PermissionDenied => "Check file and folder permissions, or choose a location you can access, then try again.",
+        _ => "Check the path, file and folder permissions, and free disk space, then try again.",
     }
 }
 
