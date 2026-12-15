@@ -782,7 +782,7 @@ shown by their help; shared conversion options also apply to `doctor` and
 | `--host` | Company Onshape host or HTTPS address (Enterprise only). |
 | `--layer` | Map a board source layer to a drawing role (repeatable SOURCE=ROLE). |
 | `--markdown` | Print the listing as a Markdown table, as the README and docs/formats.md show it. |
-| `--max-calls` | Maximum HTTP attempts, including metadata, polling, retries and downloads. Without it the limit grows with the document's elements and parts, up to a fixed ceiling. |
+| `--max-calls` | Maximum HTTP attempts, including metadata, polling, retries, and downloads. Without it the limit grows with the document's elements and parts, up to a fixed ceiling. |
 | `--memory-mb` | Total converter memory budget in MiB, shared across jobs. |
 | `--models-dir` | Folder containing circuit board 3D models. |
 | `--output` | Output path (an alternative to the positional output). |
@@ -796,5 +796,5 @@ shown by their help; shared conversion options also apply to `doctor` and
 | `--verify` | Check FreeCAD macro output by running FreeCAD headlessly. |
 | `-V` | Print the build version. |
 | `-h` | Show help for the command. |
-| `--bundle` | With `diagnose`, prepare and check a private reproduction bundle without narrowing or sending it. |
+| `--bundle` | With `diagnose`, prepare and check a private reproduction bundle; it is not narrowed or sent. |
 | `--report-counts` | With `convert` or `convert-all`, write only counts and fixed categories to the anonymous report; requires `--report-anon` and conflicts with `--report-salt` and `--report-key`. |
