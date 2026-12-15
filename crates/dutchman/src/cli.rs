@@ -3029,11 +3029,13 @@ mod help_contract_tests {
 
     #[test]
     fn help_audit_rejects_missing_and_inconsistent_nested_help() {
-        let command = clap::Command::new("example")
+        use clap::Command as Spec;
+
+        let command = Spec::new("example")
             .about("Example.")
-            .subcommand(clap::Command::new("missing"))
+            .subcommand(Spec::new("missing"))
             .subcommand(
-                clap::Command::new("nested")
+                Spec::new("nested")
                     .about("Nested.")
                     .arg(clap::Arg::new("missing"))
                     .arg(clap::Arg::new("lowercase").help("lowercase."))
