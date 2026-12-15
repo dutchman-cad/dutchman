@@ -1706,3 +1706,8 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+When a STEP file ends before reading finishes, Dutchman says the file looks
+incomplete and asks you to export it again from the source application. The
+message keeps cadmpeg's explanation, including the line where reading stopped
+when cadmpeg supplies one.

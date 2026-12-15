@@ -502,3 +502,8 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The incomplete STEP tests in `tests/decode.rs` generate
+`cadmpeg_ir::examples::unit_cube()` through cadmpeg's STEP AP214 encoder entirely
+in memory. They cut the resulting text halfway through DATA or immediately
+before `END-ISO-10303-21;`; no fixture file or external design is used.
