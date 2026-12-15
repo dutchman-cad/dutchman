@@ -35,7 +35,7 @@ class AnchorsTests(unittest.TestCase):
 
     def test_repository_resolution_and_diagnostics(self):
         # Keep synthetic fixtures inside the lane's scratch directory.
-        with tempfile.TemporaryDirectory(dir=ROOT / '.lane') as directory:
+        with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / 'docs/nested').mkdir(parents=True)
             (root / 'release-notes').mkdir()
