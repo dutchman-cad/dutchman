@@ -292,7 +292,7 @@ artifact has lost its executable bit, so `chmod +x` the programs.
    fields, the format pages, and [skills/](skills/) when a tool or message the skill
    describes changes. Desktop app text that is in the catalogs changes there; see
    [docs/translations.md](docs/translations.md).
-4. Add a [changelog.d/](changelog.d/) fragment for the change; do not edit `CHANGELOG.md`.
+4. Add a [changelog.d/](changelog.d/) fragment for the change; do not edit `CHANGELOG.md`. Fragment names use lowercase letters and digits separated by single hyphens or dots (such as `solidcraft-0.64.md`), and no two fragments may repeat a bullet; `python3 scripts/changelog.py check` checks both.
    Run `python3 scripts/changelog.py check` and `python3 scripts/changelog.py preview`.
 5. Open the pull request against `main` and make sure CI passes.
 
