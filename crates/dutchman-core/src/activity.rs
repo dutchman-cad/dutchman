@@ -923,7 +923,10 @@ mod tests {
             record(&Event::Write {
                 path: Path::new("/private/customer/bracket.sc"),
             });
-            request("https://secret@example.test/private?key=secret", "download a design");
+            request(
+                "https://secret@example.test/private?key=secret",
+                "download a design",
+            );
             let view = text();
             assert_eq!(view.lines().count(), 3);
             assert!(view.contains("file read: bracket.step"));
