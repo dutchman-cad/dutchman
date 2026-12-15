@@ -1,0 +1,4 @@
+dutchman: Dropped: body "Wire": No writable geometry. The wire is left out.
+dutchman: Degraded: appearance: The wire's color was left out.
+dutchman: Info: appearance: The face repeats the body's color.
+dutchman: Dropped: material: Materials and appearances were not carried over.
