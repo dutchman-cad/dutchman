@@ -1469,15 +1469,9 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     ) {
         return Err("its blend selection has no resolved historical input topology; unnamed or final-body edge picks are not projected yet".to_owned());
     }
-    let picks = selection
-        .pointer(
-            if selection.pointer("/picks/kind").and_then(Value::as_str) == Some("rule") {
-                "/picks/value/resolved"
-            } else {
-                "/picks/value"
-            },
-        )
-        .and_then(Value::as_array)
+    let picks = blend_picks(selection)
+        .ok_or("its edge selection rule has no resolved edge list, which is not supported yet")?;
+    let picks = Some(picks)
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)
         .ok_or("its input edge selection is empty or exceeds the blend limit")?;
     let matches_input = |state: &&Value| {
@@ -1546,6 +1540,74 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
     )
 }
 
+/// The picks of a blend selection. A rule gives its resolved list. Without that list, explicit
+/// terms that hold propagation off and exclude nothing select exactly their seeds.
+fn blend_picks(selection: &Value) -> Option<Vec<&Value>> {
+    let picks = selection.get("picks")?;
+    match kind(picks)? {
+        "named" => Some(payload(picks).as_array()?.iter().collect()),
+        "rule" => {
+            let rule = payload(picks);
+            if let Some(resolved) = rule.get("resolved").filter(|rows| rows.is_array()) {
+                return Some(resolved.as_array()?.iter().collect());
+            }
+            if rule
+                .get("excluded")
+                .and_then(Value::as_array)
+                .is_some_and(|rows| !rows.is_empty())
+            {
+                return None;
+            }
+            let mut seeds = Vec::new();
+            for term in rule.get("terms")?.as_array()? {
+                if term.get("rule").and_then(kind) != Some("explicit")
+                    || term.get("propagation").and_then(kind) != Some("off")
+                {
+                    return None;
+                }
+                seeds.extend(term.get("seeds")?.as_array()?);
+            }
+            Some(seeds)
+        }
+        _ => None,
+    }
+}
+
+/// The line through a witness that states two ends and an interior point but no curve. `None`
+/// unless the point lies between the ends and the stated tangent runs along them.
+fn sampled_line(witness: &Value) -> Option<Value> {
+    const TOLERANCE: f64 = 1e-6;
+    let [start, end] = witness.get("endpoints")?.as_array()?.as_slice() else {
+        return None;
+    };
+    let (start, end) = (vector(start)?, vector(end)?);
+    let interior = vector(witness.get("point")?)?;
+    let sub = |a: [f64; 3], b: [f64; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let chord = sub(end, start);
+    let length = dot(chord, chord).sqrt();
+    if !length.is_finite() || length <= TOLERANCE {
+        return None;
+    }
+    let along = chord.map(|value| value / length);
+    let across = |vector: [f64; 3]| {
+        let run = dot(vector, along);
+        let rest = sub(vector, along.map(|value| value * run));
+        dot(rest, rest).sqrt()
+    };
+    let offset = sub(interior, start);
+    let run = dot(offset, along);
+    let tangent = witness.get("direction").map(vector);
+    if across(offset) > TOLERANCE
+        || run <= TOLERANCE
+        || run >= length - TOLERANCE
+        || tangent.is_some_and(|tangent| !tangent.is_some_and(|t| across(t) <= TOLERANCE))
+    {
+        return None;
+    }
+    Some(json!({"kind":"line","origin":xyz(start),"direction":xyz(along)}))
+}
+
 /// With no stored input state, a picked id names an edge of the final body only, so it cannot
 /// be joined to the body before the blend. Keep each pick's witness carrier, for the writer to
 /// find on the body it rebuilds. `None` unless every pick is a whole edge with a carrier.
@@ -1553,14 +1615,7 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
         return None;
     }
-    let picks = selection
-        .pointer(match selection.pointer("/picks/kind")?.as_str()? {
-            "named" => "/picks/value",
-            "rule" => "/picks/value/resolved",
-            _ => return None,
-        })?
-        .as_array()
-        .filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
+    let picks = blend_picks(selection).filter(|picks| !picks.is_empty() && picks.len() <= 256)?;
     let mut edges = Vec::new();
     for pick in picks {
         if ["context", "domain"]
@@ -1581,12 +1636,10 @@ fn carrier_edges(selection: &Value) -> Option<Result<Value, String>> {
             }
             _ => return None,
         };
-        let curves = pick
-            .pointer("/witness/curves")?
-            .as_array()
-            .filter(|curves| !curves.is_empty())?;
+        let curves = pick.pointer("/witness/curves")?.as_array()?;
         let curve = match curves.as_slice() {
-            [curve] if matches!(kind(curve), Some("line" | "circle")) => curve,
+            [] => sampled_line(pick.get("witness")?)?,
+            [curve] if matches!(kind(curve), Some("line" | "circle")) => curve.clone(),
             _ => return Some(Err(
                 "its edge witness is not a single line or circle carrier, which is not supported yet"
                     .to_owned(),
@@ -2046,6 +2099,59 @@ mod blend_tests {
                     .is_err()
             );
             assert!(resolve_blend_edge(&pick, &state, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn an_explicit_rule_without_propagation_selects_its_sampled_edges() {
+        let seed = |end: f64| {
+            json!({"target":{"kind":"native","value":{}},
+                "native":{"codec":"synthetic","value":{"kind":"text","value":"edge"}},
+                "witness":{"point":{"x":1.0,"y":end,"z":2.0},"direction":{"x":0.0,"y":0.0,"z":-1.0},
+                    "endpoints":[{"x":1.0,"y":end,"z":4.0},{"x":1.0,"y":end,"z":0.0}],"curves":[]}})
+        };
+        let term = |end: f64| json!({"rule":{"kind":"explicit"},"seeds":[seed(end)],"propagation":{"kind":"off"}});
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"rule","value":{
+            "terms":[term(3.0), term(5.0)],"excluded":[]}}});
+        let line = |end: f64| {
+            json!({"curve":{"kind":"line","origin":{"x":1.0,"y":end,"z":4.0},
+                "direction":{"x":0.0,"y":0.0,"z":-1.0}}})
+        };
+        assert_eq!(
+            carrier_edges(&selection).unwrap().unwrap(),
+            json!({"kind":"carrier_edge","value":{"edges":[line(3.0), line(5.0)]}})
+        );
+
+        for (path, value) in [
+            (
+                "/picks/value/terms/0/propagation",
+                json!({"kind":"minimal"}),
+            ),
+            ("/picks/value/terms/0/rule", json!({"kind":"synthetic"})),
+            ("/picks/value/excluded", json!([seed(3.0)])),
+        ] {
+            let mut open = selection.clone();
+            *open.pointer_mut(path).unwrap() = value;
+            assert!(carrier_edges(&open).is_none(), "{path}");
+            assert!(
+                blend_edges(&open, "f", &[])
+                    .unwrap_err()
+                    .contains("no resolved edge list"),
+                "{path}"
+            );
+        }
+        for (field, value) in [
+            ("point", json!({"x":1.5,"y":3.0,"z":2.0})),
+            ("point", json!({"x":1.0,"y":3.0,"z":6.0})),
+            ("direction", json!({"x":1.0,"y":0.0,"z":0.0})),
+            (
+                "endpoints",
+                json!([{"x":1.0,"y":3.0,"z":4.0},{"x":1.0,"y":3.0,"z":4.0}]),
+            ),
+        ] {
+            let mut curved = selection.clone();
+            curved["picks"]["value"]["terms"][0]["seeds"][0]["witness"][field] = value;
+            assert!(carrier_edges(&curved).is_none(), "{field}");
         }
     }
 

@@ -329,3 +329,6 @@ measurement conventions remain reported as not supported yet.
 A revolve that runs through all from its profile plane is a full turn and stays editable.
 An assigned Onshape variable keeps its value as a parameter; its own history row builds
 no geometry and does not stop the features after it.
+A fillet or chamfer that lists its edges explicitly, with propagation off, keeps those edges.
+A straight edge that states only its ends and an interior point must match exactly one
+rebuilt edge, or the blend keeps its final geometry with a named reason.
