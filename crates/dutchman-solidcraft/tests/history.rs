@@ -29783,3 +29783,125 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
         assert_eq!(extrude["profiles"]["points"].as_array().unwrap().len(), 2);
     }
 }
+
+/// Both initial cubes occupy the swept region, so losing scope changes both volumes.
+fn targeted_sweep(operation: &str) -> Model {
+    let base = scoped_extrude("join");
+    let sweep = sweep_history(|_| {});
+    let sweep_wire = dutchman_core::ir_wire::to_value(&sweep.ir).unwrap();
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    wire["model"]["sketches"] = sweep_wire["model"]["sketches"].clone();
+    wire["model"]["sketch_entities"] = sweep_wire["model"]["sketch_entities"].clone();
+    // A five millimetre cut removes half of just the named cube. A fifteen
+    // millimetre join extends just that cube by five millimetres.
+    for entity in wire["model"]["sketch_entities"].as_array_mut().unwrap() {
+        if entity["sketch"] == PATH {
+            entity["geometry"]["end"]["v"] = json!(if operation == "cut" { 5.0 } else { 15.0 });
+        }
+    }
+    let mut path = sweep_wire["model"]["features"][1].clone();
+    path["ordinal"] = json!(3);
+    let mut feature = sweep_wire["model"]["features"][2].clone();
+    feature["id"] = json!("synthetic:scope:feature#1");
+    feature["name"] = json!("Scoped sweep");
+    feature["ordinal"] = json!(4);
+    feature["definition"]["value"]["value"]["shape"]["op"] = json!(operation);
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    features.truncate(3);
+    features.extend([path, feature]);
+    let ir = common::legacy::from_value(wire).unwrap();
+    // State the selection in the typed design, before the normal reader runs.
+    // There is no projected model view or edited output archive here.
+    let mut document = serde_json::to_value(ir).unwrap();
+    let feature = document["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "Scoped sweep")
+        .unwrap();
+    feature["definition"]["operation"]["value"]["output"]["boolean"]["targets"] = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"body","value":"synthetic:cube:body#0"}}]}});
+    Model {
+        ir: dutchman_core::ir_wire::from_value(document).unwrap(),
+        ..base
+    }
+}
+
+#[test]
+fn sweep_targets_survive_normal_conversion_and_scope_replay() {
+    let cli = solidcraft();
+    for operation in ["cut", "join"] {
+        let model = targeted_sweep(operation);
+        let writer = SolidCraftWriter::new()
+            .verification(Verification::Off)
+            .target_version(Some("0.52.0".parse().unwrap()));
+        let (document, report) = convert(&model, &writer);
+        let sweep = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "sweep")
+            .unwrap_or_else(|| panic!("{report:?}"));
+        assert_eq!(sweep["targets"], json!(["unit cube"]), "{report:?}");
+        assert_eq!(sweep["operation"], operation);
+        if let Some(cli) = &cli {
+            let bytes = written_with(&model, &writer).0;
+            let mut actual = volumes(cli, &bytes);
+            actual.sort_by(f64::total_cmp);
+            let expected = if operation == "cut" {
+                vec![500.0, 1000.0]
+            } else {
+                vec![1000.0, 1500.0]
+            };
+            assert_eq!(actual.len(), 2, "{operation}: {actual:?}");
+            for (actual, expected) in actual.iter().zip(expected) {
+                assert!(
+                    (actual - expected).abs() < 1e-6,
+                    "{operation}: {actual} != {expected}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn sweep_targets_refuse_older_writers_and_unnamed_bodies() {
+    let model = targeted_sweep("cut");
+    let writer = SolidCraftWriter::new()
+        .verification(Verification::Off)
+        .target_version(Some("0.43.0".parse().unwrap()));
+    let (document, report) = convert(&model, &writer);
+    assert!(history_line(&report).contains("its sweep targets are not supported yet"));
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "sweep"));
+
+    let mut source = serde_json::to_value(&model.ir).unwrap();
+    let sweep = source["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|f| f["name"] == "Scoped sweep")
+        .unwrap();
+    sweep["definition"]["operation"]["value"]["output"]["boolean"]["targets"]["picks"]["value"]
+        [0]["target"]["value"] = json!("synthetic:missing:body#0");
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(source).unwrap(),
+        ..model
+    };
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).contains("its sweep targets are not supported yet"),
+        "{report:?}"
+    );
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "sweep"));
+}

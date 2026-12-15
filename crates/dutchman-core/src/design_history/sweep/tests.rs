@@ -136,3 +136,29 @@ fn supported_sweep_defaults_are_admitted_and_unknown_options_still_refuse() {
             .contains("not supported yet"));
     }
 }
+
+#[test]
+fn explicit_sweep_targets_are_preserved_or_refused() {
+    for operation in ["join", "cut", "intersect"] {
+        let mut doc = document();
+        doc["design"]["features"][0]["definition"]["operation"]["value"]["output"]["boolean"] = json!({"kind":"apply","op":{"kind":operation},"targets":{
+                "kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[
+                    {"target":{"kind":"body","value":"body-a"}},
+                    {"target":{"kind":"body","value":"body-a"}}]}}});
+        assert_eq!(
+            operand(&doc).unwrap()["targets"],
+            json!({"kind":"bodies","value":["body-a"]})
+        );
+        let targets = &mut doc["design"]["features"][0]["definition"]["operation"]["value"]
+            ["output"]["boolean"]["targets"];
+        *targets = json!({"kind":"all"});
+        assert!(operand(&doc).unwrap().get("targets").is_none());
+        doc["design"]["features"][0]["definition"]["operation"]["value"]["output"]["boolean"]
+            ["targets"] =
+            json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+        assert_eq!(
+            operand(&doc).unwrap_err(),
+            "its sweep targets are not supported yet"
+        );
+    }
+}

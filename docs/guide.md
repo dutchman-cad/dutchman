@@ -1872,3 +1872,6 @@ geometry still require the existing source-body confirmation.
 
 Native body operand limits and diagnostic scripts are described in
 [native body operands](native-body-reference.md).
+Sweeps can join, cut, or intersect explicitly selected input bodies when those bodies have
+unique names from earlier mapped features. Selections of all bodies also map. Unresolved
+selections keep the original geometry with a named reason.

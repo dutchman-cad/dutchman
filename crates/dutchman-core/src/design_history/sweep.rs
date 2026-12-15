@@ -342,6 +342,41 @@ fn native_options(op: &Value) -> Result<(), String> {
     Ok(())
 }
 
+/// Project only explicit, unoriented bodies at the feature input.
+fn targets(value: &Value) -> Result<Option<Value>, String> {
+    let refusal = "its sweep targets are not supported yet";
+    if kind(value) == Some("all") {
+        return Ok(None);
+    }
+    if kind(value) != Some("selected")
+        || value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || value.get("native").is_some()
+    {
+        return Err(refusal.into());
+    }
+    let picks = value
+        .get("picks")
+        .filter(|p| kind(p) == Some("named"))
+        .and_then(|p| payload(p).as_array())
+        .filter(|p| !p.is_empty())
+        .ok_or(refusal)?;
+    let mut bodies = Vec::new();
+    for pick in picks {
+        if pick.as_object().is_none_or(|p| p.len() != 1) {
+            return Err(refusal.into());
+        }
+        let target = pick
+            .get("target")
+            .filter(|t| kind(t) == Some("body"))
+            .ok_or(refusal)?;
+        let id = payload(target).as_str().ok_or(refusal)?;
+        if !bodies.contains(&id) {
+            bodies.push(id);
+        }
+    }
+    Ok(Some(json!({"kind":"bodies","value":bodies})))
+}
+
 fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let section = op
         .get("section")
@@ -369,14 +404,13 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let boolean = output
         .get("boolean")
         .ok_or("its sweep combination is not resolved")?;
+    let targets = boolean.get("targets").map(targets).transpose()?;
     let boolean = match kind(boolean) {
         Some("new_body") => "new_body",
-        Some("apply") if boolean.get("targets").is_none() => {
-            match boolean.get("op").and_then(kind) {
-                Some(k @ ("join" | "cut" | "intersect")) => k,
-                _ => return Err("its sweep combination is not supported yet".into()),
-            }
-        }
+        Some("apply") => match boolean.get("op").and_then(kind) {
+            Some(k @ ("join" | "cut" | "intersect")) => k,
+            _ => return Err("its sweep combination is not supported yet".into()),
+        },
         _ => return Err("its sweep targets are not supported yet".into()),
     };
     let path = selections.read(op.get("path").ok_or("it has no path")?, "path")?;
@@ -385,6 +419,9 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let fields = row
         .as_object_mut()
         .ok_or("a sweep row could not be built")?;
+    if let Some(Some(targets)) = targets {
+        fields.insert("targets".into(), targets);
+    }
     if let Some(extent) = op.get("extent") {
         fields.insert("path_extent".into(), extent_row(extent)?);
     }
