@@ -22,6 +22,16 @@ pub fn for_browser(report: &mut Value, job: &str, in_dir: &Path, out_dir: &Path)
     scrub(report, &prefixes);
     if let Some(Value::Array(results)) = report.get_mut("results") {
         for result in results {
+            let variable = match result.pointer("/error/code").and_then(Value::as_str) {
+                Some("file_timeout") => Some("DUTCHMAN_WEB_TIMEOUT"),
+                Some("memory_limit") => Some("DUTCHMAN_WEB_MAX_MEMORY"),
+                _ => None,
+            };
+            if let Some(variable) = variable {
+                if let Some(Value::String(message)) = result.pointer_mut("/error/message") {
+                    message.push_str(&format!(" (server limit: {variable})"));
+                }
+            }
             result.as_object_mut().map(|r| r.remove("names"));
             if let Some(output) = result.get_mut("output").and_then(Value::as_object_mut) {
                 if let Some(path) = output.get("path").and_then(Value::as_str) {
