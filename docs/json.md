@@ -2100,12 +2100,6 @@ sketch-information record, with that record as its subject. `onshape/design.oper
 identifies a native design timeline member whose decoded operation remains in model history.
 Both are Degraded losses at stage `map`; report fields and schema versions are unchanged.
 
-Appearance bindings scoped to one placed instance or an evaluation state use
-`dutchman/appearance.other`; their message names the unsupported scope. Scoped
-source attributes are dropped with subject `attributes` and a message naming
-that scope. Neither assignment is applied to the shared component definition.
-No report fields or schema versions change.
-
 The desktop secondary buttons are **Review and send report** (review before direct cloud upload)
 and **File a GitHub issue ↗** (a public issue under the user’s GitHub name).
 
