@@ -139,7 +139,8 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
 
 /// Turns the reader's short error text into a sentence that says what happened and what to do.
 fn explain(message: &str) -> String {
-    let lower = message.to_ascii_lowercase();
+    // Match the start only: a message about an included file holds that file's name.
+    let lower = message.trim().to_ascii_lowercase();
     let may_be_incomplete = [
         "expected",
         "unexpected",
@@ -149,7 +150,7 @@ fn explain(message: &str) -> String {
         "eof",
     ]
     .iter()
-    .any(|word| lower.contains(word));
+    .any(|word| lower.starts_with(word));
     let next = if may_be_incomplete {
         "The file may be incomplete. Check that line and save the complete script from OpenSCAD, then convert it again."
     } else {
@@ -328,13 +329,14 @@ impl Includes {
                 "more than {MAX_INCLUDES} included files; Dutchman reads at most that many"
             ));
         }
-        let missing = || {
-            Err(format!(
-                "`{name}` could not be read from the script's folder. Copy the missing file next to the script and try again"
-            ))
+        let missing = |this: &mut Self| {
+            this.skip(
+                LIBRARY_MISSING,
+                format!("`{name}` is not in the script's folder. Copy it next to the script to convert what it adds; the modules it defines are left out"),
+            )
         };
         let Ok(found) = std::fs::canonicalize(root.join(relative)) else {
-            return missing();
+            return missing(self);
         };
         if !found.starts_with(&root) {
             return self.skip(
@@ -343,13 +345,13 @@ impl Includes {
             );
         }
         let Ok(file) = std::fs::File::open(&found) else {
-            return missing();
+            return missing(self);
         };
         let Ok(meta) = file.metadata() else {
-            return missing();
+            return missing(self);
         };
         if !meta.is_file() {
-            return missing();
+            return missing(self);
         }
         let mut bytes = Vec::new();
         if file
@@ -357,7 +359,7 @@ impl Includes {
             .read_to_end(&mut bytes)
             .is_err()
         {
-            return missing();
+            return missing(self);
         }
         if bytes.len() as u64 > MAX_INCLUDE_BYTES {
             return Err(format!(
@@ -427,7 +429,7 @@ mod tests {
         let path = script(
             dir.path(),
             "main.scad",
-            "include <part.scad>\ninclude <../outside.scad>\ninclude </etc/passwd>\npeg();\n",
+            "include <part.scad>\nuse <MCAD/boxes.scad>\ninclude <../outside.scad>\ninclude </etc/passwd>\npeg();\n",
         );
         let (model, report) = convert(&path);
         let document = model.unwrap().openscad.unwrap();
@@ -437,6 +439,7 @@ mod tests {
             .iter()
             .filter_map(|loss| loss.code.as_deref())
             .collect();
+        assert!(codes.contains(&LIBRARY_MISSING), "{codes:?}");
         assert_eq!(
             codes
                 .iter()
@@ -445,24 +448,6 @@ mod tests {
             2,
             "{codes:?}"
         );
-    }
-
-    #[test]
-    fn missing_include_and_use_name_the_file_and_line() {
-        let dir = tempfile::tempdir().unwrap();
-        for directive in ["include", "use"] {
-            let path = script(
-                dir.path(),
-                "main.scad",
-                &format!(
-                    "// Synthetic missing dependency.\n\n{directive} <missing.scad>\ncube(2);\n"
-                ),
-            );
-            let (model, _) = convert(&path);
-            let error = model.err().unwrap().to_string();
-            assert!(error.contains("missing.scad"), "{error}");
-            assert!(error.contains("line 3,"), "{error}");
-        }
     }
 
     #[test]
