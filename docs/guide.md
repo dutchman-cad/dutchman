@@ -1725,3 +1725,13 @@ Observed bytes and features can be lower bounds when decoding stops early;
 they are not estimates of the work needed to finish. Decoder resource stops
 also retain the decoder's diagnostic. Fixed entity and nesting limits cannot
 be raised with these options.
+
+ZIP metadata readers accept at most 10,000 members and 16 MiB of directory data.
+Onshape Derived bundles retain their 4,096-member limit. If an archive exceeds these
+limits, choose a smaller archive or export it again; optional metadata is omitted
+when its archive cannot be read within the limits.
+
+Fusion archive diagnostics also cap directories at 10,000 members and 16 MiB.
+Tool-library ZIP readers retain their 1,000-member limit and check the directory
+before allocating its member table. A refusal identifies the count or size limit
+and asks you to choose a smaller archive or export it again.
