@@ -2984,7 +2984,7 @@ fn without_target_line(stdout: &str) -> Vec<&str> {
 
 #[test]
 fn target_line_filter_drops_the_whole_newer_version_notice() {
-    let stdout = "Target SolidCraft 0.60\nFound SolidCraft 0.66.0, newer than the supported range 0.18.2 through 0.65.x. Designs are written for 0.60 and open fine in 0.66.0. If a check fails, update Dutchman or choose a solidcraft-cli in that range.\nConverted design\n";
+    let stdout = "Target SolidCraft 0.60\nFound SolidCraft 0.66.0, newer than the supported range 0.18.2 through 0.65.x. Designs are written for 0.60 and open fine in 0.66.0. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.\nConverted design\n";
     assert_eq!(without_target_line(stdout), vec!["Converted design"]);
 }
 

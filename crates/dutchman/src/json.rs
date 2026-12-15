@@ -1783,7 +1783,7 @@ pub fn solidcraft_notice(report: &Value) -> Option<String> {
     let range = format!("0.18.2 through {major}.{minor}.x");
     match report.pointer("/solidcraft/status")?.as_str()? {
         "newer" => Some(format!(
-            "Found SolidCraft {installed}, newer than the supported range {range}. Designs are written for {target} and open fine in {installed}. If a check fails, update Dutchman or choose a solidcraft-cli in that range."
+            "Found SolidCraft {installed}, newer than the supported range {range}. Designs are written for {target} and open fine in {installed}. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range."
         )),
         "older_than_target" => dutchman_solidcraft::target_version_notice(
             report_target_version(target)?,
@@ -1974,7 +1974,7 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.66.0"), "newer", Some("Found SolidCraft 0.66.0, newer than the supported range 0.18.2 through 0.65.x. Designs are written for 0.60 and open fine in 0.66.0. If a check fails, update Dutchman or choose a solidcraft-cli in that range.")),
+            (Some("0.66.0"), "newer", Some("Found SolidCraft 0.66.0, newer than the supported range 0.18.2 through 0.65.x. Designs are written for 0.60 and open fine in 0.66.0. If a check fails, install a newer Dutchman. You can also choose a solidcraft-cli in that range.")),
             (Some("0.59.0"), "current", None),
             (Some("0.60.0"), "current", None),
             (Some("0.61.0"), "current", None),
