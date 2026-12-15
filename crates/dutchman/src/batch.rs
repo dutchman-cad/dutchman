@@ -3418,3 +3418,7 @@ mod hierarchy_progress_tests {
         assert_eq!(last.work_done, last.work_total);
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "batch_interrupt_tests.rs"]
+mod interrupt_tests;

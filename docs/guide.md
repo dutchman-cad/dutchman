@@ -756,6 +756,10 @@ paths, and a design already there is kept: the new one gets the next free name
 (`part (2).sc`) unless `--replace` is set; edited linked companions
 are kept and reported as a conflict. Single-file output paths are unchanged.
 
+Ctrl+C keeps finished outputs and removes pending output writes. With `--journal FILE`,
+run the same command again with the same journal path to resume; finished files are
+reused. Without a journal, repeating the command converts those files again.
+
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
 ### Watch a folder
