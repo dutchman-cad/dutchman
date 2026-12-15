@@ -2394,6 +2394,113 @@ mod tests {
         zip.finish().unwrap();
     }
 
+    // Empty synthetic files suffice: these tests only plan paths, never decode CAD.
+    fn guide_selection_folder() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["sub", ".cache"] {
+            std::fs::create_dir(dir.path().join(folder)).unwrap();
+        }
+        for name in [
+            "plate.step",
+            "bracket.STEP",
+            "spare.step",
+            "notes.txt",
+            ".hidden.step",
+            "sub/nested.step",
+            ".cache/cached.step",
+        ] {
+            std::fs::write(dir.path().join(name), b"").unwrap();
+        }
+        dir
+    }
+
+    fn guide_selected(dir: &Path, inputs: Vec<PathBuf>) -> Vec<PathBuf> {
+        let planned = plan(&inputs, &dir.join("out"));
+        assert!(planned.problems.is_empty());
+        let mut selected: Vec<_> = planned
+            .jobs
+            .iter()
+            .map(|job| job.input.strip_prefix(dir).unwrap().to_path_buf())
+            .collect();
+        selected.sort();
+        selected
+    }
+
+    #[cfg(unix)]
+    fn guide_shell_selection(pattern: &str) -> Vec<PathBuf> {
+        let dir = guide_selection_folder();
+        let output = std::process::Command::new("bash")
+            .args(["--noprofile", "--norc", "-c", pattern])
+            .env_remove("BASH_ENV")
+            .env_remove("BASHOPTS")
+            .env_remove("SHELLOPTS")
+            .env_remove("GLOBIGNORE")
+            .current_dir(dir.path())
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let inputs = String::from_utf8(output.stdout)
+            .unwrap()
+            .lines()
+            .map(|name| dir.path().join(name))
+            .collect();
+        guide_selected(dir.path(), inputs)
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn guide_convert_all_extension_selection() {
+        assert_eq!(
+            guide_shell_selection("printf '%s\n' *.step"),
+            vec![PathBuf::from("plate.step"), PathBuf::from("spare.step")]
+        );
+        assert_eq!(
+            guide_shell_selection("printf '%s\n' *.step *.STEP"),
+            vec![
+                PathBuf::from("bracket.STEP"),
+                PathBuf::from("plate.step"),
+                PathBuf::from("spare.step"),
+            ]
+        );
+    }
+
+    #[test]
+    #[cfg(unix)]
+    fn guide_convert_all_glob_selection() {
+        assert_eq!(
+            guide_shell_selection("printf '%s\n' plate*.step"),
+            vec![PathBuf::from("plate.step")]
+        );
+        let dir = guide_selection_folder();
+        assert_eq!(
+            guide_selected(
+                dir.path(),
+                vec![dir.path().join("plate.step"), dir.path().join("bracket.STEP")]
+            ),
+            vec![PathBuf::from("bracket.STEP"), PathBuf::from("plate.step")]
+        );
+    }
+
+    #[test]
+    fn guide_convert_all_hidden_selection() {
+        let dir = guide_selection_folder();
+        assert_eq!(
+            guide_selected(dir.path(), vec![dir.path().to_path_buf()]),
+            vec![
+                PathBuf::from(".cache/cached.step"),
+                PathBuf::from(".hidden.step"),
+                PathBuf::from("bracket.STEP"),
+                PathBuf::from("plate.step"),
+                PathBuf::from("spare.step"),
+                PathBuf::from("sub/nested.step"),
+            ]
+        );
+        assert_eq!(
+            guide_selected(dir.path(), vec![dir.path().join(".hidden.step")]),
+            vec![PathBuf::from(".hidden.step")]
+        );
+    }
+
     #[test]
     fn lock_files_are_absent_from_folder_zip_explicit_and_service_plans() {
         let dir = tempfile::tempdir().unwrap();
