@@ -314,6 +314,12 @@ replaced: the design is written to the next free name (`part (2).sc`), and its r
 beside it carry the same number. `--replace` replaces it. Nothing is written when the
 conversion fails.
 
+Use `--quiet` or `-q` before or after any subcommand to hide progress lines.
+This includes `convert`, `convert-all`, and `diagnose`, and suppresses progress even
+with `--verbose` or `--json`. Conversion results and loss reports remain visible;
+the volunteer invitation is hidden. Errors still go to stderr in text mode
+(JSON mode keeps errors in the JSON report), and exit codes stay the same.
+
 Inventor attached sheet-metal plates and their bends can keep editable history on an unchanged
 L-shaped or notched base. The plate must span one proven straight profile edge at 90 degrees;
 see [sheet-metal limits](history.md#sheet-metal). Unproven picks or base perimeters with curved,

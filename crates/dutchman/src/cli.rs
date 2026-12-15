@@ -31,7 +31,7 @@ struct Cli {
     #[arg(long, global = true)]
     verbose: bool,
     /// Hide conversion progress and the volunteer invitation after conversion results.
-    #[arg(long, global = true)]
+    #[arg(short = 'q', long, global = true)]
     quiet: bool,
     /// Never prompt to switch presets; refuse a conversion that exceeds free memory.
     /// With report --send-summary, explicitly consent to sending the reviewed summary.
@@ -509,7 +509,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         .iter()
         .enumerate()
         .skip(1)
-        .find(|(_, arg)| *arg != "--verbose" && *arg != "--quiet" && *arg != "--yes")
+        .find(|(_, arg)| {
+            *arg != "--verbose" && *arg != "--quiet" && *arg != "-q" && *arg != "--yes"
+        })
     {
         let name = arg.to_str().unwrap_or("");
         let builtin = Cli::command()
