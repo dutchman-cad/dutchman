@@ -998,6 +998,53 @@ fn convert_all_exit_code_matrix() {
 }
 
 #[test]
+fn convert_all_keeps_flattened_duplicate_names_and_reports_each_output() {
+    // Both inputs copy the documented synthetic cadmpeg cube fixture.
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first/part.f3d");
+    let second = dir.path().join("second/part.f3d");
+    for input in [&first, &second] {
+        std::fs::create_dir_all(input.parent().unwrap()).unwrap();
+        std::fs::copy(fixture("generated_unit_cube.f3d"), input).unwrap();
+    }
+    // Explicit file arguments flatten into one folder. Test replacement too: it
+    // must never allow one input in the batch to take the other input's slot.
+    for replace in [false, true] {
+        let out_dir = dir.path().join(if replace { "replace" } else { "keep" });
+        let mut args = vec!["convert-all", "--json", "--no-verify", "--jobs", "2"];
+        if replace {
+            args.push("--replace");
+        }
+        args.extend([
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            first.to_str().unwrap(),
+            second.to_str().unwrap(),
+        ]);
+        let out = dutchman(&args);
+        let report = json_of(&out);
+        assert_eq!(out.status.code(), Some(0), "{report}");
+        assert_eq!(report["converted"], 2, "{report}");
+        assert_eq!(report["failed"], 0, "{report}");
+        let results = report["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        for (input, name) in [(&first, "part.sc"), (&second, "part-2.sc")] {
+            let output = out_dir.join(name);
+            let result = results
+                .iter()
+                .find(|result| result["input"]["path"] == input.to_str().unwrap())
+                .unwrap();
+            assert_eq!(result["ok"], true, "{result}");
+            assert_eq!(result["output"]["path"], output.to_str().unwrap());
+            assert!(output.is_file(), "{name} was not written");
+            // Each saved design must belong to its reported source, even though
+            // both sources have the same geometry and conversion ran concurrently.
+            assert!(dutchman::mark::made_from(&output, input));
+        }
+    }
+}
+
+#[test]
 fn convert_all_converts_a_folder_and_reports_each_file() {
     let root = std::env::temp_dir().join(format!("dutchman-batch-{}", std::process::id()));
     let project = root.join("project");

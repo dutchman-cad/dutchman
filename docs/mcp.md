@@ -926,6 +926,10 @@ says what is wrong. `input` is described when the call names one, else `null`:
 So a client checks `isError`, and finds the reason in `structuredContent.error.message` (or the
 same report as text in `content`) whichever way the call failed.
 
+Explicit file inputs with colliding output names receive distinct names such as
+`part.sc` and `part-2.sc`, including when `overwrite` is enabled. Each result
+records its source in `input.path` and its saved design in `output.path`.
+
 Convert a folder. When any file fails, the whole call is a tool error, but the other files are
 still converted and each has its own report (shortened here):
 

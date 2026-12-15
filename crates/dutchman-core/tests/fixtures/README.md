@@ -509,3 +509,6 @@ The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is prod
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
 No native design file is used.
+The `convert_all_keeps_flattened_duplicate_names_and_reports_each_output` CLI test
+copies `generated_unit_cube.f3d` above unchanged into two temporary subfolders
+to exercise colliding output names. No additional CAD fixture is stored.
