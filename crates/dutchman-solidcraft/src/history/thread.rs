@@ -24,7 +24,7 @@ pub(super) fn map(
             .get("designation")
             .and_then(Value::as_str)
             .filter(|text| text.len() <= 128)
-            .map(|text| format!(" {text:?}"))
+            .map(|text| format!(" \"{text}\""))
             .unwrap_or_default();
         report.push_coded(
             Severity::Degraded,
@@ -84,7 +84,7 @@ pub(super) fn map(
         {
             let pitch_units = if inch { "mm or TPI" } else { "mm" };
             return Err(format!(
-                "its thread designation {source:?} specifies diameter {major} mm and pitch {lead} mm, but its numbers give diameter {diameter} mm and pitch {pitch} {pitch_units}; CADIR thread lengths must be in millimeters; check the source thread table and decoder unit conversion"
+                "its thread designation \"{source}\" specifies diameter {major} mm and pitch {lead} mm, but its numbers give diameter {diameter} mm and pitch {pitch} {pitch_units}; CADIR thread lengths must be in millimeters; check the source thread table and decoder unit conversion"
             ));
         }
         if inch || unified {
