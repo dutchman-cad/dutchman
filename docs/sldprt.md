@@ -333,3 +333,9 @@ axis directions can also retain editable history without a cached plane frame.
 Literal translations and rotations use the axes left by earlier steps. Geometric
 plane constraints alone still stop with the unresolved-origin reason when they
 do not specify the sketch frame.
+
+Curve operations that are not supported yet name their typed definition (for example,
+spline, helix, or projection) in the stop reason. A native curve definition also names
+its source label. A native label alone does not establish whether a composite curve or
+split line only carries geometry or changes body topology, so it cannot authorize
+skipping the operation. Original geometry and existing replay checks are preserved.

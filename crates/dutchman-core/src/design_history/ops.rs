@@ -37,6 +37,7 @@ pub(super) fn project(
             .to_owned());
     }
     match kind(operation) {
+        Some("curve") => Err(curve_refusal(payload(operation))),
         Some("sweep") => super::sweep::project(payload(operation), feature, plan, sketches, binder),
         Some("loft") => super::loft::project(payload(operation), feature, plan, sketches, binder),
         Some("helical_sweep") => {
@@ -2836,5 +2837,53 @@ mod chamfer_reference_tests {
                 "{error}"
             );
         }
+    }
+}
+
+/// Name the typed recipe without assigning semantics to a native label.
+fn curve_refusal(curve: &Value) -> String {
+    let definition = curve.get("definition").unwrap_or(&Value::Null);
+    let family = kind(definition).unwrap_or("unstated");
+    if family == "native" {
+        let name = payload(definition).as_str().unwrap_or("unstated");
+        return format!(
+            "a native {name} curve is not supported yet: its typed definition does not establish its construction or whether it changes body topology"
+        );
+    }
+    format!("a {family} curve operation is not projected yet; keep the original geometry")
+}
+
+#[cfg(test)]
+mod curve_tests {
+    use super::*;
+
+    #[test]
+    fn refusals_name_the_typed_recipe_and_native_label() {
+        for family in [
+            "spline",
+            "helix",
+            "projection",
+            "intersection",
+            "bridge",
+            "text",
+            "constructed",
+            "corner",
+            "polygon",
+            "point",
+            "equation",
+            "combined",
+            "offset",
+            "smoothed",
+        ] {
+            let reason = curve_refusal(&json!({"definition":{"kind":family}}));
+            assert!(reason.contains(family), "{reason}");
+            assert!(reason.contains("not projected yet"), "{reason}");
+        }
+        for name in ["synthetic_composite", "synthetic_split_line"] {
+            let reason = curve_refusal(&json!({"definition":{"kind":"native","value":name}}));
+            assert!(reason.contains(name), "{reason}");
+            assert!(reason.contains("body topology"), "{reason}");
+        }
+        assert!(curve_refusal(&json!({})).contains("unstated"));
     }
 }
