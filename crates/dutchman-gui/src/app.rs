@@ -265,6 +265,7 @@ pub struct App {
     fusion_export: crate::fusion_export::Panel,
     intake: crate::paste::Inbox,
     output_picker: Box<dyn Fn(Sender<Message>, egui::Context)>,
+    files_picker: Box<dyn Fn(Sender<Message>, egui::Context)>,
     clipboard: Box<dyn Fn() -> (Vec<PathBuf>, String)>,
     project_summary: String,
     has_inventor: bool,
@@ -797,6 +798,7 @@ impl App {
             fusion_export: crate::fusion_export::Panel::new(),
             intake: crate::paste::Inbox::new(),
             output_picker: Box::new(|sender, ctx| worker::pick(Pick::Output, sender, ctx)),
+            files_picker: Box::new(|sender, ctx| worker::pick(Pick::Files, sender, ctx)),
             clipboard: Box::new(crate::paste::clipboard),
             project_summary: String::new(),
             has_inventor: false,
@@ -1314,6 +1316,15 @@ impl App {
         picker: impl Fn(Sender<Message>, egui::Context) + 'static,
     ) {
         self.output_picker = Box::new(picker);
+    }
+
+    /// Supplies the file picker for UI tests without opening a native dialog.
+    #[doc(hidden)]
+    pub fn set_files_picker_for_test(
+        &mut self,
+        picker: impl Fn(Sender<Message>, egui::Context) + 'static,
+    ) {
+        self.files_picker = Box::new(picker);
     }
 
     /// Supplies native clipboard contents for UI tests.
@@ -3950,7 +3961,7 @@ impl App {
                     )
                     .clicked()
                 {
-                    worker::pick(Pick::Files, self.sender.clone(), ui.ctx().clone());
+                    (self.files_picker)(self.sender.clone(), ui.ctx().clone());
                 }
                 if ui
                     .add_enabled(
@@ -5801,7 +5812,7 @@ impl App {
                 }
                 Ok(())
             }
-            Action::Reveal(path) => platform::reveal(&path),
+            Action::Reveal(path) => (self.file_manager)(&path),
             Action::KeepUpToDate(source, output) => {
                 (self.sync_add)(&source, &output).map_err(|reason| {
                     crate::i18n::format(
