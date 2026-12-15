@@ -82,7 +82,14 @@ fn skip_line(input: &mut impl BufRead) -> io::Result<()> {
 pub fn handle(message: &str) -> Option<Value> {
     let request: Value = match serde_json::from_str(message) {
         Ok(request) => request,
-        Err(err) => return Some(error(Value::Null, PARSE_ERROR, &err.to_string())),
+        Err(err) => {
+            let message = format!(
+                "the message is not valid JSON (line {}, column {}); send one JSON object per line",
+                err.line(),
+                err.column()
+            );
+            return Some(error(Value::Null, PARSE_ERROR, &message));
+        }
     };
     let Some(fields) = request.as_object() else {
         return Some(error(
@@ -175,7 +182,7 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             };
             // Arguments the tool cannot take fail as the tool fails: a report with the reason,
             // so a client that reads only the structured content sees it too.
-            Ok(result(&report.unwrap_or_else(|message| {
+            let mut report = report.unwrap_or_else(|message| {
                 if is_diagnostic(name) {
                     let safe = ["input is required", "input must be a path", "out is required", "out must be a path",
                         "part is required", "part must be a whole number of at least 1",
@@ -203,10 +210,69 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                 if matches!(name, "diagnose" | "doctor" | "compare_step") {
                     crate::json::failure(schema, Value::Null, "The local check could not finish. Check the input, output folder and resource limits, then retry.")
                 } else { crate::json::failure(schema, input, &message) }
-            })))
+            });
+            // A saved report that was read is returned as it was written.
+            if name != "read_report" || report.get("ok") != Some(&Value::Bool(true)) {
+                plain_report(&mut report);
+            }
+            Ok(result(&report))
         }
         _ => Err((METHOD_NOT_FOUND, format!("no method {method}"))),
     }
+}
+
+/// Puts the system's error text in every message of `report` into plain words.
+fn plain_report(report: &mut Value) {
+    match report {
+        Value::Object(fields) => {
+            for (key, value) in fields.iter_mut() {
+                match value {
+                    Value::String(text) if key == "message" || key.ends_with("_error") => {
+                        *text = plain(text);
+                    }
+                    _ => plain_report(value),
+                }
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(plain_report),
+        _ => {}
+    }
+}
+
+/// `message` with each "... (os error N)" replaced by what happened and what to do next.
+fn plain(message: &str) -> String {
+    use std::io::ErrorKind;
+    let mut out = message.to_owned();
+    let mut rest = message;
+    while let Some((_, tail)) = rest.split_once("(os error ") {
+        let Some((number, after)) = tail.split_once(')') else {
+            break;
+        };
+        if let Ok(code) = number.parse() {
+            let system = io::Error::from_raw_os_error(code);
+            let words = match system.kind() {
+                ErrorKind::NotFound => {
+                    "the file or folder was not found. Check the path and try again"
+                }
+                ErrorKind::PermissionDenied => {
+                    "permission was denied. Check the permissions and try again"
+                }
+                ErrorKind::AlreadyExists => "it already exists. Choose a new path and try again",
+                ErrorKind::StorageFull => "the disk is full. Free some space and try again",
+                ErrorKind::IsADirectory => "that is a folder, not a file. Choose a file",
+                ErrorKind::NotADirectory => {
+                    "part of the path is a file, not a folder. Check the path and try again"
+                }
+                _ => {
+                    "the system could not use that file or folder. Check the path and its \
+                     permissions, then try again"
+                }
+            };
+            out = out.replace(&system.to_string(), words);
+        }
+        rest = after;
+    }
+    out
 }
 
 /// A tool result carrying `report`: as text for every client, and as structured content;
@@ -755,7 +821,9 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
         layers: arguments
             .get("layers")
             .map(|v| {
-                serde_json::from_value(v.clone()).map_err(|e| format!("Could not read layers: {e}"))
+                serde_json::from_value(v.clone()).map_err(|_| {
+                    "layers must be a list of entries that each have a source and a role".to_owned()
+                })
             })
             .transpose()?
             .unwrap_or_default(),
@@ -1520,6 +1588,59 @@ mod tests {
         assert_eq!(result["structuredContent"]["schema"], "dutchman.convert/1");
         assert_eq!(result["structuredContent"]["ok"], false);
         assert!(!output.exists());
+    }
+
+    #[test]
+    fn tool_errors_are_in_plain_words() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("out.sc");
+        let unsupported = dir.path().join("notes.xyz");
+        std::fs::write(&unsupported, b"synthetic").unwrap();
+        let out = dir.path().join("out");
+        std::fs::create_dir_all(out.join("kit")).unwrap();
+        for (name, arguments, expected) in [
+            (
+                "convert",
+                json!({"input": dir.path().join("missing.f3d"), "output": output}),
+                "Check the path",
+            ),
+            (
+                "convert",
+                json!({"input": unsupported, "output": output}),
+                "does not convert this kind of file",
+            ),
+            (
+                "repro",
+                json!({"input": unsupported, "out": out}),
+                "choose a fresh output folder",
+            ),
+            (
+                "report_submit",
+                json!({"folder": dir.path(), "choice": "summary", "explicit_yes": true}),
+                "Prepare the report",
+            ),
+            (
+                "inspect",
+                json!({"input": unsupported, "layers": "x"}),
+                "layers must be a list",
+            ),
+        ] {
+            let result = &call(name, arguments)["result"];
+            assert_eq!(result["isError"], true, "{name}: {result}");
+            let message = result["structuredContent"]["error"]["message"]
+                .as_str()
+                .unwrap();
+            assert!(message.contains(expected), "{name}: {message}");
+            for raw in ["Error(", "os error", "{", "struct "] {
+                assert!(!message.contains(raw), "{name}: {message}");
+            }
+        }
+        let parse = handle("{").unwrap();
+        let message = parse["error"]["message"].as_str().unwrap();
+        assert!(
+            message.contains("send one JSON object per line"),
+            "{message}"
+        );
     }
 
     #[test]

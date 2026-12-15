@@ -1022,6 +1022,10 @@ says what is wrong. `input` is described when the call names one, else `null`:
   "error":{"message":"output is required"}}}}
 ```
 
+Error messages are in plain words: they say what happened and, where Dutchman can tell, what to
+do next. A system error such as a missing file or a denied permission is described in words, not
+by its error number. A report that `read_report` reads successfully is returned as it was saved.
+
 So a client checks `isError`, and finds the reason in `structuredContent.error.message` (or the
 same report as text in `content`) whichever way the call failed.
 
