@@ -506,3 +506,8 @@ parameters, timelines and evaluations are synthetic and built in the tests.
 The SolidWorks incomplete-file tests in `tests/decode.rs` cut
 `solidworks_cube.sldprt` at several byte counts and damage storage-header bytes in
 memory. They use the generated fixture documented above and add no native files.
+
+The incomplete Inventor input regressions in `tests/decode.rs` cut
+`synthetic_cube.ipt` at several lengths and damage its compound-file byte-order
+marker in memory. They use only the generated synthetic fixture listed above;
+no additional native files are stored.

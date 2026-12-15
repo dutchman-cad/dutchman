@@ -89,6 +89,42 @@ fn decodes_an_inventor_unit_cube() {
     assert_eq!(model.ir.geometry.faces.len(), 6);
 }
 
+// These mutations use only the generated, public synthetic envelope documented in
+// fixtures/README.md. No native parsing is performed by Dutchman.
+fn assert_incomplete_inventor(bytes: &[u8]) {
+    let err = read_bytes(
+        Format::InventorPart,
+        Path::new("incomplete.ipt"),
+        bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    let message = err.to_string();
+    assert!(message.contains("looks incomplete"), "{message}");
+    assert!(message.contains("save it again"), "{message}");
+    assert!(!message.contains("failed unexpectedly"), "{message}");
+    // cadmpeg's cause is preserved verbatim; Dutchman's advice must use plain wording.
+    let advice = message.split("retry.").next().unwrap();
+    assert!(!advice.to_lowercase().contains("invalid"), "{message}");
+}
+
+#[test]
+fn inventor_truncated_inputs_explain_how_to_save_again() {
+    let bytes = std::fs::read(fixture("synthetic_cube.ipt")).unwrap();
+    for length in [0, 8, 511, 512, bytes.len() / 2] {
+        assert_incomplete_inventor(&bytes[..length]);
+    }
+}
+
+#[test]
+fn inventor_damaged_compound_header_explains_how_to_save_again() {
+    let mut bytes = std::fs::read(fixture("synthetic_cube.ipt")).unwrap();
+    // Break the CFB byte-order marker while retaining the compound-file signature.
+    bytes[28] = 0;
+    bytes[29] = 0;
+    assert_incomplete_inventor(&bytes);
+}
+
 #[test]
 fn decodes_a_solidworks_unit_cube() {
     let mut report = Report::default();

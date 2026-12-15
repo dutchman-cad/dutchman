@@ -1941,6 +1941,9 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
              and convert the saved copy. Reader detail: {cause}"
         ));
     }
+    if recovery && format == Format::InventorPart {
+        return incomplete_inventor_error(cause);
+    }
     if recovery {
         Error::Decode(format!(
             "{cause}. The file may be incomplete or not a {} file; download or copy it again, \
@@ -1952,6 +1955,13 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
     } else {
         Error::Decode(cause)
     }
+}
+
+/// Preserve cadmpeg's diagnostic, including any upstream terminology, after plain recovery advice.
+fn incomplete_inventor_error(cause: String) -> Error {
+    Error::Decode(format!(
+        "This Inventor file looks incomplete. Open the original in Inventor, save it again, and retry. {cause}"
+    ))
 }
 
 /// Picks the codec for `bytes`: the one cadmpeg recognises from the contents, or, when the
@@ -1985,7 +1995,13 @@ fn select_codec<'a>(
     };
     ctx.finish_session()
         .map_err(|err| Error::Decode(err.to_string()))?;
-    match resolved.map_err(|err| Error::Decode(err.to_string()))? {
+    match resolved.map_err(|err| {
+        if format == Format::InventorPart {
+            incomplete_inventor_error(err.to_string())
+        } else {
+            Error::Decode(err.to_string())
+        }
+    })? {
         ResolvedSource::Native { codec, .. } if codec.id().as_str() == codec_id => Ok(codec),
         ResolvedSource::Native { codec, .. } => {
             let found = Format::from_codec_id(codec.id().as_str()).map_or_else(
