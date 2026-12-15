@@ -641,7 +641,7 @@ fn the_mark_shares_the_titles_line_at_every_width() {
             let off = mark.center().y - title.center().y;
             assert!(
                 off.abs() <= 2.0,
-                "{width} {theme:?}: mark centre {} is {off:.1} off the title line centre {}",
+                "{width} {theme:?}: mark center {} is {off:.1} off the title line center {}",
                 mark.center().y,
                 title.center().y,
             );
@@ -2190,7 +2190,7 @@ fn homebrew_job_survives_window_close_and_offers_restart_on_success() {
 }
 
 #[test]
-fn scoop_confirmation_can_be_cancelled_without_starting_a_process() {
+fn scoop_confirmation_can_be_canceled_without_starting_a_process() {
     let mut harness = harness();
     harness
         .state_mut()
@@ -2742,7 +2742,7 @@ mod consent_e2e {
             json!({"ok": true, "mode": "history", "losses": [{"level": "Degraded", "subject": "feature", "message": "edge selection cannot resolve"}]}),
             // Parts unplaced.
             json!({"ok": true, "mode": "import", "completeness": {"placed": 2, "placed_empty": 1, "placements": 3, "left_out": []}}),
-            // Colours dropped.
+            // Colors dropped.
             json!({"ok": true, "mode": "import", "losses": [{"level": "Dropped", "subject": "appearance", "message": "Color omitted"}]}),
         ];
         for report in cases {
@@ -4608,7 +4608,7 @@ fn the_default_window_is_never_taller_than_wide() {
 }
 
 #[test]
-fn the_default_size_is_centred_and_capped_at_the_monitor() {
+fn the_default_size_is_centerd_and_capped_at_the_monitor() {
     assert_eq!(
         dutchman_gui::fit_size([1920.0, 1080.0]),
         dutchman_gui::FIT_SIZE
@@ -6411,7 +6411,7 @@ mod paste_inputs {
             std::thread::sleep(Duration::from_millis(20));
             h.step();
         }
-        // The window is centred on the app window.
+        // The window is centerd on the app window.
         let at = h
             .get_by_label_contains("This document needs about 120")
             .rect()

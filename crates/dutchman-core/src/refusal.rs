@@ -22,7 +22,7 @@ struct Known {
     upstream: &'static str,
 }
 
-/// Known refusals, first match wins. Add a row to recognise another one.
+/// Known refusals, first match wins. Add a row to recognize another one.
 const KNOWN: &[Known] = &[
     Known {
         pattern: "the blend is larger than the neighbouring faces",
