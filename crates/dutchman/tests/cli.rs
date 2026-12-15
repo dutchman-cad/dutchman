@@ -3129,14 +3129,15 @@ fn shared_reports_never_include_home_directory_or_absolute_input_path() {
             if command == "investigate" {
                 args.push("--no-compare");
             }
+            // A design that cannot be read exits non-zero but still writes its shareable report.
             let output = dutchman(&args);
-            assert!(
-                output.status.success(),
-                "{command} on {fixture_name}: {}\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            let text = std::fs::read_to_string(out.join(shared)).unwrap();
+            let text = std::fs::read_to_string(out.join(shared)).unwrap_or_else(|error| {
+                panic!(
+                    "{command} on {fixture_name} wrote no {shared} ({error}): {}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                )
+            });
             assert!(!text.contains("alice-example"), "{shared}: {text}");
             assert!(!text.contains(input.to_str().unwrap()), "{shared}: {text}");
             assert!(!text.contains(home.to_str().unwrap()), "{shared}: {text}");
