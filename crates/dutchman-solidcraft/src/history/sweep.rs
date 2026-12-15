@@ -171,6 +171,15 @@ pub(crate) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     } else {
         operation(shape.get("op"))?
     };
+    if let Some(selection) = definition.get("targets") {
+        if surface || !crate::VersionGate::ScopedBodies.supported(ctx.target_version) {
+            return Err("its sweep targets are not supported yet".into());
+        }
+        extra.insert(
+            "targets".into(),
+            json!(super::modify::body_names(feature, selection, ctx)?),
+        );
+    }
     let body_names = body_names(feature, ctx, operation);
 
     ctx.topological_replay_required |= topological;
@@ -403,6 +412,9 @@ mod design_port_tests {
                 "center":{"x":0.0,"y":0.0},"radius":2.0}}]});
         for variant in [
             "solid",
+            "cut_target",
+            "join_target",
+            "all_targets",
             "surface",
             "fixed",
             "minimum_twist",
@@ -425,6 +437,25 @@ mod design_port_tests {
                 "kind":"profile","value":{"kind":"planar","value":{"kind":"sketch","value":"test:model:sketch#s"}}},
                 "op":"new_body"},"path":{"kind":"sketch","value":"test:model:sketch#s"}});
             match variant {
+                "cut_target" | "join_target" | "all_targets" => {
+                    let operation = if variant == "join_target" {
+                        "join"
+                    } else {
+                        "cut"
+                    };
+                    let targets = if variant == "all_targets" {
+                        json!({"kind":"all"})
+                    } else {
+                        json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[
+                            {"target":{"kind":"body","value":"body-a"}}]}})
+                    };
+                    op["output"]["boolean"] = json!({"kind":"apply","op":{"kind":operation},"targets":targets});
+                    legacy["shape"]["op"] = json!(operation);
+                    if variant != "all_targets" {
+                        legacy["targets"] = json!({"kind":"bodies","value":["body-a"]});
+                    }
+                }
+
                 "surface" => {
                     op["output"]["body"]["kind"] = json!("sheet");
                     legacy["shape"]["kind"] = json!("surface");
@@ -502,6 +533,12 @@ mod design_port_tests {
                 );
                 let mut before = context(&model);
                 let mut after = context(&model);
+                for ctx in [&mut before, &mut after] {
+                    ctx.named_bodies.extend([
+                        ("body-a".into(), "Body A".into()),
+                        ("body-b".into(), "Body B".into()),
+                    ]);
+                }
                 let expected = map(&feature, &legacy, &mut before);
                 if matches!(variant, "partial" | "taper" | "generated" | "transition") {
                     assert!(expected.is_err(), "{variant}");
@@ -510,6 +547,9 @@ mod design_port_tests {
                 }
                 let actual = map(&rows.rows[0].feature, &rows.rows[0].operation, &mut after);
                 assert_eq!(actual, expected, "{variant}");
+                if matches!(variant, "cut_target" | "join_target") {
+                    assert_eq!(actual.as_ref().unwrap()["targets"], json!(["Body A"]));
+                }
                 assert_eq!(after.builds, before.builds);
                 assert_eq!(
                     after.topological_replay_required,

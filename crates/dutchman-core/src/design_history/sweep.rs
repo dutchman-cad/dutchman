@@ -233,6 +233,41 @@ impl Selections<'_> {
     }
 }
 
+/// Project only explicit, unoriented bodies at the feature input.
+fn targets(value: &Value) -> Result<Option<Value>, String> {
+    let refusal = "its sweep targets are not supported yet";
+    if kind(value) == Some("all") {
+        return Ok(None);
+    }
+    if kind(value) != Some("selected")
+        || value.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || value.get("native").is_some()
+    {
+        return Err(refusal.into());
+    }
+    let picks = value
+        .get("picks")
+        .filter(|p| kind(p) == Some("named"))
+        .and_then(|p| payload(p).as_array())
+        .filter(|p| !p.is_empty())
+        .ok_or(refusal)?;
+    let mut bodies = Vec::new();
+    for pick in picks {
+        if pick.as_object().is_none_or(|p| p.len() != 1) {
+            return Err(refusal.into());
+        }
+        let target = pick
+            .get("target")
+            .filter(|t| kind(t) == Some("body"))
+            .ok_or(refusal)?;
+        let id = payload(target).as_str().ok_or(refusal)?;
+        if !bodies.contains(&id) {
+            bodies.push(id);
+        }
+    }
+    Ok(Some(json!({"kind":"bodies","value":bodies})))
+}
+
 fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let section = op
         .get("section")
@@ -254,9 +289,10 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let boolean = output
         .get("boolean")
         .ok_or("its sweep combination is not resolved")?;
+    let targets = boolean.get("targets").map(targets).transpose()?;
     let boolean = match kind(boolean) {
         Some("new_body") => "new_body",
-        Some("apply") if boolean.get("targets").is_none() => {
+        Some("apply") => {
             match boolean.get("op").and_then(kind) {
                 Some(k @ ("join" | "cut" | "intersect")) => k,
                 _ => return Err("its sweep combination is not supported yet".into()),
@@ -270,6 +306,9 @@ fn normalize(op: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     let fields = row
         .as_object_mut()
         .ok_or("a sweep row could not be built")?;
+    if let Some(Some(targets)) = targets {
+        fields.insert("targets".into(), targets);
+    }
     if let Some(extent) = op.get("extent") {
         fields.insert("path_extent".into(), extent_row(extent)?);
     }
@@ -415,6 +454,22 @@ mod tests {
                 "kind":"planar","value":{"kind":"sketch","value":"test:model:sketch#s"}}},"op":"new_body"},
             "path":{"kind":"sketch","value":"test:model:sketch#s"}}),
         }]
+    }
+
+    #[test]
+    fn unsupported_sweep_targets_keep_the_named_refusal() {
+        for target in [
+            json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}),
+            json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"face","value":"face"}}]}}),
+        ] {
+            let mut doc = document();
+            doc["design"]["features"][0]["definition"]["operation"]["value"]["output"]["boolean"] =
+                json!({"kind":"apply","op":{"kind":"cut"},"targets":target});
+            let result = read(&ReadView::from_test_document(doc), "part", |_| vec![]);
+            assert_eq!(result.source, Source::Legacy);
+            assert!(format!("{:?}", result.fallback)
+                .contains("its sweep targets are not supported yet"));
+        }
     }
 
     #[test]

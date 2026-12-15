@@ -748,6 +748,10 @@ edge geometry or a failed replay proof. Resolved edges without proven membership
 earlier stored feature result are refused. This uses the existing feature status and reason
 fields; no report fields change.
 
+Explicit sweep targets can name input bodies or all bodies. Named input bodies use the same
+body-name resolution as extrudes on supported targets. Other selections retain the reason
+`its sweep targets are not supported yet`. No report fields change.
+
 For a blocked sweep, `history.features[].reason` names the unsupported option, such as
 `sweeps with round corner transitions are not mapped yet` or
 `sweeps with linear section interpolation are not mapped yet`. Tangent-path extension and
