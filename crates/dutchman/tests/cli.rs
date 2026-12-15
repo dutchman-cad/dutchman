@@ -4849,3 +4849,68 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+#[test]
+fn json_report_paths_are_absolute_or_relative_to_working_folder() {
+    for command in ["convert", "convert-all"] {
+        for separator in ['/', '\\'] {
+            for absolute in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                // On Windows both separators denote folders. On Unix backslashes
+                // are literal filename characters; preserve those too.
+                let source = PathBuf::from(format!("sources{separator}nested")).join("cube.f3d");
+                let destination = format!("outputs{separator}nested");
+                let input = if absolute {
+                    dir.path().join(&source)
+                } else {
+                    PathBuf::from(&source)
+                };
+                let output_dir = if absolute {
+                    dir.path().join(&destination)
+                } else {
+                    PathBuf::from(&destination)
+                };
+                let output = output_dir.join("cube.sc");
+                let source_on_disk = dir.path().join(&input);
+                std::fs::create_dir_all(source_on_disk.parent().unwrap()).unwrap();
+                std::fs::create_dir_all(dir.path().join(&output_dir)).unwrap();
+                std::fs::copy(fixture("generated_unit_cube.f3d"), &source_on_disk).unwrap();
+                let result = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+                    .current_dir(dir.path())
+                    .env("DUTCHMAN_NO_TRASH", "1")
+                    .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+                    .args([command, "--json", "--no-verify"])
+                    .arg(&input)
+                    .arg(if command == "convert" {
+                        "-o"
+                    } else {
+                        "--out-dir"
+                    })
+                    .arg(if command == "convert" {
+                        &output
+                    } else {
+                        &output_dir
+                    })
+                    .test_output()
+                    .unwrap();
+                assert!(result.status.success(), "{result:?}");
+                let report = json_of(&result);
+                let conversion = if command == "convert" {
+                    &report
+                } else {
+                    assert_eq!(report["schema"], "dutchman.convert-all/1");
+                    assert_eq!(report["results"].as_array().unwrap().len(), 1);
+                    &report["results"][0]
+                };
+                assert_eq!(conversion["schema"], "dutchman.convert/1");
+                assert_eq!(conversion["input"]["path"], input.display().to_string());
+                let expected_output = output;
+                assert_eq!(
+                    conversion["output"]["path"],
+                    expected_output.display().to_string()
+                );
+                assert!(dir.path().join(&expected_output).is_file());
+            }
+        }
+    }
+}

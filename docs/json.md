@@ -356,6 +356,13 @@ its designs when a pre-read exceeds the budget; it also includes that file's ref
 
 ## `dutchman.convert/1`
 
+Local `input.path` and `output.path` values are absolute or relative to the working
+folder of the process that ran the conversion, not to the JSON report or the output
+folder. Supplied paths retain their spelling; they are not made absolute or canonicalized.
+Path separators follow the host platform: Windows accepts slashes and backslashes;
+on Unix a backslash is a literal filename character. The same rule applies to each
+conversion in `dutchman.convert-all/1` under `results`.
+
 Repeated stderr notes of the same kind are grouped with a count. `--verbose`, `--log`,
 and JSON retain each individual loss. Fusion’s material warning can also appear for a
 default material: the decoded model does not establish that no source appearance was lost.
