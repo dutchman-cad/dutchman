@@ -1470,6 +1470,10 @@ Link records normally name the source relative to the output folder. When the pa
 have no common parent beyond the root, including different Windows drives, they
 keep an absolute source path; moving the folders does not retarget that path.
 
+When both the source and destination design change, Sync names the design and confirms
+that neither copy was overwritten. Its message explains how to keep the destination or
+replace it from the source; see [Keep designs up to date](keep-up-to-date.md).
+
 Dutchman Sync keeps failure reports in `sync-reports` beside its shared
 `sync-state.json` in Dutchman's per-user settings folder. The Sync window's **Why?**
 action opens that report. Reports use a hashed design path and are removed after a
