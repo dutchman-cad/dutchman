@@ -9,7 +9,10 @@ Large-design conversion streams container JSON while writing. Decoder memory
 limits still apply.
 
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
-When it doesn't, the report gives SolidCraft's reason, such as too little free memory; open and save
+If SolidCraft refuses because available memory looks too low, Dutchman checks that CLI’s render help
+and retries once with `--legacy-memory-admission` when supported. This skips only the free-memory
+check and keeps the same overall time limit. If the retry fails, the report keeps the first reason.
+When rendering doesn't succeed, the report gives SolidCraft's reason, such as too little free memory; open and save
 the design in SolidCraft to create the picture.
 
 Component catalogs follow assembly nesting, including repeated insertions.
