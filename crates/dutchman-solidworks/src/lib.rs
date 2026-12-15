@@ -94,4 +94,8 @@ impl Writer for SolidWorksWriter {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
+#[path = "../../test-support/golden.rs"]
+mod golden_support;
+#[cfg(test)]
 mod tests;

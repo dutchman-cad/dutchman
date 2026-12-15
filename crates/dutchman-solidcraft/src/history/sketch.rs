@@ -2784,7 +2784,11 @@ mod tests {
         if std::env::var_os("UPDATE_GOLDEN").is_some() {
             std::fs::write(&golden, &pretty).unwrap();
         }
-        assert_eq!(pretty, std::fs::read_to_string(&golden).unwrap());
+        crate::golden_support::assert_golden(
+            &pretty,
+            &std::fs::read_to_string(&golden).unwrap(),
+            "sketch golden",
+        );
     }
     #[test]
     fn long_elliptical_arcs_keep_every_exact_piece_for_profile_selection() {

@@ -135,7 +135,7 @@ fn synthetic_histories_match_macro_goldens() {
             std::fs::write(path, &normalized).unwrap();
             continue;
         }
-        assert_eq!(normalized, golden, "{kind}");
+        crate::golden_support::assert_golden(&normalized, golden, kind);
     }
 }
 
@@ -682,9 +682,10 @@ fn hinge_macro_matches_joint_golden_and_infers_one_anchor() {
     let (script, report) = written(&joint_model(), FreeCadWriter::new());
     let data = assembly_data(&script);
     let normalized = format!("{}\n", serde_json::to_string_pretty(&data).unwrap());
-    assert_eq!(
-        normalized,
-        include_str!("../tests/golden/hinge.joints.json")
+    crate::golden_support::assert_golden(
+        &normalized,
+        include_str!("../tests/golden/hinge.joints.json"),
+        "hinge joints",
     );
     assert!(script.contains("JointObject.GroundedJoint(ground, children[path[0]])"));
     assert!(script.contains("joint.Reference1 = joint_reference(children, row['a'])"));
