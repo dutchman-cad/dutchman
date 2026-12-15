@@ -83,6 +83,9 @@ programs on a second line. The board list comes from the installed Electronics m
 so new readers appear automatically after a module update and app restart. If the module
 cannot answer, Dutchman shows the bundled list; without a module, it omits the board line.
 
+A dropped file that is not a supported design, or a folder with no designs in it, is named
+in a line under the list and left out; the other dropped files are still added.
+
 **Onshape connected ✓** opens the account dialog with the document link field.
 This adds no CLI flags, MCP tools, or report fields.
 
