@@ -10164,3 +10164,41 @@ fn sync_window_german_screenshots() {
             .unwrap();
     }
 }
+
+/// Drops `paths` on the window the way a file manager does.
+fn drop_on_window(harness: &mut Harness<'static, App>, paths: &[&Path]) {
+    for path in paths {
+        harness.input_mut().dropped_files.push(egui::DroppedFile {
+            path: Some(path.to_path_buf()),
+            ..Default::default()
+        });
+    }
+    harness.run_steps(3);
+}
+
+#[test]
+fn a_dropped_file_that_is_not_a_design_is_named_and_left_out_of_the_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let note = dir.path().join("notes.txt");
+    let image = dir.path().join("photo.png");
+    let design = dir.path().join("bracket.f3d");
+    let empty = dir.path().join("empty folder");
+    std::fs::write(&note, b"plain text").unwrap();
+    std::fs::write(&image, b"\x89PNG").unwrap();
+    std::fs::write(&design, b"synthetic").unwrap();
+    std::fs::create_dir(&empty).unwrap();
+    std::fs::write(empty.join("readme.md"), b"text").unwrap();
+
+    let mut harness = harness();
+    drop_on_window(&mut harness, &[&note]);
+    harness.get_by_label("notes.txt is not a supported design, so it was not added.");
+    assert!(harness.state().inputs_for_test().is_empty());
+
+    drop_on_window(&mut harness, &[&empty]);
+    harness.get_by_label("empty folder has no supported designs, so it was not added.");
+    assert!(harness.state().inputs_for_test().is_empty());
+
+    drop_on_window(&mut harness, &[&image, &design, &note]);
+    harness.get_by_label("photo.png and 1 more are not supported designs, so they were not added.");
+    assert_eq!(harness.state().inputs_for_test(), [design]);
+}

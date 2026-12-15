@@ -413,6 +413,53 @@ fn dropped_while_running(dropped: &[PathBuf]) -> String {
     format!("Added {what}. Press Convert when this conversion finishes.")
 }
 
+/// Whether a dropped path can be converted: a file in a known format, a link shortcut or a
+/// project archive, or a folder that holds at least one design. A path that cannot be looked
+/// at is kept, as it always was, so the run reports it.
+fn drop_is_supported(path: &Path) -> bool {
+    if dutchman::share_links::is_url(&path.to_string_lossy()) || worker::is_link_file(path) {
+        return true;
+    }
+    if path.is_dir() {
+        let plan = dutchman::batch::plan(&[path.to_path_buf()], Path::new("."));
+        return !plan.jobs.is_empty() || !plan.problems.is_empty();
+    }
+    if path.is_file() {
+        return dutchman_core::Format::from_path(path).is_some()
+            || dutchman::tool_library::is_library(path)
+            || dutchman::batch::extension_of(path) == "zip";
+    }
+    true
+}
+
+/// The line for dropped files and folders that were left out of the list.
+fn unsupported_drop_notice(skipped: &[PathBuf]) -> String {
+    let name = |path: &Path| {
+        path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        )
+    };
+    match skipped {
+        [one] if one.is_dir() => {
+            format!(
+                "{} has no supported designs, so it was not added.",
+                name(one)
+            )
+        }
+        [one] => format!(
+            "{} is not a supported design, so it was not added.",
+            name(one)
+        ),
+        [first, rest @ ..] => format!(
+            "{} and {} more are not supported designs, so they were not added.",
+            name(first),
+            rest.len()
+        ),
+        [] => String::new(),
+    }
+}
+
 fn preset_label(preset: Preset) -> &'static str {
     match preset {
         Preset::Fast => "Fast",
@@ -2644,6 +2691,12 @@ impl App {
             }
             (paths, links)
         });
+        let (dropped, unsupported): (Vec<_>, Vec<_>) = dropped
+            .into_iter()
+            .partition(|path| drop_is_supported(path));
+        if !unsupported.is_empty() {
+            self.notice = Some(unsupported_drop_notice(&unsupported));
+        }
         // A drop during a conversion is kept, never lost: files join the list and links wait in
         // the queue until the current conversion ends.
         if self.running() && !dropped.is_empty() {
