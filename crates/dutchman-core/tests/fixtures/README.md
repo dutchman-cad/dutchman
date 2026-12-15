@@ -543,3 +543,6 @@ memory. They replace its millimeter declaration with meters or a conversion-base
 inch declaration, adding a synthetic millimeter conversion measure. The unmapped
 unit case uses an authored context-dependent unit named `workshop_length`.
 No external STEP file or design is used.
+The missing OpenSCAD dependency tests in `src/openscad.rs` and
+`crates/dutchman/tests/cli.rs` generate scripts in code with a missing
+`include` or `use` on line 3 and a generic cube. No external designs are used.
