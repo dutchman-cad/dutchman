@@ -509,3 +509,11 @@ memory. They replace its millimeter declaration with meters or a conversion-base
 inch declaration, adding a synthetic millimeter conversion measure. The unmapped
 unit case uses an authored context-dependent unit named `workshop_length`.
 No external STEP file or design is used.
+
+The SolidCraft `end_to_end::step_input_units_keep_their_size_in_mm`
+test generates STEP from `cadmpeg_ir::examples::unit_cube()` at runtime. It changes
+only synthetic unit declarations to exercise millimeters, meters, conversion-based
+inches (25.4 mm), and an unspecified length unit. No external design is used.
+The test reads the embedded STEP payload back through cadmpeg and checks its extent
+in millimeters. Unit reporting is not asserted until the STEP reader exposes the
+declared unit and any default assumption.
