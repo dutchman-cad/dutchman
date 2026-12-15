@@ -1216,6 +1216,18 @@ impl Rows {
                         }
                     }
                 }
+                if definition
+                    .pointer("/value/unread_sheet_options")
+                    .and_then(Value::as_bool)
+                    == Some(true)
+                {
+                    report.push_coded(
+                        Severity::Info,
+                        &header.name,
+                        "design-history/native-options-kept",
+                        "Sheet-metal native options were not read; rebuilt geometry must match the original",
+                    );
+                }
                 set_operation(&mut row, definition);
                 if admits(&row) {
                     self.rolled_back += usize::from(header.rolled_back);

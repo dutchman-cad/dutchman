@@ -118,3 +118,9 @@ provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-fa
 selector by identity or point: `flip` switches between the face facing most upward
 and the other face. A stated source reference face therefore retains a named
 refusal rather than being discarded.
+
+Sheet walls, contour flanges, and edge flanges may carry unread native option maps,
+including maps on referenced sheet rules. Dutchman reports that the options were not
+read and requires the rebuilt geometry to match the original before showing it.
+Source settings and constructions without this check retain their named refusals;
+cuts across bends and cuts normal to the flat remain unsupported.

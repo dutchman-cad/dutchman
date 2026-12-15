@@ -13,11 +13,16 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
-    let row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
+    let mut row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
         flange(sheet, feature, plan, binder)?
     } else {
         operation(sheet, feature, sketches, binder, plan)?
     };
+    if unread_options(sheet, plan) {
+        if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
+            fields.insert("unread_sheet_options".into(), json!(true));
+        }
+    }
     let mut dependencies = Vec::new();
     if let Some(sketch) = row
         .pointer("/value/profile/value")
@@ -34,6 +39,31 @@ pub(super) fn project(
         dependencies.push(super::ops::carrier(sketch, feature, plan, sketches)?.to_owned());
     }
     Ok((row, dependencies))
+}
+
+// Only constructions whose rebuilt geometry can be checked may defer option maps.
+fn checked_construction(sheet: &Value) -> bool {
+    matches!(
+        sheet.pointer("/kind/kind").and_then(Value::as_str),
+        Some("wall" | "contour_flange" | "flange")
+    )
+}
+
+fn unread_options(sheet: &Value, plan: &Plan) -> bool {
+    let nonempty = |value: &Value| {
+        value
+            .get("native_options")
+            .and_then(Value::as_object)
+            .is_some_and(|fields| !fields.is_empty())
+    };
+    nonempty(sheet)
+        || sheet.pointer("/kind/value/rule").is_some_and(|rule| {
+            nonempty(rule)
+                || rule.as_str().is_some_and(|id| {
+                    super::json::rows(&plan.design, "sheet_metal_rules")
+                        .any(|rule| text(rule, "id") == Some(id) && nonempty(rule))
+                })
+        })
 }
 
 // Rules are operands, not opaque native settings. Keep unknown settings visible.
@@ -71,9 +101,9 @@ fn rule(data: &Value, row: &mut Value, plan: &Plan, binder: &Binder<'_>) -> Resu
                 "bend",
                 "allowance",
                 "native_ref",
+                "native_options",
             ],
             &[
-                ("native_options", "native options"),
                 ("source_settings", "source settings"),
             ],
         )?;
@@ -136,6 +166,12 @@ fn operation(
 ) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
+        if key == "native_options"
+            && checked_construction(sheet)
+            && sheet.get(key).is_some_and(Value::is_object)
+        {
+            continue;
+        }
         if sheet
             .get(key)
             .and_then(Value::as_object)
@@ -428,6 +464,12 @@ fn profile(value: &Value) -> Result<Value, String> {
 fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
+        if key == "native_options"
+            && checked_construction(sheet)
+            && sheet.get(key).is_some_and(Value::is_object)
+        {
+            continue;
+        }
         if sheet
             .get(key)
             .and_then(Value::as_object)

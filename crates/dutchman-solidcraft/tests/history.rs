@@ -29783,3 +29783,40 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
         assert_eq!(extrude["profiles"]["points"].as_array().unwrap().len(), 2);
     }
 }
+
+#[test]
+fn sheet_option_maps_require_a_matching_rebuild() {
+    let model = design_cube(
+        vec![design_feature(1, "Tab", json!({"kind": "sheet_metal", "value": {
+            "kind": {"kind": "wall", "value": {
+                "profile": {"at": {"kind": "input"}, "picks": {"kind": "named", "value": [
+                    {"target": {"kind": "sketch", "value": "se:design:sketch#1"}}]}},
+                "thickness": {"kind": "literal", "value": 10.0}, "side": "along"}},
+            "native_options": {"test:option": {"kind": "integer", "value": {"kind": "literal", "value": 1}}},
+            "source_settings": {}}}))],
+        &[(1, 1)],
+        None,
+    );
+    for difference in [false, true] {
+        let writer = if difference {
+            SolidCraftWriter::new()
+                .evaluator(std::sync::Arc::new(MeasuredReplayDifference("volume")))
+        } else {
+            SolidCraftWriter::new()
+                .evaluator(std::sync::Arc::new(RecordedEvaluator::default()))
+        };
+        let mut projection = Report::default();
+        dutchman_core::design_history::project(&model.ir, &mut projection);
+        assert!(
+            projection.losses().iter().any(|loss| {
+                loss.detail.contains("native options were not read")
+            }),
+            "{projection:?}"
+        );
+        let (document, report) = convert(&model, &writer);
+        let live = document["features"].as_array().unwrap().iter().any(|feature| {
+            feature["type"] == "sheet_base" && feature["suppressed"] != true
+        });
+        assert_eq!(live, !difference, "{report:?}");
+    }
+}

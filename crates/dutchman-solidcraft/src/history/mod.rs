@@ -4387,6 +4387,13 @@ fn map_feature(
     report: &mut Report,
     preceding: &mut Vec<Value>,
 ) -> Result<Mapped, String> {
+    if operation(feature)
+        .get("unread_sheet_options")
+        .and_then(Value::as_bool)
+        == Some(true)
+    {
+        ctx.topological_replay_required = true;
+    }
     if let Some(reference) = operation(feature).get("profile").map(profile::planar) {
         if reference.get("kind").and_then(Value::as_str) == Some("sketch_regions") {
             let value = reference.get("value").unwrap_or(&Value::Null);

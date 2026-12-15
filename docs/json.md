@@ -2632,3 +2632,8 @@ says "its target face is not stated in the file; Dutchman used the one face at t
 No match or several matches remain feature refusals.
 An unread hole body target recovered from a unique input body instead adds an
 `info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
+
+The `design-history/native-options-kept` diagnostic also reports unread native option
+maps on sheet walls, contour flanges, edge flanges, and their referenced sheet rules.
+Those rebuilt features require a successful geometry comparison with the original;
+an unavailable or differing replay keeps the original geometry visible.
