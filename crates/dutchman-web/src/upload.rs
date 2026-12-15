@@ -140,6 +140,32 @@ mod tests {
     }
 
     #[test]
+    fn project_zip_refuses_unsafe_names_before_writing_any_entries() {
+        for refused in [
+            "../escape.ipt",
+            "project/../../escape.ipt",
+            "/escape.ipt",
+            "project\\escape.ipt",
+            "C:/escape.ipt",
+            "C:escape.ipt",
+            "project/PART.ipt",
+            "PROJECT/other.ipt",
+            "project/part.ipt/child",
+        ] {
+            let dir = tempfile::tempdir().unwrap();
+            let dest = dir.path().join("work");
+            fs::create_dir(&dest).unwrap();
+            let archive = dir.path().join("project.zip");
+            zip_of(&archive, &[("project/part.ipt", b"original"), (refused, b"x")]);
+            let message = unzip(&archive, &dest, &mut { LIMITS }).unwrap_err();
+            assert!(message.contains(refused), "{message}");
+            assert_eq!(fs::read_dir(&dest).unwrap().count(), 0, "{refused}");
+            assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2, "{refused}");
+            assert!(archive.is_file());
+        }
+    }
+
+    #[test]
     fn too_many_entries_or_bytes_are_refused() {
         let dir = tempfile::tempdir().unwrap();
         let archive = dir.path().join("many.zip");
