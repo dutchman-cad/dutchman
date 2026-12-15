@@ -474,6 +474,13 @@ losses: 182 in 14 components
 each part's losses fold away under its own heading, and **Save the full log…** writes them
 out.
 
+CLI text logs are separate reports for each run; they are never appended. If a log already
+exists, Dutchman keeps it and writes to the next free numbered name: for example,
+`--log convert.log` writes `convert (2).log`, then `convert (3).log`. The batch log
+(`dutchman.log` in the output folder by default) follows the same rule, including when
+`--log` chooses a different path. With `--replace`, the new log replaces the file at
+the requested path instead. Copy or rename a log first if you want to keep it there.
+
 Each loss line reads `LEVEL: SUBJECT: MESSAGE`:
 
 | Level | Meaning | What to do |

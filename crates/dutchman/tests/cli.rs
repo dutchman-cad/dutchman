@@ -930,6 +930,79 @@ fn folder_outputs_mirror_nested_duplicate_names_and_rerun_in_place() {
 }
 
 #[test]
+fn existing_conversion_and_batch_logs_get_numbered_unless_replace_is_requested() {
+    for mode in ["single", "batch", "batch-custom"] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("cube.f3d");
+        std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+        let output = dir.path().join("out");
+        std::fs::create_dir_all(&output).unwrap();
+        let stem = if mode == "batch" {
+            "dutchman"
+        } else {
+            "convert"
+        };
+        let log = output.join(format!("{stem}.log"));
+        let second = output.join(format!("{stem} (2).log"));
+        let third = output.join(format!("{stem} (3).log"));
+        // Stand in for two earlier runs, with distinct bytes to detect any append or overwrite.
+        std::fs::write(&log, "earlier run\n").unwrap();
+        std::fs::write(&second, "second earlier run\n").unwrap();
+        let design = output.join("cube.sc");
+        let run = |replace: bool| {
+            let mut args = if mode == "single" {
+                vec![
+                    "convert",
+                    input.to_str().unwrap(),
+                    design.to_str().unwrap(),
+                ]
+            } else {
+                vec![
+                    "convert-all",
+                    "--jobs",
+                    "1",
+                    "--out-dir",
+                    output.to_str().unwrap(),
+                    input.to_str().unwrap(),
+                ]
+            };
+            args.push("--no-verify");
+            if mode != "batch" {
+                args.extend(["--log", log.to_str().unwrap()]);
+            }
+            if replace {
+                args.push("--replace");
+            }
+            let result = dutchman(&args);
+            assert!(
+                result.status.success(),
+                "{mode}: {}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+        };
+        run(false);
+        assert_eq!(std::fs::read_to_string(&log).unwrap(), "earlier run\n");
+        assert_eq!(
+            std::fs::read_to_string(&second).unwrap(),
+            "second earlier run\n"
+        );
+        let fresh = std::fs::read_to_string(&third).unwrap();
+        assert!(fresh.contains("cube.f3d"), "{mode}: {fresh}");
+        assert!(!fresh.contains("earlier run"), "{mode}: {fresh}");
+        run(true);
+        let replaced = std::fs::read_to_string(&log).unwrap();
+        assert!(replaced.contains("cube.f3d"), "{mode}: {replaced}");
+        assert!(!replaced.contains("earlier run"), "{mode}: {replaced}");
+        assert_eq!(std::fs::read_to_string(&third).unwrap(), fresh);
+        assert_eq!(
+            std::fs::read_to_string(&second).unwrap(),
+            "second earlier run\n"
+        );
+        assert!(!output.join(format!("{stem} (4).log")).exists());
+    }
+}
+
+#[test]
 fn convert_all_converts_a_folder_and_reports_each_file() {
     let root = std::env::temp_dir().join(format!("dutchman-batch-{}", std::process::id()));
     let project = root.join("project");
