@@ -27,6 +27,57 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
+    project_operation(operation, feature, plan, sketches, binder)
+        .map_err(|reason| label_refusal(kind(operation), reason))
+}
+
+/// Adds construction context without using source feature names or native labels.
+fn label_refusal(label: Option<&str>, reason: String) -> String {
+    if !reason.ends_with(", which is not projected yet") {
+        return reason;
+    }
+    let Some(detail) = reason.strip_prefix("it states ") else {
+        return reason;
+    };
+    let Some(label) = label.filter(|label| {
+        matches!(
+            *label,
+            "sweep"
+                | "loft"
+                | "helical_sweep"
+                | "extrude"
+                | "revolve"
+                | "fillet"
+                | "chamfer"
+                | "hole"
+                | "thread"
+                | "pattern"
+                | "shell"
+                | "draft"
+                | "offset"
+                | "sheet_metal"
+                | "stored"
+                | "primitive"
+                | "move_faces"
+                | "delete_faces"
+                | "replace_faces"
+                | "transform_bodies"
+                | "split"
+                | "combine"
+        )
+    }) else {
+        return reason;
+    };
+    format!("this {} states {detail}", label.replace('_', " "))
+}
+
+fn project_operation(
+    operation: &Value,
+    feature: &str,
+    plan: &Plan,
+    sketches: &Sketches<'_>,
+    binder: &Binder<'_>,
+) -> Projection {
     if kind(operation) == Some("native")
         && text(payload(operation), "kind") == Some("dutchman:validation-refused")
     {
@@ -532,10 +583,31 @@ pub(super) fn refuse_stated(
     }
     for (key, value) in fields {
         if !known.contains(&key.as_str()) && stated(value) {
-            return Err(format!("it states {key}, which is not projected yet"));
+            let value = refusal_value(value)
+                .map(|value| format!(" ({value})"))
+                .unwrap_or_default();
+            return Err(format!("it states {key}{value}, which is not projected yet"));
         }
     }
     Ok(())
+}
+
+/// Only short wire identifiers and booleans are safe to include in shared reports.
+/// Never inspect object payloads, arrays, numeric values, or source names.
+fn refusal_value(value: &Value) -> Option<&str> {
+    let value = match value {
+        Value::Bool(true) => "true",
+        Value::Bool(false) => "false",
+        Value::String(value) => value.as_str(),
+        Value::Object(_) => kind(value)?,
+        _ => return None,
+    };
+    (!value.is_empty()
+        && value.len() <= 40
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-')))
+    .then_some(value)
 }
 
 /// The operand keys of an extrusion that the projection reads or ignores by design.
@@ -2596,5 +2668,78 @@ mod chamfer_reference_tests {
                 "{error}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod stated_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn shared_refusals_include_only_short_wire_values() {
+        for (value, suffix) in [
+            (json!("mutual"), " (mutual)"),
+            (
+                json!({"kind":"by_tools","value":"private payload"}),
+                " (by_tools)",
+            ),
+            (json!(true), " (true)"),
+            (json!(false), " (false)"),
+            (
+                json!("a".repeat(40)),
+                " (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa)",
+            ),
+            (json!("a".repeat(41)), ""),
+            (json!({"kind":"a".repeat(41)}), ""),
+            (json!("Private feature name"), ""),
+            (json!({"kind":"Private feature name"}), ""),
+            (json!("private:id#1"), ""),
+            (json!("mütual"), ""),
+            (json!(42), ""),
+            (json!(["mutual"]), ""),
+            (json!({"value":"mutual"}), ""),
+            (json!("mode_1-A"), " (mode_1-A)"),
+        ] {
+            let reason = refuse_stated(&json!({"mode":value}), &[], &[]).unwrap_err();
+            assert_eq!(
+                label_refusal(Some("combine"), reason.clone()),
+                format!("this combine states mode{suffix}, which is not projected yet")
+            );
+            assert_eq!(
+                label_refusal(None, reason),
+                format!("it states mode{suffix}, which is not projected yet")
+            );
+        }
+    }
+
+    #[test]
+    fn operation_dispatch_labels_the_shared_refusal() {
+        let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]});
+        let plan = Plan::new(&design).unwrap();
+        let sketches = Sketches::new(&design);
+        let reason = project(
+            &json!({"kind":"move_faces","value":{"mode":{"kind":"mutual"}}}),
+            "synthetic-feature",
+            &plan,
+            &sketches,
+            &Binder::new(&design),
+        )
+        .unwrap_err();
+        assert_eq!(
+            reason,
+            "this move faces states mode (mutual), which is not projected yet"
+        );
+        assert_eq!(
+            label_refusal(
+                Some("private label"),
+                "it states mode, which is not projected yet".into()
+            ),
+            "it states mode, which is not projected yet"
+        );
+        assert_eq!(
+            label_refusal(Some("extrude"), "it states no extent".into()),
+            "it states no extent"
+        );
     }
 }
