@@ -1474,13 +1474,22 @@ fn screenshots() {
             assert!(preview
                 .query_by_label_contains(match case {
                     "newer-update" | "narrow" => "Update Dutchman",
-                    "newer" => "is newer than this Dutchman knows",
-                    "too-old" => "is too old to open Dutchman's designs",
+                    "newer" => "newer than the supported range 0.18.2 through 0.65.x",
+                    "too-old" => "older than the supported range 0.18.2 through 0.65.x",
                     "older-history" => "A newer SolidCraft keeps more of their history.",
                     "none-found" => "SolidCraft not found. Install SolidCraft",
                     _ => "SolidCraft 0.60 is installed.",
                 })
                 .is_some());
+            if case == "narrow" {
+                let notice = preview
+                    .get_by_label_contains(
+                        "Found SolidCraft 0.66.0, newer than the supported range",
+                    )
+                    .rect();
+                assert!(notice.height() > 40.0, "The notice must wrap: {notice:?}");
+                assert!(notice.left() >= 0.0 && notice.right() <= width);
+            }
             let file = format!("00-solidcraft-{case}-{name}.png");
             preview.render().unwrap().save(dir.join(&file)).unwrap();
             index.push_str(&format!(
@@ -1902,8 +1911,14 @@ fn solidcraft_status_panel_waits_for_a_click_and_shares_version_notices() {
         return;
     }
     for (found, expected) in [
-        (Some("0.66.0"), "is newer than this Dutchman knows"),
-        (Some("0.17.9"), "is too old to open Dutchman's designs"),
+        (
+            Some("0.66.0"),
+            "newer than the supported range 0.18.2 through 0.65.x",
+        ),
+        (
+            Some("0.17.9"),
+            "older than the supported range 0.18.2 through 0.65.x",
+        ),
         (
             Some("0.24.0"),
             "A newer SolidCraft keeps more of their history.",

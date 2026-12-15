@@ -3536,7 +3536,7 @@ impl App {
             .show(ctx, |ui| {
                 let report = self.solidcraft_report();
                 if let Some(notice) = dutchman::json::solidcraft_notice(&report) {
-                    ui.label(notice);
+                    ui.add(egui::Label::new(notice).wrap());
                 } else if self.found_version.is_none() && self.solidcraft_cli_error.is_some() {
                     // The error below says what is missing and which downloads have it.
                 } else if self.found_version.is_none() && self.has_app {
