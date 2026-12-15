@@ -1,0 +1,38 @@
+{
+  "advisory": true,
+  "arch": "<arch>",
+  "budget": {
+    "jobs": 1,
+    "memory_bytes": 2147483648,
+    "per_worker_bytes": 2147483648
+  },
+  "commit": "<commit>",
+  "files": [
+    {
+      "check_status": "complete",
+      "completeness": null,
+      "converted": true,
+      "file": 1,
+      "geometry_checks": null,
+      "history_replay": null,
+      "placement_checks": {
+        "advisory": true,
+        "bounds": "unavailable: no independent assembly envelope in the decoded model",
+        "coincident_transform_tolerance": 1e-09,
+        "findings": [],
+        "status": "checked"
+      },
+      "solidcraft_notice": null,
+      "step_comparison": null,
+      "target_part": null
+    }
+  ],
+  "findings": [],
+  "ok": true,
+  "os": "<os>",
+  "planning_failed": 0,
+  "schema": "dutchman.doctor/1",
+  "solidcraft_target": null,
+  "summary": "Folder checks finished. Review findings before making a report. Only report.json is anonymous; keep all other output private. Nothing was sent.",
+  "version": "<version>"
+}
