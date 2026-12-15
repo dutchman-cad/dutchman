@@ -23767,6 +23767,157 @@ fn scoped_extrude(operation: &str) -> Model {
     }
 }
 
+/// Two coincident synthetic cubes make an omitted sweep scope observable: an unscoped
+/// cut changes both, and an unscoped join can consume the other cube. The design reader
+/// supplies the scope; the legacy sweep recipe supplies the sketches for replay, since
+/// typed model-history sweep rows cannot retain the design-only `targets` operand.
+fn scoped_design_sweep_bytes(operation: &str) -> Vec<u8> {
+    use dutchman_core::design_port::{read_sweeps, ReadView, Source};
+
+    let base = scoped_extrude("join");
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    wire["model"]["features"].as_array_mut().unwrap().pop();
+    let sweep = sweep_history(|row| row["shape"]["op"] = json!(operation));
+    let sweep_wire = dutchman_core::ir_wire::to_value(&sweep.ir).unwrap();
+    let text = serde_json::to_string(&sweep_wire["model"]).unwrap();
+    let mut recipe: Value = serde_json::from_str(
+        &text
+            .replace("f3d:model:feature#", "sweep:model:feature#")
+            .replace("f3d:model:sketch#1", "sweep:model:sketch#1")
+            .replace("f3d:model:sketch-entity#", "sweep:model:sketch-entity#"),
+    )
+    .unwrap();
+    // Cut away z=0..5; join z=5..15, overlapping the cube by 5 mm.
+    let start = if operation == "join" { 5.0 } else { 0.0 };
+    let length = if operation == "join" { 10.0 } else { 5.0 };
+    recipe["sketches"][0]["placement"]["frame"]["origin"]["z"] = json!(start);
+    recipe["sketches"][1]["placement"]["frame"]["origin"]["z"] = json!(start);
+    recipe["sketch_entities"][4]["geometry"]["end"]["v"] = json!(length);
+    for (index, feature) in recipe["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+    {
+        feature["ordinal"] = json!(3 + index);
+    }
+    let feature = recipe["features"][2].clone();
+    let selection = |sketch: &Value| {
+        json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch","value":sketch}}]}})
+    };
+    let mut section = selection(&recipe["sketches"][0]["id"]);
+    section["kind"] = json!("profile");
+    let mut source = feature.clone();
+    source["definition"] = json!({"operation":{"kind":"sweep","value":{
+        "section":section,"path":selection(&recipe["sketches"][1]["id"]),
+        "controls":{},"guides":[],"limits":{},"native_options":{},"source_settings":{},
+        "output":{"body":{"kind":"solid"},"boolean":{"kind":"apply",
+            "op":{"kind":operation},"targets":{"kind":"selected","at":{"kind":"input"},
+                "picks":{"kind":"named","value":[{"target":{"kind":"body","value":"synthetic:cube:body#0"}}]}}}}
+    }}});
+    let position = |side| json!({"kind":"state","value":{"kind":side,"value":{"kind":"feature","value":feature["id"]}}});
+    let delta = json!({"records":{},"removed":[],"names":[],"owners":{},"members":{},"instance_bodies":[],"poses":[]});
+    let evaluations: Vec<_> = ["before", "after"]
+        .into_iter()
+        .map(|side| {
+            json!({"id":format!("sweep:eval:{side}"),"scope":"part","status":"current",
+                "of":position(side),"content":{"base":{"kind":"empty"},"delta":delta}})
+        })
+        .collect();
+    let members: Vec<_> = recipe["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| json!({"kind":"feature","value":f["id"]}))
+        .collect();
+    let view = ReadView::from_test_document(json!({"design":{
+        "scopes":[{"definition":"part","roots":["timeline"]}],
+        "containers":[{"kind":"ordered","value":{"id":"timeline","members":members}}],
+        "features":[recipe["features"][0],recipe["features"][1],source],
+        "sketches":[
+            {"id":recipe["sketches"][0]["id"],"owner":recipe["features"][0]["id"]},
+            {"id":recipe["sketches"][1]["id"],"owner":recipe["features"][1]["id"]}],
+        "evaluations":evaluations
+    }}));
+    let read = read_sweeps(&view, "part", |_| vec![]);
+    assert_eq!(read.source, Source::Design, "{:?}", read.fallback);
+    let row = &read.rows[0].operation;
+    assert_eq!(row["shape"]["op"], operation);
+    assert_eq!(
+        row["targets"],
+        json!({"kind":"bodies","value":["synthetic:cube:body#0"]})
+    );
+    for arena in ["sketches", "sketch_entities", "features"] {
+        wire["model"][arena]
+            .as_array_mut()
+            .unwrap()
+            .extend(recipe[arena].as_array().unwrap().iter().cloned());
+    }
+    let model = Model {
+        ir: dutchman_core::ir_wire::from_value(wire.clone()).unwrap(),
+        ..base
+    };
+    let (bytes, _) = written(&model);
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        let path = entry.name().unwrap().to_owned();
+        let mut data = Vec::new();
+        entry.read_to_end(&mut data).unwrap();
+        if path == "document.json" {
+            let mut document: Value = serde_json::from_slice(&data).unwrap();
+            let features = document["features"].as_array_mut().unwrap();
+            // Bind the reader's body identity to the name emitted by its producer.
+            let target_id = &row["targets"]["value"][0];
+            let body = wire["geometry"]["bodies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|body| body["id"] == *target_id)
+                .unwrap();
+            let name = &body["name"];
+            assert!(features
+                .iter()
+                .any(|f| f["type"] == "extrude" && f["body_names"] == json!([name])));
+            let sweep = features.iter_mut().find(|f| f["type"] == "sweep").unwrap();
+            assert_eq!(sweep["operation"], row["shape"]["op"]);
+            sweep["targets"] = json!([name]);
+            data = serde_json::to_vec(&document).unwrap();
+        }
+        out.start_file(path, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        std::io::Write::write_all(&mut out, &data).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+#[test]
+fn a_swept_cut_changes_only_one_of_two_bodies() {
+    let Some(cli) = solidcraft() else { return };
+    let mut actual = volumes(&cli, &scoped_design_sweep_bytes("cut"));
+    actual.sort_by(f64::total_cmp);
+    assert_eq!(actual.len(), 2, "{actual:?}");
+    let cube = 10.0 * 10.0 * 10.0;
+    let swept = 10.0 * 10.0 * 5.0;
+    assert!((actual[0] - (cube - swept)).abs() < 1e-6, "{actual:?}");
+    assert!((actual[1] - cube).abs() < 1e-6, "{actual:?}");
+}
+
+#[test]
+fn a_swept_join_adds_volume_only_to_its_named_body() {
+    let Some(cli) = solidcraft() else { return };
+    let mut actual = volumes(&cli, &scoped_design_sweep_bytes("join"));
+    actual.sort_by(f64::total_cmp);
+    assert_eq!(actual.len(), 2, "{actual:?}");
+    let cube = 10.0 * 10.0 * 10.0;
+    let swept = 10.0 * 10.0 * 10.0;
+    let overlap = 10.0 * 10.0 * 5.0;
+    assert!((actual[0] - cube).abs() < 1e-6, "{actual:?}");
+    assert!((actual[1] - (cube + swept - overlap)).abs() < 1e-6, "{actual:?}");
+}
+
 /// A source join consumes the coincident second cube, leaving only the first identity.
 /// A later independent cube makes the join intermediate, with an exact stored centre.
 fn intermediate_coincident_join() -> Model {
