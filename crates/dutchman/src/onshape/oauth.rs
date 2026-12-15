@@ -545,13 +545,13 @@ impl Credential {
 /// Default browser adapter. Tests inject their own opener using the authorization URL.
 pub fn open_browser(url: &str) -> Result<()> {
     #[cfg(target_os = "macos")]
-    let result = std::process::Command::new("open").arg(url).spawn();
+    let result = dutchman_launcher::visible_command("open").arg(url).spawn();
     #[cfg(windows)]
-    let result = std::process::Command::new("rundll32")
+    let result = dutchman_launcher::visible_command("rundll32")
         .args(["url.dll,FileProtocolHandler", url])
         .spawn();
     #[cfg(not(any(windows, target_os = "macos")))]
-    let result = std::process::Command::new("xdg-open").arg(url).spawn();
+    let result = dutchman_launcher::visible_command("xdg-open").arg(url).spawn();
     result
         .map(|mut child| {
             std::thread::spawn(move || {
