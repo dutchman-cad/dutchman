@@ -1322,7 +1322,7 @@ fn extrude(value: &Value) -> Option<Value> {
             "offset":lit(value["start"]["offset"].clone())}})
         }
         "offset_profile_plane" => json!({"kind": "offset",
-            "value": lit(json!(value["start"]["offset"].as_f64()?))}),
+            "value": lit(json!(value["start"]["offset"].as_f64()? * if reversed { -1.0 } else { 1.0 }))}),
         _ => return None,
     };
     let extent = &value["extent"];

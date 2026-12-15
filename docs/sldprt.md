@@ -302,3 +302,7 @@ the fallback.
 An additional root containing body-producing or unknown operations prevents
 projection with a reason naming that root. Root names alone never establish that
 a tree is safe to project alongside the model timeline.
+
+Design-layer extrude origin offsets follow the stated direction, including a reversed
+sketch normal. Symmetric and two-sided spans keep that same origin. Unstated or
+oblique directions remain unsupported; the original geometry is kept.

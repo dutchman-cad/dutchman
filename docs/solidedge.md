@@ -118,3 +118,7 @@ provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-fa
 selector by identity or point: `flip` switches between the face facing most upward
 and the other face. A stated source reference face therefore retains a named
 refusal rather than being discarded.
+
+Design-layer extrude origin offsets follow the stated direction, including a reversed
+sketch normal. Symmetric and two-sided spans keep that same origin. Unstated or
+oblique directions remain unsupported; the original geometry is kept.

@@ -920,6 +920,15 @@ fn extrude(
         }
         Some(origin) if kind(origin) == Some("offset") => {
             let offset = binder.number(payload(origin))?;
+            // CADIR measures the origin along the stated direction; the model view
+            // measures it along the sketch normal. Do this before a span against
+            // the direction reverses travel: that does not move the origin.
+            let offset = match reversed {
+                Some(true) => -offset,
+                Some(false) => offset,
+                // Preserve the existing unresolved-direction refusal in the mapper.
+                None => offset,
+            };
             row.insert(
                 "start".to_owned(),
                 json!({"kind": "offset_profile_plane", "offset": offset}),
