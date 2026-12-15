@@ -259,7 +259,7 @@ struct IndexPage {
 }
 
 #[derive(Template)]
-#[template(path = "results.html")]
+#[template(path = "results.html", escape = "html")]
 struct ResultsPage<'a> {
     job: &'a str,
     plan: String,
@@ -841,6 +841,68 @@ async fn require_login(State(app): State<Shared>, request: Request, next: Next) 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn results_html_escapes_report_names_paths_and_reasons() {
+        let text = "<script>\"pin\" & 'é零'</script>";
+        let input = format!("parts/{text}.ipt");
+        let output = format!("parts/{text}.solidcraft");
+        let reason = format!("Not supported yet: {text}");
+        let report = serde_json::json!({"results": [
+            {"ok": true, "input": {"path": input}, "mode": "import",
+             "output": {"path": output, "download": "jobs/j/files/pin.solidcraft",
+                        "saved": output, "save_error": reason},
+             "verification": {"status": "flattened", "reason": reason},
+             "history": {"features": [{"status": "blocked", "name": text,
+                                        "reason": reason}]},
+             "losses": [{"level": "Degraded", "subject": text, "message": reason}]},
+            {"ok": false, "input": {"path": input},
+             "error": {"message": reason, "stage": text}}
+        ]});
+        let html = ResultsPage {
+            job: "j",
+            plan: "1 part".to_owned(),
+            no_solidcraft: false,
+            converted: 1,
+            failed: 1,
+            skipped: 0,
+            keep_minutes: 60,
+            cards: report::cards(&report),
+        }
+        .render()
+        .unwrap();
+        assert!(!html.contains(text));
+        assert!(!html.contains("<script>\"pin"));
+        // Normalize numeric and named HTML entities before checking the visible text.
+        let escaped = html
+            .replace("&#60;", "&lt;")
+            .replace("&#62;", "&gt;")
+            .replace("&#34;", "&quot;")
+            .replace("&#39;", "&#x27;")
+            .replace("&#38;", "&amp;");
+        let shown = "&lt;script&gt;&quot;pin&quot; &amp; &#x27;é零&#x27;&lt;/script&gt;";
+        for expected in [
+            format!("<h2>parts/{shown}.ipt</h2>"),
+            format!("<li>{shown}: Not supported yet: {shown}</li>"),
+            format!("Download parts/{shown}.solidcraft</a>"),
+            format!("Saved in the output folder as parts/{shown}.solidcraft."),
+            format!("<p class=\"error\">Not supported yet: {shown}</p>"),
+            format!("Stopped in the {shown} stage."),
+            format!("</span> {shown}: Not supported yet: {shown}</li>"),
+        ] {
+            assert!(escaped.contains(&expected), "missing escaped text: {expected}");
+        }
+        // One HTML decode recovers the report text, including Unicode and literal quotes.
+        let readable = escaped
+            .replace("&lt;", "<")
+            .replace("&gt;", ">")
+            .replace("&quot;", "\"")
+            .replace("&#x27;", "'")
+            .replace("&amp;", "&");
+        assert!(readable.contains(&input));
+        assert!(readable.contains(&output));
+        assert!(readable.contains(&reason));
+    }
 
     #[test]
     fn job_ids_are_32_hex_digits() {
