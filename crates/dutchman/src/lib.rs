@@ -915,7 +915,24 @@ fn convert_prepared(
         .and_then(|report| report.refused_command().cloned());
     let mut report = match converted {
         Ok(report) => convert_success(input, output, &report),
-        Err(err) => json::error(json::CONVERT, json::input(input), &err),
+        Err(err) => {
+            let missing_folder = output.parent().filter(|parent| {
+                !parent.as_os_str().is_empty()
+                    && matches!(parent.try_exists(), Ok(false))
+                    && matches!(&err, dutchman_core::Error::Io { path, source }
+                        if path == output && source.kind() == std::io::ErrorKind::NotFound)
+            });
+            let mut report = json::error(json::CONVERT, json::input(input), &err);
+            if let Some(folder) = missing_folder {
+                if let Some(message) = report.pointer_mut("/error/message") {
+                    *message = Value::String(format!(
+                        "output folder {} does not exist; Dutchman does not create it. Create the folder and try again.",
+                        folder.display()
+                    ));
+                }
+            }
+            report
+        }
     };
     if options.write_replay && report.get("ok").and_then(Value::as_bool) == Some(true) {
         write_replay_script(output, replace, refused, &mut report);
