@@ -680,6 +680,54 @@ fn command_value(program: &str, args: &[&str]) -> Option<String> {
         .then(|| String::from_utf8_lossy(&output.stdout).trim().to_owned())
 }
 
+/// Validate a user-supplied byte ceiling without reserving memory.
+pub fn validate_memory_limit(bytes: u64, option: &str) -> Result<u64, String> {
+    validate_memory_limit_with_total(bytes, option, total_memory())
+}
+
+fn validate_memory_limit_with_total(
+    bytes: u64,
+    option: &str,
+    total: Option<u64>,
+) -> Result<u64, String> {
+    if bytes == 0 {
+        return Err(format!("{option} must allow at least one byte"));
+    }
+    if total
+        .filter(|total| *total > 0)
+        .is_some_and(|total| bytes > total)
+    {
+        return Err(format!(
+            "{option} exceeds installed memory; choose a smaller limit"
+        ));
+    }
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod memory_limit_tests {
+    use super::validate_memory_limit_with_total;
+
+    #[test]
+    fn memory_limit_checks_installed_memory_without_allocating() {
+        for option in ["--memory-limit", "memory_mb", "memory_limit_mb"] {
+            for bytes in [0, 1025, u64::MAX] {
+                let error =
+                    validate_memory_limit_with_total(bytes, option, Some(1024)).unwrap_err();
+                assert!(error.contains(option));
+            }
+            assert_eq!(
+                validate_memory_limit_with_total(1024, option, Some(1024)),
+                Ok(1024)
+            );
+            assert_eq!(
+                validate_memory_limit_with_total(1025, option, None),
+                Ok(1025)
+            );
+        }
+    }
+}
+
 fn total_memory() -> Option<u64> {
     #[cfg(target_os = "linux")]
     {

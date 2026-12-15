@@ -1478,7 +1478,7 @@ fn diagnose_settings(
     time_limit: Option<std::time::Duration>,
     memory_limit: Option<f64>,
     options: ConvertOptions,
-) -> Result<dutchman::diagnose::Settings, &'static str> {
+) -> Result<dutchman::diagnose::Settings, String> {
     let mut settings = dutchman::diagnose::Settings {
         options,
         ..dutchman::diagnose::Settings::default()
@@ -1488,9 +1488,16 @@ fn diagnose_settings(
     }
     if let Some(gb) = memory_limit {
         if !gb.is_finite() || gb <= 0.0 {
-            return Err("--memory-limit must be above zero (gigabytes)");
+            return Err("--memory-limit must be finite and above zero (gigabytes)".into());
         }
-        settings.memory_limit = Some((gb * 1e9) as u64);
+        let bytes = gb * 1e9;
+        if bytes < 1.0 || bytes >= u64::MAX as f64 {
+            return Err("--memory-limit must allow at least one byte and fit in 64 bits".into());
+        }
+        settings.memory_limit = Some(dutchman::diagnostics::validate_memory_limit(
+            bytes as u64,
+            "--memory-limit",
+        )?);
     }
     Ok(settings)
 }
@@ -2285,6 +2292,19 @@ fn onshape_status() -> ExitCode {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn memory_limit_rejects_unrepresentable_gigabytes() {
+        for gb in [0.0, -1.0, 1e-12, f64::MAX, f64::INFINITY, f64::NAN] {
+            let error = diagnose_settings(None, Some(gb), ConvertOptions::default())
+                .err()
+                .unwrap();
+            assert!(error.contains("--memory-limit"));
+        }
+        let settings =
+            diagnose_settings(None, Some(0.0000015), ConvertOptions::default()).unwrap();
+        assert_eq!(settings.memory_limit, Some(1500));
+    }
 
     #[test]
     fn from_solidcraft_parses_one_design_path() {

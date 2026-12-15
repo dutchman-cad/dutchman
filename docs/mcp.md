@@ -1559,3 +1559,12 @@ The roles and precedence match the CLI's repeatable `--layer SOURCE=ROLE`.
 An electronics module that does not advertise layer mapping returns an error.
 
 Fetch reports include `notes` for non-fatal capture gaps, including unpinned external references.
+
+Explicit diagnostic memory limits must fit in 64-bit bytes and must not exceed
+installed RAM when its size is known. If RAM size is unavailable, only the numeric
+bounds are checked. Limits are ceilings, not allocations. CLI `--memory-limit`
+uses decimal GB, accepts fractions, and truncates fractional bytes; values below
+one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
+requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
+Neither alias wins: supplying both non-null values is refused, even if they agree.
+Errors name the option so you can choose a smaller or supported value.
