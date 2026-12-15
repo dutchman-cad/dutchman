@@ -1545,3 +1545,13 @@ Circuit boards**. Older electronics modules require an update; Gerber and
 tscircuit do not support this mapping yet.
 
 Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios that assembly instances use are captured with their configuration, up to 100 entries; fetched entries do not count in this note.
+
+
+Preflight budget stops report observed usage, the ceiling, and the option to
+raise it. Use `--byte-limit <bytes>` (default 67108864) for cumulative source
+reads and the per-decode resource ceiling, `--time-limit <milliseconds>`
+(default 750), and `--feature-limit <count>` (default 10000).
+Observed bytes and features can be lower bounds when decoding stops early;
+they are not estimates of the work needed to finish. Decoder resource stops
+also retain the decoder's diagnostic. Fixed entity and nesting limits cannot
+be raised with these options.
