@@ -10,7 +10,9 @@ An unused helix is reference geometry not needed for the shape and does not stop
 later history, even when its construction is unresolved.
 
 The supported section is a single circular profile in a plane containing the
-axis, centered at the helix's stated radius and start angle. Twist, guide curves,
+axis or perpendicular to the start path tangent, centered at the helix's stated
+radius and start angle. A path-perpendicular circle is carried into an equivalent
+axial ellipse using the existing coil profile-plane mapping. Twist, guide curves,
 variable pitch, taper, partial paths and other incompatible sections keep the
 original geometry with a named reason. Missing placement, radius and law values
 are reported at the consuming sweep. Existing coil version checks still apply.
