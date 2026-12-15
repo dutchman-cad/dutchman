@@ -3147,7 +3147,7 @@ impl App {
             .size();
         let lift = theme::baseline_lift(ui, &title_style, &egui::TextStyle::Small);
         // The mark shares its vertical center with the title's line, not with the whole brand
-        // column: a centerd or bottom-aligned column lets the wide header's subtitle pull the
+        // column: a centered or bottom-aligned column lets the wide header's subtitle pull the
         // title off the mark's line. Both columns start at the row's top; the text drops by what
         // centers its first line inside the mark's 40 points.
         let drop = 20.0 - title_size.y / 2.0;

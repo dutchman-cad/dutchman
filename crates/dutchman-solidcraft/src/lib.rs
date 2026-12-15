@@ -1089,7 +1089,7 @@ impl SolidCraftWriter {
                     // at this point are known and the replay holds them.
                     let confirmed = differs.is_none() && stored.is_some() && bodies.is_some();
                     // The centers the source stores cannot tell a region chosen without proof
-                    // from the right one when both are centerd alike. The final shape can,
+                    // from the right one when both are centered alike. The final shape can,
                     // where nothing after the prefix builds material.
                     let conflict = if differs.is_none() {
                         let budget = self.timeout.saturating_sub(started.elapsed());

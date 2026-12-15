@@ -730,7 +730,7 @@ Unreleased changes live in [changelog.d/](changelog.d/).
 - A conversion never replaces a design whose name differs from the output name only in Unicode normalization or letter case (an accented name typed one way and saved the other, `Part.sc` and `part.sc`): macOS and Windows treat those as one file, so the output takes the next free `name (2).sc` on every system, and two files in one batch with such names get different outputs.
 - The Onshape fetch now says what it will cost before it spends it. It lists the document, which costs at most three calls, and estimates the calls the whole fetch needs; Onshape's Free plan allows 2,500 API calls a year. Above 50 estimated calls the command line asks y/N on a terminal and otherwise stops unless you pass `--yes` or an explicit `--max-calls N`; the MCP tool never prompts and returns the estimate with `onshape/approval` so the calling agent can ask its user. Cached replies cost no call and are not counted.
 - Without `--max-calls` (or `max_calls` in the MCP tool), the limit after that go grows with the document's Part Studios, assemblies and parts, up to a ceiling of 2000 calls; `--max-calls N` is a hard ceiling nothing goes past.
-- In the app, a fetch above 50 estimated calls asks "This document needs about N of your yearly Onshape API calls (2,500 on Free plans). Continue?" with Continue and Cancel. A fetch that stops at the request limit is shown as Stopped, not Failed: the Results card says how many calls were made and about how many more are needed and offers only Continue fetching, which asks the same way and carries on from the replies already fetched; the footer reads "0 converted, 1 stopped". The question appears centerd over the app window. Other fetch errors, and a crash during the fetch, end the job with a message too.
+- In the app, a fetch above 50 estimated calls asks "This document needs about N of your yearly Onshape API calls (2,500 on Free plans). Continue?" with Continue and Cancel. A fetch that stops at the request limit is shown as Stopped, not Failed: the Results card says how many calls were made and about how many more are needed and offers only Continue fetching, which asks the same way and carries on from the replies already fetched; the footer reads "0 converted, 1 stopped". The question appears centered over the app window. Other fetch errors, and a crash during the fetch, end the job with a message too.
 - A stopped Onshape fetch keeps every reply it received. Fetch the same link again, even after a restart or on another day, and only the missing calls are sent: a fetch that stopped one call short finishes with one call.
 - The Stop button now works while an Onshape link is fetching. The fetch ends before its next call and keeps what it fetched; the Results card offers Continue fetching.
 - A release candidate now calls itself `X.Y.Z-rc.N` in `dutchman --version`, the desktop app, its reports and the update check, instead of the final `X.Y.Z`, so a tester on a candidate is offered the final release. Update checks order versions by semver with pre-releases (`0.2.0-rc.1 < 0.2.0-rc.2 < 0.2.0 < 0.2.1`); final builds are never offered a candidate. Final and source builds are unchanged.
@@ -1680,7 +1680,7 @@ Unreleased changes live in [changelog.d/](changelog.d/).
   version panel can choose the `solidcraft-cli` to check with and remembers it.
 - When only the SolidCraft app is found, the panel says why that is not enough and which Windows
   downloads include `solidcraft-cli`.
-- Open the window at a size that shows the whole main screen at once, centerd on the screen, with no scrolling. A window size you saved is still restored.
+- Open the window at a size that shows the whole main screen at once, centered on the screen, with no scrolling. A window size you saved is still restored.
 - Show Designs and Output folder beside Results in a wide window; narrow windows keep one column.
 - Scroll long results inside the Results column, and a long list of designs inside Designs, instead of scrolling the whole screen.
 - Tighten the spacing of the options so more fit in view, and show the page scrollbar only when it is needed.
@@ -2678,7 +2678,7 @@ Unreleased changes live in [changelog.d/](changelog.d/).
   into surfaces; taper, corner transitions and changing sections are not mapped yet.
 - Lofts end at a point or vertex, and several sections may be profiles of one sketch.
 - Coils map to SolidCraft coils: along any axis, up or down it, of round or square section,
-  inside, centerd on or outside their path, turning either way. The report says why a tapered
+  inside, centered on or outside their path, turning either way. The report says why a tapered
   coil, a flat spiral or a coil of triangular section is not mapped: SolidCraft's coil has no
   such option. When cadmpeg's STEP writer leaves out a helix surface (the swept face of a
   coil or thread), the report says so in plain words (`Degraded`, `geometry`).
@@ -2708,14 +2708,14 @@ Unreleased changes live in [changelog.d/](changelog.d/).
   that share a sketch.
 
 - Coils map to SolidCraft coils: along any axis, up or down it, of round or square section,
-  inside, centerd on or outside their path, turning either way, by turns and pitch, turns and
+  inside, centered on or outside their path, turning either way, by turns and pitch, turns and
   height, or height and pitch. Tapered coils, flat spirals and triangular sections are not
   mapped yet.
 
 - Circular feature patterns over a partial turn now map with copies at both ends of the span.
 - Counterbore and countersink holes at a sketch's points map to SolidCraft holes, through all
   or to a flat-bottomed depth. One with a drill point at its bottom is not mapped yet.
-- Coils map to SolidCraft coils: up the Z axis, of round or square section, inside, centerd on
+- Coils map to SolidCraft coils: up the Z axis, of round or square section, inside, centered on
   or outside their path, turning either way, by turns and pitch, turns and height, or height and
   pitch. Tapered coils, flat spirals and triangular sections are not mapped yet.
 - When cadmpeg's STEP writer leaves out a helix surface (the swept face of a coil or thread),

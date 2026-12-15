@@ -126,7 +126,7 @@ fn cube_with_history(length: f64, profile: Value, extent: Option<Value>) -> Mode
 const TOP: &str = "f3d:model:sketch#2";
 
 /// The example cube built instead by a loft from its 10 mm base square to a square of side
-/// `top` centerd above it, 10 mm up; `change` edits the loft's definition.
+/// `top` centered above it, 10 mm up; `change` edits the loft's definition.
 fn loft_section(section: Value) -> Value {
     let kind = match section["kind"].as_str() {
         Some("point" | "native_point" | "vertex") => "point",
@@ -4644,7 +4644,7 @@ fn curved_hole(rounded: bool, placement: Value) -> Model {
     };
     let geometry = &mut wire["model"]["feature_input_topologies"][0]["edge_geometry"];
     if rounded {
-        // The removed corner is outside the quarter circle centerd at (2, 2).
+        // The removed corner is outside the quarter circle centered at (2, 2).
         let q = 2.0 - 2.0_f64.sqrt();
         *geometry = json!([
             sample(0, (2.0, 0.0), (6.0, 0.0), (10.0, 0.0), (1.0, 0.0)),
@@ -6093,7 +6093,7 @@ fn trimmed_narrow_annulus_and_its_disc_select_exactly_their_own_interiors() {
 }
 
 /// Synthetic construction point precedes both circles, so their written centers merge
-/// to it even though the source annulus stays centerd at (20, 0).
+/// to it even though the source annulus stays centered at (20, 0).
 fn merged_centre_annulus_history(width: f64) -> Model {
     let mut model = narrow_annulus_history(width);
     let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
@@ -6547,7 +6547,7 @@ fn solidcraft_replays_loops_that_share_part_of_an_edge() {
 }
 
 /// The 10 mm square taken with two holes that cross: a 2 mm circle and a 3.4 mm square, both
-/// centerd in it, so the square's corners stick out of the circle (a nut pocket over a bolt hole).
+/// centered in it, so the square's corners stick out of the circle (a nut pocket over a bolt hole).
 fn crossing_holes_history() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
         "regions": [{"kind": "loops", "outer": 0, "holes": [1, 2]}]}});
@@ -6847,7 +6847,7 @@ fn solidcraft_replays_a_native_annulus_with_its_hole() {
     assert!((volume[0] - expected).abs() / expected < dutchman_solidcraft::VOLUME_TOLERANCE);
 }
 
-/// A synthetic panel with twenty circular holes centerd on an unused inner rectangle.
+/// A synthetic panel with twenty circular holes centered on an unused inner rectangle.
 /// The region selects the panel and circles; the inner rectangle is a layout helper.
 fn panel_region() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
@@ -21571,7 +21571,7 @@ fn through_all_cuts_require_a_body_before_the_cut_in_ordinal_order() {
     }
 }
 
-/// The example cube with a circle of the given radius added to the history's sketch, centerd
+/// The example cube with a circle of the given radius added to the history's sketch, centered
 /// in its square, as a second profile loop.
 fn cube_with_circle_profile(length: f64, profile: Value, radius: f64) -> Model {
     let mut model = cube_with_history(length, profile, None);
@@ -22048,7 +22048,7 @@ fn a_body_the_source_hides_stays_hidden_when_the_history_rebuilds_it() {
     );
 }
 
-/// The 10 mm square with a 4 mm circle centerd in it, both taken as whole loops the way a
+/// The 10 mm square with a 4 mm circle centered in it, both taken as whole loops the way a
 /// source lists the ring and the disc inside it, and the whole square besides.
 fn square_and_disc_history() -> Model {
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH, "regions": [

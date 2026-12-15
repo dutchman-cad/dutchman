@@ -940,7 +940,7 @@ mod history_tests {
     #[test]
     fn source_frame_comparisons_keep_axes_for_import_and_history() {
         let model = crate::testing::cube();
-        // Deliberately off-origin and asymmetric: a centerd cube hides axis swaps.
+        // Deliberately off-origin and asymmetric: a centered cube hides axis swaps.
         let source_centroid = [2.0, 3.0, 7.0];
         for stand_up in [false, true] {
             let docs = [
