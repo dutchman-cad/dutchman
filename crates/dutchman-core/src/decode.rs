@@ -1938,6 +1938,13 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
         DecodeFailure::Codec(err) => err.to_string(),
         other => other.to_string(),
     };
+    if format == Format::AlibrePart && recovery {
+        return Error::Decode(format!(
+            "This Alibre file looks incomplete. Open the original in Alibre Design, save it again, \
+             and convert the new copy. If it still cannot be read, export a STEP file from Alibre Design \
+             and convert that instead. The ACIS body could not be read. Reader details: {cause}"
+        ));
+    }
     if format == Format::AlibrePart {
         return Error::Decode(format!(
             "{cause}. The ACIS body could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"

@@ -519,3 +519,7 @@ no additional native files are stored.
 CATPart recovery tests cut the synthetic `V5_CFV2` signature above at every byte and
 replace each header byte with zero in memory. They contain no design data and add no
 native files. A complete public CATPart fixture is not present in this worktree.
+
+`tests/alibre.rs` also truncates in-memory copies of `alibre-cc0/P01a.AD_PRT`
+and replaces its header signature with zeros to check incomplete-file messages.
+No modified native files are stored.
