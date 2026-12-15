@@ -1060,6 +1060,93 @@ fn convert_all_converts_a_folder_and_reports_each_file() {
 }
 
 #[test]
+fn convert_all_preserves_report_paths_as_supplied() {
+    for absolute_input in [false, true] {
+        for absolute_output in [false, true] {
+            for json in [false, true] {
+                let root = tempfile::tempdir().unwrap();
+                let input_folder = PathBuf::from("batch café");
+                let relative_input = input_folder.join("pièces détachées").join("unit cube.f3d");
+                let relative_output_folder = PathBuf::from("sortie été");
+                let relative_output = relative_output_folder
+                    .join("pièces détachées")
+                    .join("unit cube.sc");
+                std::fs::create_dir_all(root.path().join(relative_input.parent().unwrap())).unwrap();
+                std::fs::copy(
+                    fixture("generated_unit_cube.f3d"),
+                    root.path().join(&relative_input),
+                )
+                .unwrap();
+                let supplied_input = if absolute_input {
+                    root.path().join(&input_folder)
+                } else {
+                    input_folder
+                };
+                let supplied_output = if absolute_output {
+                    root.path().join(&relative_output_folder)
+                } else {
+                    relative_output_folder
+                };
+                let expected_input = if absolute_input {
+                    root.path().join(&relative_input)
+                } else {
+                    relative_input
+                };
+                let expected_output = if absolute_output {
+                    root.path().join(&relative_output)
+                } else {
+                    relative_output.clone()
+                };
+                let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+                command
+                    .current_dir(root.path())
+                    .env("DUTCHMAN_NO_TRASH", "1")
+                    .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+                    .args(["convert-all", "--quiet", "--no-verify", "--out-dir"])
+                    .arg(&supplied_output)
+                    .arg(&supplied_input);
+                if json {
+                    command.arg("--json");
+                }
+                let out = command.test_output().unwrap();
+                assert!(out.status.success(), "{out:?}");
+                assert!(root.path().join(&relative_output).is_file());
+                let expected_line = format!(
+                    "converted  {} -> {} (",
+                    expected_input.display(),
+                    expected_output.display()
+                );
+                if json {
+                    let report = json_of(&out);
+                    assert_eq!(report["converted"], 1);
+                    assert_eq!(
+                        report["results"][0]["input"]["path"],
+                        expected_input.to_str().unwrap()
+                    );
+                    assert_eq!(
+                        report["results"][0]["output"]["path"],
+                        expected_output.to_str().unwrap()
+                    );
+                } else {
+                    let stdout = String::from_utf8(out.stdout).unwrap();
+                    assert!(
+                        stdout.lines().any(|line| line.starts_with(&expected_line)),
+                        "{stdout}"
+                    );
+                }
+                let log =
+                    std::fs::read_to_string(root.path().join(&supplied_output).join("dutchman.log"))
+                        .unwrap();
+                assert!(
+                    log.lines().any(|line| line.starts_with(&expected_line)),
+                    "{log}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
     let output = scratch("plain.solidcraft");
     let cube = fixture("solidworks_cube.sldprt");
