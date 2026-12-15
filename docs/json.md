@@ -2620,3 +2620,20 @@ angle in degrees from the oriented profile normal, and unsupported direction kin
 by their kind and direction/payload field names. Operand values are omitted from
 the kind diagnostic. These reasons use existing history and loss fields; report
 schemas are unchanged.
+
+History projection treats sketch and datum snapshots as inherited geometry, never as
+proof of body production. Explicit named wire outputs remain available to downstream consumers. Standalone parameter output retains explicit source positions; assembly component
+parameter groups retain owner-feature order before their names are qualified. Native split targets remain unresolved until replay can prove a
+unique consumed stored body; an unproved target keeps its named refusal.
+When a through-all hole's target is unread but one rebuilt entry face contains
+all resolved positions with the required inward direction, an `info` loss entry
+says "its target face is not stated in the file; Dutchman used the one face at the hole positions".
+No match or several matches remain feature refusals.
+An unread hole body target recovered from a unique input body instead adds an
+`info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
+
+Historical edge samples retain the exact stored curve and its parameter range in
+`carrier`. Circle carriers include their body and nested carrier placement; reflections
+also retain the source parameter direction. Closed-edge replay proves a circle from this
+carrier rather than fitting one through sampled points. Other evaluated carriers retain
+their own kind, so an ellipse remains distinguishable from a missing carrier.

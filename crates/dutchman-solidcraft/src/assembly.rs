@@ -1856,6 +1856,7 @@ impl Builder<'_> {
             crate::output_links::history(rows, &history, self.next_id - 1);
         }
         self.remember_sketch_outputs(&history);
+        order_component_parameters(part, &mut history.params);
         history.relocate(self.next_id - 1, component, &prefix(name), &mut self.taken);
         if rest {
             // The bodies it made are removed before the import, which takes their names.
@@ -2600,4 +2601,25 @@ mod outcome_tests {
         assert!(why.contains("Q: no SolidCraft"), "{why}");
         assert!(why.len() < 200, "{why}");
     }
+}
+
+/// Component parameter groups follow the owning feature before component renaming.
+/// Standalone history keeps its original source positions instead.
+fn order_component_parameters(part: &Model, parameters: &mut [Value]) {
+    let source = dutchman_core::design_history::parameters(&part.ir);
+    let mut ranks = BTreeMap::new();
+    for (rank, parameter) in source.iter().enumerate() {
+        if ranks.insert(parameter.entry.name.as_str(), rank).is_some() {
+            // Ambiguous source names cannot identify the mapped parameter rows.
+            return;
+        }
+    }
+    parameters.sort_by_key(|parameter| {
+        parameter
+            .get("name")
+            .and_then(Value::as_str)
+            .and_then(|name| ranks.get(name))
+            .copied()
+            .unwrap_or(usize::MAX)
+    });
 }

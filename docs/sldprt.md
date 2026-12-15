@@ -289,3 +289,16 @@ curved faces against the source. Exact curved boundaries are not guaranteed. Thi
 is not proof that a surface was tessellated: planar faces can already be present in the
 stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
 analytic surfaces from those planes.
+
+## History roots
+
+Dutchman projects the main model timeline when a SolidWorks part also has separate
+flat-pattern or cut-list trees. Side roots containing only structural nodes,
+sketches, reference geometry or flat-pattern operations do not prevent the model
+history from rebuilding. Their rows remain available for per-feature reporting;
+unsupported operands still receive a named reason, and the final geometry remains
+the fallback.
+
+An additional root containing body-producing or unknown operations prevents
+projection with a reason naming that root. Root names alone never establish that
+a tree is safe to project alongside the model timeline.

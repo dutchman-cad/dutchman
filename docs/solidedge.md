@@ -118,3 +118,6 @@ provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-fa
 selector by identity or point: `flip` switches between the face facing most upward
 and the other face. A stated source reference face therefore retains a named
 refusal rather than being discarded.
+
+The pinned design reader retains additional Solid Edge feature kinds. A kind whose
+recipe cannot yet be rebuilt remains a named history refusal with the final geometry retained.

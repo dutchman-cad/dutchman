@@ -17,6 +17,19 @@ pub(crate) fn map(
     report: &mut Report,
 ) -> Result<Value, String> {
     let (position, direction, points) = placement(feature, definition, ctx)?;
+    if definition.get("infer_target_body").and_then(Value::as_bool) == Some(true) {
+        ctx.blends.push(super::face_profile::inferred_hole_body(
+            position, direction,
+        )?);
+    }
+    if definition.get("infer_target_face").and_then(Value::as_bool) == Some(true) {
+        let placements = definition
+            .get("placements")
+            .and_then(Value::as_array)
+            .ok_or("its unstated target needs resolved placed hole positions")?;
+        ctx.blends
+            .push(super::face_profile::inferred_hole_target(placements)?);
+    }
 
     let shape = definition.get("shape").unwrap_or(&Value::Null);
     if shape.get("exit_kind").is_some_and(|v| !v.is_null()) {

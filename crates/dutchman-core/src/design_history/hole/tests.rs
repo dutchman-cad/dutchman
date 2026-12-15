@@ -566,3 +566,39 @@ fn explicit_hole_targets_require_the_complete_unique_input_body_set() {
         .unwrap_err()
         .contains("missing"));
 }
+
+#[test]
+fn unread_through_hole_targets_keep_resolved_parameter_bound_positions_for_replay() {
+    let operation = hole(bore(2.0), |v| {
+        v["targets"] = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+        v["positions"] = json!({"kind":"placed","value":[{
+            "inputs":[{"value":{"kind":"length","value":{"kind":"parameter","value":"test:design:parameter#offset"}}}],"after":[],"resolved_in":{},"resolved":xyz([3.0,4.0,10.0])}]});
+    });
+    let row = hole_row(operation);
+    assert_eq!(row["kind"], "hole");
+    assert_eq!(row["value"]["infer_target_face"], true);
+    assert_eq!(
+        row["value"]["placements"][0]["position"],
+        xyz([3.0, 4.0, 10.0])
+    );
+}
+
+#[test]
+fn unread_hole_body_target_requires_one_stored_input_body() {
+    let mut plan =
+        super::super::Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]}))
+        .unwrap();
+    let target = json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}});
+    plan.input_topologies
+        .push(json!({"input_of":"hole","bodies":["body"]}));
+    assert!(super::unread_target_body(Some(&target), "hole", &plan).unwrap());
+    plan.input_topologies[0]["bodies"] = json!([]);
+    assert!(super::unread_target_body(Some(&target), "hole", &plan)
+        .unwrap_err()
+        .contains("exactly one body"));
+    plan.input_topologies[0]["bodies"] = json!(["first", "second"]);
+    assert!(super::unread_target_body(Some(&target), "hole", &plan)
+        .unwrap_err()
+        .contains("exactly one body"));
+}

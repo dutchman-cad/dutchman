@@ -29,7 +29,8 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
             .curves
             .iter()
             .find(|curve| Some(&curve.id) == edge.curve())?;
-        let circular = circular(curve.geometry.solved()?)?;
+        let geometry = curve.geometry.solved()?;
+        let circular = circular(geometry).unwrap_or(false);
         let [a, b] = edge.param_range()?.get();
         if circular && b - a > std::f64::consts::TAU {
             return None;
@@ -51,13 +52,60 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
                 .find(|p| p.id == vertex.point)
                 .map(|p| p.position())
         };
+        let curve_carrier = carrier(geometry, transform)?;
         let sample = json!({"edge": id, "interior": placed(interior)?, "tangent": tangent,
-            "curve_kind": if circular { "circle" } else { "line" }, "faces": [], "supports": [], "start": placed(position(edge.start()?)?)?, "end": placed(position(edge.end()?)?)?});
+            "curve_kind": curve_carrier.get("kind"), "carrier": {"curve": curve_carrier, "range": [a, b]}, "faces": [], "supports": [], "start": placed(position(edge.start()?)?)?, "end": placed(position(edge.end()?)?)?});
         ctx.finish_session().ok()?;
         Some(sample)
     }))
     .ok()
     .flatten()
+}
+
+/// Keep the exact stored carrier alongside its samples. A sampled closed curve alone
+/// cannot prove a circle: an ellipse can share all three sampled positions.
+fn carrier(
+    mut geometry: &SolvedCurveGeometry,
+    mut transform: cadmpeg_ir::transform::Transform,
+) -> Option<Value> {
+    for _ in 0..64 {
+        match geometry {
+            SolvedCurveGeometry::Transformed(placed) if rigid(*placed.transform()) => {
+                transform = transform.compose(*placed.transform()).ok()?;
+                geometry = placed.basis();
+            }
+            SolvedCurveGeometry::Circle(circle) => {
+                let mut axis = transform
+                    .apply_vector(*circle.frame().axis().as_raw())?
+                    .get();
+                // A reflection reverses the oriented plane normal: retain the
+                // source parameter direction as well as its circle's locus.
+                if !transform.is_proper_rigid() {
+                    axis = cadmpeg_ir::math::Vector3::new(-axis.x, -axis.y, -axis.z);
+                }
+                return Some(json!({
+                    "kind": "circle",
+                    "center": transform.apply_point(circle.center().get())?,
+                    "axis": axis,
+                    "ref_direction": transform.apply_vector(*circle.frame().reference().as_raw())?,
+                    "radius": circle.radius().get(),
+                }));
+            }
+            _ => {
+                // Other exact carriers still distinguish a non-circle from a missing
+                // carrier. Preserve placement rather than fitting a new curve.
+                let curve = serde_json::to_value(geometry).ok()?;
+                return Some(
+                    if transform == cadmpeg_ir::transform::Transform::identity() {
+                        curve
+                    } else {
+                        json!({"kind": "transformed", "basis": curve, "transform": transform})
+                    },
+                );
+            }
+        }
+    }
+    None
 }
 
 fn circular(mut geometry: &SolvedCurveGeometry) -> Option<bool> {
@@ -86,4 +134,47 @@ fn rigid(transform: cadmpeg_ir::transform::Transform) -> bool {
         }
     }
     cadmpeg_ir::transform::Transform::affine(rows).is_some_and(|t| t.is_proper_rigid())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exact_circle_carrier_keeps_its_placement_and_radius() {
+        let curve = serde_json::from_value(json!({
+            "kind": "circle", "center": {"x": 2.0, "y": 3.0, "z": 4.0},
+            "axis": {"x": 0.0, "y": 0.0, "z": 1.0},
+            "ref_direction": {"x": 1.0, "y": 0.0, "z": 0.0}, "radius": 5.0
+        }))
+        .unwrap();
+        let placement = cadmpeg_ir::transform::Transform::affine([
+            [-1.0, 0.0, 0.0, 10.0],
+            [0.0, 1.0, 0.0, 20.0],
+            [0.0, 0.0, 1.0, 30.0],
+        ])
+        .unwrap();
+        let projected = carrier(&curve, placement).unwrap();
+        assert_eq!(projected["kind"], "circle");
+        assert_eq!(projected["center"], json!({"x":8.0,"y":23.0,"z":34.0}));
+        assert_eq!(projected["radius"], 5.0);
+        assert_eq!(projected["axis"], json!({"x":0.0,"y":0.0,"z":-1.0}));
+        assert_eq!(
+            projected["ref_direction"],
+            json!({"x":-1.0,"y":0.0,"z":0.0})
+        );
+    }
+
+    #[test]
+    fn an_exact_ellipse_is_not_projected_as_a_circle() {
+        let curve = serde_json::from_value(json!({
+            "kind":"ellipse", "center":{"x":0.0,"y":0.0,"z":0.0},
+            "axis":{"x":0.0,"y":0.0,"z":1.0},
+            "major_direction":{"x":1.0,"y":0.0,"z":0.0},
+            "major_radius":5.0,"minor_radius":3.0
+        }))
+        .unwrap();
+        let projected = carrier(&curve, cadmpeg_ir::transform::Transform::identity()).unwrap();
+        assert_eq!(projected["kind"], "ellipse");
+    }
 }

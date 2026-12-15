@@ -1570,6 +1570,7 @@ impl<'a> Context<'a> {
 
 /// The history as far as it maps, and what became of each feature.
 pub(crate) struct Mapping {
+    pub(crate) notes: Report,
     /// The replayable history, or why there is none.
     pub(crate) result: Result<History, String>,
     /// Each source feature's status, in timeline order. Every feature is looked at, also after
@@ -1786,6 +1787,7 @@ fn map_checked_until(
     }
     report.append(notes);
     let mut mapping = Mapping {
+        notes: Report::default(),
         result,
         features: features_out,
         references,
@@ -2987,13 +2989,17 @@ fn orient_unequal(
 enum Proven {
     /// The blend is proven and emitted, with `added` additional per-body operations; `flipped`
     /// when an unequal chamfer had to take SolidCraft's other face first.
-    Bodies { added: usize, flipped: bool },
+    Bodies {
+        added: usize,
+        flipped: bool,
+    },
     /// A sweep path bound to the unique earlier body carrying all its edges.
     Path,
     /// A face profile's sketch rewritten on the other side of its plane, if it had to be.
     Sketch(Option<Value>),
     /// A hole axis signed to enter the proven face.
     Hole(sketch::V3),
+    InferredHole(String),
 }
 
 /// `replay` of the history at `steps` for proving `blends`, with SolidCraft's faces when one of
@@ -3005,9 +3011,9 @@ fn replay_for(
     steps: &[u64],
     blends: &[blend::Pending],
 ) -> Replayed {
-    let needed = blends
-        .iter()
-        .any(|pending| pending.face.is_some() || pending.needs_faces());
+    let needed = blends.iter().any(|pending| {
+        pending.face.as_ref().is_some_and(|f| !f.inferred_body) || pending.needs_faces()
+    });
     let optional = !needed && blends.iter().any(blend::Pending::may_use_faces);
     let replayed = replay(history, steps, needed || optional);
     if optional && replayed.is_err() {
@@ -3108,6 +3114,9 @@ pub(crate) fn prove_blends(
                                 Ok(Proven::Bodies { added, flipped })
                             },
                         ),
+                        Some(face) if face.inferred_target => {
+                            face_profile::infer_hole_target(face, before).map(Proven::InferredHole)
+                        }
                         Some(face) => face_profile::prove_for_outcome(
                             face,
                             before,
@@ -3243,6 +3252,32 @@ pub(crate) fn prove_blends(
                         step = 0;
                     }
                 }
+            }
+            Ok(Proven::InferredHole(body)) => {
+                let target = history
+                    .features
+                    .get_mut(pending.feature.saturating_add(inserted))
+                    .and_then(Value::as_object_mut);
+                if let Some(fields) = target {
+                    fields.insert("body".to_owned(), json!(body));
+                }
+                if index.saturating_add(1) < blends.len() {
+                    let remaining: Vec<u64> = after
+                        .iter()
+                        .skip(index.saturating_add(1))
+                        .flatten()
+                        .copied()
+                        .collect();
+                    let later = blends.get(index.saturating_add(1)..).unwrap_or_default();
+                    replayed = replay_for(&mut replay, history, &remaining, later);
+                    step = 0;
+                }
+                let note = if pending.face.as_ref().is_some_and(|f| f.inferred_body) {
+                    "its target body is not stated in the file; Dutchman used the only body at this point"
+                } else {
+                    "its target face is not stated in the file; Dutchman used the one face at the hole positions"
+                };
+                mapping.notes.push(Severity::Info, &pending.subject, note);
             }
             Ok(Proven::Hole(direction)) => {
                 let target = history
@@ -5658,13 +5693,13 @@ mod tests {
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["design"]["containers"][0]["value"]["members"] = json!([
             {"kind":"feature","value":design::feature_id(1)},
-            {"kind":"container","value":"synthetic:group"},
+            {"kind":"container","value":"synthetic:design:container#group"},
             {"kind":"feature","value":design::feature_id(3)}]);
         wire["design"]["containers"]
             .as_array_mut()
             .unwrap()
             .push(json!({
-            "kind":"unordered","value":{"id":"synthetic:group","kind":"group",
+            "kind":"unordered","value":{"id":"synthetic:design:container#group","kind":"group",
                 "members":[{"kind":"feature","value":design::feature_id(2)}]}}));
         model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
         let mapping = map(

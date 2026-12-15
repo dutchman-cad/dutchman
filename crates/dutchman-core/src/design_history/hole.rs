@@ -44,13 +44,36 @@ pub(super) fn project(
     binder: &Binder<'_>,
 ) -> Projection {
     refuse_stated(operation, HOLE_KEYS, &[("series", "a series of stages")])?;
+    // Recover an explicitly unread target only with unique input-body or
+    // rebuilt entry-face proof, never by selecting every input body.
+    let infer_body = unread_target_body(operation.get("targets"), feature, plan)?;
+    let infer_target = !infer_body
+        && operation.pointer("/targets/kind").and_then(Value::as_str) == Some("selected")
+        && operation
+            .pointer("/targets/picks/kind")
+            .and_then(Value::as_str)
+            == Some("unread")
+        && operation
+            .pointer("/targets/at/kind")
+            .and_then(Value::as_str)
+            == Some("input")
+        && operation.pointer("/positions/kind").and_then(Value::as_str) == Some("placed")
+        && operation.pointer("/shape/kind").and_then(Value::as_str) == Some("bore")
+        && operation.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
+        && operation.get("start").is_none_or(Value::is_null);
     if let Some(targets) = operation
         .get("targets")
-        .filter(|targets| super::ops::stated(targets))
+        .filter(|targets| !infer_target && !infer_body && super::ops::stated(targets))
     {
         super::ops::all_input_bodies(targets, feature, plan)?;
     }
     let mut row = Map::new();
+    if infer_body {
+        row.insert("infer_target_body".to_owned(), json!(true));
+    }
+    if infer_target {
+        row.insert("infer_target_face".to_owned(), json!(true));
+    }
     let mut dependencies = Vec::new();
     let direction = direction(operation.get("direction"))?;
     let positions = operation.get("positions").ok_or("it states no positions")?;
@@ -839,3 +862,32 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
 
 #[cfg(test)]
 mod tests;
+
+/// Unread body operands may use only the one body of a unique stored input state.
+fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Result<bool, String> {
+    let Some(targets) = targets else {
+        return Ok(false);
+    };
+    if targets.pointer("/kind").and_then(Value::as_str) != Some("selected")
+        || targets.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("unread")
+    {
+        return Ok(false);
+    }
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature));
+    let Some(state) = states.next() else {
+        return Ok(false);
+    };
+    if states.next().is_some() {
+        return Err(
+            "its target body is not stated in the file; its input body state is ambiguous".into(),
+        );
+    }
+    match state.get("bodies").and_then(Value::as_array).map(Vec::as_slice) {
+        Some([body]) if body.is_string() => Ok(true),
+        _ => Err("its target body is not stated in the file; exactly one body must exist before the hole".into()),
+    }
+}

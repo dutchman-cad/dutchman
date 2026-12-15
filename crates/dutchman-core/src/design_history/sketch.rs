@@ -48,6 +48,7 @@ impl<'a> Sketches<'a> {
             let selections = operation
                 .get("profile")
                 .into_iter()
+                .chain(operation.pointer("/kind/value/profile"))
                 .chain(rows(operation, "sections").filter_map(|section| section.get("form")));
             for selection in selections {
                 for pick in rows(selection.get("picks").unwrap_or(&Value::Null), "value") {

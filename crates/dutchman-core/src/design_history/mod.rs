@@ -490,6 +490,18 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     let mut bound = BTreeSet::new();
     for row in &mut out.features {
         if let Some(id) = row.get("id").and_then(Value::as_str) {
+            // Sketches and datums can have evaluated snapshots, but cannot make bodies.
+            // A missing preceding snapshot must not turn an inherited body into their output.
+            let inherited_snapshot = row
+                .pointer("/definition/value/kind")
+                .and_then(Value::as_str)
+                == Some("sketch")
+                || plan
+                    .features
+                    .get(id)
+                    .and_then(|feature| feature.pointer("/definition/operation/kind"))
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| matches!(kind, "sketch" | "datum"));
             // Stored geometry names the bodies it holds in its own operation.
             let held = plan
                 .features
@@ -509,7 +521,13 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                         .collect::<Vec<_>>()
                 });
             let named = held.is_none();
-            let mut outputs = held.unwrap_or_else(|| outputs_index.final_outputs(id));
+            let mut outputs = held.unwrap_or_else(|| {
+                if inherited_snapshot {
+                    Vec::new()
+                } else {
+                    outputs_index.final_outputs(id)
+                }
+            });
             if named && outputs.is_empty() {
                 outputs = outputs_index.named_outputs(id);
                 if plan

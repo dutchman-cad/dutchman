@@ -127,6 +127,13 @@ fn onshape(model: &Model) -> Vec<DesignParameter> {
 }
 
 fn design(model: &Model) -> Vec<DesignParameter> {
+    let positions: BTreeMap<&str, u32> = model
+        .ir
+        .design
+        .parameters
+        .iter()
+        .filter_map(|parameter| Some((parameter.id.as_str(), parameter.position?)))
+        .collect();
     dutchman_core::design_history::parameters(&model.ir)
         .into_iter()
         .enumerate()
@@ -145,11 +152,15 @@ fn design(model: &Model) -> Vec<DesignParameter> {
             });
             let retain_without_sketches =
                 parameter.owner.is_none() && parameter.retain_without_sketches;
+            let ordinal = positions
+                .get(parameter.id.as_str())
+                .copied()
+                .unwrap_or_else(|| u32::try_from(ordinal).unwrap_or(u32::MAX));
             DesignParameter {
                 id: Id(parameter.id),
                 owner: parameter.owner.map(Id),
                 owner_name: entry.feature,
-                ordinal: u32::try_from(ordinal).unwrap_or(u32::MAX),
+                ordinal,
                 cell: parameter.cell,
                 name: entry.name,
                 expression: entry.expression,

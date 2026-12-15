@@ -36,6 +36,10 @@ pub(super) fn project(
                 let targets = if label == "split_face" {
                     historical(row.get("targets"), feature, plan)
                         .unwrap_or_else(|_| json!({"kind":"unresolved"}))
+                } else if unresolved_native(row.get("targets")) {
+                    // The mapper requires one uniquely consumed stored body before
+                    // replaying an unresolved target; preserve that proof path.
+                    json!({"kind":"native"})
                 } else {
                     let bodies = selection(row.get("targets"))?;
                     if let Some(state) = plan.input_topologies.iter().find(|state| {
@@ -408,6 +412,39 @@ pub(super) fn selection(value: Option<&Value>) -> Result<Vec<String>, String> {
 fn named(value: Option<&Value>, expected: &str) -> Result<Vec<String>, String> {
     named_with_resolved_native(value, expected, false)
 }
+fn unresolved_native(selection: Option<&Value>) -> bool {
+    let Some(selection) = selection else {
+        return false;
+    };
+    if serde_json::from_value::<cadmpeg_ir::design::selection::OrderedSelection>(selection.clone())
+        .is_err()
+    {
+        return false;
+    }
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.as_object().is_none_or(|fields| {
+            fields
+                .keys()
+                .any(|key| !matches!(key.as_str(), "at" | "picks"))
+        })
+    {
+        return false;
+    }
+    let Some([pick]) = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return false;
+    };
+    pick.pointer("/target/kind").and_then(Value::as_str) == Some("native")
+        && pick.as_object().is_some_and(|fields| fields.len() == 1)
+        && pick
+            .pointer("/target/value")
+            .and_then(Value::as_object)
+            .is_some_and(|fields| fields.is_empty())
+}
+
 fn named_with_resolved_native(
     value: Option<&Value>,
     expected: &str,
@@ -567,7 +604,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .ok_or("its split target kind is missing")?;
     let label = match target_kind {
-        "body" => "split_body",
+        "body" | "native" => "split_body",
         "face" => "split_face",
         _ => return Err("its split targets are not supported yet".into()),
     };
@@ -604,6 +641,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
             }
             json!({"kind":"sketch","value":sketches.first()})
         }
+        "native" => return Err("a native splitting tool is not supported yet".into()),
         _ if label == "split_face" => json!({"kind":"unsupported"}),
         _ => return Err("its splitting tool is not supported yet".into()),
     };

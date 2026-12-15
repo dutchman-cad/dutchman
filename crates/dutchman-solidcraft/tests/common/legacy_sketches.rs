@@ -528,6 +528,21 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
             super::outputs::capture_checkpoint(feature, &mut records);
         }
         if history.is_some() {
+            // A produced capture is independent of a later input snapshot at
+            // the same timeline boundary. Keep a tool result even when the
+            // fixture did not already have one to replace.
+            let tool_of = json!({"kind":"tool","value":feature["id"]});
+            if !evaluations
+                .iter()
+                .any(|evaluation| evaluation["of"] == tool_of)
+            {
+                let key = feature["id"].as_str().unwrap_or("output").replace('#', "_");
+                let mut captured_delta = delta.clone();
+                captured_delta["records"] = records.clone();
+                evaluations.push(json!({"id":format!("test:captured-tool:evaluation#{key}"),
+                    "scope":scope,"of":tool_of,"status":"current",
+                    "content":{"base":{"kind":"empty"},"delta":captured_delta}}));
+            }
             // An explicitly captured base output supersedes the shorthand final-body
             // cache too; it must never be mistaken for a base holding final geometry.
             for evaluation in &mut evaluations {

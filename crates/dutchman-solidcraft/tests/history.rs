@@ -1730,6 +1730,22 @@ fn convert(model: &Model, writer: &SolidCraftWriter) -> (Value, Report) {
     (document, report)
 }
 
+// Compact state diagnostics for captured-body replay failures.
+fn capture_summary(model: &Model) -> Value {
+    json!(model
+        .ir
+        .design
+        .evaluations
+        .iter()
+        .map(|evaluation| {
+            let row = serde_json::to_value(evaluation).unwrap();
+            json!({"id":row["id"],"scope":row["scope"],"of":row["of"],
+            "bodies":row.pointer("/content/delta/records/bodies").and_then(Value::as_array)
+                .into_iter().flatten().map(|body| body["id"].clone()).collect::<Vec<_>>()})
+        })
+        .collect::<Vec<_>>())
+}
+
 fn history_line(report: &Report) -> String {
     report
         .losses()
@@ -4670,6 +4686,10 @@ fn a_hole_on_a_historical_plane_the_cube_never_had_is_refused() {
         for key in ["start", "interior", "end"] {
             row[key]["z"] = json!(4.0);
         }
+        // Move the exact stored line with its samples: the synthetic input is
+        // a different plane, rather than samples contradicting the old plane.
+        assert_eq!(row["carrier"]["curve"]["kind"], "line");
+        row["carrier"]["curve"]["origin"]["z"] = json!(4.0);
     }
     let model = Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
@@ -9829,14 +9849,22 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
     assert!(first.get("_step").is_none() && first.get("_bodies").is_none());
     // A second history body for the same base feature leaves it unclear which is its own.
     let mut doubled = based_cube_changed_later(true);
-    let wire = dutchman_core::ir_wire::to_value(&doubled.ir).unwrap();
-    doubled = with_alternative_capture(
-        &doubled,
-        wire["model"]["history_bodies"][0]["produced_by"]
-            .as_str()
-            .unwrap(),
-        &wire["model"]["history_bodies"][0]["topology"],
-    );
+    // Captures now live in anchored evaluations, not a model.history_bodies arena.
+    // Read the same base feature's captured geometry before adding an alternative.
+    let producer = "f3d:model:feature#1";
+    let states = dutchman_core::design_history::states::StateIndex::new(&doubled.ir);
+    let captured = states.made_by(producer).into_iter().next().unwrap();
+    let records = states.topology(&captured).unwrap();
+    let body = records
+        .bodies
+        .iter()
+        .find(|body| body.id.as_str() == captured.id)
+        .unwrap();
+    let mut topology = serde_json::to_value(&records).unwrap();
+    topology.as_object_mut().unwrap().remove("bodies");
+    topology["body"] = serde_json::to_value(body).unwrap();
+    drop(states);
+    doubled = with_alternative_capture(&doubled, producer, &topology);
     let (_, report) = convert(&doubled, &writer);
     assert!(base(&report)
         .reason
@@ -15405,21 +15433,42 @@ fn a_split_with_a_native_target_splits_the_body_it_consumed() {
         .filter(|f| f["type"] == "import" && f["suppressed"] == false)
         .collect();
     assert_eq!(imports.len(), 1, "{features:?}\n{}", history_line(&report));
-    let split = features.iter().find(|f| f["type"] == "split").unwrap();
+    let split = features
+        .iter()
+        .find(|f| f["type"] == "split")
+        .unwrap_or_else(|| {
+            panic!(
+                "{features:?}\n{}\n{:?}\nCaptures: {}",
+                history_line(&report),
+                report.losses(),
+                capture_summary(&model)
+            )
+        });
     assert_eq!(split["body"], imports[0]["body_names"][0]);
 }
 
 #[test]
 fn a_split_of_a_base_features_body_does_not_import_it_twice() {
     let writer = split_writer();
-    let (document, report) = convert(&split_of_a_based_cube(), &writer);
+    let model = split_of_a_based_cube();
+    let (document, report) = convert(&model, &writer);
     let features = document["features"].as_array().unwrap();
     let imports: Vec<&Value> = features
         .iter()
         .filter(|f| f["type"] == "import" && f["suppressed"] == false)
         .collect();
     assert_eq!(imports.len(), 1, "{features:?}\n{}", history_line(&report));
-    let split = features.iter().find(|f| f["type"] == "split").unwrap();
+    let split = features
+        .iter()
+        .find(|f| f["type"] == "split")
+        .unwrap_or_else(|| {
+            panic!(
+                "{features:?}\n{}\n{:?}\nCaptures: {}",
+                history_line(&report),
+                report.losses(),
+                capture_summary(&model)
+            )
+        });
     assert_eq!(split["body"], imports[0]["body_names"][0]);
 }
 
@@ -16946,6 +16995,10 @@ fn multibody_blend(kind: &str, dimension: Value) -> Model {
     lower["start"]["z"] = json!(-10.0);
     lower["end"]["z"] = json!(0.0);
     lower["interior"]["z"] = json!(-5.0);
+    // The copied input edge is translated along with its exact carrier.
+    assert_eq!(lower["carrier"]["curve"]["kind"], "line");
+    let origin_z = lower["carrier"]["curve"]["origin"]["z"].as_f64().unwrap();
+    lower["carrier"]["curve"]["origin"]["z"] = json!(origin_z - 10.0);
     state["edge_geometry"].as_array_mut().unwrap().push(lower);
     // A later blend proves that replay refreshes after the split. Its untouched edge
     // on the upper prism still has the original input geometry.
