@@ -973,6 +973,9 @@ parameter edits, particularly named sketch constraint expressions and object-lab
   brings in at most 1,000 part files and 100,000 placements, nested at most 32 deep. Each
   SolidCraft check stops after `verify_timeout` seconds. A message over 1 MiB is answered
   with an error and skipped.
+
+  Files beyond the 10,000-file cap receive failure reports. Split larger batches into
+  separate folders of at most 10,000 files and run each folder separately.
 - **Hostile files.** A damaged or unexpected file comes back as an error report, never as a
   crash of the server.
 

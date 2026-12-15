@@ -572,6 +572,8 @@ A bend without its mapped attached plate remains blocked.
 - Many files or a folder: `convert_all` with `inputs` and `out_dir`. One failure does not stop
   the rest; the call is an error when any file failed, and each file has its own report in
   `results`.
+  One batch accepts at most 10,000 files; excess files receive failure reports. Split
+  larger batches into separate folders of at most 10,000 files and run each separately.
   Designs and the default log go inside `out_dir`; optional `journal`, `report_anon`, and
   `report_key` files go to their specified paths, which may be outside it.
 - `solidcraft_version: "0.25.1"` (CLI `--solidcraft-version 0.25.1` on `convert`,

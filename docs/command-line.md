@@ -420,6 +420,9 @@ It takes the same options as
 `dutchman.convert/1` report per file. One run converts at most 10,000 files and searches
 folders at most 32 levels deep.
 
+Files beyond the 10,000-file cap receive failure reports. Split larger batches into
+separate folders of at most 10,000 files and run each folder separately.
+
 Folder paths are relative to each input folder: `in/ProjectA/part.f3d` writes
 `out/ProjectA/part.sc`. Linked design companions are written beside that design.
 Same-named files in different subfolders keep their own paths. Output names that
