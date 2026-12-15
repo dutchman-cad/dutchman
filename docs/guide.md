@@ -1707,11 +1707,11 @@ the review identifies those files rather than silently sending only their summar
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
 
-Explicit diagnostic memory limits must fit in 64-bit bytes and must not exceed
-installed RAM when its size is known. If RAM size is unavailable, only the numeric
-bounds are checked. Limits are ceilings, not allocations. CLI `--memory-limit`
+Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
+RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
 uses decimal GB, accepts fractions, and truncates fractional bytes; values below
 one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
 requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
-Neither alias wins: supplying both non-null values is refused, even if they agree.
+When both aliases are supplied, non-null `memory_mb` wins and `memory_limit_mb` is
+ignored. If `memory_mb` is absent or null, `memory_limit_mb` is used.
 Errors name the option so you can choose a smaller or supported value.

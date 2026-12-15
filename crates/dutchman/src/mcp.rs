@@ -185,11 +185,8 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                         "memory_limit_mb is too large",
                         "memory_mb must be a whole number of at least 1",
                         "memory_mb must be at least 256",
-                        "Choose memory_mb or memory_limit_mb, not both",
                         "memory_mb is too large; choose a smaller limit",
                         "memory_limit_mb is too large; choose a smaller limit",
-                        "memory_mb exceeds installed memory; choose a smaller limit",
-                        "memory_limit_mb exceeds installed memory; choose a smaller limit",
                         "neighbors must be true or false", "neighbours must be true or false"];
                     let message = if safe.contains(&message.as_str()) { &message } else {
                         "The diagnostic step could not finish. Check the arguments and local diagnose folder, then retry; no file was sent."
@@ -444,7 +441,7 @@ fn tools() -> Value {
     compare_properties.remove("out");
     compare_properties.insert(
         "memory_limit_mb".into(),
-        json!({"type":"integer","minimum":1,"description":"Alias of memory_mb; choose one."}),
+        json!({"type":"integer","minimum":1,"description":"Alias of memory_mb; memory_mb takes precedence when non-null."}),
     );
     let mut listed = json!([
         {
@@ -568,13 +565,6 @@ fn diagnostic_settings(arguments: &Arguments) -> Result<crate::diagnose::Setting
             crate::diagnose::parse_duration(&seconds.to_string())?
         };
     }
-    if arguments.get("memory_mb").is_some_and(|v| !v.is_null())
-        && arguments
-            .get("memory_limit_mb")
-            .is_some_and(|v| !v.is_null())
-    {
-        return Err("Choose memory_mb or memory_limit_mb, not both".into());
-    }
     let key = if arguments.get("memory_mb").is_some_and(|v| !v.is_null()) {
         "memory_mb"
     } else {
@@ -587,7 +577,7 @@ fn diagnostic_settings(arguments: &Arguments) -> Result<crate::diagnose::Setting
         let bytes = (mb.get() as u64)
             .checked_mul(1 << 20)
             .ok_or_else(|| format!("{key} is too large; choose a smaller limit"))?;
-        settings.memory_limit = Some(crate::diagnostics::validate_memory_limit(bytes, key)?);
+        settings.memory_limit = Some(bytes);
     }
     if arguments.get("step_path").is_some_and(|v| !v.is_null()) {
         settings.step_path = Some(path(arguments, "step_path")?);
@@ -1117,7 +1107,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_limits_reject_bad_numbers_and_alias_conflicts() {
+    fn memory_limits_reject_bad_numbers() {
         for key in ["memory_mb", "memory_limit_mb"] {
             for value in [
                 json!(0),
@@ -1131,13 +1121,32 @@ mod tests {
                 assert!(error.contains(key), "{error}");
             }
         }
-        for (a, b) in [(512, 512), (512, 1024)] {
-            let arguments = json!({"memory_mb": a, "memory_limit_mb": b});
-            let error = diagnostic_settings(arguments.as_object().unwrap())
-                .err()
-                .unwrap();
-            assert!(error.contains("memory_mb") && error.contains("memory_limit_mb"));
+    }
+
+    #[test]
+    fn memory_limits_preserve_large_ceilings_and_alias_precedence() {
+        for key in ["memory_mb", "memory_limit_mb"] {
+            // Well above installed RAM: a limit is a ceiling, not an allocation.
+            let arguments = Arguments::from_iter([(key.to_owned(), json!(1_u64 << 40))]);
+            let settings = diagnostic_settings(&arguments).unwrap();
+            assert_eq!(settings.memory_limit, Some(1_u64 << 60));
         }
+        for arguments in [
+            json!({"memory_mb": 512, "memory_limit_mb": 1024}),
+            json!({"memory_mb": 512, "memory_limit_mb": 512}),
+            json!({"memory_mb": 512, "memory_limit_mb": -1}),
+        ] {
+            let settings = diagnostic_settings(arguments.as_object().unwrap()).unwrap();
+            assert_eq!(settings.memory_limit, Some(512 << 20));
+        }
+        let arguments = json!({"memory_mb": null, "memory_limit_mb": 1024});
+        let settings = diagnostic_settings(arguments.as_object().unwrap()).unwrap();
+        assert_eq!(settings.memory_limit, Some(1024 << 20));
+        let arguments = json!({"memory_mb": 0, "memory_limit_mb": 1024});
+        let error = diagnostic_settings(arguments.as_object().unwrap())
+            .err()
+            .unwrap();
+        assert!(error.contains("memory_mb"));
     }
 
     #[test]
@@ -1152,7 +1161,6 @@ mod tests {
         }
         for arguments in [
             json!({"time_limit": u64::MAX}),
-            json!({"memory_mb": 512, "memory_limit_mb": 512}),
             json!({"memory_mb": 255}),
         ] {
             assert!(diagnostic_settings(arguments.as_object().unwrap()).is_err());
@@ -1597,7 +1605,7 @@ fn diagnostic_tools() -> Vec<Value> {
         if matches!(name,"diagnose" | "diagnose_narrow") {
             properties.insert("step_path".into(),json!({"type":"string","description":"Matching STEP export; otherwise a same-name adjacent export is found."}));
             properties.insert("part".into(),json!({"type":"integer","minimum":1,"description":"Anonymous report target."}));
-            properties.insert("memory_mb".into(),json!({"type":"integer","minimum":256,"description":"Alias of memory_limit_mb; choose one."}));
+            properties.insert("memory_mb".into(),json!({"type":"integer","minimum":256,"description":"Alias of memory_limit_mb; memory_mb takes precedence when non-null."}));
         }
         if name == "diagnose" { properties.insert("narrow".into(),json!({"type":"boolean","default":false})); }
         json!({"name": name, "description": format!("{description} Results carry no names, paths, or geometry."),

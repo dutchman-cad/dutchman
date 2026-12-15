@@ -1494,10 +1494,7 @@ fn diagnose_settings(
         if bytes < 1.0 || bytes >= u64::MAX as f64 {
             return Err("--memory-limit must allow at least one byte and fit in 64 bits".into());
         }
-        settings.memory_limit = Some(dutchman::diagnostics::validate_memory_limit(
-            bytes as u64,
-            "--memory-limit",
-        )?);
+        settings.memory_limit = Some(bytes as u64);
     }
     Ok(settings)
 }
@@ -2304,6 +2301,9 @@ mod output_tests {
         let settings =
             diagnose_settings(None, Some(0.0000015), ConvertOptions::default()).unwrap();
         assert_eq!(settings.memory_limit, Some(1500));
+        // A ceiling above installed RAM does not reserve or allocate that memory.
+        let settings = diagnose_settings(None, Some(1e10), ConvertOptions::default()).unwrap();
+        assert_eq!(settings.memory_limit, Some(10_000_000_000_000_000_000));
     }
 
     #[test]
