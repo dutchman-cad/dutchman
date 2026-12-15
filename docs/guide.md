@@ -1720,3 +1720,9 @@ are editable.
 
 Design part, body, and feature names retain their Unicode spelling, including emoji
 and combining marks. The `layers` text table aligns columns by display width.
+
+When checking a conversion or running `doctor`, a SolidCraft CLI below 0.18.2 or
+above the newest supported minor produces an advisory with the full discovered
+version, supported range, and recovery steps. Install a supported SolidCraft for
+an older CLI. For a newer CLI, choose a supported CLI or update Dutchman.
+The advisory does not change the selected output target or block a newer CLI.
