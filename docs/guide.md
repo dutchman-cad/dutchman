@@ -1727,3 +1727,6 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+If a CATPart file looks incomplete, open it in CATIA and save it again, then retry
+conversion. Dutchman gives this advice when cadmpeg reports an unreadable CATPart
+container; unsupported capabilities still retain cadmpeg's explanation.

@@ -522,3 +522,6 @@ No modified native files are stored.
 The `assembly::solidworks` missing-part regression builds minimal synthetic CADIR references
 in code and uses empty placeholder paths with a test decoder returning `solidworks_cube.sldprt`.
 It adds no native assembly fixture or third-party design.
+CATPart recovery tests cut the synthetic `V5_CFV2` signature above at every byte and
+replace each header byte with zero in memory. They contain no design data and add no
+native files. A complete public CATPart fixture is not present in this worktree.
