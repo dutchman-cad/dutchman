@@ -221,7 +221,10 @@ fn totals_keep_zero_categories_and_count_retained_outcomes() {
 #[test]
 fn saved_reports_preserve_csv_fields_and_markdown_rows() {
     let folder = tempfile::tempdir().unwrap();
-    let names = ["z, \"plate\" | top\nsecond", "a, \"bracket\" | side\r\nnext"];
+    let names = [
+        "z, \"plate\" | top\nsecond",
+        "a, \"bracket\" | side\r\nnext",
+    ];
     let reasons = [
         "Cannot rebuild, \"edge\" | round\nTry another target.",
         "Missing, \"face\" | support\r\nChoose geometry only.",
@@ -287,7 +290,11 @@ with open(sys.argv[1], encoding='utf-8', newline='') as stream:
     let md_path = folder.path().join("dutchman-batch-report.md");
     let md = std::fs::read_to_string(&md_path).unwrap();
     let table: Vec<_> = md.lines().filter(|line| line.starts_with('|')).collect();
-    assert_eq!(table.len(), 4, "one header, one separator, and two file rows");
+    assert_eq!(
+        table.len(),
+        4,
+        "one header, one separator, and two file rows"
+    );
     assert_eq!(
         table[0],
         "| Input path | Output path | Outcome | First reason |"
