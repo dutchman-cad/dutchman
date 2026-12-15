@@ -257,3 +257,68 @@ impl Parser<'_> {
         Ok(word)
     }
 }
+
+/// Only same-document or version-pinned imported tables are available before the first local feature.
+/// The unreferenced table is a final-state snapshot, not an initial environment.
+pub(super) fn imported_parameters(snapshot: &Value) -> Mapping<Vec<Value>> {
+    let tables = snapshot
+        .as_array()
+        .filter(|v| v.len() <= super::ROWS)
+        .ok_or("the variable snapshot table count is not supported yet")?;
+    let mut parameters = Vec::new();
+    let mut names = BTreeSet::new();
+    for table in tables {
+        let Some(reference) = table
+            .get("variableStudioReference")
+            .filter(|v| !v.is_null())
+        else {
+            continue;
+        };
+        if super::text(reference, "referenceElementId")?.is_empty() {
+            return Err("an imported Variable Studio has no source element".into());
+        }
+        // Empty identifiers are the REST representation of a same-document import.
+        // `text` deliberately rejects empty strings, so it is not appropriate
+        // for these two discriminators. Missing/non-string fields still refuse.
+        let document = reference
+            .get("referenceDocumentId")
+            .and_then(Value::as_str)
+            .ok_or("the Variable Studio document discriminator is missing or not a string")?;
+        let version = reference
+            .get("referenceVersionId")
+            .and_then(Value::as_str)
+            .ok_or("the Variable Studio version discriminator is missing or not a string")?;
+        if !document.is_empty() && version.is_empty() {
+            return Err(
+                "an external Variable Studio has no version pin; fetch a version-pinned snapshot"
+                    .into(),
+            );
+        }
+        for variable in super::rows(table, "variables")? {
+            if parameters.len() >= super::ROWS {
+                return Err("the imported variable count exceeds the row limit".into());
+            }
+            let name = super::text(variable, "name")?;
+            if name.is_empty() || !names.insert(name.to_owned()) {
+                return Err("the imported variable names are empty or repeated; this environment is not supported yet".into());
+            }
+            let (dimension, kind) = match super::text(variable, "type")? {
+                "LENGTH" => (Dimension::Length, "length"),
+                "ANGLE" => (Dimension::Angle, "angle"),
+                "NUMBER" => (Dimension::Scalar, "real"),
+                _ => return Err("this imported variable type is not supported yet".into()),
+            };
+            let evaluated = evaluate(
+                super::text(variable, "value")?,
+                dimension,
+                &History::default(),
+                &BTreeSet::new(),
+            )?;
+            parameters.push(serde_json::json!({"id":super::id("parameter", &format!("imported-variable/{name}")),
+                "ordinal":parameters.len(),"name":name,"expression":evaluated.expression,
+                "value":{"kind":kind,"value":evaluated.value},"dependencies":[],
+                "properties":{"retain_without_sketches":"true","display_unit":evaluated.display_unit.unwrap_or_default()}}));
+        }
+    }
+    Ok(parameters)
+}

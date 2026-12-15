@@ -816,26 +816,73 @@ impl State {
     }
 
     pub(super) fn selection(&self, feature: &Value, key: &str, kind: &str) -> Mapping<Value> {
-        let mut selected = BTreeSet::new();
+        let mut selected = BTreeMap::new();
         for query in queries(feature, key)? {
             let ids = rows(query, "deterministicIds")?;
             if ids.is_empty() {
                 return Err("query strings without deterministic ids are not supported yet".into());
             }
-            for entry in ids {
+            let face_picks = kind == "edges"
+                && feature.get("featureType").and_then(Value::as_str) == Some("fillet");
+            let leaves = face_picks
+                .then(|| super::query::resolved_leaves(query).ok())
+                .flatten();
+            for (index, entry) in ids.iter().enumerate() {
                 let native = entry.as_str().ok_or("a deterministic id is not a string")?;
-                let exists = if kind == "edges" {
-                    self.edges.contains_key(native)
+                let face_pick = leaves
+                    .as_ref()
+                    .filter(|leaves| leaves.len() == ids.len())
+                    .and_then(|leaves| leaves.get(index))
+                    .is_some_and(|leaf| {
+                        leaf.get("entityType").and_then(Value::as_str) == Some("FACE")
+                    });
+                let mut targets = Vec::new();
+                if face_pick {
+                    let face = self.faces.get(native).ok_or_else(|| {
+                        format!(
+                        "deterministic face id {native} is absent at this feature's rollback index"
+                    )
+                    })?;
+                    let mut boundary = BTreeSet::new();
+                    for lp in rows(face, "loops")? {
+                        for coedge in rows(lp, "coedges")? {
+                            let edge = text(coedge, "edgeId")?;
+                            if !boundary.insert(edge) {
+                                return Err("fillet face picks with repeated seam coedges are not supported yet".into());
+                            }
+                            if boundary.len() > super::ROWS {
+                                return Err(
+                                    "the fillet face boundary exceeds the selection limit".into()
+                                );
+                            }
+                            targets.push(edge);
+                        }
+                    }
+                    if targets.is_empty() {
+                        return Err("the selected fillet face has no stored boundary edges".into());
+                    }
                 } else {
-                    self.faces.contains_key(native)
-                };
-                if !exists {
-                    return Err(format!(
-                        "deterministic {kind} id {native} is absent at this feature's rollback index"
-                    ));
+                    targets.push(native);
                 }
-                if !selected.insert(native) {
-                    return Err("a deterministic selection repeats an id".into());
+                for target in targets {
+                    // Always resolve in this feature's rollback table, never final topology.
+                    let entity = if kind == "edges" {
+                        self.edges.get(target)
+                    } else {
+                        self.faces.get(target)
+                    }.ok_or_else(|| format!(
+                        "deterministic {kind} id {target} is absent at this feature's rollback index"
+                    ))?;
+                    if super::query::new_selection(
+                        selected.get(target).copied(),
+                        entity,
+                        "a deterministic selection repeats an id with different resolved entities",
+                    )? {
+                        if selected.len() >= super::ROWS {
+                            return Err("the deterministic selection exceeds the row limit".into());
+                        }
+                        selected.insert(target, entity);
+                    }
                 }
             }
         }
@@ -843,7 +890,7 @@ impl State {
         value
             .as_object_mut()
             .ok_or("selection is missing")?
-            .insert(kind.into(), json!(selected));
+            .insert(kind.into(), json!(selected.keys().collect::<Vec<_>>()));
         Ok(json!({"kind": "historical", "value": value}))
     }
     pub(super) fn tangent_chain(&self, selection: &Value) -> Mapping<Value> {

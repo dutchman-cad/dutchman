@@ -2107,12 +2107,6 @@ sketch-information record, with that record as its subject. `onshape/design.oper
 identifies a native design timeline member whose decoded operation remains in model history.
 Both are Degraded losses at stage `map`; report fields and schema versions are unchanged.
 
-Appearance bindings scoped to one placed instance or an evaluation state use
-`dutchman/appearance.other`; their message names the unsupported scope. Scoped
-source attributes are dropped with subject `attributes` and a message naming
-that scope. Neither assignment is applied to the shared component definition.
-No report fields or schema versions change.
-
 The desktop secondary buttons are **Review and send report** (review before direct cloud upload)
 and **File a GitHub issue ↗** (a public issue under the user’s GitHub name).
 
@@ -2596,6 +2590,15 @@ the detail lists the option keys.
 Onshape losses may include `onshape/in-tree-reader` (informational): cadmpeg refused
 the bundle dialect or capability, and the legacy Part Studio reader was attempted.
 The detail includes the codec’s refusal reason, even if the fallback also fails.
+
+The loss code `onshape/sketch.text-not-supported` reports skipped Onshape sketch
+text entities. Other solved entities in the sketch remain available for history.
+
+`onshape/sketch-region.crossing-order-assumed` records a fallback for circular
+trim vertices with two solved crossings and no stored crossing order. Crossings
+are sorted by canonical circle angle in [0, 2π): side +1 selects the lower angle,
+side -1 the higher. Region closure and geometry checks still apply; the loss
+identifies this assumed reading even when later region recovery refuses it.
 
 Doctor file summaries also include `solidcraft_notice`: a compatibility advisory string, or null when no advisory applies.
 
