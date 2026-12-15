@@ -1,5 +1,9 @@
 # Getting started
 
+DXF and DWG inputs receive a report, but reading their sheets is not supported yet,
+so no drawing is written. These reports identify the format; they do not count
+DXF entities yet.
+
 Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
 `product-<n>` ids in file order), keeping product names unchanged. Partial history
 imports are labeled **Rest of the design**. Source names and hashes in

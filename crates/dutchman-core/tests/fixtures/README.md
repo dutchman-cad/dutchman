@@ -502,3 +502,8 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The DXF in `synthetic_dxf_report_explains_that_reading_sheets_is_not_supported_yet`
+(`crates/dutchman/tests/drawings.rs`) is authored in code from generic DXF group
+pairs: a line, an arc, a circle, a text note, and a block definition. It uses no
+external design.
