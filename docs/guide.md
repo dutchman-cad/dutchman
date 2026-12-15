@@ -6,7 +6,8 @@ imports are labeled **Rest of the design**. Source names and hashes in
 `dutchman.json`, and parameter names, remain unchanged.
 
 Large-design conversion streams container JSON while writing. Decoder memory
-limits still apply.
+limits still apply. Batch conversions remove worker temporary files after a worker finishes
+or is stopped, including archive extraction folders and verification copies.
 
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
 
