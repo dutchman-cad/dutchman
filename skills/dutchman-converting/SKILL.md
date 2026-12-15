@@ -1550,4 +1550,4 @@ Fetch report `notes` list non-fatal capture gaps, including the number of refere
 When running the CLI as a process, exit code `3` means **converted with unplaced
 parts**. Keep the output and report the part names and counts in
 `completeness.unplaced`. Codes `0` and `3` both produce a design; see the
-[exit-code table](../../docs/command-line.md#calling-dutchman-from-another-application).
+[exit-code table](https://github.com/dutchman-cad/dutchman/blob/main/docs/command-line.md#calling-dutchman-from-another-application).
