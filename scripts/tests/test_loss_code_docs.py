@@ -18,7 +18,7 @@ CODE = re.compile(
 
 def collect(source):
     # Test modules contain deliberately invented codes and are not emitters.
-    source = re.split(r'#\[cfg\(test\)\](?:\s*#\[[^\n]*\])*\s*mod\s+\w+\s*\{', source)[0]
+    source = re.split(r'#\[cfg\(test\)\](?:\s*#\[[^\]\n]*\])*\s*mod\s+\w+\s*\{', source)[0]
     source = re.sub(r'(?m)^\s*//.*$', '', source)
     codes = set()
     for code in CODE.findall(source):
