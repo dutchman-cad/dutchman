@@ -502,3 +502,7 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+`tests/alibre.rs` also truncates in-memory copies of `alibre-cc0/P01a.AD_PRT`
+and replaces its header signature with zeros to check incomplete-file messages.
+No modified native files are stored.
