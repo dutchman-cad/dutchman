@@ -3061,20 +3061,30 @@ pub(crate) fn prove_blends(
     let mut first = None;
     let mut inserted = 0usize;
     for (index, (pending, marker)) in blends.iter().zip(&after).enumerate() {
-        let proven = match (marker, &replayed) {
-            (None, _) => Err(if pending.path {
-                "no feature before it builds a body carrying its path".to_owned()
-            } else {
-                "no feature before it builds a body to blend".to_owned()
-            }),
-            (Some(_), Err(why)) => Err(format!(
-                "its input edges are found only on SolidCraft's replay of the history before \
-                 it, and there is none: {why}"
-            )),
-            (Some(_), Ok(bodies)) => {
-                let at = bodies.get(step);
+        let outside = history
+            .features
+            .get(pending.feature.saturating_add(inserted))
+            .is_some_and(|feature| feature.get(extrude::OUTSIDE_RESULT).is_some());
+        let proven = if outside {
+            if marker.is_some() {
                 step = step.saturating_add(1);
-                match at {
+            }
+            Ok(Proven::Sketch(None))
+        } else {
+            match (marker, &replayed) {
+                (None, _) => Err(if pending.path {
+                    "no feature before it builds a body carrying its path".to_owned()
+                } else {
+                    "no feature before it builds a body to blend".to_owned()
+                }),
+                (Some(_), Err(why)) => Err(format!(
+                    "its input edges are found only on SolidCraft's replay of the history before \
+                 it, and there is none: {why}"
+                )),
+                (Some(_), Ok(bodies)) => {
+                    let at = bodies.get(step);
+                    step = step.saturating_add(1);
+                    match at {
                     Some(Ok(before)) => match &pending.face {
                         None => blend::prove(pending, &before.bodies, &before.faces).and_then(
                             |selections| {
@@ -3139,6 +3149,7 @@ pub(crate) fn prove_blends(
                     None => {
                         Err("SolidCraft's replay of the history before it is missing".to_owned())
                     }
+                }
                 }
             }
         };
@@ -3313,6 +3324,7 @@ pub(crate) fn prove_blends(
         let at = pending.feature.saturating_add(inserted);
         if let Some(fields) = history.features.get_mut(at).and_then(Value::as_object_mut) {
             fields.remove(revolve::FACE_SIDE);
+            fields.remove(extrude::OUTSIDE_RESULT);
         }
         let shape_result = history
             .features
@@ -3330,10 +3342,17 @@ pub(crate) fn prove_blends(
                 let fit = id
                     .map(|id| result(history, id, final_state && history.stop.is_none()))
                     .unwrap_or(infer::Fit::Unknown);
-                let why = match fit {
+                let why = if outside {
+                    match fit {
+                        infer::Fit::Matches(_) => None,
+                        _ => Some("an outside cut is not proved against the recorded result or final solid; not supported yet".to_owned()),
+                    }
+                } else {
+                    match fit {
                     infer::Fit::Matches(_) => None,
                     infer::Fit::Differs(why) => Some(format!("its reduced to-shape sweep differs from the source result: {why}")),
                     infer::Fit::Unknown => Some("its reduced to-shape sweep needs a verified source checkpoint or final body".to_owned()),
+                }
                 };
                 if let Some(why) = why {
                     if let Some(outcome) = mapping.features.get_mut(pending.outcome) {

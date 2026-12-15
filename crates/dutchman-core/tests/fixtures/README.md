@@ -596,3 +596,6 @@ The `solidworks_outside_datum_model` helper in
 `dutchman-solidcraft/tests/history.rs` builds synthetic CADIR in code: a 30 × 20 × 10 mm
 block, a centered 10 × 6 mm outside cut 4 mm deep, and, separately, a 4 mm bore
 started on a datum 3 mm above the top face. No native CAD file is used.
+
+Outside-cut bounds regressions also construct selected-loop profiles and two-sided stock
+in code using the same generic block fixture; no CAD files are added.
