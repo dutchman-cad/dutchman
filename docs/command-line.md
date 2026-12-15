@@ -350,13 +350,14 @@ A PDM or a script runs one file at a time:
 dutchman convert in.ipt out.sc --json --quiet
 ```
 
-- **Exit code:** `0` when the design was written; `1` when it was not (missing or unreadable
-  file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
+- **Exit code:** `0` or `3` means the design was written. Code `3` means some parts
+  could not be placed: keep the output and report `completeness.unplaced` to the user.
+  See the [exit-code table](#calling-dutchman-from-another-application) for failures and refusals.
 - **stdout:** exactly one JSON line, schema `dutchman.convert/1` (see
   [the JSON report](json.md)). With `--quiet`, stderr has no progress lines; without it,
   stderr carries `dutchman.progress/1` lines, which a script can ignore.
-- **What came across:** `ok` is `true` whenever the design was written, including a design
-  written as geometry only. To tell an editable part from a geometry-only import, read
+- **What came across:** `ok` is `false` when parts could not be placed, even though code `3`
+  means the design was written. Geometry-only output can still have `ok: true`. To tell an editable part from a geometry-only import, read
   `mode` (`history`, `partial_history` or `import`) and `history.rebuilt` out of
   `history.needing`; each `history.features[]` row names a feature that did not come across
   and gives its `reason`.
@@ -714,7 +715,7 @@ explicitly requested. Read the actual output path from the report.
 | 0 | Successful conversion. Ordinary loss notes can still be present; inspect `losses`. |
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
-| 3 | Partial conversion: an output was produced with unplaced parts (`verification.status` is `partial`). |
+| 3 | Converted with unplaced parts. Keep the output and report the names and counts in `completeness.unplaced`; `verification.status` is `partial`. |
 | 130 | Handled cancellation. |
 
 `dutchman --version` prints the build version. `dutchman version --json`
