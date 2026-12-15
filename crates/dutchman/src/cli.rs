@@ -2011,7 +2011,7 @@ fn convert(
             share_scratch::exit(2);
         });
     }
-    let report = dutchman::convert_options_with_progress(
+    let mut report = dutchman::convert_options_with_progress(
         input,
         output,
         options,
@@ -2020,6 +2020,18 @@ fn convert(
         &|event| progress.report(input, event),
     );
     progress.finish();
+    // Clarify the existing filename errors without introducing stream conversion.
+    let kind = report.pointer("/error/kind").and_then(Value::as_str);
+    let message = if output == Path::new("-") && kind == Some("wrong_output_extension") {
+        Some("Writing a design to stdout with '-' is not supported yet. Choose an output file such as design.sc instead.")
+    } else if input == Path::new("-") && kind == Some("unknown_format") {
+        Some("Reading a design from stdin with '-' is not supported yet. Save it to a file with its original extension and pass that path instead.")
+    } else {
+        None
+    };
+    if let (Some(message), Some(field)) = (message, report.pointer_mut("/error/message")) {
+        *field = Value::String(message.to_owned());
+    }
     if let Some(log) = log {
         let text = json::full_log(&report, &batch::line(&report));
         if let Err(err) = dutchman::write_file(log, text.as_bytes(), options.replace) {
@@ -2080,7 +2092,7 @@ fn convert(
             eprintln!("Developer details ({developer_count})");
         }
     }
-    if !as_json && !quiet {
+    if !as_json && !quiet && message.is_none() {
         if let Some(pitch) = json::fixtures_pitch([&report]) {
             println!("{pitch}");
         }
