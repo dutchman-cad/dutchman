@@ -523,3 +523,8 @@ native files. A complete public CATPart fixture is not present in this worktree.
 `tests/alibre.rs` also truncates in-memory copies of `alibre-cc0/P01a.AD_PRT`
 and replaces its header signature with zeros to check incomplete-file messages.
 No modified native files are stored.
+
+The incomplete STEP tests in `tests/decode.rs` generate
+`cadmpeg_ir::examples::unit_cube()` through cadmpeg's STEP AP214 encoder entirely
+in memory. They cut the resulting text halfway through DATA or immediately
+before `END-ISO-10303-21;`; no fixture file or external design is used.

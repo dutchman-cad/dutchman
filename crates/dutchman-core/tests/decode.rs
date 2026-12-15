@@ -879,3 +879,62 @@ fn rhino_incomplete_inputs_suggest_saving_again() {
         );
     }
 }
+
+// Generated in memory from cadmpeg's synthetic cube; no external CAD file is used.
+fn encoded_step_cube() -> String {
+    use cadmpeg_ir::codec::write::target::TargetRequest;
+    use cadmpeg_ir::codec::write::EncodeInput;
+
+    let ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    let plan = cadmpeg_registry::build_encoder(cadmpeg_registry::Format::Step)
+        .plan(EncodeInput::new(&ir, None).with_target(TargetRequest::Explicit("ap214")))
+        .unwrap();
+    let mut bytes = Vec::new();
+    plan.write_to(&mut bytes).unwrap();
+    String::from_utf8(bytes).unwrap()
+}
+
+fn assert_incomplete_step(text: &str) {
+    let error = read_bytes(
+        Format::Step,
+        Path::new("incomplete.step"),
+        text.as_bytes(),
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    assert!(matches!(error, Error::Decode(_)), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("looks incomplete"), "{message}");
+    assert!(message.contains("export it again"), "{message}");
+    assert!(!message.to_lowercase().contains("invalid"), "{message}");
+    assert!(!message.contains("failed unexpectedly"), "{message}");
+}
+
+#[test]
+fn incomplete_step_cut_off_mid_data_requests_a_new_export() {
+    let text = encoded_step_cube();
+    let data = text.find("DATA;").unwrap() + "DATA;".len();
+    let end = text.rfind("ENDSEC;").unwrap();
+    let cut = data + (end - data) / 2;
+    assert_incomplete_step(&text[..cut]);
+}
+
+#[test]
+fn incomplete_step_without_end_marker_requests_a_new_export() {
+    let text = encoded_step_cube();
+    let cut = text.rfind("END-ISO-10303-21;").unwrap();
+    assert_incomplete_step(&text[..cut]);
+}
+
+#[test]
+fn complete_step_cube_still_reads() {
+    let text = encoded_step_cube();
+    let model = read_bytes(
+        Format::Step,
+        Path::new("cube.step"),
+        text.as_bytes(),
+        &mut Report::default(),
+    )
+    .unwrap();
+    assert_eq!(model.ir.geometry.bodies.len(), 1);
+}

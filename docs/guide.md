@@ -1717,3 +1717,8 @@ container; unsupported capabilities still retain cadmpeg's explanation.
 
 For a Rhino `.3dm` that looks incomplete, open the original in Rhino and save it again,
 then convert the new copy. See [Troubleshooting](troubleshooting.md) for recovery messages.
+
+When a STEP file ends before reading finishes, Dutchman says the file looks
+incomplete and asks you to export it again from the source application. The
+message keeps cadmpeg's explanation, including the line where reading stopped
+when cadmpeg supplies one.

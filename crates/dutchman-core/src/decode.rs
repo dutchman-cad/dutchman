@@ -1959,6 +1959,11 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
     if recovery && format == Format::InventorPart {
         return incomplete_inventor_error(cause);
     }
+    if recovery && format == Format::Step {
+        return Error::Decode(format!(
+            "{cause}. This STEP file looks incomplete; export it again from the source application and convert the new export"
+        ));
+    }
     if recovery {
         Error::Decode(format!(
             "{cause}. The file may be incomplete or not a {} file; download or copy it again, \
@@ -2167,6 +2172,21 @@ mod tests {
         assert!(
             error.contains("Entities") && error.contains("synthetic Onshape asset admission"),
             "{error}"
+        );
+    }
+
+    #[test]
+    fn incomplete_step_keeps_cadmpegs_cause_and_line() {
+        let cause = "STEP reading stopped at line 42: unexpected end of input";
+        let error = decode_failure(
+            Format::Step,
+            CodecError::Malformed(cause.to_owned()).into(),
+        );
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cannot read this design: {cause}. This STEP file looks incomplete; export it again from the source application and convert the new export"
+            )
         );
     }
 
