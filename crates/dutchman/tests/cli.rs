@@ -790,6 +790,21 @@ fn formats_json_matches_readme_and_guide_tables() {
                 "{path}: duplicate format: {name}"
             );
         }
+        // The circuit board row lists the extensions of the bundled electronics module; a build
+        // without the module reports only the ones Dutchman recognizes itself, so require
+        // those to be in the documented list rather than equal to it.
+        if let (Some(documented), Some(reported)) = (
+            actual.get_mut("Circuit board"),
+            expected.get("Circuit board"),
+        ) {
+            for extension in reported.0.split(", ") {
+                assert!(
+                    documented.0.split(", ").any(|listed| listed == extension),
+                    "{path}: circuit board extension {extension} missing from the table"
+                );
+            }
+            documented.0.clone_from(&reported.0);
+        }
         assert_eq!(
             actual, expected,
             "{path}: update formats, extensions, and conversion words from dutchman formats --json"
