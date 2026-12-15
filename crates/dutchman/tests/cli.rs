@@ -3103,6 +3103,47 @@ fn repro_cli_writes_a_private_kit_and_reports_success_or_failure() {
     }
 }
 
+#[test]
+fn shared_reports_never_include_home_directory_or_absolute_input_path() {
+    for fixture_name in ["generated_unit_cube.f3d", "container_metadata_only.f3d"] {
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path().join("home/alice-example");
+        let designs = home.join("Designs");
+        std::fs::create_dir_all(&designs).unwrap();
+        // Both fixtures are synthetic; exercise successful and failed conversions.
+        let input = designs.join("part.f3d");
+        std::fs::copy(fixture(fixture_name), &input).unwrap();
+        for (command, shared) in [
+            ("diagnose", "diagnose/report.txt"),
+            ("investigate", "summary.md"),
+            ("repro", "kit/anonymous.json"),
+        ] {
+            // Keep outputs under the same fake home to catch output-path leaks too.
+            let out = home.join(command);
+            let mut args = vec![
+                command,
+                input.to_str().unwrap(),
+                "--out",
+                out.to_str().unwrap(),
+            ];
+            if command == "investigate" {
+                args.push("--no-compare");
+            }
+            let output = dutchman(&args);
+            assert!(
+                output.status.success(),
+                "{command} on {fixture_name}: {}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let text = std::fs::read_to_string(out.join(shared)).unwrap();
+            assert!(!text.contains("alice-example"), "{shared}: {text}");
+            assert!(!text.contains(input.to_str().unwrap()), "{shared}: {text}");
+            assert!(!text.contains(home.to_str().unwrap()), "{shared}: {text}");
+        }
+    }
+}
+
 // ---- dutchman diagnose, convert --part and the memory stop ----
 
 fn dutchman_with(args: &[&str], env: &[(&str, &str)]) -> Output {
