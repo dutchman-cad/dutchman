@@ -732,7 +732,7 @@ fn link_record_unreadable_source_preserves_design_and_explains_permissions() {
         std::fs::read(&record).unwrap(),
     );
     let permissions = std::fs::metadata(&input).unwrap().permissions();
-    std::fs::set_permissions(&input, std::fs::Permissions::from_mode(0)).unwrap();
+    std::fs::set_permissions(&input, std::fs::Permissions::from_mode(0o000)).unwrap();
     // Privileged runners bypass mode bits; do not claim to exercise a denial there.
     let denied = std::fs::File::open(&input).is_err();
     let result = sync(&dir, &["--json"]);
