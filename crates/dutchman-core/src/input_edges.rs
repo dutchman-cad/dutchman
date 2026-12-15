@@ -4,17 +4,21 @@ use cadmpeg_core::decode::{DecodeArena, DecodeContext, DecodePolicy};
 use cadmpeg_ir::geometry::SolvedCurveGeometry;
 use serde_json::{json, Value};
 
+/// How far (mm) a stored curve's trimmed ends may lie from its own vertices. CAD kernels fit
+/// intersection curves to about this, so an exact match would refuse ordinary edges.
+const END_MM: f64 = 1e-3;
+
 pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Value> {
     // Evaluation is third-party code on file-controlled geometry, with the decoder's guard
     // and resource policy. Unsupported carriers leave a missing sample, never a guessed one.
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let body_transform = ir
+        let transform = ir
             .geometry
             .bodies
             .iter()
             .find(|row| row.id.as_str() == body)?
-            .transform;
-        let transform = body_transform.unwrap_or_else(cadmpeg_ir::transform::Transform::identity);
+            .transform
+            .unwrap_or_else(cadmpeg_ir::transform::Transform::identity);
         if !rigid(transform) {
             return None;
         }
@@ -31,9 +35,6 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
             .find(|curve| Some(&curve.id) == edge.curve())?;
         let kind = curve_kind(curve.geometry.solved()?)?;
         let curved = matches!(kind, "ellipse" | "nurbs");
-        if curved && body_transform.is_none() {
-            return None;
-        }
         let [a, b] = edge.param_range()?.get();
         if matches!(kind, "circle" | "ellipse") && b - a > std::f64::consts::TAU {
             return None;
@@ -66,7 +67,9 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
             let last =
                 placed(cadmpeg_ir::eval::decode::curve_point(&ctx, &curve.geometry, b).ok()?)?;
             let close = |a: cadmpeg_ir::math::Point3, b: cadmpeg_ir::math::Point3| {
-                (a.x - b.x).abs() <= 1e-8 && (a.y - b.y).abs() <= 1e-8 && (a.z - b.z).abs() <= 1e-8
+                (a.x - b.x).abs() <= END_MM
+                    && (a.y - b.y).abs() <= END_MM
+                    && (a.z - b.z).abs() <= END_MM
             };
             if !(close(first, start) && close(last, end)) {
                 if !(close(first, end) && close(last, start)) {
@@ -294,10 +297,11 @@ mod tests {
             };
             let ir = model(curve, range, ends);
             assert!(sampled(&ir).is_some());
+            // A body that states no placement is not moved.
+            let mut unplaced = ir.clone();
+            unplaced.geometry.bodies[0].transform = None;
+            assert_eq!(sampled(&unplaced), sampled(&ir));
             let mut missing = ir.clone();
-            missing.geometry.bodies[0].transform = None;
-            assert!(sampled(&missing).is_none());
-            missing = ir.clone();
             missing.geometry.edges[0].set_param_range(None);
             assert!(sampled(&missing).is_none());
             missing = ir.clone();
