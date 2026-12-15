@@ -4,6 +4,8 @@ For each change, add `changelog.d/<short-slug>.md` instead of editing `CHANGELOG
 Use a distinct, descriptive filename so parallel pull requests can add changes independently.
 The first line is `### <Heading>`, followed by a blank line and one or more `- ` bullet items.
 Wrap at about 95 columns, indent continuations by two spaces, and use Oxford commas.
+Start each bullet with an imperative verb or a present-tense statement, and leave out pull
+request numbers, internal tool names, and British spellings.
 For example:
 
 ```markdown
