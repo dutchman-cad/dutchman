@@ -1,4 +1,6 @@
 //! Live diagnostics: privacy, member events, default placement, and a killed real converter.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::io::Write;
@@ -210,7 +212,9 @@ fn default_location_and_explicit_override_are_distinct() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
     // Change only the child's environment; parallel tests keep their actual home folders.
     command
+        .env_remove("DUTCHMAN_USER_DIR")
         .env("HOME", dir.path())
+        .env_remove("DUTCHMAN_USER_DIR")
         .env("LOCALAPPDATA", dir.path())
         .env("XDG_STATE_HOME", dir.path());
     let out = command
@@ -374,7 +378,9 @@ fn watch_writes_diagnostics_while_keeping_event_output_unchanged() {
     std::fs::create_dir(&inbox).unwrap();
     std::fs::copy(fixture(), inbox.join("ZebraWatch.f3d")).unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .env_remove("DUTCHMAN_USER_DIR")
         .env("HOME", dir.path())
+        .env_remove("DUTCHMAN_USER_DIR")
         .env("LOCALAPPDATA", dir.path())
         .env("XDG_STATE_HOME", dir.path())
         .arg("watch")
@@ -493,7 +499,9 @@ fn default_batch_log_finishes_after_isolated_workers_and_names_failure() {
     let bad = dir.path().join("synthetic.f3d");
     std::fs::write(&bad, "synthetic refusal").unwrap();
     let output = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .env_remove("DUTCHMAN_USER_DIR")
         .env("HOME", dir.path())
+        .env_remove("DUTCHMAN_USER_DIR")
         .env("LOCALAPPDATA", dir.path())
         .env("XDG_STATE_HOME", dir.path())
         .args([

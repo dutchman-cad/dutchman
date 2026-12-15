@@ -4,10 +4,13 @@ mod dimensions;
 pub mod entities;
 mod geometry;
 
+#[cfg(feature = "design-port-tests")]
+#[allow(dead_code)]
+mod design;
+
 use std::collections::{BTreeMap, BTreeSet};
 
 use cadmpeg_ir::drawings::{CurveSource, CurveVisibility, Drawing, DrawingKind};
-use cadmpeg_ir::presentation::ViewPresentation;
 use dutchman_core::{Error, Model, Report, Severity, Stage};
 use entities::{Document, Entity};
 
@@ -41,7 +44,12 @@ pub fn safe_name(name: &str) -> String {
 }
 
 fn name(drawing: &Drawing) -> &str {
-    drawing.object.rsplit('#').next().unwrap_or(&drawing.object)
+    drawing
+        .object
+        .as_str()
+        .rsplit('#')
+        .next()
+        .unwrap_or(drawing.object.as_str())
 }
 
 /// V11 retains a local drawing object's source name as an unresolved reference.
@@ -65,10 +73,22 @@ pub fn pages(
     selected: Option<&str>,
     report: &mut Report,
 ) -> Result<Vec<Page>, Error> {
-    let drawings = &model.ir.model.drawings;
+    pages_from_records(
+        &model.ir.model.drawings,
+        &model.ir.model.semantic_annotations,
+        selected,
+        report,
+    )
+}
+
+fn pages_from_records(
+    drawings: &[Drawing],
+    semantic_annotations: &[cadmpeg_ir::semantic_annotations::SemanticAnnotation],
+    selected: Option<&str>,
+    report: &mut Report,
+) -> Result<Vec<Page>, Error> {
     if drawings.len() > 100_000
-        || model.ir.model.semantic_annotations.len() > 100_000
-        || model.ir.model.view_presentations.len() > 100_000
+        || semantic_annotations.len() > 100_000
         || drawings.iter().map(|d| d.curves.len()).sum::<usize>() > 100_000
         || drawings
             .iter()
@@ -83,7 +103,6 @@ pub fn pages(
         .iter()
         .filter(|d| d.kind == DrawingKind::Page)
         .collect();
-    source.sort_by_key(|d| d.order);
     if source.len() > 1000 {
         return Err(Error::Encode("drawing exceeds 1000 pages".into()));
     }
@@ -99,6 +118,11 @@ pub fn pages(
             selected.unwrap_or_default()
         )));
     }
+    let drawing_order: BTreeMap<_, _> = drawings
+        .iter()
+        .enumerate()
+        .map(|(order, drawing)| (drawing.id.as_str(), order))
+        .collect();
     let by_id: BTreeMap<_, _> = drawings.iter().map(|d| (d.id.as_str(), d)).collect();
     let mut objects = BTreeMap::new();
     for drawing in drawings {
@@ -107,19 +131,10 @@ pub fn pages(
             .and_modify(|target| *target = None)
             .or_insert(Some(drawing.id.as_str()));
     }
-    let annotations: BTreeMap<_, _> = model
-        .ir
-        .model
-        .semantic_annotations
+    let annotations: BTreeMap<_, _> = semantic_annotations
         .iter()
         .map(|a| (a.object.as_str(), a))
         .collect();
-    let mut presentations: BTreeMap<&str, Vec<&ViewPresentation>> = BTreeMap::new();
-    for presentation in &model.ir.model.view_presentations {
-        if let Some(object) = presentation.object.as_deref() {
-            presentations.entry(object).or_default().push(presentation);
-        }
-    }
     let mut reached = BTreeSet::new();
     let mut result = Vec::new();
     let mut total_bytes = 0_usize;
@@ -170,35 +185,28 @@ pub fn pages(
                 );
                 continue;
             };
-            let providers = presentations
-                .get(drawing.object.as_str())
-                .map_or(&[][..], Vec::as_slice);
-            let gui_visible = gui_visibility(providers);
-            if providers.iter().any(|p| p.visible.is_some()) && gui_visible.is_none()
-                || drawing
-                    .visible
-                    .zip(gui_visible)
-                    .is_some_and(|(a, b)| a != b)
-            {
-                notes.push(Severity::Degraded, name(drawing), "conflicting visibility records: Drawing takes precedence, and an unresolved object is treated as shown");
+            let visible = drawing.visible;
+            // A page's or view collection's views are typed drawing ids, in source order.
+            for view in drawing.views.iter().rev() {
+                let child_offset = if drawing.kind == DrawingKind::Projection {
+                    drawing.position.map_or(offset, |p| {
+                        let [x, y] = p.get();
+                        let [ox, oy] = offset;
+                        [x + ox, y + oy]
+                    })
+                } else {
+                    offset
+                };
+                if by_id.contains_key(view.as_str()) {
+                    queue.push((view.as_str(), child_offset));
+                } else {
+                    notes.push(
+                        Severity::Dropped,
+                        name(drawing),
+                        "a listed view is not a drawing of the document",
+                    );
+                }
             }
-            if drawing.visible.is_none() && gui_visible.is_some() {
-                notes.push(Severity::Info, name(drawing), "kept resolved drawing visibility from ViewPresentation; page visibility is UI state and does not filter selected pages");
-            }
-            if providers.iter().any(|p| {
-                !p.properties.is_empty()
-                    || p.line_width.is_some()
-                    || p.point_size.is_some()
-                    || p.display_mode.is_some()
-                    || p.selection_style.is_some()
-            }) {
-                let properties: BTreeSet<_> = providers
-                    .iter()
-                    .flat_map(|p| p.properties.keys().map(|key| key.as_str()))
-                    .collect();
-                notes.push(Severity::Dropped, name(drawing), format!("GUI property metadata is not stored ({}); typed visibility is used when resolved, while display/selection modes and widths in display units are not mapped to DXF millimeters", properties.into_iter().collect::<Vec<_>>().join(", ")));
-            }
-            let visible = drawing.visible.or(gui_visible);
             for role in ["Views", "Group"] {
                 if let Some(links) = drawing.relationships.get(role) {
                     for link in links.iter().rev() {
@@ -233,7 +241,10 @@ pub fn pages(
             ) {
                 document.layers.insert(format!(
                     "VIEW_{}_{}",
-                    drawing.order,
+                    drawing_order
+                        .get(drawing.id.as_str())
+                        .copied()
+                        .unwrap_or_default(),
                     safe_name(name(drawing))
                 ));
             }
@@ -275,7 +286,7 @@ pub fn pages(
                                 },
                             ));
                         }
-                        notes.push(Severity::Degraded, name(drawing), "template primitives and resolved baseline text are kept; stroke, fill, font appearance and editable field associations are not carried");
+                        notes.push(Severity::Degraded, name(drawing), "template primitives and resolved baseline text are kept; stroke, fill, font appearance, and editable field associations are not carried");
                     } else {
                         notes.push_at(Stage::Project, Severity::Dropped, name(drawing), "template has no neutral primitives or resolved text; frame and title block cannot be written");
                     }
@@ -299,7 +310,10 @@ pub fn pages(
                         let hidden = curve.visibility == CurveVisibility::Hidden;
                         let layer = format!(
                             "VIEW_{}_{}{}{}",
-                            drawing.order,
+                            drawing_order
+                                .get(drawing.id.as_str())
+                                .copied()
+                                .unwrap_or_default(),
                             safe_name(name(drawing)),
                             suffix,
                             if hidden { "_HIDDEN" } else { "" }
@@ -328,7 +342,7 @@ pub fn pages(
                 | DrawingKind::Leader
                 | DrawingKind::Symbol => {
                     if drawing.kind != DrawingKind::Annotation {
-                        notes.push(Severity::Dropped, name(drawing), "callout, leader or symbol geometry is not typed in Drawing; only resolved text can be carried");
+                        notes.push(Severity::Dropped, name(drawing), "callout, leader, or symbol geometry is not typed in Drawing; only resolved text can be carried");
                     }
                     if let Some(annotation) = annotations.get(drawing.object.as_str()) {
                         if !annotation.parameters.is_empty()
@@ -337,7 +351,7 @@ pub fn pages(
                             || annotation.format.is_some()
                             || annotation.value.is_some()
                         {
-                            notes.push(Severity::Dropped, name(drawing), "semantic annotation parameters, formatting expression, measurement, resource assets and associations are not carried; only resolved plain text and position are used");
+                            notes.push(Severity::Dropped, name(drawing), "semantic annotation parameters, formatting expression, measurement, resource assets, and associations are not carried; only resolved plain text and position are used");
                         }
                         let position = drawing.position.map(|p| p.get());
                         if let Some([x, y]) = position.filter(|_| !annotation.text.is_empty()) {
@@ -381,7 +395,7 @@ pub fn pages(
                                 }
                             }
                             notes.push(Severity::Info, name(drawing), format!("kept {written_lines} text entities across {line_index} lines at the page position on ANNOTATIONS"));
-                            notes.push(Severity::Degraded, name(drawing), "text keeps neutral physical height when available, otherwise 2.5 mm, with line spacing at 1.4 times height; font family, alignment and rich styling are not mapped yet");
+                            notes.push(Severity::Degraded, name(drawing), "text keeps neutral physical height when available, otherwise 2.5 mm, with line spacing at 1.4 times height; font family, alignment, and rich styling are not mapped yet");
                         } else {
                             notes.push(Severity::Dropped, name(drawing), "annotation has no resolved text or page position in SemanticAnnotation / Drawing");
                         }
@@ -396,8 +410,8 @@ pub fn pages(
                 DrawingKind::Dimension => {
                     saw_dimensions = true;
                     if let Some(annotation) = annotations.get(drawing.object.as_str()) {
-                        if let Some((label, [x, y, _])) =
-                            dimensions::label(annotation).zip(annotation.position.map(|p| p.get()))
+                        if let Some((label, [x, y])) = dimensions::label(annotation)
+                            .zip(dimensions::text_position(drawing, annotation))
                         {
                             document.entities.push((
                                 "DIMENSIONS".into(),
@@ -409,11 +423,11 @@ pub fn pages(
                                 },
                             ));
                             written_dimensions += 1;
-                            if dimensions::lines(annotation, &mut document.entities) {
+                            if dimensions::lines(annotation, Some([x, y]), &mut document.entities) {
                                 lined_dimensions += 1;
-                                notes.push(Severity::Degraded, name(drawing), "dimension uses neutral reference anchors with generated non-associative lines and open arrows; source line spacing, arrow styling, font family, numeric formatting and associations are not carried");
+                                notes.push(Severity::Degraded, name(drawing), "dimension uses neutral reference anchors with generated non-associative lines and open arrows; source line spacing, arrow styling, font family, numeric formatting, and associations are not carried");
                             } else {
-                                notes.push(Severity::Degraded, name(drawing), "dimension is text only: neutral reference anchors or a supported linear/radial kind are unavailable; lines and arrows cannot be placed; font family, numeric formatting and associations are not carried");
+                                notes.push(Severity::Degraded, name(drawing), "dimension is text only: neutral reference anchors or a supported linear/radial kind are unavailable; lines and arrows cannot be placed; font family, numeric formatting, and associations are not carried");
                             }
                         } else {
                             omitted_dimensions += 1;
@@ -434,7 +448,7 @@ pub fn pages(
                     name(drawing),
                     format!(
                         "{} drawing geometry is not supported yet",
-                        drawing.runtime_type
+                        drawing.runtime_type.as_deref().unwrap_or("unknown")
                     ),
                 ),
             }
@@ -443,9 +457,10 @@ pub fn pages(
             }
             if !drawing.parameters.is_empty()
                 || !drawing.relationships.is_empty()
+                || drawing.base_view.is_some()
                 || !drawing.assets.is_empty()
             {
-                notes.push(Severity::Dropped, name(drawing), format!("remaining source metadata, associations and resources are not carried in DXF (parameters: {}; relationship roles: {}; assets: {}); typed placement is used for page entities, Views/Group and template links for page membership", drawing.parameters.keys().map(|s| s.as_str()).collect::<Vec<_>>().join(", "), drawing.relationships.keys().map(|s| s.as_str()).collect::<Vec<_>>().join(", "), drawing.assets.join(", ")));
+                notes.push(Severity::Dropped, name(drawing), format!("remaining source metadata, associations, and resources are not carried in DXF (parameters: {}; relationship roles: {}; assets: {}); typed placement is used for page entities, Views/Group, and template links for page membership", drawing.parameters.keys().map(|s| s.as_str()).collect::<Vec<_>>().join(", "), drawing.relationships.keys().map(|s| s.as_str()).collect::<Vec<_>>().join(", "), drawing.assets.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
             }
         }
         let mut counts: BTreeMap<_, _> = document.layers.iter().map(|l| (l.clone(), 0)).collect();
@@ -491,24 +506,18 @@ pub fn pages(
             .filter(|d| reached.contains(d.id.as_str()))
             .map(|d| d.object.as_str())
             .collect();
-        for annotation in &model.ir.model.semantic_annotations {
+        for annotation in semantic_annotations {
             if !reached_objects.contains(annotation.object.as_str()) {
                 report.push(
                     Severity::Dropped,
-                    &annotation.object,
+                    annotation.object.as_str(),
                     "semantic annotation has no resolved membership in an exported drawing page",
                 );
             }
         }
     }
-    report.push(Severity::Info, "drawing output", "DXF carries pages only; 3D model geometry, feature history, sketches, assembly structure and non-drawing data are outside drawing output");
+    report.push(Severity::Info, "drawing output", "DXF carries pages only; 3D model geometry, feature history, sketches, assembly structure, and non-drawing data are outside drawing output");
     Ok(result)
-}
-
-fn gui_visibility(providers: &[&ViewPresentation]) -> Option<bool> {
-    let mut values = providers.iter().filter_map(|provider| provider.visible);
-    let first = values.next()?;
-    values.all(|value| value == first).then_some(first)
 }
 
 #[cfg(test)]

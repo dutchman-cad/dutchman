@@ -1,0 +1,126 @@
+{
+  "schema": "dutchman.parts/1",
+  "name": "user-like",
+  "units": "mm",
+  "models": [
+    {
+      "file": "board.step",
+      "id": "board"
+    },
+    {
+      "file": "model-1.step",
+      "id": "model-1"
+    },
+    {
+      "file": "model-2.step",
+      "id": "model-2"
+    },
+    {
+      "file": "model-3.step",
+      "id": "model-3"
+    },
+    {
+      "file": "model-4.step",
+      "id": "model-4"
+    },
+    {
+      "file": "plating.step",
+      "id": "plating"
+    }
+  ],
+  "model_sources": {
+    "board": 0,
+    "embedded": 0,
+    "file": 0,
+    "kicad": 0,
+    "missing": 4,
+    "project": 0,
+    "standard": 3,
+    "user": 0
+  },
+  "missing_models": [
+    {
+      "designator": "R1",
+      "fallback": "standard",
+      "footprint": "R_0603_1608Metric",
+      "link": "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step"
+    },
+    {
+      "designator": "J1",
+      "fallback": "standard",
+      "footprint": "JST_XH_B4B-XH-A_1x04_P2.50mm_Vertical",
+      "link": "${KICAD10_3DMODEL_DIR}/Connector_JST.3dshapes/JST_XH_B4B-XH-A_1x04_P2.50mm_Vertical.step"
+    },
+    {
+      "designator": "C1",
+      "fallback": null,
+      "footprint": "CP_Radial_D8.0mm_P3.50mm",
+      "link": "${KICAD10_3DMODEL_DIR}/Capacitor_THT.3dshapes/CP_Radial_D8.0mm_P3.50mm.step"
+    },
+    {
+      "designator": "D1",
+      "fallback": null,
+      "footprint": "D_DO-41_SOD81_P10.16mm_Horizontal",
+      "link": "${KICAD10_3DMODEL_DIR}/Diode_THT.3dshapes/D_DO-41_SOD81_P10.16mm_Horizontal.step"
+    },
+    {
+      "designator": "D2",
+      "fallback": null,
+      "footprint": "D_SOD-123",
+      "link": "${KICAD10_3DMODEL_DIR}/Diode_SMD.3dshapes/D_SOD-123.step"
+    },
+    {
+      "designator": "Q1",
+      "fallback": null,
+      "footprint": "SOT-23",
+      "link": "${KICAD10_3DMODEL_DIR}/Package_TO_SOT_SMD.3dshapes/SOT-23.step"
+    },
+    {
+      "designator": "R2",
+      "fallback": "standard",
+      "footprint": "R_0603_1608Metric",
+      "link": "${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step"
+    }
+  ],
+  "kicad_install_found": false,
+  "parts": [
+    {
+      "name": "Board",
+      "model": "board"
+    },
+    {
+      "name": "R1",
+      "model": "model-1",
+      "model_source": "standard"
+    },
+    {
+      "name": "R1 leads",
+      "model": "model-2",
+      "model_source": "standard"
+    },
+    {
+      "name": "J1",
+      "model": "model-3",
+      "model_source": "standard"
+    },
+    {
+      "name": "J1 leads",
+      "model": "model-4",
+      "model_source": "standard"
+    },
+    {
+      "name": "R2",
+      "model": "model-1",
+      "model_source": "standard"
+    },
+    {
+      "name": "R2 leads",
+      "model": "model-2",
+      "model_source": "standard"
+    },
+    {
+      "name": "Plating",
+      "model": "plating"
+    }
+  ]
+}

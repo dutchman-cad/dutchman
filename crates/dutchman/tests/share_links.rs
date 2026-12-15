@@ -1,4 +1,6 @@
 //! CLI checks never contact a public service; resolution itself uses loopback mocks in the library.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::process::Command;

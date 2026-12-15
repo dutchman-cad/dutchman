@@ -57,7 +57,7 @@ fn unsupported(kind: &str, row: &Value) -> Option<&'static str> {
             let form = row.get("hole").and_then(|hole| hole.get("type"));
             (row.get("to").is_some()
                 || !matches!(form.and_then(Value::as_str), Some("simple" | "drilled")))
-            .then_some("counterbored, countersunk or face-ended holes")
+            .then_some("counterbored, countersunk, or face-ended holes")
         }
         "loft" => row
             .get("sections")
@@ -135,7 +135,7 @@ fn emit(rows: &[Value], bodies: bool) -> Result<String, String> {
         }
         if row.get("orientation").is_some() || row.get("scale").is_some() {
             return Err(format!(
-                "feature {name:?}: fixed, binormal or scaled sweeps are not supported yet in FreeCAD output"
+                "feature {name:?}: fixed, binormal, or scaled sweeps are not supported yet in FreeCAD output"
             ));
         }
         if let Some(reason) = unsupported(kind, row) {

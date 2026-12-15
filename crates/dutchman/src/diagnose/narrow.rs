@@ -664,7 +664,7 @@ fn findings(state: &Checkpoint) -> Value {
     let target = state.target.as_ref();
     json!({
         "schema": wire::NARROW,
-        "versions": {"dutchman": env!("CARGO_PKG_VERSION"), "cadmpeg": crate::anon::CADMPEG_VERSION},
+        "versions": {"dutchman": crate::BUILD_VERSION, "cadmpeg": crate::anon::CADMPEG_VERSION},
         "status": status(state),
         "parts": state.parts,
         "failing_parts": state.failing_parts,
@@ -1040,7 +1040,7 @@ struct Children<'a> {
 
 /// A child that has read the design and takes trials.
 struct Child {
-    process: std::process::Child,
+    process: dutchman_core::activity::Process,
     stdin: std::process::ChildStdin,
     messages: mpsc::Receiver<Value>,
 }
@@ -1087,7 +1087,8 @@ impl<'a> Children<'a> {
 
     fn start(&self, memory: Option<u64>) -> Result<Child, String> {
         let options = &self.settings.rank.options;
-        let mut process = Command::new(&self.program)
+        let mut command = dutchman_core::background_command(&self.program);
+        command
             .arg(WORKER_ARG)
             .arg(self.input)
             .arg("--serve")
@@ -1095,9 +1096,13 @@ impl<'a> Children<'a> {
             .args(worker::search_args(&options.part_search()))
             .stdin(Stdio::piped())
             .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|err| format!("cannot start the converter: {err}"))?;
+            .stderr(Stdio::piped());
+        dutchman_core::activity::pass_on(&mut command);
+        let mut process = dutchman_core::activity::spawn(
+            &mut command,
+            "narrow down where the design stops converting",
+        )
+        .map_err(|err| format!("cannot start the converter: {err}"))?;
         let stderr = process.stderr.take();
         let stdin = process.stdin.take().ok_or("cannot talk to the converter")?;
         let (send, messages) = mpsc::channel::<Value>();
@@ -1385,7 +1390,7 @@ fn describe_feature(
     };
     let name = row.name.clone();
     let id = row.id.as_str().to_owned();
-    let Ok(wire) = serde_json::to_value(&part.ir) else {
+    let Ok(wire) = dutchman_core::ir_wire::to_value(&part.ir) else {
         return (None, name);
     };
     let wire = wire.get("model").unwrap_or(&Value::Null);

@@ -45,6 +45,13 @@ pub const REPRO: &str = "dutchman.repro/1";
 /// The schema of `dutchman investigate`'s result.
 pub const INVESTIGATE: &str = "dutchman.investigate/1";
 
+/// Machine-readable build and capability discovery.
+pub fn version() -> Value {
+    json!({"version": crate::BUILD_VERSION, "commit": crate::identity::commit(),
+        "report_schemas": [CONVERT, INSPECT, CONTENTS, PREFLIGHT, DIAGNOSE, NARROW, SAME_FAILURE, MADE_REPORT, PART_TRIAL, REPORT_SEND, REPRO, INVESTIGATE, crate::formats::SCHEMA, crate::batch::SCHEMA, crate::onshape::SCHEMA, "dutchman.progress/1"],
+        "formats": crate::formats::json().get("formats").cloned().unwrap_or(Value::Null)})
+}
+
 /// Shareable reproduction facts; callers supply only allowlisted failure facts and fixed
 /// anonymous narrowing categories, never a model, private key or raw conversion report.
 pub(crate) fn repro_anonymous(
@@ -59,7 +66,7 @@ pub(crate) fn repro_anonymous(
         16_777_216..=268_435_455 => "16_to_256_mib",
         _ => "256_mib_or_more",
     });
-    json!({"schema": REPRO, "versions": {"dutchman": env!("CARGO_PKG_VERSION"), "cadmpeg": crate::anon::CADMPEG_VERSION},
+    json!({"schema": REPRO, "versions": {"dutchman": crate::BUILD_VERSION, "cadmpeg": crate::anon::CADMPEG_VERSION},
         "input": {"format": Format::from_path(input).map(|f| f.id()), "size_class": size_class},
         "status": if failure.is_null() { "no_failure_to_reproduce" } else { "failure" },
         "failure": failure, "narrowing": narrowing, "retained_unit_kinds": kinds})
@@ -105,12 +112,7 @@ pub fn fixtures_pitch<'a>(reports: impl IntoIterator<Item = &'a Value>) -> Optio
     let mut programs = std::collections::BTreeSet::new();
     for report in reports {
         let input = report.get("input");
-        // The test-file recipes are for CAD programs: none cover IGES or circuit boards yet.
-        let format = input.and_then(|i| i.get("format")).and_then(Value::as_str);
-        if [Format::Iges, Format::ModuleBoard]
-            .iter()
-            .any(|f| format == Some(f.id()))
-        {
+        if input.and_then(|i| i.get("format")).and_then(Value::as_str) == Some(Format::Iges.id()) {
             continue;
         }
         if report.get("ok").and_then(Value::as_bool) == Some(false)
@@ -138,36 +140,79 @@ pub fn fixtures_pitch<'a>(reports: impl IntoIterator<Item = &'a Value>) -> Optio
     if programs.is_empty() {
         return None;
     }
-    let programs = programs.into_iter().collect::<Vec<_>>().join(", ");
-    Some(format!("Want to help Dutchman read {programs} better? If you have {programs}, you can make a few small test files from short recipes: {FIXTURES_URL} or type /volunteer in our Discord ({DISCORD_URL}). Got a file that converts wrong? Please drop it, with a STEP export of the exact same design, in a DM to Dutchy in our Discord."))
+    // Onshape test files are no longer made from recipes: an Onshape user helps most with a
+    // download of one of their own designs that converts badly.
+    let onshape = programs.remove("Onshape");
+    let mut pitch = String::new();
+    if !programs.is_empty() {
+        let programs = programs.into_iter().collect::<Vec<_>>().join(", ");
+        pitch.push_str(&format!("Want to help Dutchman read {programs} better? If you have {programs}, you can make a few small test files from short recipes: {FIXTURES_URL} or type /volunteer in our Discord ({DISCORD_URL}). "));
+    } else if onshape {
+        pitch.push_str(&format!("Want to help Dutchman read Onshape better? Download one of your own Onshape designs that converts badly with the Dutchman app and send that file to Dutchy by DM in our Discord ({DISCORD_URL}). "));
+    }
+    if onshape && !pitch.starts_with("Want to help Dutchman read Onshape") {
+        pitch.push_str("Using Onshape? Download one of your own Onshape designs that converts badly with the Dutchman app and send that file to Dutchy by DM. ");
+    }
+    pitch.push_str("Got a file that converts wrong? Please drop it in a DM to Dutchy in our Discord; a STEP export of the exact same design helps too, if you have one.");
+    Some(pitch)
 }
 
 /// What "unverified" means for an editable history, said next to the word in the app: not a
-/// quality warning, but what was and was not checked, and how to check it.
+/// quality warning, but what was and was not checked, and how to check it. This is the advice
+/// when checking was turned off.
 pub const UNVERIFIED_MEANING_APP: &str = "Unverified means this history was written without SolidCraft replaying it and comparing the result with the original shape. It is not a warning that the history is wrong. To check it, turn on \"Check feature history in SolidCraft\" and use Add matching STEP with a STEP export of the same design.";
 
 /// [`UNVERIFIED_MEANING_APP`] as the command line says it.
 pub const UNVERIFIED_MEANING_CLI: &str = "Unverified means this history was written without SolidCraft replaying it and comparing the result with the original shape. It is not a warning that the history is wrong. To check it, run again without --no-verify, with a STEP export of the same design beside the file.";
 
+/// What the report says about SolidCraft checking: `Some(false)` when it was turned off.
+fn checking_on(report: &Value) -> Option<bool> {
+    report.get("verify").and_then(Value::as_bool)
+}
+
 /// The explanation to print next to an editable history that was not checked, when `report`
 /// has one: a history kept whole or in part whose rebuild SolidCraft did not compare with the
-/// original shape.
-pub fn unverified_history(report: &Value, command_line: bool) -> Option<&'static str> {
+/// original shape. The advice follows why: `--no-verify` is named only when the report says
+/// checking was turned off; when it ran, the note says what was and was not compared.
+pub fn unverified_history(report: &Value, command_line: bool) -> Option<String> {
     let status = report
         .pointer("/verification/status")
         .and_then(Value::as_str);
     let unchecked = match report.get("mode").and_then(Value::as_str) {
-        Some("history") => matches!(status, None | Some("unverified")),
+        // An assembly whose parts were not all checked reports a partial verification.
+        Some("history") => matches!(status, None | Some("unverified" | "partial")),
         Some("partial_history") => matches!(status, Some("unverified" | "partial")),
         _ => false,
     };
-    (unchecked && report.get("ok").and_then(Value::as_bool) == Some(true)).then_some(
-        if command_line {
-            UNVERIFIED_MEANING_CLI
-        } else {
-            UNVERIFIED_MEANING_APP
-        },
-    )
+    if !(unchecked && report.get("ok").and_then(Value::as_bool) == Some(true)) {
+        return None;
+    }
+    let message = match (checking_on(report), command_line) {
+        (Some(false), true) => UNVERIFIED_MEANING_CLI,
+        (Some(false), false) => UNVERIFIED_MEANING_APP,
+        (_, command_line) => {
+            let replayed = report
+                .pointer("/verification/reason")
+                .and_then(Value::as_str)
+                .is_some_and(|reason| reason.contains("retained features replay in SolidCraft"));
+            return Some(if replayed {
+                "Only part of this history was checked: SolidCraft replayed the features that were kept and they match the original shape. The rest is the imported final shape, so the full history was not compared. It is not a warning that the history is wrong.".to_owned()
+            } else {
+                let help = if command_line {
+                    "A STEP export of the same design beside the file gives the check an original shape to compare with."
+                } else {
+                    "Use Add matching STEP with a STEP export of the same design to give the check an original shape to compare with."
+                };
+                let ran = if checking_on(report) == Some(true) {
+                    "SolidCraft checking was on, but it did not replay this history and compare the result with the original shape."
+                } else {
+                    "SolidCraft did not replay this history and compare the result with the original shape."
+                };
+                format!("{ran} It is not a warning that the history is wrong. {help}")
+            });
+        }
+    };
+    Some(message.to_owned())
 }
 
 /// How a loss reads in the default view: its plain sentence (see `dutchman_core::PLAIN_NOTES`)
@@ -464,7 +509,7 @@ pub fn grouped_lines(report: &Value) -> Vec<String> {
 /// The whole text report of one file, every note in full: what it became, how complete it
 /// is, then every loss by component.
 pub fn full_log(report: &Value, line: &str) -> String {
-    let mut out = format!("{line}\n");
+    let mut out = format!("{}\n{line}\n", crate::identity::header(report));
     for completeness in completeness_lines(report) {
         out.push_str(&completeness);
         out.push('\n');
@@ -521,12 +566,14 @@ pub fn failure_at(
     stage: Stage,
     upstream: Option<&str>,
 ) -> Value {
-    json!({
+    let mut report = json!({
         "schema": schema,
         "ok": false,
         "input": input,
         "error": {"message": message, "stage": stage.id(), "upstream": upstream},
-    })
+    });
+    crate::identity::add(&mut report);
+    report
 }
 
 /// Makes a report that did not convert say why: a message, its stage, a kind and a reason
@@ -538,6 +585,7 @@ pub fn ensure_reason(report: &mut Value) {
         return;
     }
     let unplaced = unplaced_message(report);
+    let missing = missing_links_message(report);
     let Some(fields) = report.as_object_mut() else {
         return;
     };
@@ -547,6 +595,20 @@ pub fn ensure_reason(report: &mut Value) {
             .is_none_or(|s| s.trim().is_empty())
     };
     if !fields.contains_key("error") {
+        if let Some(why) = missing {
+            // Linked components absent from the file are the cause; its sentence already
+            // carries the count and what to do.
+            let message = match unplaced {
+                Some(unplaced) => format!("{why} {unplaced}"),
+                None => why,
+            };
+            fields.insert(
+                "reason".into(),
+                json!({"stage": "project", "kind": "incomplete",
+                       "code": "missing_linked_components", "message": message}),
+            );
+            return;
+        }
         if let Some(mut message) = unplaced {
             let count = |key: &str| {
                 fields
@@ -620,7 +682,7 @@ pub fn ensure_reason(report: &mut Value) {
 
 /// The fields every successful report shares: what was (or would be) written, and the losses.
 pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value> {
-    let mut out = Map::new();
+    let mut out = crate::identity::fields(None);
     out.insert("schema".to_owned(), json!(schema));
     out.insert(
         "ok".to_owned(),
@@ -629,6 +691,38 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
             .is_none_or(|counts| counts.unplaced_count() == 0)),
     );
     out.insert("input".to_owned(), input);
+    if let Some(note) = report.result_note() {
+        out.insert("note".to_owned(), json!(note));
+    }
+    if let Some(details) = &report.board_model_details {
+        out.extend(details.clone());
+    }
+    if let Some(summary) = &report.board_summary {
+        out.insert("board_summary".to_owned(), json!(summary));
+    }
+    if let Some(mode) = &report.board_mask {
+        out.insert("board_mask".to_owned(), json!(mode));
+    }
+    if let Some(name) = &report.board_variant {
+        out.insert("board_variant".to_owned(), json!(name));
+    }
+    if !report.board_variants.is_empty() {
+        out.insert("board_variants".to_owned(), json!(report.board_variants));
+    }
+    if let Some(mode) = &report.board_bodies {
+        out.insert("board_bodies".to_owned(), json!(mode));
+    }
+    if !report.board_source_inputs.is_empty() {
+        out.insert(
+            "board_source_inputs".to_owned(),
+            json!({
+                "files": report.board_source_inputs.iter()
+                    .map(|i| json!({"path": i.path, "sha256": i.sha256}))
+                    .collect::<Vec<_>>(),
+                "incomplete": report.board_source_inputs_incomplete,
+            }),
+        );
+    }
     if let Some(version) = report.source_version() {
         out.insert("source_version".to_owned(), json!(version));
     }
@@ -685,6 +779,12 @@ pub fn success(schema: &str, input: Value, report: &Report) -> Map<String, Value
     }
     if let Some(completeness) = report.completeness() {
         out.insert("completeness".to_owned(), completeness_json(completeness));
+    }
+    if let Some((count, message)) = report.missing_links() {
+        out.insert(
+            "missing_linked_components".to_owned(),
+            json!({"count": count, "message": message, "names": report.missing_link_names()}),
+        );
     }
     if let Some(message) = report
         .completeness()
@@ -751,6 +851,18 @@ pub fn inserted_designs_message(report: &Value) -> Option<String> {
         .filter_map(|cause| cause.get("reason")?.as_str())
         .find(|reason| reason.contains(" from other Fusion designs that this .f3d doesn't contain"))
         .map(str::to_owned)
+}
+
+/// The sentence saying the design places linked or inserted components the file doesn't
+/// contain, when it does: from `missing_linked_components`, or for a report saved before that
+/// field, from the inserted designs `completeness` left out.
+pub fn missing_links_message(report: &Value) -> Option<String> {
+    report
+        .get("missing_linked_components")
+        .filter(|field| field.get("count").and_then(Value::as_u64).unwrap_or(0) > 0)
+        .and_then(|field| field.get("message")?.as_str())
+        .map(str::to_owned)
+        .or_else(|| inserted_designs_message(report))
 }
 
 /// Plain explanation shared by CLI and app results.
@@ -829,7 +941,8 @@ const CAUSES_SHOWN: usize = 10;
 /// 2 left out:`, then a line per cause, `  pin.ipt ×2: not found …`.
 pub fn completeness_lines(report: &Value) -> Vec<String> {
     let Some(completeness) = report.get("completeness") else {
-        return Vec::new();
+        // Linked components can be missing from a design whose own bodies make no assembly.
+        return missing_links_message(report).into_iter().collect();
     };
     let count = |key: &str| completeness.get(key).and_then(Value::as_u64).unwrap_or(0);
     let (placed, placements) = (count("placed"), count("placements"));
@@ -963,6 +1076,12 @@ fn outcome_fields(outcome: &Outcome) -> Map<String, Value> {
                     dutchman_core::OutputMatch::NotWritten => "not_written",
                 },
             });
+            if let (Some(id), Some(fields)) = (&feature.source_id, row.as_object_mut()) {
+                fields.insert("source_id".to_owned(), json!(id));
+            }
+            if let (false, Some(fields)) = (feature.selected_face_ids.is_empty(), row.as_object_mut()) {
+                fields.insert("selected_face_ids".to_owned(), json!(feature.selected_face_ids));
+            }
             if let (true, Some(fields)) = (feature.profile_unverified, row.as_object_mut()) {
                 fields.insert("profile_unverified".to_owned(), json!(true));
             }
@@ -1337,6 +1456,8 @@ pub fn progress(input: &Path, event: dutchman_core::ProgressEvent) -> Value {
         "schema": "dutchman.progress/1", "input": self::input(input),
         "stage": event.stage.id(), "elapsed_ms": event.elapsed_ms,
         "designs_read": event.designs_read, "designs_total": event.designs_total,
+        "job": event.job.as_ref().map(|j| json!({"done": j.done, "total": j.total, "work_done": j.work_done, "work_total": j.work_total})),
+        "assembly": event.assembly.as_ref().map(|a| json!({"name": a.name, "done": a.done, "total": a.total})),
         "heartbeat": event.heartbeat,
         "running": event.running.as_ref().map(|s| json!({"kind": s.kind.id(), "name": s.name, "elapsed_ms": s.elapsed_ms, "usual_ms": s.usual_ms, "limit_ms": s.limit_ms, "consequence": s.consequence,
             "feature": s.feature.as_ref().map(|f| json!({"index": f.index, "total": f.total, "name": f.name, "measured": f.measured}))})),
@@ -1354,6 +1475,21 @@ pub(crate) fn parse_progress(value: &Value) -> Option<dutchman_core::ProgressEve
         elapsed_ms: value.get("elapsed_ms")?.as_u64()?,
         designs_read: value.get("designs_read")?.as_u64()?,
         designs_total: value.get("designs_total")?.as_u64(),
+        job: value.get("job").and_then(|j| {
+            Some(Box::new(dutchman_core::WorkProgress {
+                done: j.get("done")?.as_u64()?,
+                total: j.get("total")?.as_u64()?,
+                work_done: j.get("work_done")?.as_u64()?,
+                work_total: j.get("work_total")?.as_u64()?,
+            }))
+        }),
+        assembly: value.get("assembly").and_then(|a| {
+            Some(dutchman_core::AssemblyProgress {
+                name: a.get("name")?.as_str()?.to_owned(),
+                done: a.get("done")?.as_u64()?,
+                total: a.get("total")?.as_u64()?,
+            })
+        }),
         heartbeat: value.get("heartbeat")?.as_bool()?,
         running: value
             .get("running")
@@ -1428,6 +1564,7 @@ pub fn memory_failure(
             fields.insert("results".to_owned(), json!([single]));
         }
     }
+    crate::telemetry::admission(path, crate::telemetry::entry(path, options), &report);
     report
 }
 
@@ -1440,7 +1577,34 @@ pub(crate) fn solidcraft_info(options: &crate::ConvertOptions) -> Option<Value> 
         .reported_solidcraft_version()
         .and_then(|line| solidcraft_release(&line));
     let searched = found.is_none() && options.searches_for_solidcraft();
-    let mut values = solidcraft_values(options.solidcraft_version, found);
+    let detection = options
+        .solidcraft
+        .as_ref()
+        .map_or(dutchman_solidcraft::Verification::Auto, |path| {
+            dutchman_solidcraft::Verification::With(path.clone())
+        });
+    let unreadable = options.solidcraft_version.is_none()
+        && found.is_none()
+        && dutchman_solidcraft::version_timed_out(&detection);
+    let selected = if unreadable {
+        let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
+        format!("{major}.{minor}.{patch}").parse().ok()
+    } else {
+        options.solidcraft_version
+    };
+    let reason = if unreadable {
+        "cli_unreadable"
+    } else if options.solidcraft_version.is_some() {
+        "explicit"
+    } else if found.is_some() {
+        "installed_or_cached"
+    } else {
+        "no_cli"
+    };
+    let mut values = solidcraft_values(selected, found);
+    if let Some(fields) = values.as_object_mut() {
+        fields.insert("target_reason".to_owned(), json!(reason));
+    }
     if let (true, Some(fields)) = (searched, values.as_object_mut()) {
         fields.insert("search".to_owned(), options.solidcraft_search(true));
     }
@@ -1480,7 +1644,7 @@ pub fn solidcraft_values(
         })
         .unwrap_or_default();
     json!({"target": target.minor(), "found": found,
-        "known_newest": dutchman_solidcraft::SolidCraftVersion::default().minor(),
+        "known_newest": format!("{}.{}", dutchman_solidcraft::NEWEST_SOLIDCRAFT[0], dutchman_solidcraft::NEWEST_SOLIDCRAFT[1]),
         "status": dutchman_solidcraft::solidcraft_status(target, found.as_deref())})
 }
 
@@ -1507,6 +1671,14 @@ pub const SOLIDCRAFT_DOWNLOAD: &str = "https://github.com/tangency-labs/solidcra
 /// A non-blocking notice using the same report values in the CLI and desktop.
 pub fn solidcraft_notice(report: &Value) -> Option<String> {
     solidcraft_line(report)?;
+    if report
+        .pointer("/solidcraft/target_reason")
+        .and_then(Value::as_str)
+        == Some("cli_unreadable")
+    {
+        let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
+        return Some(format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result."));
+    }
     let found =
         dutchman_solidcraft::solidcraft_minor(report.pointer("/solidcraft/found")?.as_str()?)?;
     let target = report.pointer("/solidcraft/target")?.as_str()?;
@@ -1528,6 +1700,7 @@ pub fn conversion_choices(report: &mut Value, input: &Path, options: &crate::Con
             fields.insert("solidcraft".to_owned(), solidcraft);
         }
     }
+    crate::identity::add(report);
     let mut choices = options.choices();
     if report
         .get("losses")
@@ -1552,6 +1725,8 @@ pub fn conversion_choices(report: &mut Value, input: &Path, options: &crate::Con
             )),
         );
         fields.insert("choices".to_owned(), placement_choices(options, choices));
+        // Beside `choices`, not in it: `choices` is the key a journal entry is reused by.
+        fields.insert("verify".to_owned(), json!(!options.no_verify));
     }
 }
 
@@ -1606,7 +1781,7 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
     match result {
         Ok(report) => {
             json!({"schema": crate::onshape::SCHEMA, "ok": true, "output": report.output.display().to_string(),
-            "title": report.title,
+            "notes": report.notes, "title": report.title, "assembly_step_note": report.assembly_step_note, "assembly_step": report.assembly_step.as_ref().map(|path| path.display().to_string()),
             "microversion": report.microversion, "calls": report.calls, "cache_hits": report.cache_hits})
         }
         Err(error) => {
@@ -1614,6 +1789,18 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
             "calls": error.calls, "error": {"code": error.kind.code(), "message": error.message}});
             if let (Some(estimate), Some(object)) = (error.estimate, report.as_object_mut()) {
                 object.insert("estimated_calls".into(), estimate.into());
+            }
+            if let (Some((call, problem)), Some(object)) = (
+                error.response,
+                report.get_mut("error").and_then(Value::as_object_mut),
+            ) {
+                object.insert("call".into(), call.label().into());
+                object.insert("status".into(), json!(problem.status()));
+                object.insert("problem".into(), problem.label().into());
+                object.insert(
+                    "body".into(),
+                    json!(problem.body().map(|body| body.label())),
+                );
             }
             report
         }
@@ -1672,21 +1859,32 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.51.0"), "newer", Some("SolidCraft 0.51 is newer than this Dutchman knows. Designs are written for 0.50 and open fine in 0.51.")),
+            (Some("0.63.0"), "newer", Some("SolidCraft 0.63 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.63.")),
+            (Some("0.59.0"), "current", None),
+            (Some("0.60.0"), "current", None),
+            (Some("0.61.0"), "current", None),
+            (Some("0.62.0"), "current", None),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.18.1"), "current", None),
-            (Some("0.50.9"), "current", None),
+            (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
+            (Some("0.53.2"), "current", None),
+            (Some("0.53.9"), "current", None),
+            (Some("0.54.1"), "current", None),
+            (Some("0.55.0"), "current", None),
+            (Some("0.56.0"), "current", None),
+            (Some("0.57.0"), "current", None),
+            (Some("0.58.0"), "current", None),
             (Some("0.24.0"), "older_loses_history", Some("Designs are written for SolidCraft 0.24, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.25.1"), "older_loses_history", Some("Designs are written for SolidCraft 0.25, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.26.0"), "older_loses_history", Some("Designs are written for SolidCraft 0.26, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.27.1"), "older_loses_history", Some("Designs are written for SolidCraft 0.27, the version you have. A newer SolidCraft keeps more of their history.")),
-            (Some("0.50.0"), "current", None),
+            (Some("0.53.0"), "current", None),
             (Some("0.18.2"), "older_loses_history", Some("Designs are written for SolidCraft 0.18, the version you have. A newer SolidCraft keeps more of their history.")),
             (None, "none_found", None),
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.50");
+            assert_eq!(report["solidcraft"]["known_newest"], "0.62");
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
@@ -1699,7 +1897,7 @@ mod tests {
     #[test]
     fn cli_version_lines_are_normalized_like_the_writer() {
         for (line, version) in [
-            ("solidcraft-cli 0.50.0", Some("0.50.0")),
+            ("solidcraft-cli 0.53.0", Some("0.53.0")),
             ("solidcraft-cli v0.26.0-beta", Some("0.26.0")),
             ("solidcraft-cli 0.25", Some("0.25.0")),
             ("not a version", None),
@@ -1721,7 +1919,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.50", "status": "none_found"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.62", "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -1747,28 +1945,41 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.50", "status": "none_found"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.62", "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
     }
 
     #[test]
+    fn unreadable_cli_report_explains_the_safe_target() {
+        let report = json!({"solidcraft": {
+            "target": "0.46", "found": null, "target_reason": "cli_unreadable"
+        }});
+        let [major, minor, patch] = dutchman_solidcraft::WINDOW_OLDEST;
+        let expected = format!("Couldn't read your SolidCraft version; wrote for {major}.{minor}.{patch} so it opens in any supported SolidCraft; some history may be kept as shapes. Re-run to get the full result.");
+        assert_eq!(
+            solidcraft_notice(&report).as_deref(),
+            Some(expected.as_str())
+        );
+    }
+
+    #[test]
     fn solidcraft_versions_report_target_found_and_absence() {
-        let target = "0.50.0".parse().unwrap();
+        let target = "0.53.0".parse().unwrap();
         for (found, line) in [
             (
                 Some("0.26.0".to_owned()),
-                "Target SolidCraft 0.50 (found 0.26.0)",
+                "Target SolidCraft 0.53 (found 0.26.0)",
             ),
             (
-                Some("0.50.1".to_owned()),
-                "Target SolidCraft 0.50 (found 0.50.1)",
+                Some("0.53.1".to_owned()),
+                "Target SolidCraft 0.53 (found 0.53.1)",
             ),
-            (None, "Target SolidCraft 0.50 (none found)"),
+            (None, "Target SolidCraft 0.53 (none found)"),
         ] {
             let report = json!({"solidcraft": solidcraft_values(Some(target), found.clone())});
-            assert_eq!(report["solidcraft"]["target"], "0.50");
+            assert_eq!(report["solidcraft"]["target"], "0.53");
             assert_eq!(report["solidcraft"]["found"], json!(found));
             assert_eq!(solidcraft_line(&report).as_deref(), Some(line));
             let mut refused = report.clone();
@@ -1779,7 +1990,7 @@ mod tests {
             solidcraft_values(None, Some("0.26.0".into()))["target"],
             "0.26"
         );
-        assert_eq!(solidcraft_values(None, None)["target"], "0.50");
+        assert_eq!(solidcraft_values(None, None)["target"], "0.52");
         for to in [
             crate::OutputFormat::Freecad,
             crate::OutputFormat::Fcstd,
@@ -1869,6 +2080,8 @@ mod tests {
             mode: Mode::PartialHistory,
             check: Check::Partial(format!("history stopped at {raw} (2 of 3 features kept)")),
             features: vec![FeatureOutcome {
+                source_id: None,
+                selected_face_ids: Vec::new(),
                 output: Default::default(),
                 name: Some("Fillet3".to_owned()),
                 kind: "fillet".to_owned(),
@@ -1916,7 +2129,7 @@ mod tests {
                 && !pitch.contains("read STEP")
                 && !pitch.contains("have STEP")
         );
-        assert!(pitch.ends_with("Got a file that converts wrong? Please drop it, with a STEP export of the exact same design, in a DM to Dutchy in our Discord."));
+        assert!(pitch.ends_with("Got a file that converts wrong? Please drop it in a DM to Dutchy in our Discord; a STEP export of the exact same design helps too, if you have one."));
         let refused = json!({"ok": false, "input": {"program": "STEP"}});
         assert!(fixtures_pitch([&refused])
             .unwrap()
@@ -1929,6 +2142,22 @@ mod tests {
         assert!(fixtures_pitch([&incomplete])
             .unwrap()
             .contains("read Inventor better?"));
+    }
+
+    #[test]
+    fn onshape_is_asked_for_its_own_designs_not_recipes() {
+        let onshape = json!({"ok": true, "input": {"program": "Onshape"},
+            "verification": {"status": "flattened"}, "history": {"mapped": 1, "total": 2}});
+        let pitch = fixtures_pitch([&onshape]).unwrap();
+        assert!(pitch.starts_with(
+            "Want to help Dutchman read Onshape better? Download one of your own Onshape designs"
+        ));
+        assert!(!pitch.contains("recipes") && !pitch.contains("/volunteer"));
+        let fusion = json!({"ok": false, "input": {"program": "Fusion"}});
+        let both = fixtures_pitch([&onshape, &fusion]).unwrap();
+        assert!(both.starts_with("Want to help Dutchman read Fusion better?"));
+        assert!(!both.contains("read Fusion, Onshape") && !both.contains("have Fusion, Onshape"));
+        assert_eq!(both.matches("Using Onshape?").count(), 1);
     }
 
     #[test]
@@ -1952,27 +2181,6 @@ mod tests {
     }
 
     #[test]
-    fn board_results_do_not_invite_test_files_in_single_or_mixed_runs() {
-        let board = input(Path::new("board.PcbDoc"));
-        assert_eq!(board["format"], Format::ModuleBoard.id());
-        let refused = json!({"ok": false, "input": board});
-        let flattened = json!({"ok": true, "input": board,
-            "verification": {"status": "flattened"}});
-        let creo = error(
-            CONVERT,
-            input(Path::new("design.prt")),
-            &Error::NotSupportedYet {
-                format: Format::CreoPart,
-            },
-        );
-        assert!(fixtures_pitch([&refused]).is_none());
-        assert!(fixtures_pitch([&flattened]).is_none());
-        let mixed = fixtures_pitch([&refused, &flattened, &creo]);
-        assert_eq!(mixed, fixtures_pitch([&creo]));
-        assert!(!mixed.unwrap().contains("Circuit board"));
-    }
-
-    #[test]
     fn missing_inserted_designs_lead_the_report_and_every_summary() {
         let mut source = Report::default();
         source.set_completeness(Completeness {
@@ -1991,6 +2199,8 @@ mod tests {
             .unwrap()
             .starts_with(sentence));
         assert_eq!(report["completeness"]["left_out"][0]["reason"], sentence);
+        assert_eq!(report["missing_linked_components"]["count"], 2);
+        assert!(crate::batch::line(&report).contains(sentence));
         assert!(completeness_lines(&report)
             .iter()
             .any(|line| line.contains(sentence)));
@@ -2000,6 +2210,47 @@ mod tests {
         assert!(view
             .outcome
             .contains("export the assembly as a Fusion Archive (.f3z)"));
+    }
+
+    #[test]
+    fn missing_links_without_an_assembly_are_counted_and_never_complete() {
+        // The design's own bodies make no assembly, so there is no completeness to carry
+        // the missing components: the count and sentence still reach every summary.
+        let mut source = Report::default();
+        source.record_missing_links(&["Pin".into(), "Bracket".into()]);
+        let report = Value::Object(success(CONVERT, json!({"path":"assembly.f3z"}), &source));
+        let sentence = "2 linked components aren't in this file (Pin, Bracket). In Fusion, \
+                        export the assembly as .f3z, or put the linked designs' .f3d files \
+                        next to it";
+        assert!(report.get("completeness").is_none());
+        assert_eq!(
+            report["missing_linked_components"],
+            json!({"count": 2, "message": sentence, "names": ["Pin", "Bracket"]})
+        );
+        assert_eq!(missing_links_message(&report).as_deref(), Some(sentence));
+        assert_eq!(completeness_lines(&report), [sentence]);
+        assert!(crate::present::incomplete(&report));
+        let line = crate::batch::line(&report);
+        assert!(line.starts_with("incomplete"), "{line}");
+        assert!(line.ends_with(sentence), "{line}");
+        let view = crate::present::FileView::from_report(&report);
+        assert_eq!(view.status_word, "Incomplete");
+        assert_eq!(
+            view.outcome.matches(sentence).count(),
+            1,
+            "{}",
+            view.outcome
+        );
+
+        let clean = Value::Object(success(
+            CONVERT,
+            json!({"path":"part.f3d"}),
+            &Report::default(),
+        ));
+        assert!(clean.get("missing_linked_components").is_none());
+        assert!(missing_links_message(&clean).is_none());
+        assert!(!crate::present::incomplete(&clean));
+        assert!(crate::batch::line(&clean).starts_with("converted"));
     }
 
     #[test]
@@ -2059,7 +2310,10 @@ mod tests {
         );
         let log = full_log(&report, "converted  top.iam -> top.solidcraft");
         assert!(
-            log.starts_with("converted  top.iam -> top.solidcraft\n"),
+            log.starts_with(&format!(
+                "{}\nconverted  top.iam -> top.solidcraft\n",
+                crate::identity::header(&report)
+            )),
             "{log}"
         );
         assert!(log.contains("\nbase.ipt: history flattened"), "{log}");
@@ -2148,6 +2402,8 @@ mod tests {
 
     fn feature(kind: &str, status: FeatureStatus) -> FeatureOutcome {
         FeatureOutcome {
+            source_id: None,
+            selected_face_ids: Vec::new(),
             output: Default::default(),
             name: Some(format!("{kind}1")),
             kind: kind.to_owned(),
@@ -2160,6 +2416,31 @@ mod tests {
             final_body: false,
             inferred: None,
         }
+    }
+
+    #[test]
+    fn history_source_ids_are_present_only_when_available() {
+        let absent = feature("extrude", FeatureStatus::Blocked);
+        let mut present = absent.clone();
+        present.source_id = Some("feature-a".to_owned());
+        present.selected_face_ids = vec!["face-a".to_owned(), "face-b".to_owned()];
+        let fields = Value::Object(outcome_fields(&Outcome {
+            mode: Mode::PartialHistory,
+            check: Check::Partial("face not found".to_owned()),
+            features: vec![present, absent],
+        }));
+        assert_eq!(
+            fields.pointer("/history/features/0/source_id"),
+            Some(&json!("feature-a"))
+        );
+        assert_eq!(
+            fields.pointer("/history/features/0/selected_face_ids"),
+            Some(&json!(["face-a", "face-b"]))
+        );
+        assert!(fields.pointer("/history/features/1/source_id").is_none());
+        assert!(fields
+            .pointer("/history/features/1/selected_face_ids")
+            .is_none());
     }
 
     #[test]
@@ -2410,7 +2691,7 @@ mod compact_loss_tests {
             }
         }
         fn records(mut model: Model, keys: &[u32]) -> Model {
-            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["features"] =
                 json!(keys.iter().map(|key| json!({
                 "id": format!("synthetic:model:feature#{key}"), "ordinal": key,
@@ -2427,7 +2708,7 @@ mod compact_loss_tests {
                     "dependencies": [], "properties": {}
                 }))
                 .collect::<Vec<_>>());
-            model.ir = serde_json::from_value(wire).unwrap();
+            model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
             model
         }
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2619,6 +2900,8 @@ mod output_link_tests {
                 mode: Mode::History,
                 check: Check::Unverified("not checked".into()),
                 features: vec![dutchman_core::FeatureOutcome {
+                    source_id: None,
+                    selected_face_ids: Vec::new(),
                     output: dutchman_core::FeatureOutput { ids, method },
                     name: Some("Feature".into()),
                     kind: "extrude".into(),
@@ -2774,16 +3057,18 @@ mod plain_note_tests {
 
     #[test]
     fn an_unchecked_history_says_what_unverified_means_and_how_to_check() {
-        let unchecked =
-            json!({"ok": true, "mode": "history", "verification": {"status": "unverified"}});
-        let app = unverified_history(&unchecked, false).unwrap();
+        // Checking turned off: the old advice stays.
+        let off = json!({"ok": true, "mode": "history", "verify": false,
+            "verification": {"status": "unverified"}});
+        let app = unverified_history(&off, false).unwrap();
         assert!(app.contains("Check feature history in SolidCraft"));
         assert!(app.contains("not a warning that the history is wrong"));
         assert!(app.contains("STEP export of the same design"));
-        let cli = unverified_history(&unchecked, true).unwrap();
+        let cli = unverified_history(&off, true).unwrap();
         assert!(cli.contains("--no-verify") && cli.contains("STEP export"));
         // No status at all is unchecked too.
-        assert!(unverified_history(&json!({"ok": true, "mode": "history"}), false).is_some());
+        let bare = json!({"ok": true, "mode": "history", "verify": false});
+        assert!(unverified_history(&bare, false).is_some());
         for report in [
             json!({"ok": true, "mode": "history", "verification": {"status": "verified"}}),
             json!({"ok": true, "mode": "history", "verification": {"status": "differs"}}),
@@ -2792,5 +3077,141 @@ mod plain_note_tests {
         ] {
             assert!(unverified_history(&report, false).is_none(), "{report}");
         }
+    }
+
+    #[test]
+    fn a_partial_history_checked_by_solidcraft_never_says_to_drop_no_verify() {
+        let partial = |reason: &str, mode: &str| {
+            json!({"ok": true, "mode": mode, "verify": true,
+                "verification": {"status": "partial", "reason": reason}})
+        };
+        // Checking on, no STEP beside the file: the kept part was not compared.
+        let no_step = partial(
+            "history stopped at Fillet1 (2 of 3 features rebuilt); the rest is the imported final shape; prefix unverified: no STEP export to compare with",
+            "partial_history",
+        );
+        let cli = unverified_history(&no_step, true).unwrap();
+        assert!(cli.contains("checking was on") && cli.contains("STEP export"));
+        assert!(!cli.contains("--no-verify"), "{cli}");
+        let app = unverified_history(&no_step, false).unwrap();
+        assert!(
+            app.contains("Add matching STEP") && !app.contains("turn on"),
+            "{app}"
+        );
+        // Checking on, the kept part replayed and matches: say what was checked.
+        let replayed = partial(
+            "history stopped at Hole1 (2 of 3 features rebuilt); the rest is the imported final shape; retained features replay in SolidCraft; the full history is not verified",
+            "partial_history",
+        );
+        let cli = unverified_history(&replayed, true).unwrap();
+        assert!(cli.contains("replayed the features that were kept"));
+        assert!(
+            !cli.contains("--no-verify") && !cli.contains("STEP export"),
+            "{cli}"
+        );
+        // An assembly whose parts were not all checked.
+        let assembly = partial(
+            "not every part's history was checked in SolidCraft",
+            "history",
+        );
+        let cli = unverified_history(&assembly, true).unwrap();
+        assert!(
+            !cli.contains("--no-verify") && cli.contains("checking was on"),
+            "{cli}"
+        );
+        // Checking turned off keeps the old advice, partial or not.
+        let mut off = no_step.clone();
+        off["verify"] = json!(false);
+        assert_eq!(
+            unverified_history(&off, true),
+            Some(UNVERIFIED_MEANING_CLI.to_owned())
+        );
+        assert_eq!(
+            unverified_history(&off, false),
+            Some(UNVERIFIED_MEANING_APP.to_owned())
+        );
+        // A report that does not say whether checking ran does not claim either.
+        let unknown =
+            json!({"ok": true, "mode": "history", "verification": {"status": "unverified"}});
+        let cli = unverified_history(&unknown, true).unwrap();
+        assert!(
+            !cli.contains("--no-verify") && !cli.contains("was on"),
+            "{cli}"
+        );
+    }
+}
+
+#[cfg(test)]
+mod hierarchy_progress_tests {
+    use super::*;
+    #[test]
+    fn worker_progress_preserves_hierarchy_and_accepts_older_workers() {
+        let event = dutchman_core::ProgressEvent {
+            stage: dutchman_core::Stage::Map,
+            elapsed_ms: 100,
+            designs_read: 3,
+            designs_total: Some(3),
+            job: Some(Box::new(dutchman_core::WorkProgress {
+                done: 1,
+                total: 3,
+                work_done: 10,
+                work_total: 31,
+            })),
+            assembly: Some(dutchman_core::AssemblyProgress {
+                name: "Box".into(),
+                done: 1,
+                total: 3,
+            }),
+            heartbeat: false,
+            running: None,
+        };
+        let mut value = progress(Path::new("Box.f3d"), event.clone());
+        assert_eq!(parse_progress(&value), Some(event));
+        let object = value.as_object_mut().unwrap();
+        object.remove("job");
+        object.remove("assembly");
+        let old = parse_progress(&value).unwrap();
+        assert!(old.job.is_none());
+        assert!(old.assembly.is_none());
+    }
+}
+
+#[cfg(test)]
+mod integration_contract_tests {
+    #[test]
+    fn convert_v1_base_shape() {
+        let report = super::success(
+            super::CONVERT,
+            serde_json::json!({"path": "synthetic.step"}),
+            &dutchman_core::Report::default(),
+        );
+        let actual: std::collections::BTreeMap<_, _> = report
+            .iter()
+            .map(|(key, value)| {
+                (
+                    key.as_str(),
+                    match value {
+                        serde_json::Value::Null => "null",
+                        serde_json::Value::Bool(_) => "boolean",
+                        serde_json::Value::String(_) => "string",
+                        serde_json::Value::Array(_) => "array",
+                        serde_json::Value::Object(_) => "object",
+                        serde_json::Value::Number(_) => "number",
+                    },
+                )
+            })
+            .collect();
+        let expected = std::collections::BTreeMap::from([
+            ("version", "string"),
+            ("commit", "string"),
+            ("solidcraft_target", "null"),
+            ("os", "string"),
+            ("arch", "string"),
+            ("schema", "string"),
+            ("ok", "boolean"),
+            ("input", "object"),
+            ("losses", "array"),
+        ]);
+        assert_eq!(actual, expected);
     }
 }

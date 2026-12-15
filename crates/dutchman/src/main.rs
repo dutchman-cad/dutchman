@@ -18,7 +18,7 @@ mod share_scratch;
 #[derive(Parser)]
 #[command(
     name = "dutchman",
-    version,
+    version = dutchman::BUILD_VERSION,
     about,
     allow_external_subcommands = true,
     after_help = "Examples:\n  dutchman part.f3d\n  dutchman part.f3d out.sc\n  dutchman convert part.f3d out.sc"
@@ -45,6 +45,9 @@ enum OnshapeCommand {
         /// Configure API keys instead of browser sign-in.
         #[arg(long)]
         api_keys: bool,
+        /// Company Onshape host or HTTPS address (Enterprise only; implies API keys).
+        #[arg(long)]
+        host: Option<String>,
     },
     /// Forget saved Onshape sign-in tokens and API keys.
     Logout,
@@ -56,6 +59,13 @@ enum OnshapeCommand {
 
 #[derive(Subcommand)]
 enum Command {
+    /// Print build identity and supported report schemas and input formats.
+    Version {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Open a design received from SolidCraft in the desktop app.
+    FromSolidcraft { file: PathBuf },
     /// Write Markdown and CSV summaries from saved per-file reports in an output folder.
     BatchReport { folder: PathBuf },
     /// Scan and plan within budgets without writing a design.
@@ -219,6 +229,8 @@ enum Command {
     },
     /// Convert files dropped into an inbox, polling until shutdown.
     Watch(dutchman::watch::Command),
+    /// Convert designs again when their source files change, using the link records beside them.
+    Sync(dutchman::sync::Command),
     #[command(external_subcommand)]
     External(Vec<OsString>),
     /// Drive SolidCraft from plain-language requests with Pilot.
@@ -336,6 +348,15 @@ enum Command {
         #[arg(long, conflicts_with = "json")]
         markdown: bool,
     },
+    /// List board source layers and their default drawing roles.
+    Layers {
+        file: PathBuf,
+        /// Print the module report as pretty-printed JSON for scripts.
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        board: Option<String>,
+    },
     /// List a native CAD file's bodies, features and parameters, and what Dutchman can map of
     /// each feature, without converting or writing anything.
     Contents {
@@ -419,6 +440,7 @@ fn quiet_when_stdout_closes() {
         if is_closed_stdout(message) {
             share_scratch::exit(READER_CLOSED);
         }
+        eprintln!("{}", dutchman::identity::header(&serde_json::Value::Null));
         report(info);
     }));
 }
@@ -441,6 +463,10 @@ fn main() -> ExitCode {
 }
 
 fn run_cli() -> ExitCode {
+    if let Err(error) = share_scratch::install_handler() {
+        eprintln!("{error}");
+        return ExitCode::FAILURE;
+    }
     if let Some(code) = worker::run_if_worker() {
         return code;
     }
@@ -516,6 +542,73 @@ fn run_cli() -> ExitCode {
         return contents_command(&cli.command, quiet, verbose);
     }
     match cli.command {
+        Command::Version { json: as_json } => {
+            if as_json {
+                print_json(&json::version());
+            } else {
+                println!(
+                    "dutchman {} ({})",
+                    dutchman::BUILD_VERSION,
+                    dutchman::identity::commit()
+                );
+            }
+            ExitCode::SUCCESS
+        }
+        Command::Layers { file, board, json } => {
+            let result = dutchman_core::module::find()
+                .ok_or_else(dutchman_core::module::missing_message)
+                .and_then(|program| {
+                    dutchman_core::module::layers(
+                        &program,
+                        &file,
+                        board.as_deref(),
+                        &Default::default(),
+                    )
+                    .map_err(|e| e.to_string())
+                });
+            match result {
+                Ok(value) => {
+                    match layers_output(&value, json) {
+                        Ok(output) => print!("{output}"),
+                        Err(error) => {
+                            eprintln!("Could not format the layer listing: {error}");
+                            return ExitCode::FAILURE;
+                        }
+                    }
+                    ExitCode::SUCCESS
+                }
+                Err(message) => {
+                    eprintln!("{message}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        Command::FromSolidcraft { file } => {
+            let program = dutchman_launcher::find_tool("gui").or_else(|| {
+                let executable = std::env::current_exe().ok()?;
+                if !cfg!(target_os = "macos") {
+                    return None;
+                }
+                let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+                dutchman::macos_desktop(&executable, home.as_deref())
+            });
+            let Some(program) = program else {
+                eprintln!("Install the Dutchman desktop app, then try again.");
+                return ExitCode::FAILURE;
+            };
+            // visible: Open the app, file, folder or installer requested by the user.
+            match dutchman_launcher::visible_command(program)
+                .arg("from-solidcraft")
+                .arg(file)
+                .spawn()
+            {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(why) => {
+                    eprintln!("Cannot open Dutchman: {why}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
         Command::BatchReport { folder } => match dutchman::batch_report::write_folder(&folder) {
             Ok(count) => {
                 println!("Batch report: {count} files. Written dutchman-batch-report.md and dutchman-batch-report.csv.");
@@ -579,10 +672,10 @@ fn run_cli() -> ExitCode {
         }
 
         Command::Onshape {
-            command: OnshapeCommand::Login { api_keys },
+            command: OnshapeCommand::Login { api_keys, host },
         } => {
-            if api_keys {
-                onshape_login()
+            if api_keys || host.is_some() {
+                onshape_login(host.as_deref())
             } else {
                 onshape_oauth_login()
             }
@@ -890,6 +983,14 @@ fn run_cli() -> ExitCode {
                 ExitCode::FAILURE
             }
         },
+        Command::Sync(command) => match dutchman::sync::run(&command) {
+            Ok(true) => ExitCode::SUCCESS,
+            Ok(false) => ExitCode::FAILURE,
+            Err(err) => {
+                eprintln!("dutchman: {err}");
+                ExitCode::FAILURE
+            }
+        },
         Command::External(args) => {
             let mut args = args.into_iter();
             let name = args.next().unwrap_or_default();
@@ -997,7 +1098,10 @@ fn run_cli() -> ExitCode {
                 Ok(anon) => anon,
                 Err(code) => return code,
             };
-            if input.is_dir() || batch::extension_of(&input) == "zip" {
+            if input.is_dir()
+                || (batch::extension_of(&input) == "zip"
+                    && !dutchman_core::module::zip_is_board(&input))
+            {
                 let out_dir = explicit.unwrap_or_else(|| batch::default_output(&default_input));
                 let settings = match batch::Settings::isolated() {
                     Ok(settings) => settings,
@@ -1012,6 +1116,7 @@ fn run_cli() -> ExitCode {
                         batch::plan(std::slice::from_ref(&input), &out_dir).description
                     );
                 }
+                activity_next_to(log.as_deref(), &out_dir);
                 let report = match batch::convert_all(
                     std::slice::from_ref(&input),
                     &out_dir,
@@ -1211,6 +1316,7 @@ fn run_cli() -> ExitCode {
                     return ExitCode::FAILURE;
                 }
             };
+            activity_next_to(log.as_deref(), &out_dir);
             let progress = dutchman::progress::StderrProgress::new(quiet, json, verbose);
             let report = match batch::convert_all_with_progress(
                 &inputs,
@@ -1292,6 +1398,11 @@ fn run_cli() -> ExitCode {
                 project,
                 also: search,
                 copper: Default::default(),
+                board_bodies: Default::default(),
+                layers: Default::default(),
+                board_mask: Default::default(),
+                board_variant: None,
+                models_dir: None,
             },
             json,
             verbose,
@@ -1774,7 +1885,10 @@ fn convert(
     } else if let Some(message) = report.pointer("/error/message").and_then(Value::as_str) {
         eprintln!("dutchman: {message}");
     } else {
-        // What was written first, on stdout; then what it could not carry across.
+        if let Some(headline) = dutchman::present::linked_components_headline(&report) {
+            println!("{headline}");
+        }
+        // What was written, then what it could not carry across.
         println!("{}", batch::line(&report));
         for line in json::completeness_lines(&report) {
             println!("{line}");
@@ -1906,6 +2020,11 @@ fn contents_command(command: &Command, quiet: bool, verbose: bool) -> ExitCode {
         project: project.clone(),
         also: search.clone(),
         copper: Default::default(),
+        board_bodies: Default::default(),
+        layers: Default::default(),
+        board_mask: Default::default(),
+        board_variant: None,
+        models_dir: None,
     };
     contents(input, &search, *json, quiet, verbose)
 }
@@ -1948,6 +2067,12 @@ fn contents(
 fn exit(report: &Value) -> ExitCode {
     if report.get("ok") == Some(&Value::Bool(true)) {
         ExitCode::SUCCESS
+    } else if report
+        .pointer("/verification/status")
+        .and_then(Value::as_str)
+        == Some("partial")
+    {
+        ExitCode::from(3)
     } else if memory_refusal(report)
         || report
             .get("results")
@@ -1965,6 +2090,14 @@ fn memory_refusal(report: &Value) -> bool {
         .pointer("/error/message")
         .and_then(Value::as_str)
         .is_some_and(|message| message.starts_with("this conversion needs about "))
+}
+
+/// Puts a folder run's activity log, when it is recorded, next to its `dutchman.log`.
+fn activity_next_to(log: Option<&std::path::Path>, out_dir: &std::path::Path) {
+    let folder = log.map_or(out_dir, |log| {
+        log.parent().unwrap_or(std::path::Path::new(""))
+    });
+    dutchman_core::activity::set_default(folder.join(dutchman_core::activity::FILE_NAME));
 }
 
 fn print_json(value: &Value) {
@@ -2079,7 +2212,7 @@ fn onshape_oauth_login_with_browser(
     }
 }
 
-fn onshape_login() -> ExitCode {
+fn onshape_login(host: Option<&str>) -> ExitCode {
     use std::io::{BufRead, Write};
     let mut err = std::io::stderr();
     let _ = writeln!(
@@ -2103,6 +2236,7 @@ fn onshape_login() -> ExitCode {
         &mut dutchman::onshape::NetworkClient::default(),
         access.trim().to_owned(),
         secret.trim().to_owned(),
+        host,
     ) {
         Ok((user, source)) => {
             println!("Connected as {user}. Keys saved in {}.", source.label());
@@ -2142,7 +2276,10 @@ fn onshape_status() -> ExitCode {
     use dutchman::onshape::Connection;
     let store = dutchman::onshape::Store::system();
     match dutchman::onshape::status(&store, &mut dutchman::onshape::NetworkClient::default()) {
-        Ok(Connection::Connected { user, source }) => {
+        Ok(Connection::Connected { user, source, host }) => {
+            if host != dutchman::onshape::DEFAULT_HOST {
+                println!("Onshape host: {host}");
+            }
             println!("Connected as {user} (credentials from {}).", source.label());
             ExitCode::SUCCESS
         }
@@ -2150,7 +2287,14 @@ fn onshape_status() -> ExitCode {
             println!("Not connected. Run `dutchman onshape login`.");
             ExitCode::FAILURE
         }
-        Ok(Connection::Unchecked { source, error }) => {
+        Ok(Connection::Unchecked {
+            source,
+            error,
+            host,
+        }) => {
+            if host != dutchman::onshape::DEFAULT_HOST {
+                println!("Onshape host: {host}");
+            }
             println!(
                 "Keys are saved in {}, but Onshape could not confirm them: {}",
                 source.label(),
@@ -2168,6 +2312,17 @@ fn onshape_status() -> ExitCode {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn from_solidcraft_parses_one_design_path() {
+        let cli =
+            Cli::try_parse_from(["dutchman", "from-solidcraft", "design with spaces.sc"]).unwrap();
+        assert!(
+            matches!(cli.command, Command::FromSolidcraft { file } if file == Path::new("design with spaces.sc"))
+        );
+        assert!(Cli::try_parse_from(["dutchman", "from-solidcraft"]).is_err());
+        assert!(Cli::try_parse_from(["dutchman", "from-solidcraft", "a.sc", "b.sc"]).is_err());
+    }
 
     #[test]
     fn json_before_the_command_reads_as_the_commands_own_flag() {
@@ -2266,7 +2421,10 @@ mod output_tests {
             if command != "convert" {
                 args.extend(["--out-dir", "out"]);
             }
-            for version in ["0.18.2", "0.25.1", "0.50.0"] {
+            for version in [
+                "0.18.2", "0.25.1", "0.50.0", "0.53.2", "0.54.1", "0.55.0", "0.56.0", "0.57.0",
+                "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0",
+            ] {
                 let mut valid = args.clone();
                 valid.extend(["--solidcraft-version", version, "--no-verify"]);
                 let cli = Cli::try_parse_from(valid).unwrap();
@@ -2349,6 +2507,27 @@ mod output_tests {
     }
 
     #[test]
+    fn models_dir_option_reaches_part_search() {
+        let cli = Cli::try_parse_from([
+            "dutchman",
+            "convert",
+            "board.kicad_pcb",
+            "--models-dir",
+            "/tmp/demo/KiCad models",
+        ])
+        .unwrap();
+        let Command::Convert { options, .. } = cli.command else {
+            panic!("expected convert");
+        };
+        assert_eq!(
+            options.part_search().models_dir,
+            Some(PathBuf::from("/tmp/demo/KiCad models"))
+        );
+        // Owner decision: a CLI invocation without --board-bodies preserves board models.
+        assert_eq!(options.board_bodies, dutchman_core::BoardBodies::File);
+    }
+
+    #[test]
     fn output_path_is_optional_and_cannot_be_given_twice() {
         assert!(Cli::try_parse_from(["dutchman", "convert", "in.f3d", "--to", "freecad"]).is_ok());
         assert!(Cli::try_parse_from([
@@ -2421,3 +2600,255 @@ mod output_tests {
 #[cfg(test)]
 #[path = "../tests/support/net.rs"]
 mod test_support;
+
+#[cfg(test)]
+mod layer_parsing_tests {
+    use super::*;
+    #[test]
+    fn repeated_board_layers() {
+        let cli = Cli::try_parse_from([
+            "dutchman",
+            "convert",
+            "board.PcbDoc",
+            "out.sc",
+            "--layer",
+            "Mechanical 10=silkscreen-top",
+            "--layer",
+            "purpose:CourtyardTop=none",
+        ])
+        .unwrap();
+        let Command::Convert { options, .. } = cli.command else {
+            panic!("convert expected")
+        };
+        assert_eq!(options.layers.len(), 2);
+    }
+}
+
+/// Render the module report without changing its script-facing fields.
+fn layers_output(value: &serde_json::Value, json: bool) -> Result<String, serde_json::Error> {
+    use dutchman_core::module::layer_kind_label;
+    use std::fmt::Write;
+
+    if json {
+        return serde_json::to_string_pretty(value).map(|text| format!("{text}\n"));
+    }
+    let layers = value.get("layers").and_then(serde_json::Value::as_array);
+    let layers = layers.map(Vec::as_slice).unwrap_or_default();
+    let gerber = layers.iter().any(|row| row.get("role_source").is_some());
+    let mut rows = vec![[
+        "Layer".to_owned(),
+        if gerber { "Role from" } else { "Type" }.to_owned(),
+        "Default drawing".to_owned(),
+        "Side".to_owned(),
+        "Holds".to_owned(),
+    ]];
+    for layer in layers {
+        let field = |name| layer.get(name).and_then(serde_json::Value::as_str);
+        // A Gerber artwork file shows where its role came from; a drill file has no role
+        // source and shows its kind.
+        let kind = if gerber && !dutchman_core::module::layer_is_drill(layer) {
+            field("role_source").unwrap_or("—").to_owned()
+        } else {
+            dutchman_core::module::layer_row_kind_label(layer)
+        };
+        rows.push([
+            field("name").unwrap_or("—").to_owned(),
+            kind,
+            dutchman_core::module::layer_drawing_label(layer),
+            layer_kind_label(field("side")),
+            dutchman_core::module::layer_counts_label(layer).unwrap_or_else(|| "—".to_owned()),
+        ]);
+    }
+    let widths: [usize; 5] = std::array::from_fn(|column| {
+        rows.iter()
+            .filter_map(|row| row.get(column))
+            .map(|cell| cell.chars().count())
+            .max()
+            .unwrap_or(0)
+    });
+    let mut output = String::new();
+    for row in rows {
+        for (column, cell) in row.iter().enumerate() {
+            output.push_str(cell);
+            if column < 4 {
+                let width = widths.get(column).copied().unwrap_or_default();
+                output.extend(std::iter::repeat_n(
+                    ' ',
+                    width.saturating_sub(cell.chars().count()).saturating_add(2),
+                ));
+            }
+        }
+        output.push('\n');
+    }
+    // The example maps a layer left out, with a role that layer can take: an artwork layer is
+    // drawn as top silkscreen, a drill file's holes are plated. A typed mechanical layer (a
+    // courtyard, a 3D body) is the likeliest to be wanted, so it comes first.
+    let left_out = |row: &&serde_json::Value| {
+        matches!(
+            row.get("drawn_as").and_then(serde_json::Value::as_str),
+            Some("left-out" | "none")
+        )
+    };
+    let typed = |row: &&serde_json::Value| {
+        row.get("kind")
+            .and_then(serde_json::Value::as_str)
+            .is_some()
+    };
+    let example = layers
+        .iter()
+        .filter(left_out)
+        .filter(|row| !dutchman_core::module::layer_is_drill(row))
+        .find(|row| typed(row))
+        .or_else(|| {
+            layers
+                .iter()
+                .filter(left_out)
+                .find(|row| !dutchman_core::module::layer_is_drill(row))
+        })
+        .map(|row| (row, "silkscreen-top"))
+        .or_else(|| {
+            layers
+                .iter()
+                .find(|row| left_out(row))
+                .map(|row| (row, "plated-holes"))
+        });
+    let name = example
+        .and_then(|(row, _)| row.get("name"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("LAYER");
+    let role = example.map_or("silkscreen-top", |(_, role)| role);
+    // Quote the example for a shell, including source names containing quotes or dollars.
+    let mapping = format!("{name}={role}")
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"")
+        .replace('$', "\\$")
+        .replace('`', "\\`");
+    let _ = writeln!(
+        output,
+        "Map one with: dutchman convert <board> <out> --layer \"{mapping}\""
+    );
+    Ok(output)
+}
+
+#[cfg(test)]
+mod layers_output_tests {
+    use super::*;
+
+    #[test]
+    fn layers_table_mechanical_types() {
+        let value = serde_json::from_str(include_str!(
+            "../tests/fixtures/mech-layer-kinds.layers.json"
+        ))
+        .unwrap();
+        assert_eq!(
+            layers_output(&value, false).unwrap(),
+            include_str!("../tests/fixtures/mech-layer-kinds.layers.txt")
+        );
+    }
+
+    #[test]
+    fn layers_table_counts_vias() {
+        // The electronics module's listing of our CC0 Altium board vias-blind-buried: a through
+        // via and four blind or buried vias, each counted on the copper layers of its span.
+        let value = serde_json::from_str(include_str!(
+            "../tests/fixtures/vias-blind-buried.layers.json"
+        ))
+        .unwrap();
+        let output = layers_output(&value, false).unwrap();
+        for (layer, holds) in [
+            ("Top Layer ", "3 vias"),
+            ("Layer 1 ", "1 line, 4 vias"),
+            ("Layer 2 ", "1 line, 4 vias"),
+            ("Bottom Layer ", "2 vias"),
+            ("Multi-Layer ", "5 vias"),
+        ] {
+            let row = output
+                .lines()
+                .find(|l| l.starts_with(layer))
+                .unwrap_or_else(|| panic!("{layer}"));
+            assert!(row.trim_end().ends_with(holds), "{row}");
+        }
+    }
+
+    #[test]
+    fn layers_table_gerber_role_sources() {
+        let value = serde_json::json!({"layers": [
+            {"name":"top.gbr", "counts":{"lines":12,"arcs":3,"areas":1}, "kind":null, "role_source":"attribute", "drawn_as":"copper-1", "side":"top"},
+            {"name":"mask.gbr", "kind":null, "role_source":"job file", "drawn_as":"mask-top", "side":"top"},
+            {"name":"bottom.gbr", "kind":null, "role_source":"file name", "drawn_as":"silkscreen-bottom", "side":"bottom"},
+            {"name":"board.drl", "counts":{"pads":2}, "kind":"drill", "role_source":null, "drawn_as":"left-out", "side":null}
+        ]});
+        let output = layers_output(&value, false).unwrap();
+        // The only layer left out is the drill file, so the example plates its holes.
+        assert_eq!(
+            output,
+            "Layer       Role from   Default drawing    Side    Holds\ntop.gbr     attribute   Copper (1)         Top     12 lines, 3 arcs, 1 area\nmask.gbr    job file    Solder mask top    Top     —\nbottom.gbr  file name   Silkscreen bottom  Bottom  —\nboard.drl   Drill file  Left out           —       2 holes\nMap one with: dutchman convert <board> <out> --layer \"board.drl=plated-holes\"\n"
+        );
+    }
+
+    #[test]
+    fn layers_json_passthrough() {
+        let value: serde_json::Value = serde_json::from_str(include_str!(
+            "../tests/fixtures/mech-layer-kinds.layers.json"
+        ))
+        .unwrap();
+        let output = layers_output(&value, true).unwrap();
+        assert_eq!(
+            output,
+            format!("{}\n", serde_json::to_string_pretty(&value).unwrap())
+        );
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(&output).unwrap(),
+            value
+        );
+        let cli = Cli::try_parse_from([
+            "dutchman",
+            "layers",
+            "board.PcbDoc",
+            "--json",
+            "--board",
+            "Main",
+        ])
+        .unwrap();
+        assert!(matches!(
+            cli.command,
+            Command::Layers {
+                json: true,
+                board: Some(_),
+                ..
+            }
+        ));
+        let cli = Cli::try_parse_from(["dutchman", "layers", "board.PcbDoc"]).unwrap();
+        assert!(matches!(cli.command, Command::Layers { json: false, .. }));
+    }
+}
+
+#[cfg(test)]
+mod integration_exit_contract {
+    #[test]
+    fn partial_output_has_a_distinct_exit() {
+        assert_eq!(
+            super::exit(&serde_json::json!({"ok": false, "verification": {"status": "partial"}})),
+            std::process::ExitCode::from(3)
+        );
+        assert_eq!(
+            super::exit(&serde_json::json!({"ok": true, "losses": [{"level": "Degraded"}]})),
+            std::process::ExitCode::SUCCESS
+        );
+        assert_eq!(
+            super::exit(&serde_json::json!({"ok": false})),
+            std::process::ExitCode::FAILURE
+        );
+    }
+    #[test]
+    fn version_discovery_has_build_and_capabilities() {
+        let value = dutchman::json::version();
+        assert!(value["version"].is_string());
+        assert!(value["commit"].is_string());
+        assert!(value["report_schemas"]
+            .as_array()
+            .unwrap()
+            .contains(&serde_json::json!("dutchman.convert/1")));
+        assert!(value["formats"].is_array());
+    }
+}

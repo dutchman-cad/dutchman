@@ -1,4 +1,7 @@
 //! Run the measurement script through buildq's Cargo-only queue, with no extra dependencies.
+// A Unix-only developer tool that is never shipped: its build script runs in the measuring
+// terminal.
+#![allow(clippy::disallowed_methods)]
 use std::path::Path;
 use std::process::{Command, ExitCode};
 
@@ -7,6 +10,7 @@ fn main() -> ExitCode {
         eprintln!("Cannot find the workspace; run this helper from the Dutchman checkout");
         return ExitCode::FAILURE;
     };
+    // not windows: Unix build measurement script.
     match Command::new("bash")
         .arg(root.join("scripts/measure-plugin-build.sh"))
         .current_dir(root)

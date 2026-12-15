@@ -28,7 +28,7 @@ def update(results, repo, sha, run_id, request=api):
         return  # A newer completed main run already supplies the current result.
     failed = sorted(job for job, value in results.items()
                     if value["result"] != "success"
-                    and not (job == "test-arm-again" and value["result"] == "skipped")
+                    and not (job in ("test-arm-again", "docker") and value["result"] == "skipped")
                     and not (job == "test-arm" and value["result"] in ("failure", "cancelled")
                              and results["test-arm-again"]["result"] == "success"))
     pages = request(f"repos/{repo}/issues?state=all&per_page=100", paginate=True)

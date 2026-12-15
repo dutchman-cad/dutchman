@@ -75,6 +75,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
         Shown::Yes,
     ),
     coded(
+        "history/curved-end-imported",
+        "A feature that ends on a curved face couldn't be rebuilt, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.",
+        Shown::Yes,
+    ),
+    coded(
         "history/body-mismatch",
         "Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with your source before relying on it.",
         Shown::Yes,
@@ -156,6 +161,11 @@ pub const PLAIN_NOTES: &[PlainNote] = &[
     ),
     coded(
         "step/native.",
+        "Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
+        Shown::No,
+    ),
+    coded(
+        "export/native.records-omitted",
         "Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
         Shown::No,
     ),
@@ -328,6 +338,7 @@ mod tests {
             "inventor/rse.segment-pair-untyped",
             "step/attribute.source-record-not-written",
             "step/native.source-record-omitted",
+            "export/native.records-omitted",
             "f3d/source.unindexed-records-retained",
             "history/body-scope-confirmed",
             "step/decode.opaque-record-preserved",

@@ -541,7 +541,7 @@ mod tests {
             format!(
                 "Dutchman {} couldn't convert my file. Error: no_geometry. Report id: {}. \
                  Size: 1.5 MB. STEP: unknown.",
-                env!("CARGO_PKG_VERSION"),
+                dutchman::BUILD_VERSION,
                 salt.file_id(&small)
             )
         );

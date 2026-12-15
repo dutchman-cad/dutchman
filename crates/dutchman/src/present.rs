@@ -85,7 +85,7 @@ pub struct FileView {
     pub assembly: Option<String>,
     pub assembly_causes: Vec<String>,
     /// What "unverified" means, when this file's editable history was not checked.
-    pub unverified_note: Option<&'static str>,
+    pub unverified_note: Option<String>,
     /// Counts of the notes the default view lists.
     pub loss_summary: String,
     pub losses: Vec<LossGroup>,
@@ -112,7 +112,7 @@ pub enum ReportCase {
 
 pub const REPORT_CONVERTED: &str = "Something wrong? Report this file";
 pub const SEND_CONVERTED_INTRO: &str =
-    "If the converted result has lost features, wrong placement or missing colors, help us fix it:";
+    "If the converted result has lost features, wrong placement, or missing colors, help us fix it:";
 
 /// The third card's note for a Fusion tool library.
 pub const SEND_TOOLS_STEP_NOTE: &str =
@@ -164,11 +164,11 @@ pub const SEND_DM_TITLE: &str = "DM Dutchy";
 pub const SEND_DM_BUTTON: &str = "Copy and open DM";
 pub const SEND_STEP_TITLE: &str = "Please add a STEP export";
 pub const SEND_STEP_TEXT: &str = "Strongly recommended: a STEP export of the exact same design \
-     (same version, part positions and state) lets us check every part. It really helps us fix it.";
+     (same version, part positions, and state) lets us check every part. It really helps us fix it.";
 /// The third card for a drawing, which has no STEP export: the same drawing as a PDF or DXF.
 pub const SEND_DRAWING_TITLE: &str = "Please add a PDF or DXF export";
-pub const SEND_DRAWING_TEXT: &str = "Strongly recommended: a PDF or DXF export of the same \
-     drawing lets us check what the sheets should show. It really helps us fix it.";
+pub const SEND_DRAWING_TEXT: &str = "If you have one, a PDF or DXF export of the same drawing \
+     lets us check what the sheets should show. It really helps us fix it.";
 pub const SEND_SMALL_PRINT: &str = "Only the Dutchman team sees it. It's never published or \
      used in public tests, and we delete it on request.";
 pub const SEND_COPIED: &str = "The message is copied: paste it into the DM with Dutchy.";
@@ -262,7 +262,7 @@ fn drawing_intro(report: &Value) -> Option<String> {
         .into_iter()
         .find(|f| f.id() == id)?;
     Some(format!(
-        "Dutchman doesn't read {} drawings yet. Sending it helps us build that:",
+        "Dutchman doesn't read {} drawings yet. If you can share the file, these steps send it privately; you don't have to:",
         format.family()
     ))
 }
@@ -279,7 +279,7 @@ pub fn step_known(report: &Value) -> Option<bool> {
 
 /// The fixed word for the failure in `report`, if it has one.
 pub fn error_code(report: &Value) -> Option<&str> {
-    ["/error/code", "/error/kind"]
+    ["/error/code", "/error/kind", "/reason/code"]
         .into_iter()
         .find_map(|key| report.pointer(key).and_then(Value::as_str))
 }
@@ -395,6 +395,11 @@ impl FileView {
             Status::Incomplete => ("Incomplete", 0),
             Status::Flattened => ("Converted, no history", 1),
             Status::Converted | Status::ConvertedWithLosses
+                if report.is_some_and(is_board_report) =>
+            {
+                ("Converted", if status == Status::Converted { 2 } else { 1 })
+            }
+            Status::Converted | Status::ConvertedWithLosses
                 if report.is_some_and(crate::tool_library::is_report) =>
             {
                 let left = report
@@ -461,15 +466,16 @@ impl FileView {
             .and_then(Value::as_str)
             .map(str::to_owned);
         let assembly_lines = report.map(json::completeness_lines).unwrap_or_default();
-        let report_case = if missing_parts.is_some() {
-            None
-        } else if progress == Progress::Converted && report.is_some() {
-            Some(ReportCase::Converted)
-        } else if error.is_some() && progress != Progress::Stopped {
-            Some(ReportCase::Failed)
-        } else {
-            None
-        };
+        let report_case =
+            if missing_parts.is_some() || report.and_then(error_code) == Some("output_exists") {
+                None
+            } else if progress == Progress::Converted && report.is_some() {
+                Some(ReportCase::Converted)
+            } else if error.is_some() && progress != Progress::Stopped {
+                Some(ReportCase::Failed)
+            } else {
+                None
+            };
         Self {
             name: input
                 .file_name()
@@ -639,9 +645,10 @@ impl RunView {
     }
 }
 
-/// Whether an assembly converted with placements left out or placed empty.
+/// Whether an assembly converted with placements left out or placed empty, or with linked
+/// components the file doesn't contain.
 pub fn incomplete(report: &Value) -> bool {
-    if json::unplaced_message(report).is_some() {
+    if json::unplaced_message(report).is_some() || json::missing_links_message(report).is_some() {
         return true;
     }
     report
@@ -685,23 +692,59 @@ pub fn missing_summary(missing: &[String]) -> String {
     let text = match missing.len() {
         0 => "Its part files were not found.".to_owned(),
         n => {
-            let mut text = format!(
+            let mut shown = missing.iter().take(SHOWN).cloned().collect::<Vec<_>>();
+            let names = if n > SHOWN {
+                shown.push(format!("{} more", n - SHOWN));
+                dutchman_core::join_list(&shown, dutchman_core::Conjunction::And)
+            } else {
+                shown.join(", ")
+            };
+            let text = format!(
                 "{n} part file{} not found: {}",
                 if n == 1 { " was" } else { "s were" },
-                missing
-                    .iter()
-                    .take(SHOWN)
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
+                names
             );
-            if n > SHOWN {
-                text.push_str(&format!(" and {} more", n - SHOWN));
-            }
             text
         }
     };
     text
+}
+
+/// The missing-design warning, before other result details, with a bounded list of names.
+pub fn linked_components_headline(report: &Value) -> Option<String> {
+    let missing = report.get("missing_linked_components")?;
+    let count = missing.get("count")?.as_u64()?;
+    if count == 0 {
+        return None;
+    }
+    let mut text = format!(
+        "{count} linked component{} {} in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.",
+        if count == 1 { "" } else { "s" },
+        if count == 1 { "isn't" } else { "aren't" },
+    );
+    let names: Vec<&str> = missing
+        .get("names")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .take(10)
+        .collect();
+    if !names.is_empty() {
+        text.push_str("\nMissing: ");
+        text.push_str(&names.join(", "));
+        let remaining = count.saturating_sub(u64::try_from(names.len()).unwrap_or(0));
+        if remaining > 0 {
+            text.push_str(&format!(" … and {remaining} more"));
+        }
+    }
+    Some(text)
+}
+
+/// Whether the input uses the electronics module board format.
+pub fn is_board_report(report: &Value) -> bool {
+    report.pointer("/input/format").and_then(Value::as_str) == Some("module_board")
 }
 
 /// What was written, in a sentence.
@@ -709,9 +752,16 @@ pub fn outcome(report: &Value) -> String {
     if crate::tool_library::is_report(report) {
         return crate::tool_library::outcome(report);
     }
+    let note = report.get("note").and_then(Value::as_str);
     let mut text = outcome_without_memory_note(report);
-    if let Some(message) = json::inserted_designs_message(report) {
-        text.push_str(&format!(" {message}"));
+    if let Some(note) = note.filter(|note| !text.contains(note)) {
+        text.push(' ');
+        text.push_str(note);
+    }
+    if let Some(message) = json::missing_links_message(report) {
+        if !text.contains(&message) {
+            text.push_str(&format!(" {message}"));
+        }
     }
     if let Some(message) = json::unplaced_message(report) {
         text.push_str(&format!(" {message}"));
@@ -876,23 +926,24 @@ fn identity_note(report: &Value) -> Option<String> {
         .filter(|part| part.get("reason").and_then(Value::as_str) == Some("identity"))
         .filter_map(|part| part.get("part").and_then(Value::as_str))
         .collect();
-    let names = parts
+    let mut shown = parts
         .iter()
         .take(SHOWN)
-        .copied()
-        .collect::<Vec<_>>()
-        .join(", ");
+        .map(|name| (*name).to_owned())
+        .collect::<Vec<_>>();
+    let names = if parts.len() > SHOWN {
+        shown.push(format!("{} more", parts.len() - SHOWN));
+        dutchman_core::join_list(&shown, dutchman_core::Conjunction::And)
+    } else {
+        shown.join(", ")
+    };
     match parts.len() {
         0 => None,
         1 => Some(format!(
             "1 part may not be where the source has it, because its placement could not be read: {names}."
         )),
-        n if n <= SHOWN => Some(format!(
-            "{n} parts may not be where the source has them, because their placement could not be read: {names}."
-        )),
         n => Some(format!(
-            "{n} parts may not be where the source has them, because their placement could not be read: {names} and {} more.",
-            n - SHOWN
+            "{n} parts may not be where the source has them, because their placement could not be read: {names}."
         )),
     }
 }
@@ -919,6 +970,16 @@ fn rest_imported(report: &Value) -> Option<dutchman_core::RestImported> {
 }
 
 fn outcome_without_memory_note(report: &Value) -> String {
+    if is_board_report(report) {
+        if let Some(text) = board_model_text(report) {
+            return text;
+        }
+        return report
+            .get("board_summary")
+            .and_then(Value::as_str)
+            .unwrap_or("Circuit board converted.")
+            .to_owned();
+    }
     let field = |pointer: &str| report.pointer(pointer).and_then(Value::as_str);
     // Features kept but re-applied to a base body as the design ends are not rebuilt.
     let reapplied = report
@@ -1074,7 +1135,7 @@ mod tests {
         );
         assert_eq!(
             steps.intro,
-            "Dutchman doesn't read Inventor drawings yet. Sending it helps us build that:"
+            "Dutchman doesn't read Inventor drawings yet. If you can share the file, these steps send it privately; you don't have to:"
         );
         assert_eq!(steps.step_title, SEND_DRAWING_TITLE);
         assert_eq!(steps.step_note, Some(SEND_DRAWING_TEXT));
@@ -1208,7 +1269,7 @@ mod tests {
             part("E", "only_stored_pose")
         ])));
         assert!(many.contains("4 parts may not be"), "{many}");
-        assert!(many.contains(": A, B, C and 1 more."), "{many}");
+        assert!(many.contains(": A, B, C, and 1 more."), "{many}");
         let stored = outcome(&report(serde_json::json!([part("E", "only_stored_pose")])));
         assert!(!stored.contains("may not be"), "{stored}");
     }
@@ -1344,6 +1405,10 @@ mod tests {
             assert!(view.can_report);
             assert_eq!(view.report_case, Some(ReportCase::Converted));
         }
+        let collision = FileView::from_report(&json!({"ok": false,
+            "error": {"kind": "output_exists", "message": "Already exists"}}));
+        assert!(!collision.can_report);
+        assert_eq!(collision.report_case, None);
         let failed = FileView::from_report(&json!({"ok": false, "error": {"message": "Stopped"}}));
         assert!(failed.can_report);
         assert_eq!(failed.report_case, Some(ReportCase::Failed));
@@ -1492,7 +1557,7 @@ mod tests {
         );
         assert_eq!(
             missing_summary(&(0..7).map(|n| n.to_string()).collect::<Vec<_>>()),
-            "7 part files were not found: 0, 1, 2, 3, 4 and 2 more"
+            "7 part files were not found: 0, 1, 2, 3, 4, and 2 more"
         );
         assert!(!incomplete(&json!({"completeness": {"left_out": []}})));
     }
@@ -1689,14 +1754,292 @@ mod plain_note_tests {
 
     #[test]
     fn an_unchecked_history_carries_the_explanation() {
-        let view = FileView::from_report(&json!({"ok": true, "mode": "history"}));
+        let view = FileView::from_report(&json!({"ok": true, "mode": "history", "verify": false}));
         assert!(view
             .unverified_note
             .unwrap()
             .contains("Check feature history in SolidCraft"));
+        let view = FileView::from_report(&json!({"ok": true, "mode": "history", "verify": true}));
+        assert!(!view.unverified_note.unwrap().contains("turn on"));
         let view = FileView::from_report(
             &json!({"ok": true, "mode": "history", "verification": {"status": "verified"}}),
         );
         assert!(view.unverified_note.is_none());
+    }
+}
+
+/// Guidance for choosing the KiCad model library.
+pub const BOARD_MODELS_HELP: &str = "Point it at the folder that holds your KiCad 3D models (KiCad shows it under Preferences > Configure Paths, as KICAD10_3DMODEL_DIR, KICAD9_3DMODEL_DIR, or KICAD8_3DMODEL_DIR).";
+
+/// Shared board card wording for desktop and command-line consumers.
+pub fn board_model_text(report: &Value) -> Option<String> {
+    board_model_text_with(report, &str::to_owned)
+}
+
+/// Format the board card using translated message templates.
+pub fn board_model_text_with(report: &Value, tr: &dyn Fn(&str) -> String) -> Option<String> {
+    let sources = report.get("board_model_sources")?.as_object()?;
+    let count = |key| sources.get(key).and_then(Value::as_u64).unwrap_or(0);
+    let board_file = count("embedded").checked_add(count("file"))?;
+    let mut groups = Vec::new();
+    let mut total = 0u64;
+    for (n, words) in [
+        (count("kicad"), "from KiCad's own library"),
+        (count("project"), "from your project"),
+        (board_file, "from the board file"),
+        (count("user"), "from your models folder"),
+        (count("board"), "drawn from the board"),
+    ] {
+        if n > 0 {
+            total = total.checked_add(n)?;
+            groups.push(format!("{n} {}", tr(words)));
+        }
+    }
+    let mut text = if total > 0 {
+        let subject = if total == 1 {
+            "part has a 3D model"
+        } else {
+            "parts have 3D models"
+        };
+        format!("{total} {}: {}.", tr(subject), groups.join(", "))
+    } else {
+        String::new()
+    };
+    let rows = report.get("board_missing_models").and_then(Value::as_array);
+    for (key, fallback, singular, plural, detail) in [
+        (
+            "standard",
+            Some("standard"),
+            "part uses a stand-in body because its 3D model wasn't found",
+            "parts use stand-in bodies because their 3D models weren't found",
+            "stand-in body; KiCad model not found at",
+        ),
+        (
+            "missing",
+            None,
+            "part was left out because its 3D model wasn't found",
+            "parts were left out because their 3D models weren't found",
+            "KiCad model not found at",
+        ),
+    ] {
+        let count = sources.get(key).and_then(Value::as_u64).unwrap_or(0);
+        if count == 0 {
+            continue;
+        }
+        if !text.is_empty() {
+            text.push('\n');
+        }
+        text.push_str(&format!(
+            "{count} {}",
+            tr(if count == 1 { singular } else { plural })
+        ));
+        if let Some(rows) = rows {
+            let matching = rows
+                .iter()
+                .filter(|row| row.get("fallback").and_then(Value::as_str) == fallback);
+            for row in matching.clone().take(5) {
+                text.push_str(&format!(
+                    "\n    {} ({}): {} {}",
+                    row.get("designator").and_then(Value::as_str).unwrap_or(""),
+                    row.get("footprint").and_then(Value::as_str).unwrap_or(""),
+                    tr(detail),
+                    row.get("link").and_then(Value::as_str).unwrap_or("")
+                ));
+            }
+            let remaining = matching.count().saturating_sub(5);
+            if remaining > 0 {
+                text.push_str(&format!(
+                    "\n    {}",
+                    tr("and {count} more").replace("{count}", &remaining.to_string())
+                ));
+            }
+        }
+    }
+    if text.is_empty() {
+        text = report
+            .get("board_summary")
+            .and_then(Value::as_str)
+            .unwrap_or("Circuit board converted.")
+            .to_owned();
+    }
+
+    if board_models_need_folder(report) {
+        text.push('\n');
+        text.push_str(&tr(
+            "This looks like a copy of the project without KiCad's 3D model library.",
+        ));
+        text.push('\n');
+        text.push_str(&tr(BOARD_MODELS_HELP));
+    }
+    Some(text)
+}
+
+pub fn board_models_need_folder(report: &Value) -> bool {
+    report
+        .pointer("/board_model_sources/kicad")
+        .and_then(Value::as_u64)
+        == Some(0)
+        && report
+            .pointer("/board_model_sources/missing")
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+            > 0
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used, clippy::indexing_slicing)]
+mod board_models_tests {
+    use super::*;
+    #[test]
+    fn model_source_summary_has_a_subject_for_every_mix() {
+        for (sources, expected) in [
+            (serde_json::json!({"project":2,"embedded":1,"user":1}), "4 parts have 3D models: 2 from your project, 1 from the board file, 1 from your models folder."),
+            (serde_json::json!({"kicad":2}), "2 parts have 3D models: 2 from KiCad's own library."),
+            (serde_json::json!({"kicad":2,"project":2,"embedded":1,"file":1,"user":1,"standard":3,"missing":4}), "7 parts have 3D models: 2 from KiCad's own library, 2 from your project, 2 from the board file, 1 from your models folder."),
+            (serde_json::json!({"project":1}), "1 part has a 3D model: 1 from your project."),
+        ] {
+            let report = serde_json::json!({"board_model_sources":sources});
+            let card = board_model_text(&report).unwrap();
+            assert_eq!(card.lines().next().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn supplied_module_card() {
+        let value: Value = serde_json::from_str(include_str!(
+            "../../dutchman-core/tests/fixtures/electronics-0.1.4.json"
+        ))
+        .unwrap();
+        let report = serde_json::json!({"board_model_sources":value["model_sources"],"board_missing_models":value["missing_models"],"kicad_install_found":value["kicad_install_found"]});
+        assert_eq!(
+            board_model_text(&report).unwrap(),
+            "7 parts have 3D models: 7 from KiCad's own library."
+        );
+        let mut cli = report.clone();
+        cli["ok"] = serde_json::json!(true);
+        cli["input"] = serde_json::json!({"format":"module_board","path":"board.kicad_pcb"});
+        cli["output"] = serde_json::json!({"path":"board.solidcraft"});
+        assert!(crate::batch::line(&cli)
+            .contains("7 parts have 3D models: 7 from KiCad's own library."));
+        assert!(!board_models_need_folder(&report));
+        let value: Value = serde_json::from_str(include_str!(
+            "../../dutchman-core/tests/fixtures/electronics-0.1.4-missing.json"
+        ))
+        .unwrap();
+        let report = serde_json::json!({"board_model_sources":value["model_sources"],"board_missing_models":value["missing_models"],"kicad_install_found":value["kicad_install_found"]});
+        let text = board_model_text(&report).unwrap();
+        assert!(text.contains("3 parts use stand-in bodies because their 3D models weren't found"));
+        assert!(text.contains("R1 (R_0603_1608Metric): stand-in body; KiCad model not found at ${KICAD10_3DMODEL_DIR}/Resistor_SMD.3dshapes/R_0603_1608Metric.step"));
+        assert!(board_models_need_folder(&report));
+    }
+    #[test]
+    fn library_hint_requires_zero_kicad_models_and_missing_parts() {
+        for (kicad, missing, standard, expected) in [
+            (0, 1, 1, true),
+            (3, 1, 1, false),
+            (0, 0, 1, false),
+            (0, 0, 0, false),
+        ] {
+            for found in [true, false] {
+                let report = serde_json::json!({"board_model_sources":{"kicad":kicad,"missing":missing,"standard":standard},"kicad_install_found":found});
+                assert_eq!(board_models_need_folder(&report), expected);
+                assert_eq!(
+                    board_model_text(&report)
+                        .unwrap()
+                        .contains(BOARD_MODELS_HELP),
+                    expected
+                );
+            }
+        }
+        assert!(!board_models_need_folder(&serde_json::json!({})));
+    }
+
+    #[test]
+    fn standins_and_left_out_parts_have_separate_lists_and_caps() {
+        let mut report = serde_json::json!({"board_model_sources":{"kicad":3,"standard":1,"missing":1},"board_missing_models":[
+            {"designator":"J1","footprint":"Connector","link":"connector.step"},
+            {"designator":"U1","footprint":"QFN","link":"chip.step","fallback":"standard"}
+        ]});
+        let card = board_model_text(&report).unwrap();
+        assert!(card.contains("1 part uses a stand-in body because its 3D model wasn't found\n    U1 (QFN): stand-in body; KiCad model not found at chip.step\n1 part was left out because its 3D model wasn't found\n    J1 (Connector): KiCad model not found at connector.step"));
+        let standin = report["board_missing_models"][1].clone();
+        let omitted = report["board_missing_models"][0].clone();
+        let mut rows = vec![standin; 7];
+        rows.extend(vec![omitted; 8]);
+        report["board_missing_models"] = serde_json::json!(rows);
+        report["board_model_sources"]["standard"] = serde_json::json!(7);
+        report["board_model_sources"]["missing"] = serde_json::json!(8);
+        let card = board_model_text(&report).unwrap();
+        assert!(card.contains("7 parts use stand-in bodies because their 3D models weren't found"));
+        assert!(card.contains("8 parts were left out because their 3D models weren't found"));
+        assert_eq!(card.matches("    U1 (QFN):").count(), 5);
+        assert_eq!(card.matches("    J1 (Connector):").count(), 5);
+        assert!(card.contains("    and 2 more\n8 parts were left out"));
+        assert!(card.ends_with("    and 3 more"));
+        assert_eq!(report["board_missing_models"].as_array().unwrap().len(), 15);
+    }
+
+    #[test]
+    fn old_and_mixed_cards() {
+        assert!(board_model_text(&serde_json::json!({})).is_none());
+        let report = serde_json::json!({"board_model_sources":{"kicad":2,"project":1,"standard":1,"missing":1},"board_missing_models":[{"designator":"U1","footprint":"QFN","link":"${KIPRJMOD}/3dmodels/Generic.3dshapes/chip.step","fallback":"standard"}],"kicad_install_found":false});
+        let text = board_model_text(&report).unwrap();
+        assert!(text.starts_with(
+            "3 parts have 3D models: 2 from KiCad's own library, 1 from your project."
+        ));
+        assert!(text.contains("    U1 (QFN): stand-in body; KiCad model not found at ${KIPRJMOD}/3dmodels/Generic.3dshapes/chip.step"));
+        assert!(!text.contains(BOARD_MODELS_HELP));
+        assert!(text.contains("1 part uses a stand-in body because its 3D model wasn't found"));
+        let no_standins = serde_json::json!({"board_model_sources":{"kicad":2,"standard":0}});
+        assert!(!board_model_text(&no_standins).unwrap().contains("stand-in"));
+        assert!(!board_models_need_folder(&report));
+        let mut capped = report.clone();
+        capped["board_missing_models"] =
+            serde_json::json!(vec![report["board_missing_models"][0].clone(); 7]);
+        let shown = board_model_text(&capped).unwrap();
+        assert!(shown.contains("and 2 more"));
+        assert_eq!(shown.matches("    U1 (QFN):").count(), 5);
+        assert_eq!(capped["board_missing_models"].as_array().unwrap().len(), 7);
+        let plural = serde_json::json!({"board_model_sources":{"standard":2}});
+        assert_eq!(
+            board_model_text(&plural).unwrap(),
+            "2 parts use stand-in bodies because their 3D models weren't found"
+        );
+        let mut found = report.clone();
+        found["kicad_install_found"] = serde_json::json!(true);
+        assert!(!board_models_need_folder(&found));
+        let chosen = serde_json::json!({"board_model_sources":{"user":7,"standard":0,"missing":0},"kicad_install_found":false});
+        assert_eq!(
+            board_model_text(&chosen).unwrap(),
+            "7 parts have 3D models: 7 from your models folder."
+        );
+        assert!(!board_models_need_folder(&chosen));
+    }
+}
+
+#[cfg(test)]
+mod linked_headline_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn three_names_have_a_label_and_the_sentence_ends_with_a_period() {
+        let report = json!({"missing_linked_components": {"count": 3,
+            "names": ["Bracket", "Motor mount", "Plate"]}});
+        assert_eq!(linked_components_headline(&report).unwrap(),
+            "3 linked components aren't in this file. In Fusion, export the assembly as .f3z, or put the linked designs' .f3d files next to it.\nMissing: Bracket, Motor mount, Plate");
+    }
+
+    #[test]
+    fn names_are_bounded_and_unknown_names_show_only_the_count() {
+        let mut report = json!({"missing_linked_components": {"count": 12,
+            "names": (0..12).map(|i| format!("Bracket {i}")).collect::<Vec<_>>()}});
+        let text = linked_components_headline(&report).unwrap();
+        assert!(text.starts_with("12 linked components aren't in this file. In Fusion,"));
+        assert!(text.contains("next to it.\nMissing: Bracket 0, Bracket 1"));
+        assert!(text.ends_with("Bracket 9 … and 2 more"));
+        assert!(!text.contains("Bracket 10"));
+        report["missing_linked_components"]["names"] = json!([]);
+        assert!(!linked_components_headline(&report).unwrap().contains('\n'));
     }
 }

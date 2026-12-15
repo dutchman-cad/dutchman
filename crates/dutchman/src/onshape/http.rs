@@ -1,11 +1,13 @@
 //! Bounded, injectable HTTP transport. Redirects never forward credentials.
 use std::collections::BTreeMap;
 use std::io::Read;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use super::{auth::Auth, Error, ErrorKind, Result, MAX_RESPONSE};
 
 pub struct Request {
+    pub origin: String,
     pub method: String,
     pub path: String,
     pub query: String,
@@ -23,6 +25,8 @@ pub struct Response {
 /// Implementations must bound response allocation and must not log request headers.
 pub trait HttpClient {
     fn send(&mut self, request: &Request) -> Result<Response>;
+    /// Wait before creating request timestamps and signatures.
+    fn before_request(&mut self) {}
     fn now(&self) -> SystemTime {
         SystemTime::now()
     }
@@ -38,6 +42,87 @@ pub trait HttpClient {
     }
     fn sleep(&mut self, duration: Duration) {
         std::thread::sleep(duration);
+    }
+}
+
+/// The longest pace a fetch accepts between calls, in seconds.
+pub const MAX_MIN_INTERVAL: f64 = 600.0;
+
+/// Checks a `--min-interval` / `min_interval` value and turns it into a [`Duration`].
+pub fn parse_min_interval(seconds: f64) -> Result<Duration> {
+    if !seconds.is_finite() || !(0.0..=MAX_MIN_INTERVAL).contains(&seconds) {
+        return Err(Error::new(
+            ErrorKind::Url,
+            "The minimum interval must be a number of seconds from 0 to 600.",
+        ));
+    }
+    Ok(Duration::from_secs_f64(seconds))
+}
+
+/// The previous call's finish time and next allowed send time, shared between fetches.
+pub type LastCall = Arc<Mutex<Option<(SystemTime, SystemTime)>>>;
+
+/// The process-wide record of the last Onshape call, so fetches one after another in the same
+/// process (a series of links, the estimate and its fetch) keep the pace between them.
+pub fn process_last_call() -> LastCall {
+    static LAST: std::sync::OnceLock<LastCall> = std::sync::OnceLock::new();
+    LAST.get_or_init(LastCall::default).clone()
+}
+
+/// Spaces calls at least `interval` apart, measured from the end of one call to the start of
+/// the next, using the inner client's own clock and sleep so tests need no real waiting.
+/// A 429 still waits `Retry-After`; this only adds the gap before the next call.
+pub struct Paced<'a, C> {
+    inner: &'a mut C,
+    interval: Duration,
+    last: LastCall,
+}
+
+impl<'a, C: HttpClient> Paced<'a, C> {
+    pub fn new(inner: &'a mut C, interval: Duration, last: LastCall) -> Self {
+        Self {
+            inner,
+            interval,
+            last,
+        }
+    }
+}
+
+impl<C: HttpClient> HttpClient for Paced<'_, C> {
+    fn before_request(&mut self) {
+        let last = self.last.lock().ok().and_then(|last| *last);
+        if let Some((finished, previous_deadline)) = last {
+            let deadline = finished
+                .checked_add(self.interval)
+                .unwrap_or(previous_deadline)
+                .max(previous_deadline);
+            if let Ok(wait) = deadline.duration_since(self.inner.now()) {
+                if !wait.is_zero() {
+                    self.inner.sleep(wait);
+                }
+            }
+        }
+        self.inner.before_request();
+    }
+    fn send(&mut self, request: &Request) -> Result<Response> {
+        let result = self.inner.send(request);
+        let finished = self.inner.now();
+        if let Ok(mut last) = self.last.lock() {
+            *last = Some((
+                finished,
+                finished.checked_add(self.interval).unwrap_or(finished),
+            ));
+        }
+        result
+    }
+    fn now(&self) -> SystemTime {
+        self.inner.now()
+    }
+    fn nonce(&self) -> Result<String> {
+        self.inner.nonce()
+    }
+    fn sleep(&mut self, duration: Duration) {
+        self.inner.sleep(duration);
     }
 }
 
@@ -58,7 +143,7 @@ impl Default for NetworkClient {
 
 impl HttpClient for NetworkClient {
     fn send(&mut self, request: &Request) -> Result<Response> {
-        self.send_to(request, "https://cad.onshape.com")
+        self.send_to(request, &request.origin)
     }
 }
 
@@ -70,6 +155,7 @@ impl NetworkClient {
             format!("?{}", request.query)
         };
         let url = format!("{origin}{}{}", request.path, query);
+        dutchman_core::activity::request(origin, purpose(&request.path));
         let mut call = self.agent.request(&request.method, &url);
         for (key, value) in &request.headers {
             call = call.set(key, value);
@@ -113,7 +199,19 @@ impl NetworkClient {
     }
 }
 
+/// Why the activity log says a request went to Onshape: checking the account's connection,
+/// or fetching a design.
+fn purpose(path: &str) -> &'static str {
+    if path.ends_with("/users/sessioninfo") {
+        "check the Onshape connection"
+    } else {
+        "fetch an Onshape design"
+    }
+}
+
 pub(super) struct Session<'a, C> {
+    pub assembly_step: bool,
+    pub origin: String,
     pub client: &'a mut C,
     pub credentials: Auth<'a>,
     pub calls: u32,
@@ -129,6 +227,8 @@ pub(super) struct Session<'a, C> {
 
 /// Follows a fetch as it runs.
 pub trait FetchProgress {
+    /// A non-fatal optional export note.
+    fn note(&mut self, _message: &str) {}
     /// After each call is sent: the calls so far, and the estimated total once it is known.
     fn calls(&mut self, sent: u32, needed: Option<u32>);
     /// Asked before each call is sent: true ends the fetch with [`ErrorKind::Stopped`].
@@ -199,12 +299,14 @@ impl<C: HttpClient> Session<'_, C> {
                     })?;
                 }
             }
+            self.client.before_request();
             let date = httpdate::fmt_http_date(self.client.now());
             let nonce = self.client.nonce()?;
             let authorization = self
                 .credentials
                 .authorization(method, path, query, &date, &nonce);
             let request = Request {
+                origin: self.origin.clone(),
                 method: method.into(),
                 path: path.into(),
                 query: query.into(),
@@ -279,7 +381,7 @@ impl<C: HttpClient> Session<'_, C> {
                 return Err(self.error(ErrorKind::Auth, self.credentials.denied_message()));
             }
             if (300..400).contains(&response.status) {
-                return Err(self.error(ErrorKind::Transport, "Onshape redirected the request; redirects are not followed with credentials. Use a cad.onshape.com document URL."));
+                return Err(self.error(ErrorKind::Transport, "Onshape redirected the request; redirects are not followed with credentials. Check the document link and use its original Onshape host."));
             }
             self.credentials
                 .check_bytes(&response.body)
@@ -298,8 +400,9 @@ impl<C: HttpClient> Session<'_, C> {
     pub fn error(&self, kind: ErrorKind, message: &'static str) -> Error {
         Error {
             kind,
-            message,
+            message: message.into(),
             detail: None,
+            response: None,
             calls: self.calls,
             // A stop at the call limit carries what the whole fetch is expected to need.
             estimate: (kind == ErrorKind::Budget).then_some(self.needed).flatten(),
@@ -318,8 +421,8 @@ mod bearer_tests {
     use super::*;
     use crate::onshape::{fetch_authenticated, BearerToken, DocumentUrl, FetchAuth};
     use serde_json::json;
-    use std::io::{BufRead, BufReader, Write};
-    use std::net::TcpListener;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::{Shutdown, TcpListener, TcpStream};
     use std::sync::{Mutex, Once};
     use std::thread;
     use std::time::Instant;
@@ -355,6 +458,46 @@ mod bearer_tests {
         }
     }
 
+    /// The peer closed first. macOS then answers shutdown, setsockopt or write with EINVAL
+    /// (and others with ENOTCONN).
+    fn gone(error: &std::io::Error) -> bool {
+        use std::io::ErrorKind as Io;
+        matches!(error.kind(), Io::InvalidInput | Io::NotConnected)
+    }
+
+    /// Close after the client has read the reply. Windows resets a socket that is dropped while
+    /// the peer still has data in flight, and the client then sees the reset instead of the reply.
+    fn close_after_reply(mut stream: TcpStream) -> std::io::Result<()> {
+        use std::io::ErrorKind as Io;
+        // The client may already have closed its side: the reply was sent, so there is nothing
+        // to drain.
+        match stream.shutdown(Shutdown::Write) {
+            Err(error) if gone(&error) => return Ok(()),
+            other => other?,
+        }
+        match stream.set_read_timeout(Some(Duration::from_secs(5))) {
+            Err(error) if gone(&error) => return Ok(()),
+            other => other?,
+        }
+        let mut sink = [0; 1024];
+        loop {
+            match stream.read(&mut sink) {
+                Ok(0) => return Ok(()),
+                Ok(_) => {}
+                Err(error) if error.kind() == Io::Interrupted => {}
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        Io::ConnectionReset | Io::ConnectionAborted | Io::WouldBlock | Io::TimedOut
+                    ) =>
+                {
+                    return Ok(())
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     fn server(replies: Vec<(u16, String)>) -> (LocalNetwork, thread::JoinHandle<()>) {
         INIT_LOGS.call_once(|| {
             log::set_logger(&LOGS).unwrap();
@@ -365,11 +508,16 @@ mod bearer_tests {
         let origin = format!("http://{}", listener.local_addr().unwrap());
         let handle = thread::spawn(move || {
             for (status, body) in replies {
-                let deadline = Instant::now() + Duration::from_secs(10);
+                // Generous: a loaded CI runner can take many seconds to start the client.
+                let deadline = Instant::now() + Duration::from_secs(60);
                 let mut stream = crate::test_support::accept_blocking(&listener, deadline).unwrap();
-                stream
-                    .set_read_timeout(Some(Duration::from_secs(5)))
-                    .unwrap();
+                // macOS answers EINVAL when the peer already closed its side. The request is
+                // then still buffered and the reads below end at EOF instead of blocking, so
+                // the missing timeout is harmless there.
+                match stream.set_read_timeout(Some(Duration::from_secs(30))) {
+                    Err(error) if gone(&error) => {}
+                    other => other.unwrap(),
+                }
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
                 let mut authorization = None;
                 loop {
@@ -388,7 +536,18 @@ mod bearer_tests {
                     authorization.as_deref(),
                     Some(format!("Bearer {TOKEN}").as_str())
                 );
-                write!(stream, "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Echo: {TOKEN}\r\n\r\n{body}", body.len()).unwrap();
+                // A client that already gave up has nothing left to receive; its own assertions
+                // report that.
+                let sent = write!(stream, "HTTP/1.1 {status} Mock\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\nX-Echo: {TOKEN}\r\n\r\n{body}", body.len());
+                match sent {
+                    Err(error)
+                        if gone(&error) || error.kind() == std::io::ErrorKind::BrokenPipe =>
+                    {
+                        continue
+                    }
+                    other => other.unwrap(),
+                }
+                close_after_reply(stream).unwrap();
             }
         });
         (
@@ -449,6 +608,40 @@ mod bearer_tests {
     }
 
     #[test]
+    fn an_onshape_request_is_in_the_activity_log_by_host_only() {
+        use dutchman_core::activity;
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join(activity::FILE_NAME);
+        let (mut client, server) = server(vec![(401, json!({"error": "denied"}).to_string())]);
+        let result = activity::with_log(Some(log.clone()), || {
+            fetch_authenticated(
+                &mut client,
+                &auth(),
+                &source(),
+                &dir.path().join("output.onshape-bundle"),
+                &dir.path().join("cache"),
+                5,
+            )
+        });
+        server.join().unwrap();
+        assert_eq!(result.err().unwrap().kind, ErrorKind::Auth);
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(text.lines().count(), 1, "{text}");
+        assert!(
+            text.ends_with(" network request: 127.0.0.1 to fetch an Onshape design\n"),
+            "{text}"
+        );
+        let details = text.split_once(' ').unwrap().1;
+        for private in [TOKEN, DID, VID, EID, "/api", "http"] {
+            assert!(!details.contains(private), "{private} in {text}");
+        }
+        assert_eq!(
+            purpose("/api/v10/users/sessioninfo"),
+            "check the Onshape connection"
+        );
+    }
+
+    #[test]
     fn echoed_bearer_is_refused_before_writing_cache_or_bundle() {
         // Include an escaped JSON spelling, which must be caught after JSON decoding too.
         for body in [
@@ -494,6 +687,8 @@ mod bearer_tests {
             .to_string()
             .contains(token));
         let mut session = Session {
+            assembly_step: false,
+            origin: source().api_base(),
             client: &mut client,
             credentials: auth.as_auth(),
             calls: 0,
@@ -519,23 +714,32 @@ mod bearer_tests {
     fn bearer_fetch_success_and_cache_never_store_token() {
         let dir = tempfile::tempdir().unwrap();
         let replies = [
-            json!({"microversion": MID}),
-            json!({"name": "Synthetic assembly"}),
-            json!([{"id": EID, "elementType": "ASSEMBLY", "name": "Synthetic tab"}]),
-            json!({"rootAssembly": {"instances": [], "occurrences": []}}),
-            json!({"features": []}),
+            // Assembly tabs do not have Part Studio features. The initial probe
+            // must fall back to resolving the microversion and listing tabs.
+            (404, json!({})),
+            (200, json!({"microversion": MID})),
+            (200, json!({"name": "Synthetic assembly"})),
+            (
+                200,
+                json!([{"id": EID, "elementType": "ASSEMBLY", "name": "Synthetic tab"}]),
+            ),
+            (
+                200,
+                json!({"rootAssembly": {"instances": [], "occurrences": []}}),
+            ),
+            (200, json!({"features": []})),
         ];
         let (mut client, server) = server(
             replies
                 .into_iter()
-                .map(|body| (200, body.to_string()))
+                .map(|(status, body)| (status, body.to_string()))
                 .collect(),
         );
         let output = dir.path().join("output.onshape-bundle");
         let cache = dir.path().join("cache");
-        let result = fetch_authenticated(&mut client, &auth(), &source(), &output, &cache, 5);
+        let result = fetch_authenticated(&mut client, &auth(), &source(), &output, &cache, 6);
         server.join().unwrap();
-        assert_eq!(result.as_ref().unwrap().calls, 5);
+        assert_eq!(result.as_ref().unwrap().calls, 6);
         assert!(!crate::json::onshape_fetch(&result)
             .to_string()
             .contains(TOKEN));

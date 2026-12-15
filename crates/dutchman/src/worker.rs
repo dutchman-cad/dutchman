@@ -4,6 +4,7 @@
 //! [`WORKER_ARG`]; it prints the file's convert report on stdout and, on stderr, a line as
 //! each stage of the conversion begins, so a stopped file's report says where it stopped.
 
+use dutchman_core::activity::Process;
 use std::ffi::OsString;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -49,21 +50,6 @@ pub struct Limits {
     pub design: Option<Duration>,
 }
 
-/// Short helper programs have no window to show.
-#[cfg(windows)]
-trait HideConsoleWindow {
-    fn hide_console_window(&mut self) -> &mut Self;
-}
-
-#[cfg(windows)]
-impl HideConsoleWindow for Command {
-    fn hide_console_window(&mut self) -> &mut Self {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        self.creation_flags(CREATE_NO_WINDOW)
-    }
-}
-
 /// Stops every process this one started, so a conversion can end without leaving them running.
 pub(crate) fn stop_own_children() {
     let own = std::process::id();
@@ -73,15 +59,14 @@ pub(crate) fn stop_own_children() {
             continue;
         }
         #[cfg(any(target_os = "linux", target_os = "macos"))]
-        let _ = Command::new("kill")
+        let _ = dutchman_core::background_command("kill")
             .args(["-KILL", &pid.to_string()])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
         #[cfg(windows)]
-        let _ = Command::new("taskkill")
-            .hide_console_window()
+        let _ = dutchman_core::background_command("taskkill")
             .args(["/PID", &pid.to_string(), "/F"])
             .stdin(Stdio::null())
             .stdout(Stdio::null())
@@ -216,6 +201,10 @@ fn minutes(limit: Option<Duration>) -> String {
 /// runaway allocation keeps moving its memory and would otherwise never count as stuck.
 const CEILING_TIMES: u32 = 3;
 
+/// The most designs tracked as read at once. A parallel archive read has a few in flight; the
+/// cap only bounds what a child's events can make the parent hold.
+const MAX_DESIGNS_READ_AT_ONCE: usize = 4096;
+
 /// What a stuck design ran past, as a phrase: "20 minutes with no progress, or 60 minutes in
 /// all".
 fn limit_phrase(limit: Option<Duration>) -> String {
@@ -277,15 +266,22 @@ pub fn run_if_worker() -> Option<ExitCode> {
     let members: Option<Arc<dyn dutchman_core::MemberObserver>> =
         std::env::var_os("DUTCHMAN_MEMBER_PROGRESS")
             .map(|_| Arc::new(MemberProgress) as Arc<dyn dutchman_core::MemberObserver>);
-    let report = crate::convert_options_with_observer(
-        &parsed.input,
-        &parsed.output,
-        &parsed.options,
-        parsed.options.replace,
-        &parsed.options.part_search(),
-        &callback,
-        members,
-    );
+    let checked = std::env::var("DUTCHMAN_CHECKED_OUTPUT")
+        .ok()
+        .and_then(|text| {
+            serde_json::from_str::<dutchman_core::safe_output::CheckedOutput>(&text).ok()
+        });
+    let report = dutchman_core::safe_output::with_checked(&parsed.output, checked.as_ref(), || {
+        crate::convert_options_with_observer(
+            &parsed.input,
+            &parsed.output,
+            &parsed.options,
+            parsed.options.replace,
+            &parsed.options.part_search(),
+            &callback,
+            members,
+        )
+    });
     println!("{report}");
     Some(ExitCode::SUCCESS)
 }
@@ -383,6 +379,8 @@ impl ConvertOptions {
                     "dxf"
                 } else if self.to == crate::OutputFormat::Fcstd {
                     "fcstd"
+                } else if self.to == crate::OutputFormat::Solidworks {
+                    "solidworks"
                 } else {
                     "freecad"
                 }
@@ -398,6 +396,17 @@ impl ConvertOptions {
         }
         args.push("--part-positions".into());
         args.push(self.effective_part_positions().name().into());
+        args.extend(["--board-mask".into(), self.board_mask.name().into()]);
+        if let Some(name) = &self.board_variant {
+            args.extend(["--board-variant".into(), name.into()]);
+        }
+        for layer in &self.layers {
+            args.extend([
+                "--layer".into(),
+                format!("{}={}", layer.source, layer.role).into(),
+            ]);
+        }
+        args.extend(["--board-bodies".into(), self.board_bodies.name().into()]);
         if self.copper != dutchman_core::CopperLayers::Outer {
             args.push("--copper".into());
             args.push(self.copper.name().into());
@@ -409,6 +418,7 @@ impl ConvertOptions {
             (self.no_joints, "--no-joints"),
             (self.no_memory_check, "--no-memory-check"),
             (self.write_replay, "--write-replay"),
+            (self.no_link_record, "--no-link-record"),
         ] {
             if enabled {
                 args.push(flag.into());
@@ -446,6 +456,10 @@ impl ConvertOptions {
 /// The flags that look for a job's part files as `search` says.
 pub(crate) fn search_args(search: &PartSearch) -> Vec<OsString> {
     let mut args = Vec::new();
+    if let Some(folder) = &search.models_dir {
+        args.push("--models-dir".into());
+        args.push(folder.clone().into_os_string());
+    }
     if let Some(project) = &search.project {
         args.push("--project".into());
         args.push(project.clone().into_os_string());
@@ -549,6 +563,7 @@ fn convert_isolated_inner(
         ..limits.clone()
     };
     let limits = &set_limits;
+    let source = crate::link::snapshot(&job.input, options);
     #[cfg(debug_assertions)]
     let test_limits;
     #[cfg(debug_assertions)]
@@ -600,6 +615,15 @@ fn convert_isolated_inner(
     }
     if !left_out.is_empty() {
         mark_left_out(&mut report, &job.input, &left_out, limits);
+    }
+    if !options.no_link_record {
+        crate::link::write_for_report(
+            &job.input,
+            &job.output,
+            options,
+            source.as_ref(),
+            &mut report,
+        );
     }
     drop(copies);
     report
@@ -783,20 +807,31 @@ fn convert_once(
 ) -> (Value, Option<Option<String>>) {
     let mut options = options.clone();
     options.replace = job.replace;
-    let mut command = Command::new(program);
+    options.layers.clone_from(&job.search.layers);
+    if let Some(layers) = options.file_layers.get(&job.input) {
+        options.layers = layers.clone();
+    }
+    // This process writes the link record, naming the file the job was asked to convert and not
+    // a private copy with a stuck design left out.
+    options.no_link_record = true;
+    // CREATE_NEW_PROCESS_GROUP lets cancellation reach the worker's children.
+    let mut command = dutchman_core::background_command_with_flags(
+        program,
+        if shutdown.is_some() { 0x0000_0200 } else { 0 },
+    );
     #[cfg(unix)]
     if shutdown.is_some() {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
     }
-    #[cfg(windows)]
-    if shutdown.is_some() {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        command.creation_flags(CREATE_NEW_PROCESS_GROUP);
-    }
     // Design events always: they time each design for the stuck-design limit. Names stay in
     // this process; only a diagnostics log, when asked for, records them (hashed).
+    command.env_remove("DUTCHMAN_CHECKED_OUTPUT");
+    if let Some(checked) = &job.checked_output {
+        if let Ok(text) = serde_json::to_string(checked) {
+            command.env("DUTCHMAN_CHECKED_OUTPUT", text);
+        }
+    }
     command.env("DUTCHMAN_MEMBER_PROGRESS", "1");
     command
         .arg(WORKER_ARG)
@@ -808,7 +843,12 @@ fn convert_once(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    let child = spawn_retrying(&mut command);
+    dutchman_core::activity::pass_on(&mut command);
+    let child = dutchman_core::activity::Process::from_spawn(
+        spawn_retrying(&mut command),
+        program,
+        "convert the design",
+    );
     let mut child = match child {
         Ok(child) => child,
         Err(err) => {
@@ -819,7 +859,7 @@ fn convert_once(
                     &format!("cannot start the converter: {err}"),
                 ),
                 None,
-            )
+            );
         }
     };
     // Dropped when this conversion ends, or with this process if it ends first.
@@ -913,9 +953,9 @@ fn convert_once(
                     "design_limit".into(),
                     match design {
                         Some(design) => format!(
-                        "stopped reading the design \"{design}\": it ran past {ran}, Dutchman's \
+                            "stopped reading the design \"{design}\": it ran past {ran}, Dutchman's \
                          limit for one design{raise}"
-                    ),
+                        ),
                         None => format!(
                             "stopped: a design ran past {ran} while at the {} stage, Dutchman's \
                          limit for one design{raise}",
@@ -947,12 +987,12 @@ fn convert_once(
                 "out_of_memory",
                 "memory_limit".into(),
                 format!(
-            "stopped when it held {} MB, over Dutchman's limit of {} MB for one file, while at \
+                    "stopped when it held {} MB, over Dutchman's limit of {} MB for one file, while at \
              the {} stage",
-            bytes >> 20,
-            limits.max_memory.unwrap_or(0) >> 20,
-            at.id()
-        ),
+                    bytes >> 20,
+                    limits.max_memory.unwrap_or(0) >> 20,
+                    at.id()
+                ),
             ),
             Stopped::LowMemory(message) => fail_as(
                 "out_of_memory",
@@ -1046,9 +1086,11 @@ fn describe_exit(
 /// stuck-design limit restarts at every stage change and every design start or finish.
 struct Reading {
     stage: Stage,
-    design: Option<String>,
+    /// The designs being read, oldest first, each with its start. A parallel archive read has
+    /// several at once; the oldest is the one a stop names.
+    designs: Vec<(String, Instant)>,
     since: Instant,
-    /// When this design (or this stage, before any design) began; progress does not move it.
+    /// When this stage began, or the last design finished; progress does not move it.
     began: Instant,
     /// A Fusion archive: its preparation before the first design (a whole-archive read that took
     /// 54 minutes on a 396 MB archive, memory moving throughout) is not one design, so the
@@ -1065,7 +1107,7 @@ impl Reading {
     fn new(archive: bool) -> Self {
         Self {
             stage: Stage::Input,
-            design: None,
+            designs: Vec::new(),
             since: Instant::now(),
             began: Instant::now(),
             archive,
@@ -1099,20 +1141,35 @@ impl Reading {
         }
     }
 
-    fn design(&mut self, design: Option<String>) {
-        self.design = design;
+    /// A design started: it gets the ceiling from now. A repeated start of a design still
+    /// being read restarts it.
+    fn start(&mut self, design: &str) {
         self.since = Instant::now();
-        self.began = self.since;
+        self.designs.retain(|(name, _)| name != design);
+        if self.designs.len() < MAX_DESIGNS_READ_AT_ONCE {
+            self.designs.push((design.to_owned(), self.since));
+        }
+    }
+
+    /// A design finished or failed.
+    fn end(&mut self, design: &str) {
+        self.since = Instant::now();
+        self.designs.retain(|(name, _)| name != design);
+        if self.designs.is_empty() {
+            self.began = self.since;
+        }
     }
 
     /// The design read past `limit` with no progress, or past [`CEILING_TIMES`] the limit in
     /// all (`Some(None)` when none is named).
     fn stuck(&self, limit: Duration) -> Option<Option<String>> {
         let reading = matches!(self.stage, Stage::Decode | Stage::Project);
-        let ceiling = !self.archive || self.design.is_some();
+        let oldest = self.designs.first();
+        let ceiling = !self.archive || oldest.is_some();
+        let began = oldest.map_or(self.began, |(_, start)| *start);
         let over = self.since.elapsed() > limit
-            || (ceiling && self.began.elapsed() > limit.saturating_mul(CEILING_TIMES));
-        (reading && over).then(|| self.design.clone())
+            || (ceiling && began.elapsed() > limit.saturating_mul(CEILING_TIMES));
+        (reading && over).then(|| oldest.map(|(name, _)| name.clone()))
     }
 }
 
@@ -1141,11 +1198,11 @@ fn follow_stages(
             if let Ok(mut reading) = reading.lock() {
                 if let Some(design) = record.get("dutchman_member").and_then(Value::as_str) {
                     match record.get("event").and_then(Value::as_str) {
-                        Some("start") => reading.design(Some(design.to_owned())),
-                        Some("finish") => reading.design(None),
+                        Some("start") => reading.start(design),
+                        Some("finish") => reading.end(design),
                         Some("fail") => {
                             reading.failed_design = Some(design.to_owned());
-                            reading.design(None);
+                            reading.end(design);
                         }
                         _ => {}
                     }
@@ -1274,7 +1331,7 @@ enum Stopped {
 
 /// Waits for `child`, stopping it when it runs past `limits`.
 fn supervise(
-    child: &mut Child,
+    child: &mut Process,
     limits: &Limits,
     reading: &Mutex<Reading>,
     watch_memory: bool,
@@ -1359,11 +1416,11 @@ fn supervise(
     }
 }
 
-pub(crate) fn stop(child: &mut Child) {
+pub(crate) fn stop(child: &mut Process) {
     // Include kernels started by a worker, retaining the parent's normal signal group.
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(processes) = process_tree(child.id()) {
-        let _ = Command::new("kill")
+        let _ = dutchman_core::background_command("kill")
             .arg("-KILL")
             .args(processes.into_iter().map(|(pid, _)| pid.to_string()))
             .stdin(Stdio::null())
@@ -1372,8 +1429,7 @@ pub(crate) fn stop(child: &mut Child) {
             .status();
     }
     #[cfg(windows)]
-    let _ = Command::new("taskkill")
-        .hide_console_window()
+    let _ = dutchman_core::background_command("taskkill")
         .args(["/PID", &child.id().to_string(), "/T", "/F"])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -1480,12 +1536,14 @@ pub(crate) fn resident_tree_bytes(pid: u32) -> Option<u64> {
 /// open for writing ("text file busy"). Another thread forking at the wrong moment can hold a
 /// just-written program's write handle for an instant; the file is ready a moment later.
 pub(crate) fn spawn_retrying(command: &mut Command) -> std::io::Result<Child> {
-    const TRIES: u32 = 5;
+    // Doubling waits from 10 ms, about 2.5 s in all: on a loaded machine the other thread's child
+    // can take far longer than a few milliseconds to reach exec and drop the handle.
+    const TRIES: u32 = 9;
     let mut attempt = 1;
     loop {
         match command.spawn() {
             Err(err) if attempt < TRIES && is_text_file_busy(&err) => {
-                std::thread::sleep(Duration::from_millis(10 * u64::from(attempt)));
+                std::thread::sleep(Duration::from_millis(10 << (attempt - 1)));
                 attempt += 1;
             }
             other => return other,
@@ -1519,7 +1577,7 @@ pub(crate) fn resident_bytes(pid: u32) -> Option<u64> {
 /// The memory process `pid` holds, in bytes, when it can be measured.
 #[cfg(all(unix, not(target_os = "linux")))]
 pub(crate) fn resident_bytes(pid: u32) -> Option<u64> {
-    let out = Command::new("ps")
+    let out = dutchman_core::background_command("ps")
         .args(["-o", "rss=", "-p", &pid.to_string()])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -1533,8 +1591,7 @@ pub(crate) fn resident_bytes(pid: u32) -> Option<u64> {
 #[cfg(windows)]
 pub(crate) fn resident_bytes(pid: u32) -> Option<u64> {
     // `"name","pid","session","#","12,345 K"`
-    let out = Command::new("tasklist")
-        .hide_console_window()
+    let out = dutchman_core::background_command("tasklist")
         .args(["/FI", &format!("PID eq {pid}"), "/FO", "CSV", "/NH"])
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -1563,9 +1620,9 @@ mod tree_tests {
     #[test]
     fn a_worker_limit_counts_and_stops_its_kernel_children() {
         use std::os::unix::process::CommandExt;
-        let mut command = Command::new("bash");
+        let mut command = dutchman_core::background_command("bash");
         command.args(["-c", "sleep 30 & wait"]).process_group(0);
-        let mut child = command.spawn().unwrap();
+        let mut child = Process::started(command.spawn().unwrap(), Path::new("bash"), "test");
         // The child appears, and then gains memory, some time after the spawn.
         let deadline = Instant::now() + Duration::from_secs(10);
         let counted = loop {
@@ -1770,7 +1827,7 @@ mod left_out_tests {
         reading.stage(Stage::Decode);
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(reading.stuck(none), Some(None));
-        reading.design(Some("Part.f3d".into()));
+        reading.start("Part.f3d");
         assert_eq!(reading.stuck(Duration::from_secs(60)), None);
         std::thread::sleep(Duration::from_millis(5));
         assert_eq!(reading.stuck(none), Some(Some("Part.f3d".into())));
@@ -1792,7 +1849,7 @@ mod left_out_tests {
         let limit = Duration::from_millis(250);
         let mut reading = Reading::new(false);
         reading.stage(Stage::Decode);
-        reading.design(Some("Runaway.f3d".into()));
+        reading.start("Runaway.f3d");
         let began = Instant::now();
         let mut bytes = 1u64 << 30;
         // Memory grows past the progress mark every few ms, as a runaway allocation would.
@@ -1808,7 +1865,8 @@ mod left_out_tests {
         assert_eq!(stopped.0.as_deref(), Some("Runaway.f3d"));
         assert!(stopped.1 >= limit * 3, "{:?}", stopped.1);
         // A new design starts its own allowance.
-        reading.design(Some("Next.f3d".into()));
+        reading.end("Runaway.f3d");
+        reading.start("Next.f3d");
         assert_eq!(reading.stuck(limit), None);
 
         // An archive's preparation before its first design, memory moving all the while, runs
@@ -1835,12 +1893,30 @@ mod left_out_tests {
             );
             if archive {
                 // Its first design gets the ceiling from the moment it starts.
-                reading.design(Some("Heavy.f3d".into()));
+                reading.start("Heavy.f3d");
                 std::thread::sleep(limit * 3 + Duration::from_millis(10));
                 reading.memory(bytes + PROGRESS_BYTES);
                 assert_eq!(reading.stuck(limit), Some(Some("Heavy.f3d".into())));
             }
         }
+    }
+
+    #[test]
+    fn designs_read_at_once_keep_their_own_allowance() {
+        let limit = Duration::from_millis(250);
+        let mut reading = Reading::new(true);
+        reading.stage(Stage::Decode);
+        reading.start("Slow.f3d");
+        std::thread::sleep(limit * 2);
+        // A design read alongside finishes: the slow one keeps its start and its name.
+        reading.start("Quick.f3d");
+        reading.end("Quick.f3d");
+        std::thread::sleep(limit + Duration::from_millis(10));
+        reading.progress();
+        assert_eq!(reading.stuck(limit), Some(Some("Slow.f3d".into())));
+        // With every design finished, the archive is between designs again: no ceiling.
+        reading.end("Slow.f3d");
+        assert_eq!(reading.stuck(limit), None);
     }
 }
 
@@ -1876,7 +1952,7 @@ pub(crate) mod spawn_retry_tests {
             std::thread::sleep(Duration::from_millis(15));
             drop(writer);
         });
-        let mut child = spawn_retrying(&mut Command::new(&program)).unwrap();
+        let mut child = spawn_retrying(&mut dutchman_core::background_command(&program)).unwrap();
         assert!(child.wait().unwrap().success());
         release.join().unwrap();
     }
@@ -1884,7 +1960,10 @@ pub(crate) mod spawn_retry_tests {
     /// Any other failure is reported at once, without retrying.
     #[test]
     fn a_missing_program_fails_at_once() {
-        let err = spawn_retrying(&mut Command::new("/nonexistent/dutchman-worker")).unwrap_err();
+        let err = spawn_retrying(&mut dutchman_core::background_command(
+            "/nonexistent/dutchman-worker",
+        ))
+        .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
     }
 }
@@ -1904,6 +1983,7 @@ mod output_kept_tests {
 
     fn job(input: &Path, output: &Path) -> Job {
         Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input: input.to_path_buf(),
@@ -2047,5 +2127,40 @@ mod output_kept_tests {
         let report = run(&program, &job(&input, &output), &limits(8000, Some(300)));
         assert_eq!(report["error"]["stage"], "write");
         assert_eq!(std::fs::read_to_string(&output).unwrap(), "finished");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod model_folder_tests {
+    #[test]
+    fn worker_preserves_model_folder_as_one_argument() {
+        let options = crate::ConvertOptions {
+            models_dir: Some("/tmp/demo/My models".into()),
+            ..Default::default()
+        };
+        let mut jobs = vec![crate::batch::Job {
+            checked_output: None,
+            project_files: None,
+            fallback: None,
+            input: "board.kicad_pcb".into(),
+            output: "board.solidcraft".into(),
+            replace: false,
+            requested: None,
+            search: Default::default(),
+        }];
+        crate::batch::prepare_options(&mut jobs, &options);
+        assert_eq!(jobs.first().unwrap().search.models_dir, options.models_dir);
+        let search = dutchman_core::PartSearch {
+            models_dir: Some("/tmp/demo/My models".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            super::search_args(&search),
+            vec![
+                std::ffi::OsString::from("--models-dir"),
+                std::ffi::OsString::from("/tmp/demo/My models")
+            ]
+        );
     }
 }

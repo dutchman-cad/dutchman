@@ -41,6 +41,15 @@ struct Fixture {
 }
 
 fn fixture(german: bool, ending: Ending, theme: ThemePreference) -> Fixture {
+    fixture_with_wait(german, ending, theme, Duration::from_secs(15))
+}
+
+fn fixture_with_wait(
+    german: bool,
+    ending: Ending,
+    theme: ThemePreference,
+    waiting_hint: Duration,
+) -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let addin = FakeAddin::new(&dir.path().join(".cad-export"));
     addin.announce(FEATURES, None);
@@ -54,9 +63,9 @@ fn fixture(german: bool, ending: Ending, theme: ThemePreference) -> Fixture {
         .with_size(egui::vec2(1280.0, 800.0))
         .build_eframe(|cc| test_app(cc));
     harness.ctx.set_theme(theme);
-    harness
-        .state_mut()
-        .preview_fusion_export(Env::for_test(dir.path()));
+    let mut env = Env::for_test(dir.path());
+    env.waiting_hint = waiting_hint;
+    harness.state_mut().preview_fusion_export(env);
     harness.run_steps(8);
     Fixture {
         _dir: dir,
@@ -109,7 +118,7 @@ fn the_entry_is_only_offered_where_fusion_runs_or_in_a_test() {
 }
 
 #[test]
-fn without_the_exporter_the_window_waits_for_it() {
+fn without_the_exporter_the_window_does_not_wait_until_the_app_is_started() {
     let dir = tempfile::tempdir().unwrap();
     let mut h = Harness::builder()
         .with_size(egui::vec2(1280.0, 800.0))
@@ -121,8 +130,8 @@ fn without_the_exporter_the_window_waits_for_it() {
     h.run_steps(5);
     assert_eq!(h.state().fusion_export_stage(), Stage::NoAgent);
     assert!(h
-        .query_by_label_contains("Waiting for the Fusion exporter")
-        .is_some());
+        .query_by_label_contains("Waiting for the Fusion add-in")
+        .is_none());
 }
 
 #[test]
@@ -275,6 +284,26 @@ fn fusion_export_screenshots() {
                 &mut f.harness,
                 &dir,
                 &format!("fusion-picker-{language}-{name}.png"),
+            );
+
+            // The inventory answers, but the exporter never takes the export job.
+            let mut f = fixture_with_wait(german, Ending::done(), theme, Duration::ZERO);
+            open_picker(&mut f);
+            f.service.stop.store(true, Ordering::SeqCst);
+            // Let the fake service finish its current iteration before writing the job.
+            std::thread::sleep(Duration::from_millis(50));
+            f.harness.get_by_label("Select all shown").click();
+            f.harness.run_steps(2);
+            f.harness.get_by_label("Export 4 designs").click();
+            until(&mut f.harness, "the waiting hint", |h| {
+                h.query_by_label_contains("Utilities > Add-Ins").is_some()
+            });
+            assert_eq!(f.service.exports_seen.load(Ordering::SeqCst), 0);
+            assert_eq!(f.harness.state().fusion_export_stage(), Stage::Exporting);
+            save(
+                &mut f.harness,
+                &dir,
+                &format!("fusion-waiting-hint-{language}-{name}.png"),
             );
 
             // Progress, held part way.

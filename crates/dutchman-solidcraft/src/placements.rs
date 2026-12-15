@@ -114,7 +114,9 @@ impl Copies<'_> {
                     source_file: part.source_file.clone(),
                     assembly: None,
                     source_step: part.source_step.clone(),
+                    configuration_geometry: Default::default(),
                     merge_bodies: part.merge_bodies,
+                    openscad: part.openscad.clone(),
                 };
                 if mirrored {
                     copy.name = format!("{} (mirrored)", part.name);

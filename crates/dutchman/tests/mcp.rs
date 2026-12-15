@@ -1,6 +1,7 @@
 //! The `dutchman-mcp` binary spoken to over stdio, as an MCP client would: the handshake, the
 //! tool list, and each tool called on a synthetic fixture.
-
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
@@ -163,8 +164,13 @@ fn an_mcp_client_converts_through_dutchman() {
         "dutchman.convert/1"
     );
     assert!(output.is_file());
-    // Nothing but the design was written.
-    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    // Nothing but the design and its link record was written.
+    let mut written: Vec<String> = std::fs::read_dir(dir.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    written.sort();
+    assert_eq!(written, ["cube.link.json", "cube.solidcraft"]);
 
     let failed = client.call(
         "convert",

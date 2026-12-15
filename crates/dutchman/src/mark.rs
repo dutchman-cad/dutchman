@@ -98,7 +98,7 @@ pub fn stamp(design: &[u8], made: &Made) -> Result<Vec<u8>, String> {
     let document_crc = source.by_name(DOCUMENT).map_err(|e| e.to_string())?.crc32();
     let record = json!({
         "generator": "Dutchman",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::BUILD_VERSION,
         "cadmpeg": crate::anon::CADMPEG_VERSION,
         "solidcraft_target": made.target,
         "source": {
@@ -178,7 +178,7 @@ pub fn numbered_note(requested: &Path, saved: &Path) -> String {
 pub fn report_mark(input: &Path) -> Value {
     json!({
         "name": "Dutchman",
-        "version": env!("CARGO_PKG_VERSION"),
+        "version": crate::BUILD_VERSION,
         "source": {"path_sha256": path_digest(input)},
     })
 }
@@ -274,6 +274,57 @@ mod tests {
 
     fn made(source: &Path) -> Made {
         Made::of(source, json!({"preset": "standard"}), "0.49".into()).unwrap()
+    }
+
+    #[test]
+    fn desktop_collision_reasons_and_defaults() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("bracket.step");
+        std::fs::write(&input, b"synthetic").unwrap();
+        let output = dir.path().join("bracket.sc");
+        let options = crate::ConvertOptions::default();
+        let scan = |options: &crate::ConvertOptions| {
+            crate::batch::collisions(std::slice::from_ref(&input), dir.path(), options)
+        };
+        assert!(scan(&options).is_empty());
+        std::fs::write(&output, b"synthetic design").unwrap();
+        let collisions = scan(&options);
+        assert_eq!(collisions[0].output, output);
+        assert_eq!(collisions[0].reason, "not made by Dutchman");
+        assert!(!collisions[0].replace);
+        let mut explicit = options.clone();
+        explicit.replace = true;
+        assert!(scan(&explicit)[0].replace);
+        std::fs::write(&output, stamp(&design("{}"), &made(&input)).unwrap()).unwrap();
+        // The desktop reuses its untouched same-source design without asking.
+        assert!(scan(&options).is_empty());
+        assert!(scan(&explicit).is_empty());
+        let other = dir.path().join("other.step");
+        std::fs::write(&other, b"synthetic").unwrap();
+        std::fs::write(&output, stamp(&design("{}"), &made(&other)).unwrap()).unwrap();
+        assert_eq!(
+            scan(&options)[0].reason,
+            "made by Dutchman from another file"
+        );
+        assert!(!scan(&options)[0].replace);
+        // Preserve the provenance but change the document, as an editor would.
+        let stamped = stamp(&design("{}"), &made(&input)).unwrap();
+        let mut archive = zip::ZipArchive::new(std::io::Cursor::new(stamped)).unwrap();
+        let mut record = Vec::new();
+        archive
+            .by_name(MARK)
+            .unwrap()
+            .read_to_end(&mut record)
+            .unwrap();
+        let mut edited = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let stored = zip::write::SimpleFileOptions::default();
+        edited.start_file(DOCUMENT, stored).unwrap();
+        edited.write_all(b"{\"edited\":true}").unwrap();
+        edited.start_file(MARK, stored).unwrap();
+        edited.write_all(&record).unwrap();
+        std::fs::write(&output, edited.finish().unwrap().into_inner()).unwrap();
+        assert_eq!(scan(&options)[0].reason, "edited since Dutchman made it");
+        assert!(!scan(&options)[0].replace);
     }
 
     #[test]

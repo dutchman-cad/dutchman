@@ -149,9 +149,12 @@ SOLIDCRAFT_CLI=/path/to/solidcraft-cli cargo test -p dutchman-solidcraft --test 
 ### Build Dutchman against a local cadmpeg
 
 The workspace `Cargo.toml` pins every cadmpeg crate it names directly (`cadmpeg-codec-f3d`,
-`cadmpeg-core`, `cadmpeg-ir` and `cadmpeg-registry`) to one commit of cadmpeg's repository:
-`git = "https://github.com/cadmpeg/cadmpeg", rev = ...`. To try a change in a cadmpeg
-checkout without pushing it, patch that source to your checkout. Put this in
+`cadmpeg-core`, `cadmpeg-ir` and `cadmpeg-registry`) to one cadmpeg Git revision.
+The tagged pin candidate temporarily uses the fork at
+`https://github.com/raykholo/cadmpeg`; see [the release pin policy](docs/releasing.md).
+To try a change in a cadmpeg checkout without pushing it, patch that source to your checkout.
+The `[patch]` header must match the Git URL in `Cargo.toml`: replace the upstream URL
+in the example below with the fork URL while using this candidate. Put this in
 `.cargo/config.toml` in the Dutchman checkout, with cadmpeg cloned beside it (change the
 paths if yours is elsewhere). Every cadmpeg crate in `Cargo.lock` needs a line, because the
 registry pulls in the codecs too:
@@ -203,6 +206,25 @@ target/debug/dutchman convert path/to/design.f3d --no-verify
 
 Use `--release` for timings and for anything you report as a speed.
 
+### GUI screenshots from CI
+
+A pull request that changes how the desktop app looks needs screenshots, and they come from
+GitHub CI, not from your machine. Add the `needs-screenshots` label to the pull request (the
+GUI screenshots workflow then runs on every push while the label stays), or start it by hand
+with `gh workflow run screenshots.yml --ref <branch>`; `-f filter=<test name>` renders one test.
+When the run finishes, download its `screenshots-<number or ref>` artifact from the run's page
+(or `gh run download <run id>`), then attach the images to the pull request yourself. The
+workflow posts nothing.
+
+### Flaky and known-failing tests
+
+CI runs the workspace tests with cargo-nextest and retries a failed test once. A test that
+passed only on the retry does not fail the run, but it is listed in the job summary under
+"Flaky (passed on retry)" and in the `flaky-tests-<job>` artifact, and it must be fixed that
+week. `scripts/known-failing.txt` lists tests that are red on main (one `crate::module::tests::name`
+per line, with the reason in a comment); they do not eject a pull request from the merge queue,
+though pull request runs still fail on them. Remove the line when the test is fixed.
+
 ### Use CI-built binaries instead of building locally
 
 Pull requests and pushes to main build the debug profile and run the tests, which is what
@@ -251,7 +273,8 @@ artifact has lost its executable bit, so `chmod +x` the programs.
 3. Update the docs it affects: [docs/guide.md](docs/guide.md) for commands and messages,
    [docs/mcp.md](docs/mcp.md) for the MCP tools, [docs/json.md](docs/json.md) for report
    fields, the format pages, and [skills/](skills/) when a tool or message the skill
-   describes changes.
+   describes changes. Desktop app text that is in the catalogs changes there; see
+   [docs/translations.md](docs/translations.md).
 4. Add a [changelog.d/](changelog.d/) fragment for the change; do not edit `CHANGELOG.md`.
    Run `python3 scripts/changelog.py check` and `python3 scripts/changelog.py preview`.
 5. Open the pull request against `main` and make sure CI passes.
@@ -279,6 +302,12 @@ A few things reviewers ask about most:
 - **Land what works.** If your change needs an unmerged cadmpeg change, keep it as a draft until
   cadmpeg merges it and Dutchman's pin includes it, then switch everything on in one pull
   request. No commented-out code, ignored tests, or docs announcing what the build can't do yet.
+- **Big features land in small pieces on `main`.** Don't keep a feature on a long-lived branch: it
+  drifts from `main` and gets harder to merge each day. Land it as a series of small pull requests
+  behind a setting that is off by default and absent from the docs and the app's visible settings
+  until the feature is finished. The pull request that turns it on is the one that meets the
+  feature's "Done means" list, and it adds the docs and changelog fragment. A branch with unmerged
+  work older than 7 days is a problem to act on: land a piece of it, or close it.
 - **Measure numbers that drive decisions**, such as the memory and time estimates in
   `crates/dutchman/src/choices.rs`, and put the measurements in the pull request.
 - **Changelog fragments are for users:** one to three short bullets on what they get. Detail

@@ -13,6 +13,7 @@ use super::fake::{sample_inventory, Ending, FakeAddin, Service, FEATURES};
 use super::inventory::Inventory;
 use super::job::{self, Kind, Next, Update};
 use super::{Env, Panel, Stage};
+use crate::i18n::{self, Locale, Text};
 
 const FAST: Duration = Duration::from_millis(10);
 
@@ -845,6 +846,37 @@ fn waiting_export(
 }
 
 #[test]
+fn waiting_hint_appears_after_fifteen_seconds_until_claimed() {
+    for listing in [false, true] {
+        let (dir, addin) = setup();
+        let mut panel = if listing {
+            let (mut panel, ctx) = panel_for(dir.path());
+            wait_for(&mut panel, &ctx, "the list job", |p| p.running.is_some());
+            panel.open = true;
+            panel
+        } else {
+            waiting_export(dir.path(), &addin, |_| {}).0
+        };
+        let hint = crate::i18n::text(
+            crate::i18n::Locale::default(),
+            crate::i18n::Text::FusionWindowWaitingHint,
+        );
+        panel.running.as_mut().unwrap().since = Instant::now() - Duration::from_secs(14);
+        let mut h = window_of(panel);
+        assert!(h.query_by_label(hint).is_none());
+        h.state_mut().running.as_mut().unwrap().since = Instant::now() - Duration::from_secs(15);
+        h.run_steps(2);
+        h.get_by_label(hint);
+        h.state_mut().running.as_mut().unwrap().status = Some(job::Status {
+            state: "running".into(),
+            ..job::Status::default()
+        });
+        h.run_steps(2);
+        assert!(h.query_by_label(hint).is_none());
+    }
+}
+
+#[test]
 fn an_exporter_that_is_gone_for_a_minute_ends_the_wait_with_a_plain_message() {
     let (dir, addin) = setup();
     let (mut panel, ctx) = waiting_export(dir.path(), &addin, |env| {
@@ -1012,26 +1044,47 @@ fn step_until(h: &mut Harness<'static, Panel>, what: &str, ready: impl Fn(&Panel
     h.run_steps(2);
 }
 
+/// Steps the window until a label is on screen.
+fn step_to_label(h: &mut Harness<'static, Panel>, label: &str) {
+    let started = Instant::now();
+    while h.query_by_label(label).is_none() {
+        assert!(
+            started.elapsed() < Duration::from_secs(15),
+            "timed out waiting for {label}"
+        );
+        std::thread::sleep(FAST);
+        h.step();
+    }
+}
+
+/// What this computer says about CAD Lifeboat in tests: not installed, and never started.
+fn no_app() -> super::installer::Hooks {
+    super::installer::Hooks {
+        app_installed: || false,
+        open_app: || Err(std::io::Error::other("not installed")),
+        install_app: || Err("no download in tests".into()),
+    }
+}
+
 #[test]
-fn without_an_exporter_the_window_offers_the_install_and_goes_on_when_it_appears() {
+fn without_an_exporter_the_window_offers_the_app_and_goes_on_when_it_appears() {
     let (dir, addin) = setup();
     std::fs::remove_file(agent::agent_file(&addin.cad)).unwrap();
     let (mut panel, _) = panel_for(dir.path());
     panel.open = true;
+    panel.installer_mut().set_hooks(no_app());
     let mut h = window_of(panel);
     step_until(&mut h, "a first look", |p| p.last_agent_check.is_some());
     assert_eq!(h.state().stage(), Stage::NoAgent);
-    h.get_by_label("Install the Fusion exporter");
-    h.get_by_label("The Fusion exporter was not found");
+    step_to_label(&mut h, "Install CAD Lifeboat");
+    h.get_by_label("CAD Lifeboat is not installed.");
     assert_eq!(jobs_left(&addin), 0, "nothing is asked of Fusion yet");
     // Fusion starts with the exporter on: the window carries on with the list by itself.
     addin.announce(FEATURES, None);
     let _service = Service::spawn(addin.clone(), sample_inventory(false), Ending::done(), FAST);
     step_until(&mut h, "the list", |p| p.stage() == Stage::Picking);
-    assert!(h.query_by_label("Install the Fusion exporter").is_none());
-    assert!(h
-        .query_by_label("The Fusion exporter was not found")
-        .is_none());
+    assert!(h.query_by_label("Install CAD Lifeboat").is_none());
+    assert!(h.query_by_label("CAD Lifeboat is not installed.").is_none());
     h.get_by_label("Search");
 }
 
@@ -1051,7 +1104,7 @@ fn fusion_busy_is_waited_for_and_no_job_is_written_until_it_answers() {
     h.run_steps(3);
     assert_eq!(h.state().stage(), Stage::NoAgent);
     h.get_by_label("Fusion is busy");
-    assert!(h.query_by_label("Install the Fusion exporter").is_none());
+    assert!(h.query_by_label("Install CAD Lifeboat").is_none());
     assert_eq!(jobs_left(&addin), 0);
     // The heartbeat comes back.
     addin.announce(FEATURES, None);
@@ -1071,60 +1124,53 @@ fn an_agent_file_that_cannot_be_used_is_said_in_the_window_beside_the_install() 
     std::fs::write(&file, agent_json.to_string()).unwrap();
     let (mut panel, _) = panel_for(dir.path());
     panel.open = true;
+    panel.installer_mut().set_hooks(no_app());
     let mut h = window_of(panel);
     step_until(&mut h, "a first look", |p| p.agent_problem.is_some());
     h.get_by_label_contains("outside your .cad-export");
-    h.get_by_label("Install the Fusion exporter");
+    step_to_label(&mut h, "Install CAD Lifeboat");
     assert_eq!(h.state().stage(), Stage::NoAgent);
 }
 
 #[test]
-fn a_missing_download_in_the_window_says_so_plainly_and_nothing_hangs() {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    std::thread::spawn(move || {
-        for stream in listener.incoming().flatten() {
-            let mut stream = stream;
-            let mut buf = [0u8; 2048];
-            let _ = std::io::Read::read(&mut stream, &mut buf);
-            let _ = std::io::Write::write_all(
-                &mut stream,
-                b"HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nnot found",
-            );
-        }
-    });
+fn a_failed_app_install_in_the_window_says_so_plainly_and_nothing_hangs() {
     let (dir, addin) = setup();
     std::fs::remove_file(agent::agent_file(&addin.cad)).unwrap();
-    let addins = tempfile::tempdir().unwrap();
     let (mut panel, _) = panel_for(dir.path());
     panel.open = true;
-    panel
-        .installer_mut()
-        .set_install_options(super::install::Options {
-            version: "0.4.0".into(),
-            zip_url: format!("http://127.0.0.1:{port}/FusionBulkExport-0.4.0.zip"),
-            sha256: "00".repeat(32),
-            addins: addins.path().to_path_buf(),
-            connect_timeout: Duration::from_secs(2),
-            stall_timeout: Duration::from_secs(2),
-            deadline: Duration::from_secs(20),
-            allow_http: true,
-            mode: super::install::Mode::Install,
-        });
+    panel.installer_mut().set_hooks(super::installer::Hooks {
+        app_installed: || false,
+        open_app: || panic!("a failed install opens nothing"),
+        install_app: || Err("The CAD Lifeboat download is not published yet.".into()),
+    });
     let mut h = window_of(panel);
-    step_until(&mut h, "a first look", |p| p.last_agent_check.is_some());
-    h.get_by_label("Install the Fusion exporter").click();
+    step_to_label(&mut h, "Install CAD Lifeboat");
+    h.get_by_label("Install CAD Lifeboat").click();
     step_until(&mut h, "the answer", |p| {
-        !matches!(
-            p.installer.state(),
-            super::installer::Install::Idle | super::installer::Install::Running(_)
-        )
+        matches!(p.installer.state(), super::installer::Install::Failed(_))
     });
     h.get_by_label_contains("not published yet");
-    h.get_by_label_contains("project page");
-    h.get_by_label("Install the Fusion exporter");
+    h.get_by_label("Install CAD Lifeboat");
     assert_eq!(h.state().stage(), Stage::NoAgent);
-    assert_eq!(std::fs::read_dir(addins.path()).unwrap().count(), 0);
+}
+
+#[test]
+fn an_exporter_installed_by_hand_still_exports_and_the_window_offers_no_app() {
+    let (dir, addin) = setup();
+    // The exporter announces itself as before; nothing about CAD Lifeboat is asked.
+    addin.announce(FEATURES, None);
+    let _service = Service::spawn(addin.clone(), sample_inventory(false), Ending::done(), FAST);
+    let (mut panel, _) = panel_for(dir.path());
+    panel.open = true;
+    panel.installer_mut().set_hooks(super::installer::Hooks {
+        app_installed: || false,
+        open_app: || panic!("the app is not opened"),
+        install_app: || panic!("the app is not installed"),
+    });
+    let mut h = window_of(panel);
+    step_until(&mut h, "the list", |p| p.stage() == Stage::Picking);
+    assert!(h.query_by_label("Install CAD Lifeboat").is_none());
+    assert!(h.query_by_label("Open CAD Lifeboat").is_none());
 }
 
 #[test]
@@ -1137,4 +1183,216 @@ fn both_spellings_of_canceled_are_read_from_a_status_file() {
         assert!(status.is_final(), "{word}");
         assert_eq!(job::reason_info(word, "x").1, Next::Nothing, "{word}");
     }
+}
+
+/// The window's own messages, with the English they read as before they moved into the
+/// catalogs, and the values each one is filled in with.
+/// A message, the values it is filled in with, and the English it reads as.
+type Message = (Text, &'static [(&'static str, &'static str)], &'static str);
+
+const MESSAGES: &[Message] = &[
+    (
+        Text::FusionExportStoppedWaitingList,
+        &[],
+        "Stopped waiting for the list of your designs.",
+    ),
+    (
+        Text::FusionExportStoppedWaitingExport,
+        &[],
+        "Stopped waiting. If Fusion is still exporting, it carries on; choose the same designs again to follow on where it stops.",
+    ),
+    (
+        Text::FusionExportListCanceled,
+        &[],
+        "Listing your designs was stopped.",
+    ),
+    (
+        Text::FusionExportNoList,
+        &[],
+        "There is no list of your designs yet.",
+    ),
+    (
+        Text::FusionExportClosedGone,
+        &[],
+        "The export from Fusion stopped: Fusion went away. Open Export from Fusion to carry on.",
+    ),
+    (
+        Text::FusionExportClosedProblems,
+        &[],
+        "The export from Fusion ended with problems. Open Export from Fusion to see them.",
+    ),
+    (
+        Text::FusionExportListFolder,
+        &[("reason", "Permission denied (os error 13)")],
+        "Cannot use Dutchman's folder for Fusion exports: Permission denied (os error 13)",
+    ),
+    (
+        Text::FusionExportExportFolder,
+        &[("reason", "Permission denied (os error 13)")],
+        "Cannot use Dutchman's folder for Fusion exports: Permission denied (os error 13)",
+    ),
+    (
+        Text::FusionExportTooOld,
+        &[("feature", "designs_by_id")],
+        "This Fusion exporter is too old for this: it lacks designs_by_id. Update the Fusion exporter.",
+    ),
+    (
+        Text::FusionExportJobsFolder,
+        &[("reason", "Permission denied (os error 13)")],
+        "Cannot use the exporter's jobs folder: Permission denied (os error 13)",
+    ),
+    (
+        Text::FusionExportWriteJob,
+        &[("reason", "No space left on device (os error 28)")],
+        "Cannot write the export job: No space left on device (os error 28)",
+    ),
+    (
+        Text::FusionExportRequestGone,
+        &[],
+        "The export request disappeared before the Fusion exporter took it.",
+    ),
+    (
+        Text::FusionExportListUnread,
+        &[("reason", "the file is too large")],
+        "Cannot read the list of your Fusion designs: the file is too large.",
+    ),
+    (
+        Text::FusionExportListMissing,
+        &[],
+        "The Fusion exporter did not write the list of your designs.",
+    ),
+    (
+        Text::FusionExportListUnreadable,
+        &[],
+        "The list of your Fusion designs is not readable.",
+    ),
+    (
+        Text::FusionExportListNewer,
+        &[],
+        "This Fusion exporter lists your designs in a newer form than this version of Dutchman understands. Update Dutchman, then try again.",
+    ),
+    (
+        Text::FusionExportListNoHubs,
+        &[],
+        "The list of your Fusion designs has no hubs.",
+    ),
+    (
+        Text::FusionExportListTooMany,
+        &[("limit", "100000")],
+        "Your Fusion account lists more than 100000 designs, more than Dutchman can show. Export part of it from Fusion instead.",
+    ),
+    (
+        Text::FusionExportListTooDeep,
+        &[("limit", "32")],
+        "A design in your Fusion account sits more than 32 folders deep, which Dutchman cannot show.",
+    ),
+    (
+        Text::FusionExportAgentUnusable,
+        &[("reason", "a file of the Fusion exporter is too large")],
+        "The Fusion exporter's agent file cannot be used: a file of the Fusion exporter is too large.",
+    ),
+    (
+        Text::FusionExportAgentJobsOutside,
+        &[],
+        "The Fusion exporter's agent file names a jobs folder outside your .cad-export folder, so Dutchman will not use it.",
+    ),
+    (
+        Text::FusionExportFileUnread,
+        &[("reason", "Permission denied (os error 13)")],
+        "cannot read a file of the Fusion exporter: Permission denied (os error 13)",
+    ),
+    (
+        Text::FusionExportFileNotPlain,
+        &[],
+        "a file of the Fusion exporter is a link or not a plain file",
+    ),
+    (
+        Text::FusionExportFileTooLarge,
+        &[],
+        "a file of the Fusion exporter is too large",
+    ),
+    (
+        Text::FusionExportNotRunning,
+        &[],
+        "The Fusion exporter is not running. Open Fusion with the exporter switched on, then try again.",
+    ),
+    (Text::FusionExportUntitledHub, &[], "Untitled hub"),
+    (Text::FusionExportUntitledProject, &[], "Untitled project"),
+    (Text::FusionExportUntitledDesign, &[], "Untitled"),
+];
+
+#[test]
+fn the_window_messages_read_as_before_in_a_language_with_every_string_pending() {
+    for locale in [Locale::En, Locale::De] {
+        for (text, values, english) in MESSAGES {
+            assert_eq!(i18n::format(locale, *text, values), *english, "{text:?}");
+        }
+    }
+    for (text, values, english) in MESSAGES {
+        assert_eq!(super::say(*text, values), *english, "{text:?}");
+    }
+}
+
+#[test]
+fn the_messages_reach_the_window_as_before() {
+    let (dir, addin) = setup();
+    addin.announce(&["export", "cancel"], None);
+    let (_, request) = export_job(dir.path());
+    assert_eq!(
+        job::submit(&addin.agent(), Kind::Export, &request).unwrap_err(),
+        "This Fusion exporter is too old for this: it lacks designs_by_id. Update the Fusion exporter."
+    );
+    assert_eq!(
+        Inventory::from_value(&json!({"schema_id": "cad-export-inventory/1"})).unwrap_err(),
+        "The list of your Fusion designs has no hubs."
+    );
+    assert_eq!(
+        Inventory::read(&dir.path().join("missing.json")).unwrap_err(),
+        "The Fusion exporter did not write the list of your designs."
+    );
+}
+
+#[test]
+fn the_agent_file_problems_read_as_before() {
+    let (_dir, addin) = setup();
+    let file = agent::agent_file(&addin.cad);
+    let mut agent: Value = serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+    agent["jobs_dir"] = json!(addin
+        .cad
+        .parent()
+        .unwrap()
+        .join("elsewhere")
+        .to_string_lossy());
+    std::fs::write(&file, agent.to_string()).unwrap();
+    match agent::read(&file) {
+        Found::Invalid(why) => assert_eq!(
+            why,
+            "The Fusion exporter's agent file names a jobs folder outside your .cad-export folder, so Dutchman will not use it."
+        ),
+        _ => panic!("a jobs folder elsewhere was taken"),
+    }
+    let big = vec![b' '; agent::SMALL_FILE as usize + 1];
+    std::fs::write(&file, &big).unwrap();
+    match agent::read(&file) {
+        Found::Invalid(why) => assert_eq!(
+            why,
+            "The Fusion exporter's agent file cannot be used: a file of the Fusion exporter is too large."
+        ),
+        _ => panic!("an oversized agent file was taken"),
+    }
+}
+
+#[test]
+fn places_without_a_name_read_as_before() {
+    let listing = json!({
+        "schema_id": "cad-export-inventory/1",
+        "hubs": {"hub-1": {"projects": {"project-1": {"files": [
+            {"id": "urn:adsk.wipprod:dm.lineage:a1", "path": [], "extension": "f3d", "version": 1},
+        ]}}}},
+    });
+    let inventory = Inventory::from_value(&listing).unwrap();
+    let hub = &inventory.hubs[0];
+    assert_eq!(hub.name, "Untitled hub");
+    assert_eq!(hub.projects[0].name, "Untitled project");
+    assert_eq!(hub.projects[0].root.designs[0].name, "Untitled");
 }

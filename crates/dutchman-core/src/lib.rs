@@ -5,14 +5,22 @@
 //! file and the decoder never sees the target; the [`Report`] carries everything that could
 //! not be carried across. See `docs/ARCHITECTURE.md`.
 
+pub use dutchman_launcher::{background_command, background_command_with_flags};
+
+pub mod activity;
 mod assembly;
 /// The file name of a bulk export's manifest.
 pub const EXPORT_MANIFEST: &str = export_folder::MANIFEST;
+mod cam_note;
 pub mod camtools;
 mod companion;
 pub mod contents;
 mod decode;
+pub use decode::mesh_only_refusal;
 pub mod design_history;
+#[cfg(feature = "design-port-tests")]
+#[doc(hidden)]
+pub use design_history::design_port;
 pub mod drawing;
 mod error;
 pub mod estimate;
@@ -21,13 +29,19 @@ mod format;
 mod fusion_archive;
 mod hidden;
 mod input_edges;
+#[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
+mod ir_read;
 mod ir_retain;
+pub mod ir_wire;
+#[allow(dead_code)]
+mod joints;
 mod locate;
 mod memory;
 pub mod module;
 mod names;
 #[cfg(feature = "onshape")]
 mod onshape;
+pub mod openscad;
 pub mod package;
 pub mod parallel;
 mod part_positions;
@@ -46,7 +60,7 @@ mod source_version;
 mod test_products;
 pub mod time;
 mod up_axis;
-pub use module::CopperLayers;
+pub use module::{BoardBodies, BoardMask, CopperLayers};
 pub use part_positions::{PartPositionCounts, PartPositions, PlacementAssumption};
 pub use refusal::{
     classify as classify_refusal, clean as clean_refusal, Refusal,
@@ -93,6 +107,12 @@ pub struct Model {
     /// closed solid per area, and its plating one per plated hole: each is one thing to the
     /// person, so SolidCraft holds each as one body of several pieces, not a body per piece.
     pub merge_bodies: bool,
+    /// For an OpenSCAD script: the evaluated design (parameters, solids, losses). Such a model
+    /// has no cadmpeg geometry, and a writer builds its own history from this instead.
+    pub openscad: Option<std::sync::Arc<solidcraft_scad::ir::Document>>,
+    /// Resolved configuration geometry retained before selecting the saved state.
+    pub configuration_geometry:
+        std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>>,
 }
 
 impl Model {
@@ -162,9 +182,9 @@ impl Model {
             ),
             _ => {
                 return format!(
-                "Appearance binding {} is left out: its target has no placed component geometry",
-                binding.id
-            )
+                    "Appearance binding {} is left out: its target has no placed component geometry",
+                    binding.id
+                );
             }
         };
         let reason = if exists {
@@ -180,8 +200,8 @@ impl Model {
 }
 pub use plain_notes::{plain_view, row_for, PlainNote, PlainView, Shown, PLAIN_NOTES};
 pub use report::{
-    AppearanceLoss, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus, Inferred,
-    InferredAgainst, InferredSelection, LeftOutGroup, Loss, Mode, Outcome, OutputMatch,
+    AppearanceLoss, BoardInput, Check, Completeness, FeatureOutcome, FeatureOutput, FeatureStatus,
+    Inferred, InferredAgainst, InferredSelection, LeftOutGroup, Loss, Mode, Outcome, OutputMatch,
     PartHistory, Report, RestImported, Severity, SourceError, Stage,
 };
 
@@ -196,9 +216,10 @@ pub fn is_native_binder(kind: &str) -> bool {
 
 /// Whether a source-native CADIR operation is a coordinate frame the source keeps only as
 /// construction references and expressions (a Fusion Coordinate System whose solved frame
-/// cadmpeg does not state). It builds no geometry; like a binder it is a helper.
+/// cadmpeg does not state, or a Fusion joint origin). It builds no geometry; like a binder
+/// it is a helper.
 pub fn is_native_coordinate_system(kind: &str) -> bool {
-    kind == "CoordinateSystem"
+    matches!(kind, "CoordinateSystem" | "JointOrigin")
 }
 
 /// The largest input file Dutchman will open, in bytes. Native CAD files beyond this are
@@ -267,7 +288,18 @@ pub fn assembly_references(
             return Ok(Vec::new());
         }
         let decode = |format: Format, path: &Path, report: &mut Report| {
-            decode_file(format, path, report, None, search.copper)
+            decode_file(
+                format,
+                path,
+                report,
+                None,
+                search.copper,
+                search.board_bodies,
+                search.board_mask,
+                search.board_variant.as_deref(),
+                search.models_dir.as_deref(),
+                &search.layers,
+            )
         };
         let Ok(model) = decode(Format::FusionArchive, input, &mut Report::default()) else {
             return Ok(Vec::new());
@@ -292,7 +324,18 @@ pub fn assembly_references(
     if !format.is_assembly() || !format.can_convert() {
         return Ok(Vec::new());
     }
-    let model = decode_file(format, input, &mut Report::default(), None, search.copper)?;
+    let model = decode_file(
+        format,
+        input,
+        &mut Report::default(),
+        None,
+        search.copper,
+        search.board_bodies,
+        search.board_mask,
+        search.board_variant.as_deref(),
+        search.models_dir.as_deref(),
+        &search.layers,
+    )?;
     let value = assembly::products::occurrences(&model.ir.model).map_err(Error::Assembly)?;
     let finder = locate::Finder::new(search);
     let folder = assembly::input_folder(input);
@@ -418,7 +461,18 @@ pub fn read_with_progress(
     let finder = locate::Finder::new(search);
     let decode_design =
         |format: Format, path: &Path, report: &mut Report| -> Result<Model, Error> {
-            let model = decode_file(format, path, report, progress, search.copper)?;
+            let model = decode_file(
+                format,
+                path,
+                report,
+                progress,
+                search.copper,
+                search.board_bodies,
+                search.board_mask,
+                search.board_variant.as_deref(),
+                search.models_dir.as_deref(),
+                &search.layers,
+            )?;
             source_version::record(report, path, input, &model.ir.native);
             // The codec owns Fusion archive members; do not count the whole archive as one.
             if format != Format::FusionMultiDocument {
@@ -480,6 +534,11 @@ pub fn read_with_progress(
     report.note_part_positions(search.part_positions);
     if matches!(format, Format::FusionArchive | Format::FusionMultiDocument) {
         record_up_axis(&model, input, search, report);
+    } else if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
+        report.record_up_axis(
+            up_axis::for_format(format, up_axis::from_file(&model)),
+            None,
+        );
     }
     Ok(model)
 }
@@ -666,7 +725,7 @@ fn missing_linked_component_names(
 /// The part of `model` holding only `bodies` (CADIR body ids) and what they are made of, named
 /// `name`; why it cannot stand alone, else.
 pub fn with_bodies(model: &Model, bodies: &[&str], name: String) -> Result<Model, String> {
-    let document = serde_json::to_value(&model.ir).map_err(|err| err.to_string())?;
+    let document = crate::ir_wire::to_value(&model.ir).map_err(|err| err.to_string())?;
     assembly::geometry_only(model, &document, bodies, name)
 }
 
@@ -695,16 +754,28 @@ pub fn read_bytes(
     let mut model = decode_bytes(format, name, bytes, report, None)?;
     local_components(&mut model, 1, PartPositions::Smart, report);
     report.note_part_positions(PartPositions::Smart);
+    if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
+        report.record_up_axis(
+            up_axis::for_format(format, up_axis::from_file(&model)),
+            None,
+        );
+    }
     Ok(model)
 }
 
 /// Decodes one file, without reading the parts an assembly places.
+#[allow(clippy::too_many_arguments)]
 fn decode_file(
     format: Format,
     input: &Path,
     report: &mut Report,
     progress: Option<&Progress<'_>>,
     copper: module::CopperLayers,
+    bodies: module::BoardBodies,
+    mask: module::BoardMask,
+    variant: Option<&str>,
+    models_dir: Option<&Path>,
+    layers: &[module::LayerMapping],
 ) -> Result<Model, Error> {
     if !format.can_convert() {
         return Err(Error::NotSupportedYet { format });
@@ -718,7 +789,23 @@ fn decode_file(
         if let Some(progress) = progress {
             progress.stage(Stage::Decode);
         }
-        let model = module::read(input, copper, report)?;
+        let program = module::select(
+            dutchman_launcher::module_candidates(module::ELECTRONICS),
+            report,
+        )
+        .ok_or(Error::NotSupportedYet { format })?;
+        let model = module::read_board_layers_with(
+            &program,
+            input,
+            copper,
+            bodies,
+            mask,
+            variant,
+            models_dir,
+            layers,
+            &Default::default(),
+            report,
+        )?;
         return source::finish_decoded(format, model, false, report);
     }
     let input_name = input.file_name().map(|name| name.to_string_lossy());
@@ -1051,7 +1138,7 @@ mod tests {
         .unwrap();
         model.ir.model.occurrences.clear();
         model.assembly = None;
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let template = wire["geometry"]["bodies"][0].clone();
         let mut bodies = Vec::new();
         let mut definitions = Vec::new();
@@ -1067,13 +1154,13 @@ mod tests {
             definitions.push(json!({
                 "id": format!("synthetic:test:component#block-{index}"), "kind": "part",
                 "bodies": [id], "sketches": [], "bom_properties": {},
-                "storage": {"kind": "embedded"}, "tessellations": [], "occurrences": [],
-                "instance_bodies": [], "representations": []
+                "storage": {"kind": "embedded"}, "occurrences": [],
+                "instance_bodies": []
             }));
         }
         wire["geometry"]["bodies"] = json!(bodies);
         wire["model"]["product_definitions"] = json!(definitions);
-        model.ir = cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap();
+        model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
         for codes in [
             vec!["f3d/assembly.local-occurrence-path-pose-unresolved"],
             vec!["f3d/assembly.local-occurrence-envelope-native"],
@@ -1137,7 +1224,7 @@ mod tests {
             Some("generated_unit_cube.f3d")
         );
         // Synthetic: two insertions whose source designs the reader states as unresolved.
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         // On this CADIR, an insertion whose design is not in the file is a part definition
         // with no bodies, as in `missing_links_are_reported_but_embedded_components_are_complete`.
         wire["model"]["product_definitions"] = json!([{
@@ -1204,7 +1291,7 @@ mod tests {
                 false,
             ),
         ] {
-            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["product_definitions"] = json!([{
                 "id": "synthetic:assembly:component#part/unresolved", "kind": "part",
                 "bodies": bodies, "sketches": [], "bom_properties": {}
@@ -1250,12 +1337,63 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn missing_links_beside_root_bodies_alone_are_still_counted() {
+        // The design keeps its own bodies at the root and places only linked components it
+        // doesn't contain: no local component makes an assembly. All identities are synthetic.
+        let mut model = read(
+            Format::FusionArchive,
+            &Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/generated_unit_cube.f3d"),
+            &mut Report::default(),
+        )
+        .unwrap();
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        wire["model"]["product_definitions"] = json!([]);
+        wire["model"]["occurrences"] = json!([1, 2, 3].map(|key| json!({
+            "id": format!("synthetic:assembly:occurrence#{key}"), "ordinal": key,
+            "name": format!("Linked {key}"), "parent": {"kind": "root"},
+            "prototype": format!("synthetic:assembly:occurrence#{key}/unresolved"),
+            "transform": [[1,0,0,0],[0,1,0,0],[0,0,1,0]], "scale": [1,1,1]
+        })));
+        model.ir = crate::test_products::read(&wire);
+        let mut report = Report::default();
+        local_components(&mut model, 1, PartPositions::LastShown, &mut report);
+        assert!(model.assembly.is_none());
+        let (count, why) = report.missing_links().unwrap();
+        assert_eq!(count, 3);
+        assert!(why.starts_with("3 inserted components come from other Fusion designs"));
+        report.set_outcome(Outcome {
+            mode: Mode::History,
+            check: Check::Verified,
+            features: Vec::new(),
+        });
+        assert!(matches!(
+            report.outcome().unwrap().check,
+            Check::Unverified(_)
+        ));
+    }
 }
 
 #[cfg(test)]
 mod output_checks {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn a_file_appearing_after_precheck_is_preserved_until_replacement_is_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("synthetic.sc");
+        assert!(!output.exists());
+        std::fs::write(&output, b"another design").unwrap();
+        assert!(matches!(
+            write_output(&output, b"converted", false),
+            Err(Error::OutputExists { .. })
+        ));
+        assert_eq!(std::fs::read(&output).unwrap(), b"another design");
+        write_output(&output, b"converted", true).unwrap();
+        assert_eq!(std::fs::read(&output).unwrap(), b"converted");
+    }
 
     #[test]
     fn accepted_suffixes_do_not_probe_the_default_and_errors_still_name_it() {
@@ -1342,6 +1480,11 @@ mod missing_links_tests {
                 &mut Report::default(),
                 None,
                 module::CopperLayers::Outer,
+                module::BoardBodies::Standard,
+                module::BoardMask::default(),
+                None,
+                None,
+                &[],
             )
             .unwrap();
             // Save the assembly under the name its own root component carries (a placed
@@ -1377,3 +1520,8 @@ mod missing_links_tests {
         }
     }
 }
+
+pub use progress::{AssemblyProgress, WorkProgress};
+
+mod english;
+pub use english::{join_list, Conjunction};

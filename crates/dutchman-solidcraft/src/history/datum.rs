@@ -192,3 +192,45 @@ mod tests {
         assert!(ctx.planes.is_empty());
     }
 }
+
+/// Experimental adapter only. No converter calls this until the datum parity
+/// gate also covers the complete history and serialized target document.
+#[allow(dead_code)]
+fn design_frame(resolved: &Value) -> Result<Frame, String> {
+    let mut legacy = resolved.clone();
+    if let Some(object) = legacy.as_object_mut() {
+        if let Some(x) = object.remove("x_axis") {
+            object.insert("u_axis".to_owned(), x);
+        }
+    }
+    frame(&legacy)
+}
+
+#[cfg(test)]
+mod design_tests {
+    use super::*;
+
+    #[test]
+    fn resolved_construction_planes_use_the_legacy_frame_validation() {
+        // Offset, angled, three-point and midplane constructions already store
+        // their solved frame. Never recompute the source's choice of axes.
+        for (origin, normal, x) in [
+            ([0.0, 0.0, 4.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ([0.0; 3], [0.0, 1.0, 0.0], [1.0, 0.0, 0.0]),
+            ([2.0, 3.0, 5.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+            ([0.0, 0.0, 2.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+        ] {
+            let point = |v: V3| json!({"x":v[0],"y":v[1],"z":v[2]});
+            let legacy = json!({"origin":point(origin),"normal":point(normal),"u_axis":point(x)});
+            let design = json!({"origin":point(origin),"normal":point(normal),"x_axis":point(x)});
+            assert_eq!(
+                value(&design_frame(&design).unwrap()),
+                value(&frame(&legacy).unwrap())
+            );
+        }
+        assert_eq!(
+            design_frame(&json!({})).unwrap_err(),
+            frame(&json!({})).unwrap_err()
+        );
+    }
+}

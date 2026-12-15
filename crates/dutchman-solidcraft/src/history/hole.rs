@@ -30,7 +30,7 @@ pub(crate) fn map(
     let extent = definition.get("extent").unwrap_or(&Value::Null);
     let through_all = matches!(
         extent.get("kind").and_then(Value::as_str),
-        None | Some("through_all")
+        Some("through_all")
     );
     let drilled_recess = form.get("kind").and_then(Value::as_str) == Some("counterbore_drilled");
     let pointed = drilled_recess
@@ -48,7 +48,9 @@ pub(crate) fn map(
     {
         return Err("SolidCraft holes take a drill point only on a plain drilled hole".to_owned());
     }
-    let diameter = number(shape.get("diameter")).ok_or("its diameter is not given")?;
+    let diameter = number(shape.get("diameter"))
+        .filter(|diameter| *diameter > 0.0)
+        .ok_or("its positive bore diameter is not given")?;
     let tapped = cosmetic_thread(construction.pointer("/value/specification"), diameter)?;
     let mut hole = match (
         construction.get("kind").and_then(Value::as_str),
@@ -120,7 +122,8 @@ pub(crate) fn map(
     let mut depth = None;
     let mut to = None;
     match extent.get("kind").and_then(Value::as_str) {
-        None | Some("through_all") => {}
+        Some("through_all") => {}
+        None => return Err("its hole extent is not resolved".to_owned()),
         Some("blind") => {
             let length = number(extent.get("length"))
                 .filter(|length| *length > 0.0)
@@ -158,7 +161,9 @@ pub(crate) fn map(
                 to = Some(face.point);
             }
         }
-        Some("unresolved") => return Err("its hole termination is not resolved".to_owned()),
+        Some("unresolved") => {
+            return Err("its hole end condition is not supported yet: the source decoder did not resolve its termination; keep the imported shape".to_owned())
+        }
         Some("through_next") => {
             return Err("a hole through the next material region is not mapped yet".to_owned())
         }
@@ -436,12 +441,7 @@ fn iso_metric_class(class: &str) -> bool {
 
 /// `a`, `a and b`, or `a, b, and c`.
 fn series(items: &[String]) -> String {
-    match items {
-        [] => String::new(),
-        [one] => one.clone(),
-        [first, second] => format!("{first} and {second}"),
-        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
-    }
+    dutchman_core::join_list(items, dutchman_core::Conjunction::And)
 }
 
 /// ISO 261 coarse pitches, for a metric designation that gives no pitch.
@@ -525,7 +525,7 @@ fn placement(
             if definition.get("profile").is_none_or(Value::is_null) {
                 return spatial_placements(feature, definition, ctx, placements);
             }
-            return sketch_placements(definition, ctx, placements);
+            return sketch_placements(feature, definition, ctx, placements);
         };
         return match placement.get("kind").and_then(Value::as_str) {
             Some("directed") => {
@@ -534,9 +534,9 @@ fn placement(
                     .and_then(unit)
                     .ok_or("its direction is zero")?;
                 if let Some(round) = round_face(feature, definition.get("face"), ctx)? {
-                    if !round.on_radius(position, direction) {
+                    if !round.drills_inward(position, direction) {
                         return Err(
-                            "its placement does not drill along a radius into its entry cylinder"
+                            "a hole referring to a curved face needs a placement on its entry cylinder pointing inward; not supported yet for this placement"
                                 .to_owned(),
                         );
                     }
@@ -551,7 +551,7 @@ fn placement(
                         return Err("its placement does not drill into its entry face".to_owned());
                     }
                     if let Some(entry) = face.entry.take() {
-                        ctx.blends.push(entry.pending(direction, true));
+                        ctx.blends.push(entry.pending_at(direction, true, position));
                     }
                 }
                 Ok((position, direction, None))
@@ -586,14 +586,15 @@ fn placement(
                 // An axis has no sign: the entry face supplies the inward direction.
                 let direction = axis.map(|c| if cos > 0.0 { -c } else { c });
                 if let Some(entry) = face.entry.take() {
-                    ctx.blends.push(entry.pending(direction, false));
+                    ctx.blends
+                        .push(entry.pending_at(direction, false, position));
                 }
                 Ok((position, direction, None))
             }
             _ => Err("a hole of this placement is not mapped yet".to_owned()),
         };
     }
-    let (position, direction, points, _) = sketch_locations(definition, ctx, None)?;
+    let (position, direction, points, _) = sketch_locations(feature, definition, ctx, None)?;
     Ok((position, direction, points))
 }
 
@@ -670,6 +671,7 @@ fn spatial_placements(
 /// placement must be one of the hole's sketch locations, every location one of the
 /// placements, and all of them must drill the same way.
 fn sketch_placements(
+    feature: &Value,
     definition: &Value,
     ctx: &Context,
     placements: &[Value],
@@ -692,8 +694,8 @@ fn sketch_placements(
         spots.push(position);
     }
     let direction = direction.ok_or("its placements are missing")?;
-    let (position, direction, points, worlds) = sketch_locations(definition, ctx, Some(direction))
-        .map_err(|reason| {
+    let (position, direction, points, worlds) =
+        sketch_locations(feature, definition, ctx, Some(direction)).map_err(|reason| {
             format!("multiple spatial hole placements without sketch locations: {reason}")
         })?;
     let near = |a: V3, b: V3| dot(sub(a, b), sub(a, b)).sqrt() <= NEAR;
@@ -709,6 +711,7 @@ fn sketch_placements(
 /// Sketch locations that keep following their sketch, the first one's position, the drill
 /// direction (`direction`, else against the sketch normal) and every location's position.
 fn sketch_locations(
+    feature: &Value,
     definition: &Value,
     ctx: &Context,
     direction: Option<V3>,
@@ -786,12 +789,112 @@ fn sketch_locations(
     let position = sketch.world(first.1);
     let worlds = locations.iter().map(|(_, p)| sketch.world(*p)).collect();
     let ids: Vec<String> = locations.into_iter().map(|(id, _)| id).collect();
-    Ok((
-        position,
-        direction,
-        Some(json!({"sketch": sketch.feature, "ids": ids})),
-        worlds,
-    ))
+    let mut points = json!({"sketch": sketch.feature, "ids": ids});
+    // SolidCraft drills every sketch point into the material on its side of the sketch plane
+    // and drops the stated direction. A direction that leaves the one body there is kept by a
+    // flip of the side it would pick, which then removes nothing, as in the source. A Single
+    // hole is not used for one point: design format 23 opens it with the legacy outward
+    // mirroring, so it would cut into the material.
+    let keeps_side = crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version);
+    if let (true, Some(toward), Some(fields)) = (
+        keeps_side,
+        material_side(feature, sketch, ctx),
+        points.as_object_mut(),
+    ) {
+        if dot(direction, toward) < -1e-9 {
+            fields.insert("flip".to_owned(), json!(true));
+        }
+    }
+    Ok((position, direction, Some(points), worlds))
+}
+
+/// The way from `sketch`'s plane into the material, when the hole's sketch lies on or beyond
+/// a cap of the only body before the hole, so that body is wholly on one side of the plane.
+/// `None` when that is not proven: another or unmapped feature, a sketch inside the body, or
+/// a body this proof does not cover.
+fn material_side(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<V3> {
+    const NEAR: f64 = 1e-7;
+    let ordinal = feature.get("ordinal").and_then(Value::as_u64)?;
+    let mut earlier = ctx.arena("features").iter().filter(|row| {
+        super::operation_kind(row) != Some("sketch")
+            && row
+                .get("ordinal")
+                .and_then(Value::as_u64)
+                .is_some_and(|before| before < ordinal)
+    });
+    let body = earlier.next()?;
+    if earlier.next().is_some()
+        || !body
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| ctx.feature_names.contains_key(id))
+    {
+        return None;
+    }
+    let op = super::operation(body);
+    if op.get("op").and_then(Value::as_str) != Some("new_body") {
+        return None;
+    }
+    let along = sketch.normal;
+    let (low, high) = match super::operation_kind(body)? {
+        "block" => {
+            let (corner, extent) = super::primitive::box_bounds(op).ok()?;
+            // A box's height range along the normal: its corner plus, per axis, the part of
+            // its extent that points along or against the normal.
+            let base = dot(corner, along);
+            let (rise, fall) = extent
+                .iter()
+                .zip(along)
+                .fold((0.0, 0.0), |(up, down), (e, n)| {
+                    let step = e * n;
+                    (up + step.max(0.0), down + step.min(0.0))
+                });
+            let heights = [base + fall, base + rise];
+            (
+                heights.iter().copied().fold(f64::INFINITY, f64::min),
+                heights.iter().copied().fold(f64::NEG_INFINITY, f64::max),
+            )
+        }
+        "extrude" => {
+            if op.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
+                || op
+                    .pointer("/extent/side/termination/kind")
+                    .and_then(Value::as_str)
+                    != Some("blind")
+                || number(op.pointer("/extent/side/draft")).is_some_and(|a| a != 0.0)
+                || op
+                    .get("start")
+                    .is_some_and(|s| s.get("kind").and_then(Value::as_str) != Some("profile_plane"))
+            {
+                return None;
+            }
+            let length = number(op.pointer("/extent/side/termination/length"))?;
+            let sign = match op.pointer("/direction/kind").and_then(Value::as_str) {
+                None | Some("profile_normal") => 1.0,
+                Some("reversed_profile_normal") => -1.0,
+                _ => return None,
+            };
+            let (id, _) = super::profile::profile(op.get("profile"), ctx).ok()?;
+            let profile = ctx.sketches.get(&id)?;
+            let cos = dot(profile.normal, along);
+            if cos.abs() < 1.0 - 1e-9 {
+                return None;
+            }
+            // Every point of the body is a point of the profile plane, moved up to `length`.
+            let base = dot(profile.origin, along);
+            let end = base + sign * length * cos;
+            (base.min(end), base.max(end))
+        }
+        _ => return None,
+    };
+    let at = dot(sketch.origin, along);
+    if at >= high - NEAR {
+        Some(along.map(|c| -c))
+    } else if at <= low + NEAR {
+        Some(along)
+    } else {
+        None
+    }
 }
 
 /// A whole cylinder an entry face of the hole's own input topology stands on. The input
@@ -823,12 +926,11 @@ impl Round {
             && along <= self.high + ON
     }
 
-    /// Whether a hole from `position` along `direction` starts on the cylinder, on a radius,
-    /// heading for the axis.
-    fn on_radius(&self, position: V3, direction: V3) -> bool {
+    /// A directed placement supplies the entry point and drilling direction exactly.
+    /// Its radial component must enter the material; tangencies have no entry.
+    fn drills_inward(&self, position: V3, direction: V3) -> bool {
         self.on_face(position)
-            && unit(self.radial(position).0)
-                .is_some_and(|outward| dot(outward, direction) < -1.0 + 1e-9)
+            && unit(self.radial(position).0).is_some_and(|outward| dot(outward, direction) < -1e-9)
     }
 
     /// Where a hole axis along a radius meets the cylinder, and the way it drills in. An axis
@@ -1173,14 +1275,27 @@ fn earlier_cap(feature: &Value, face: &PlanarFace, ctx: &Context) -> Option<V3> 
             .map(super::profile::planar)
             .and_then(|profile| profile.get("kind"))
             .and_then(Value::as_str),
-        Some("sketch" | "sketch_profiles")
+        Some("sketch" | "sketch_profiles" | "sketch_regions")
     ) {
         return None;
     }
     let length = number(op.pointer("/extent/side/termination/length"))?;
-    let Ok((sketch_id, _)) = super::profile::profile(op.get("profile"), ctx) else {
+    let Ok((sketch_id, selection)) = super::profile::profile(op.get("profile"), ctx) else {
         return None;
     };
+    // A region can prove the same cap only when the mapper established that
+    // it takes the whole sketch. The single-loop and complete-boundary checks
+    // below still reject subdivisions, holes, and faces introduced later.
+    if op
+        .get("profile")
+        .map(super::profile::planar)
+        .and_then(|profile| profile.get("kind"))
+        .and_then(Value::as_str)
+        == Some("sketch_regions")
+        && selection.get("type").and_then(Value::as_str) != Some("all")
+    {
+        return None;
+    }
     let sketch = ctx.sketches.get(&sketch_id)?;
     let profiles = ctx
         .row("sketches", &sketch_id)
@@ -1436,6 +1551,22 @@ mod tests {
     }
 
     #[test]
+    fn missing_source_facts_do_not_become_through_all_holes() {
+        assert_eq!(
+            mapped(&hole(json!({"extent": null}))).unwrap_err(),
+            "its hole extent is not resolved"
+        );
+        for diameter in [0.0, -1.0] {
+            let mut definition = hole(json!({}));
+            definition["shape"]["diameter"] = json!(diameter);
+            assert_eq!(
+                mapped(&definition).unwrap_err(),
+                "its positive bore diameter is not given"
+            );
+        }
+    }
+
+    #[test]
     fn a_simple_hole_through_all_drills_at_each_circle() {
         let out = mapped(&hole(json!({}))).unwrap();
         assert_eq!(out["type"], "hole");
@@ -1445,6 +1576,116 @@ mod tests {
         assert_eq!(out["points"], json!({"sketch": 7, "ids": ["p1"]}));
         assert_eq!(out["position"], json!([3.0, 4.0, 10.0]));
         assert!(out.get("depth").is_none(), "through all");
+    }
+
+    /// `mapped`, after a 10 mm box from the origin: its top face is the sketch's plane.
+    fn mapped_on_box(definition: &Value) -> Value {
+        let model = json!({"features": [
+            {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
+                    "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                  [0.0, 0.0, 1.0, 0.0]]}}}},
+            {"id": "other", "ordinal": 1, "definition": {"kind": "operation", "value": {
+                "kind": "sketch", "value": {}}}},
+        ]});
+        let mut ctx = Context::testing(&model);
+        // The outward forms need SolidCraft 0.54.0; never depend on the test machine's default.
+        ctx.target_version = "0.58.0".parse().unwrap();
+        ctx.feature_names
+            .insert("box".to_owned(), "Box1".to_owned());
+        ctx.sketches.insert("s".to_owned(), sketch());
+        map(
+            &json!({"name": "Hole", "ordinal": 2}),
+            definition,
+            &mut ctx,
+            &mut Report::default(),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn a_hole_pointing_out_of_the_part_flips_to_the_open_side() {
+        let outward = hole(json!({"direction": {"x": 0.0, "y": 0.0, "z": 1.0}}));
+        let out = mapped_on_box(&outward);
+        assert_eq!(out["direction"], json!([0.0, 0.0, 1.0]));
+        assert_eq!(
+            out["points"],
+            json!({"sketch": 7, "ids": ["p1"], "flip": true})
+        );
+    }
+
+    #[test]
+    fn several_holes_pointing_out_of_the_part_flip_to_the_open_side() {
+        let at = |x: f64, y: f64| {
+            json!({"kind": "directed", "position": {"x": x, "y": y, "z": 10.0},
+                "direction": {"x": 0.0, "y": 0.0, "z": 1.0}})
+        };
+        let both = hole(json!({"profile_filter": "all",
+            "placements": [at(3.0, 4.0), at(-1.0, 0.0)]}));
+        let out = mapped_on_box(&both);
+        assert_eq!(
+            out["points"],
+            json!({"sketch": 7, "ids": ["p1", "p2"], "flip": true})
+        );
+    }
+
+    #[test]
+    fn a_hole_pointing_into_the_part_is_unchanged() {
+        let inward = hole(json!({}));
+        let out = mapped_on_box(&inward);
+        assert_eq!(out["direction"], json!([0.0, 0.0, -1.0]));
+        assert_eq!(out["points"], json!({"sketch": 7, "ids": ["p1"]}));
+    }
+
+    #[test]
+    fn a_hole_whose_material_side_is_not_proven_is_unchanged() {
+        let outward = hole(json!({"direction": {"x": 0.0, "y": 0.0, "z": 1.0}}));
+        // Another feature stands between the body and the hole, or no body is known at all.
+        let model = json!({"features": [
+            {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
+                    "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                  [0.0, 0.0, 1.0, 0.0]]}}}},
+            {"id": "pad", "ordinal": 1, "definition": {"kind": "operation", "value": {
+                "kind": "extrude", "value": {}}}},
+        ]});
+        for (model, known) in [(&model, true), (&json!({}), false)] {
+            let mut ctx = Context::testing(model);
+            if known {
+                ctx.feature_names
+                    .insert("box".to_owned(), "Box1".to_owned());
+            }
+            ctx.sketches.insert("s".to_owned(), sketch());
+            let out = map(
+                &json!({"name": "Hole", "ordinal": 2}),
+                &outward,
+                &mut ctx,
+                &mut Report::default(),
+            )
+            .unwrap();
+            assert_eq!(out["points"], json!({"sketch": 7, "ids": ["p1"]}));
+        }
+        // A sketch through the middle of the body has material on both sides.
+        let mut inside = sketch();
+        inside.origin = [0.0, 0.0, 5.0];
+        let model = json!({"features": [
+            {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
+                "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
+                    "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
+                                  [0.0, 0.0, 1.0, 0.0]]}}}},
+        ]});
+        let mut ctx = Context::testing(&model);
+        ctx.feature_names
+            .insert("box".to_owned(), "Box1".to_owned());
+        ctx.sketches.insert("s".to_owned(), inside);
+        let out = map(
+            &json!({"name": "Hole", "ordinal": 2}),
+            &outward,
+            &mut ctx,
+            &mut Report::default(),
+        )
+        .unwrap();
+        assert_eq!(out["points"], json!({"sketch": 7, "ids": ["p1"]}));
     }
 
     #[test]

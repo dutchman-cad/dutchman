@@ -1,4 +1,6 @@
 //! Discovery and process dispatch through the standalone front command.
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::indexing_slicing)]
 
 use std::process::Command;
@@ -22,7 +24,7 @@ fn version_identifies_the_launcher() {
         assert!(out.status.success());
         assert_eq!(
             String::from_utf8(out.stdout).unwrap(),
-            format!("dutchman launcher {}\n", env!("CARGO_PKG_VERSION"))
+            format!("dutchman launcher {}\n", dutchman_launcher::BUILD_VERSION)
         );
     }
 }
@@ -131,7 +133,9 @@ mod unix {
             );
             let output = Command::new(&launcher)
                 .arg("electronics")
+                .env_remove("DUTCHMAN_USER_DIR")
                 .env("HOME", &home)
+                .env_remove("DUTCHMAN_USER_DIR")
                 .env("XDG_DATA_HOME", &home)
                 .env("PATH", "")
                 .output()
@@ -150,7 +154,9 @@ mod unix {
         );
         let output = Command::new(&launcher)
             .arg("electronics")
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("HOME", &home)
+            .env_remove("DUTCHMAN_USER_DIR")
             .env("XDG_DATA_HOME", &home)
             .env("PATH", &path_dir)
             .output()

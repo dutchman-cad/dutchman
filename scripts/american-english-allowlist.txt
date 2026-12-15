@@ -24,3 +24,4 @@ crates/dutchman/src/diagnose/narrow/tests.rs	=neighbours	old JSON scope value, s
 crates/dutchman/src/mcp.rs	=neighbours	old MCP argument name, still accepted
 crates/dutchman-solidcraft/src/tolerances.rs	=centre	old JSON key, checked absent in a test
 crates/dutchman/src/diagnose/narrow.rs	=neighbours	old JSON scope value, still accepted
+crates/dutchman-solidcraft/src/drawing.rs	=centre	SolidCraft drawing.note.add align value

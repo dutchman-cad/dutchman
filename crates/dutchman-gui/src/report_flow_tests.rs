@@ -53,6 +53,8 @@ fn harness_at(cases: &[usize], dark: bool, width: f32) -> Harness<'static, App> 
         .with_size(egui::vec2(width, 800.0))
         .build_eframe(move |cc| {
             let mut app = App::new(cc);
+            // Keep the selected test theme independent of the user's shared settings.
+            app.sync_state_path = None;
             app.rows = cases.into_iter().map(row).collect();
             app.inputs = app.rows.iter().map(|row| row.input.clone()).collect();
             app.size_inputs = Some(app.inputs.clone());
@@ -220,6 +222,8 @@ fn report_panel_release_screenshots() {
                     elapsed_ms: 179_000,
                     designs_read: 0,
                     designs_total: None,
+                    job: None,
+                    assembly: None,
                     heartbeat: true,
                     running: None,
                 });
@@ -496,6 +500,105 @@ fn main_panel_control_rows_align_without_overlaps() {
                 assert_control_rows(&rects);
                 assert_separate(&rects);
             }
+        }
+    }
+}
+
+#[test]
+fn shared_theme_changes_preserve_explicit_choices_until_a_new_publication() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sync-state.json");
+    dutchman::sync_state::update_at(&path, |state| state.theme = "dark".into()).unwrap();
+    let mut h = harness(&[1], false);
+    assert!(h.state().sync_state_path.is_none());
+    h.state_mut().show_keep_switch_for_test(path.clone());
+    h.run_steps(8);
+    assert_eq!(
+        h.ctx.options(|o| o.theme_preference),
+        egui::ThemePreference::Light
+    );
+    // Folder publications with the same theme must also preserve the local choice.
+    dutchman::sync_state::update_at(&path, |state| state.paused = true).unwrap();
+    h.run_steps(8);
+    assert_eq!(
+        h.ctx.options(|o| o.theme_preference),
+        egui::ThemePreference::Light
+    );
+    dutchman::sync_state::update_at(&path, |state| state.theme = "light".into()).unwrap();
+    h.run_steps(8);
+    dutchman::sync_state::update_at(&path, |state| state.theme = "dark".into()).unwrap();
+    h.run_steps(8);
+    assert_eq!(
+        h.ctx.options(|o| o.theme_preference),
+        egui::ThemePreference::Dark
+    );
+}
+
+#[test]
+fn format_expectations_follow_selection_and_language() {
+    const ONSHAPE_NOTE: &str =
+        "* Converts one Part Studio at a time; Onshape assemblies aren't converted yet.";
+    let mut h = harness(&[], false);
+    for (path, label) in [
+        (
+            "design.f3d",
+            Some("* Linked components need a .f3z export."),
+        ),
+        (
+            "design.F3Z",
+            Some("* Linked components need a .f3z export."),
+        ),
+        ("design.onshape-bundle", Some(ONSHAPE_NOTE)),
+        ("design.step", None),
+    ] {
+        h.state_mut().inputs = vec![PathBuf::from(path)];
+        h.run_steps(3);
+        assert_eq!(
+            h.state().expectation_notes().count(),
+            usize::from(label.is_some())
+        );
+        if let Some(label) = label {
+            assert!(h.get_by_label(label).rect().top() > h.get_by_label("Convert").rect().bottom());
+        }
+    }
+    h.state_mut().onshape.link = "https://cad.onshape.com/documents/example".into();
+    h.run_steps(3);
+    assert!(h.query_by_label(ONSHAPE_NOTE).is_some());
+    h.state_mut().onshape.link.clear();
+    h.state_mut().inputs = vec![PathBuf::from("design.f3d")];
+    h.state_mut().onshape_locale = crate::i18n::Locale::De;
+    h.run_steps(3);
+    assert!(h
+        .query_by_label("* Verknüpfte Komponenten benötigen einen .f3z-Export.")
+        .is_some());
+    assert_eq!(
+        crate::i18n::text(
+            crate::i18n::Locale::De,
+            crate::i18n::Text::ExpectOnshapeMore
+        ),
+        "Mehr zum Exportieren aus Onshape"
+    );
+}
+
+#[test]
+#[ignore = "renders GPU screenshots; set DUTCHMAN_GUI_SCREENSHOTS"]
+fn format_expectation_screenshots() {
+    let dir = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    for (lang, locale) in [
+        ("en", crate::i18n::Locale::En),
+        ("de", crate::i18n::Locale::De),
+    ] {
+        for ext in ["f3d", "onshape-bundle"] {
+            let mut h = harness_at(&[], false, 1280.0);
+            h.state_mut().preview_solidcraft(Some("0.57.0"));
+            h.state_mut().inputs = vec![PathBuf::from(format!("design.{ext}"))];
+            h.state_mut().onshape_locale = locale;
+            h.run_steps(6);
+            h.render()
+                .unwrap()
+                .save(dir.join(format!("expectations-{ext}-{lang}.png")))
+                .unwrap();
         }
     }
 }

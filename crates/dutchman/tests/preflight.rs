@@ -1,3 +1,5 @@
+// Tests run their programs directly.
+#![allow(clippy::disallowed_methods)]
 use std::path::PathBuf;
 use std::process::Command;
 

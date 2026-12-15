@@ -37,6 +37,13 @@ class WorkshopManifest(unittest.TestCase):
             if "path" in f:
                 self.assertTrue((ROOT / f["path"]).is_file(), f["path"])
 
+    def test_listing_has_a_cover_image(self):
+        images = [f for f in self.listing["files"] if f["role"] == "image"]
+        self.assertTrue(images, "the Workshop shows the first image file as the listing's picture")
+        first = ROOT / images[0]["path"]
+        self.assertEqual(first.read_bytes()[:8], b"\x89PNG\r\n\x1a\n")
+        self.assertLess(first.stat().st_size, 500_000)
+
 
 if __name__ == "__main__":
     unittest.main()

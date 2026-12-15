@@ -111,7 +111,7 @@ impl Error {
 }
 
 /// Where Dutchman's release builds are.
-pub const RELEASES: &str = "https://github.com/dutchman-cad/dutchman/releases";
+pub const RELEASES: &str = "https://dutchmancad.xyz/download";
 
 /// The issue form for one file that did not convert.
 pub const FILE_DID_NOT_CONVERT: &str =

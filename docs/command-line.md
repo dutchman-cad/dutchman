@@ -29,13 +29,13 @@ the private folder when there is none. A conversion that failed is then narrowed
 first failing feature, as `diagnose --narrow` does. Everything goes into one private folder,
 `design.f3d.investigate` beside the design unless `--out` names another.
 
-The one file made to be shared is `summary.md`: versions, format and outcome, the replays that
+The one file made to be shared is `summary.md`: versions, format, and outcome, the replays that
 may be wrong (a kept feature whose profile the check did not confirm, or a profile region that
 doesn't match the source), the first blocked feature of each kind with its place in the
-timeline, SolidCraft's own refusals with where they are tracked, the failure and what the
+timeline, SolidCraft's own refusals with where they are tracked, the failure, and what the
 narrowing found, and what the conversion lost. It is built from the
 [anonymous report](report-anon.md) data and checked in code before it is written: it holds no
-file, part or feature name, no path and no number from the design. If that check fails,
+file, part, or feature name, no path and no number from the design. If that check fails,
 nothing is written and the error says so.
 
 It also converts the design with newer builds and says what each changes: the newest
@@ -59,7 +59,7 @@ starts over. `--json` prints [`dutchman.investigate/1`](json.md#dutchmaninvestig
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning
-and excluded from job, failure and skipped-file counts.
+and excluded from job, failure, and skipped-file counts.
 
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
@@ -79,6 +79,14 @@ conversion fails. The batch report's `plan` describes its conversion list;
 `native_failure` retains the native report when a STEP fallback was attempted.
 
 Everything the desktop app does is also a command. `dutchman convert --help` lists every option.
+
+## Fetch an Onshape document at a slower pace
+
+`dutchman onshape fetch <document-url> --min-interval SECONDS` leaves at least that many seconds
+(0 to 600, default 0) between one Onshape API call and the next, and between one fetch and the
+next when several run in a row, so a batch stays under Onshape's rate limit. A 429 still waits for
+`Retry-After`. A value outside 0 to 600, or not a number, is refused before any call.
+See [Onshape](onshape.md#before-you-fetch).
 
 ## Output files
 
@@ -105,6 +113,7 @@ CAD extension selects conversion.
 | Option | What it does |
 |---|---|
 | `--preset fast`, `--preset standard`, `--preset full` | What to keep; Standard is the default. See [Choosing what to keep](presets.md). |
+| `--no-link-record` | Do not write the [link record](#link-records) beside the design. |
 | `--no-history`, `--import-only` | Leave feature history out; keep geometry and the preset's reference sketches. |
 | `--no-sketches` | Leave reference sketches out; sketches needed by retained history stay. |
 | `--no-joints` | Leave assembly joints out and retain the selected placements before joint solving. |
@@ -114,12 +123,12 @@ CAD extension selects conversion.
 | `--stand-up`, `--keep-axes` | The up axis. By default (automatic) a design is stood up (+90° about +X, so +Y becomes SolidCraft's +Z) when its source states that it is Y-up, as a Fusion export's manifest does; a design that is Z-up, or whose up axis is unknown, keeps its axes. `--stand-up` always rotates; `--keep-axes` never rotates (`--no-stand-up` is the same option). The report's `up_axis` states what was found, where, and what was done. |
 | `--no-memory-check` | Bypass the memory refusal, Standard's history budget, and automatic history-check skipping. |
 | `--yes` | Never prompt to switch presets; refuse an over-budget conversion with exit 2. |
-| `--solidcraft PATH` | The `solidcraft-cli` that checks a converted history. Default: `$SOLIDCRAFT_CLI`, else `solidcraft-cli` on `PATH` or beside `dutchman`, else the one inside an installed SolidCraft app (macOS `SolidCraft*.app`, newest first; Windows `Program Files\SolidCraft`, else the install folder recorded in the registry). The same search runs in the desktop app; see [How Dutchman finds SolidCraft](desktop.md#how-dutchman-finds-solidcraft). When none is found, the report's `solidcraft.search` lists the places tried. |
-| `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at newest known, even with `--no-verify`, else the newest known at build time (currently 0.50). |
+| `--solidcraft PATH` | The `solidcraft-cli` that checks a converted history. Default: `$SOLIDCRAFT_CLI`, else `solidcraft-cli` on `PATH` or beside `dutchman`, else the one inside an installed SolidCraft app (macOS `SolidCraft*.app`, newest first; Windows `Program Files\SolidCraft`, else the install folder recorded in the registry; on Linux, a Flatpak install of SolidCraft as the last resort). The same search runs in the desktop app; see [How Dutchman finds SolidCraft](desktop.md#how-dutchman-finds-solidcraft). When none is found, the report's `solidcraft.search` lists the places tried. |
+| `--solidcraft-version x.y.z` | Target SolidCraft release, at least 0.18.2. Default: the found CLI's version capped at the default, even with `--no-verify`, else the default (currently 0.52, because 0.53's evaluation is slow; 0.53 stays supported). |
 | `--no-verify` | Write the history without checking it in SolidCraft. Cannot be combined with `--solidcraft`. |
-| `--write-replay` | For a `.sc` design, also write `<design>.replay.json` beside it (the design's name with `.replay.json` in place of `.sc`): the command script that rebuilds the history step by step. See [Replay a history by hand](troubleshooting.md#replay-a-history-by-hand). Works with `convert` and `convert-all`; the JSON report names it as `replay_script`. |
+| `--write-replay` | For a `.sc` design, also write `<design>.replay.json` beside it (the design's name with `.replay.json` in place of `.sc`): the command script that rebuilds the history step by step. See [Replay a history by hand](troubleshooting.md#replay-a-history-by-hand). Works with `convert` and `convert-all`; a feature SolidCraft refused is kept as its last step, with a `note`; the JSON report names it as `replay_script`. |
 | `--verify-timeout SECONDS` | How long each SolidCraft check may run before the history is written unverified. Default 120. |
-| `--replace` | Replace any existing design at the output, without asking; the old file goes to the trash. Without it only a design Dutchman made from the same input, unchanged since, is replaced: a taken name gets the next free one (`part (2).sc`, `part (3).sc`), and the `.report.json`, `.failed.json` and `.replay.json` beside it, the logs and the anonymous report follow the same rule. The report states the path written. |
+| `--replace` | Replace any existing design at the output, without asking; the old file goes to the trash. Without it only a design Dutchman made from the same input, unchanged since, is replaced: a taken name gets the next free one (`part (2).sc`, `part (3).sc`), and the `.report.json`, `.failed.json`, and `.replay.json` beside it, the logs, and the anonymous report follow the same rule. The report states the path written. |
 | `--no-clobber` | Does nothing: not replacing is the default. Kept so existing scripts work. |
 | `--project DIR` | The project folder an assembly's part files are searched in when they are not at their stored paths. Default: the nearest folder above the assembly holding an `.ipj`, else two folders up. See [Finding the part files](inventor.md#finding-the-part-files). |
 | `--search DIR` | Another folder to search for part files the project folder does not hold, such as a shared library. May be given more than once. |
@@ -201,7 +210,7 @@ dutchman: Degraded: f3d/sketch.dimension-native: 1 sketch dimension(s) retain na
 The first line counts the bodies and faces read. The second says whether the design would keep
 its feature history or be written as geometry, and why, or, as here, that converting it would
 fail and why. Then comes each feature of the history
-with its status (`mapped`, `not_needed`, `left_out` or `blocked`, with the reason for a
+with its status (`mapped`, `not_needed`, `left_out`, or `blocked`, with the reason for a
 blocked one), and the loss report. `inspect --json` prints the same as a
 `dutchman.inspect/1` report.
 
@@ -215,9 +224,9 @@ does not run SolidCraft.
 dutchman contents design_sketch_constraints.f3d
 ```
 
-The first line counts the bodies, features and parameters, and names the SolidCraft release
+The first line counts the bodies, features, and parameters and names the SolidCraft release
 the verdicts are for (the newest Dutchman knows). Then come the bodies (kind and name, marked
-hidden when the source hides them), each feature with its verdict, kind and name (marked
+hidden when the source hides them), each feature with its verdict, kind, and name (marked
 suppressed when the source suppresses it), and each parameter with its value, unit,
 expression and the feature it belongs to. The verdicts are:
 
@@ -254,7 +263,7 @@ the stage and elapsed time. The bar measures reading designs, not the remaining 
 Stage ids are `input` (opening the input and finding part files), `decode` (reading geometry and history), `project`
 (checking the decoded model), `map` (building and checking the output design), and `write`
 (saving the output). A model-check fallback can return to `decode` to read geometry alone.
-The fallback keeps geometry and assembly structure, and drops history, sketches, parameters and what named them.
+The fallback keeps geometry and assembly structure and drops history, sketches, parameters, and what named them.
 A heartbeat confirms the worker is running; it does not measure decoder activity.
 
 A running step reads **Checking Bracket: 12 s**. Once it takes longer than its usual
@@ -270,7 +279,7 @@ a feature by measuring it against the original, the line adds **(checking by mea
 which takes longer)**, and the desktop card says so under the feature. The whole-design check
 after the history is built runs once for the design, so it shows its check, not a feature.
 
-Available split reading, conversion and checking estimates supply usual times for whole
+Available split reading, conversion, and checking estimates supply usual times for whole
 stages, including a named whole-design read or preparation. A whole-file estimate is not
 assigned to each assembly part or selected-part conversion. Without a matching estimate,
 usual-time thresholds are 10 s for opening, checking the decoded model, and writing;
@@ -312,7 +321,7 @@ FreeCAD's `--freecad-timeout` defaults to 300 s for its headless run. A native d
 conversion stops without writing an output document; a macro-only check keeps the macro
 unverified. Reading one design has a limit of its own whenever the conversion runs in a
 separate worker process: `convert-all`, `convert` of a folder or `.zip`, `watch`, the web server, the MCP
-server, the desktop and `doctor`. A plain `convert` of one file runs in the `dutchman` process
+server, the desktop, and `doctor`. A plain `convert` of one file runs in the `dutchman` process
 itself and has no such limit; stop it with Ctrl+C. In those workers, a design that makes no progress for
 20 minutes (no step finishing, no other design starting, memory not moving), or that runs 60
 minutes in all (in a Fusion archive, counted from when that design starts, so a long read of
@@ -429,7 +438,8 @@ Large batches:
   geometry. See [Testing Dutchman on your library](testing-your-library.md) and
   [the report's fields](report-anon.md).
 
-Everything runs on your machine: Dutchman makes no network connections.
+Everything runs on your machine: Dutchman makes no network connections. The command line
+never sends usage statistics; see [Privacy](privacy.md).
 
 FreeCAD assemblies can link Bodies and Parts in sibling `.FCStd` documents. Dutchman
 tries the assembly's folder first, then the same project and `--search` folders used for
@@ -444,6 +454,58 @@ paths it stores, else anywhere under the project folder, the nearest folder abov
 When whatever reads Dutchman's output stops early (`dutchman … | head`), Dutchman ends quietly
 with status 141, as other command-line tools do, instead of printing a panic.
 
+## Link records
+
+Every conversion that writes a design also writes `<output stem>.link.json` beside it
+(`part.sc` gets `part.link.json`). The record says which source file the design came from and
+which bytes of it, so a later run can tell that the source changed, and so SolidCraft can find
+the source again. [`dutchman sync`](keep-up-to-date.md) reads it to re-convert changed sources
+in place.
+
+```json
+{
+  "schema": "dutchman.link/1",
+  "source": {"path": "../in/part.f3d", "sha256": "...", "size": 41210,
+             "modified": "2026-11-22T09:15:00Z", "read_at": "2026-11-22T09:15:03Z"},
+  "output": {"file": "part.sc", "sha256": "..."},
+  "dutchman": {"version": "0.2.10", "commit": "..."},
+  "cadmpeg": {"version": "0.3.1+f1338aa"},
+  "options": {"to": "solidcraft", "preset": "standard", "history": true, "sketches": true,
+              "joints": true, "part_positions": "smart", "stand_up": null,
+              "solidcraft_version": "0.44.1", "part": null, "project": null, "search": []},
+  "converted_at": "2026-11-22T09:15:07Z"
+}
+```
+
+- `source.path` is relative to the output's folder (with `/` separators) when the two share
+  a folder above the root, otherwise absolute. `sha256` and `size` describe the source as it was
+  when the conversion began, so a file saved during the conversion shows as changed afterwards.
+- `options` holds what changes the result, and the `project` and `search` folders an
+  assembly's part files are looked for in (named like the source), so a later run converts the
+  same way. `dutchman.commit` is present in builds that know the commit they were made from.
+  `source.read_at` is when the source was read: a size and time are only trusted as "not
+  changed" when they are older than that by a margin.
+- The record is written whole or not at all. A failed conversion, a refused overwrite, and a
+  conversion that wrote no file leave an existing record as it was. `dutchman watch` writes
+  it with each published design and owns it like the design.
+- Converting the same source with the same options again rewrites the same record, apart from
+  `converted_at`. Component, body, and feature names and ids in the design are the same too.
+- The record holds the source's path. Share a design without its `.link.json` if that path
+  should stay private. Pass `--no-link-record` (MCP: `link_record: false`) to write none. The
+  desktop app always writes one, since keeping designs up to date relies on it; the hosted web
+  converter writes none.
+
+## Keep designs up to date: sync
+
+```sh
+dutchman sync FOLDER [--json] [--no-verify] [--timeout SECONDS]
+dutchman sync FOLDER --watch [--interval SECONDS] [--settle SECONDS]
+```
+
+Finds every link record under `FOLDER`, compares its source's SHA-256 with the record, and
+converts again only the sources that changed, with the options the record holds. See
+[Keep a converted design up to date](keep-up-to-date.md).
+
 ## Watch a folder
 
 ```sh
@@ -454,7 +516,7 @@ dutchman watch /mnt/inbox --out-dir /mnt/converted --once
 
 The watcher polls recursively every `--interval` seconds (default 5), keeping relative
 folders in the output. It ignores hidden files and folders, `~$*`, `*.part`, `*.tmp`,
-`*.crdownload`, unknown formats and symbolic links. Like `convert-all`, it selects the
+`*.crdownload`, unknown formats, and symbolic links. Like `convert-all`, it selects the
 newest numbered `.prt.N` save and derives its output from the base part name. Same-stem
 inputs in one scan receive numbered output names as in `convert-all`.
 
@@ -528,7 +590,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-newest minor known at build time (currently 0.50). The current window is 0.40–0.50.
+default minor (currently 0.52, because 0.53's evaluation is slow). The current window is 0.43–0.62.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -553,10 +615,10 @@ than falling back to the writer's older pinned `WINDOW_OLDEST` value.
 
 
 SolidCraft conversion reports include the selected target and the discovered CLI version,
-even with verification off. Text output includes `Target SolidCraft 0.50 (found 0.50.0)`,
+even with verification off. Text output includes `Target SolidCraft 0.52 (found 0.53.2)`,
 or `(none found)` when no version can be read. `--solidcraft-version` overrides the target;
-otherwise the found supported version is used, capped at the newest known release, falling
-back to 0.50. Successful conversions print the same installed-version notice beside the
+otherwise the found supported version is used, capped at the default (0.52, because 0.53's evaluation is slow), falling
+back to 0.52. Successful conversions print the same installed-version notice beside the
 target line, with the SolidCraft download URL for too-old releases. The CLI never checks
 for Dutchman updates over the network. Failed or refused files print neither line.
 No installed release means no notice. Other output
@@ -624,3 +686,45 @@ counts. The output folder's most recent report for each input wins. The desktop
 app offers the same export through **Batch report** under **2. Choose where to save them**.
 Summaries contain names, paths, and reasons; keep them local unless you choose
 to share them. See [the report contract](json.md#whole-folder-summaries).
+
+On macOS, the replaced file goes to the Trash without asking for Finder access.
+If moving it to the Trash fails, or `DUTCHMAN_NO_TRASH` is set, it stays beside
+the new file as `name.replaced-<time>.sc`.
+
+## Dutchman's own folders
+
+Dutchman keeps settings, caches, logs, and installed modules in your user folders (for example
+`~/.config/dutchman` and `~/.cache/dutchman` on Linux). Set `DUTCHMAN_USER_DIR` to an absolute
+folder to keep all of them under that folder instead, as `config`, `cache`, `diagnostics`,
+`modules` and `home` subfolders. Scripts and tests use it so a run never reads or changes the
+machine's own Dutchman settings. Folders that belong to other programs, such as Fusion's add-ins,
+are not moved.
+
+## Calling Dutchman from another application
+
+Run `dutchman convert <file> -o <temporary-output>.sc --json` and read the
+single final JSON report on stdout; progress and diagnostics use stderr.
+Use a unique output path: occupied paths are numbered unless replacement is
+explicitly requested. Read the actual output path from the report.
+
+| Exit | Meaning |
+|---|---|
+| 0 | Successful conversion. Ordinary loss notes can still be present; inspect `losses`. |
+| 1 | Conversion failed. Read the JSON error. |
+| 2 | Usage error or memory-budget refusal. |
+| 3 | Partial conversion: an output was produced with unplaced parts (`verification.status` is `partial`). |
+| 130 | Handled cancellation. |
+
+`dutchman --version` prints the build version. `dutchman version --json`
+returns `version` and `commit` strings (`unknown` when no commit was embedded),
+`report_schemas` (an array of supported schema identifiers), and `formats`
+(the format descriptors used by `formats --json`, including support status).
+A recognized format may have reading or conversion gaps; consult its status.
+
+Outputs are written to temporary files in the destination directory, synced,
+and published atomically only when complete. SIGINT/SIGTERM on Unix and
+Ctrl-C/Ctrl-Break on Windows remove pending temporary outputs on handled exit.
+A forced kill, including Windows TerminateProcess, may leave a hidden
+`.dutchman-*.tmp` file, but never a half-written destination. A cancellation
+racing publication may leave a complete output. Companion outputs and reports
+are published individually, so cancellation is not a multi-file rollback.

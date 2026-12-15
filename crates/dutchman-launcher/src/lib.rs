@@ -7,6 +7,134 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+/// The version of this build as the apps show and compare it. The one place every program
+/// takes it from: the package version, or `X.Y.Z-rc.N` when the release workflow sets
+/// `DUTCHMAN_PRERELEASE=rc.N` for a release candidate, or a nightly's own version when the
+/// nightly workflow sets `DUTCHMAN_NIGHTLY_VERSION`. Cargo.toml keeps `X.Y.Z` throughout.
+pub const BUILD_VERSION: &str = match option_env!("DUTCHMAN_NIGHTLY_VERSION") {
+    Some(version) => version,
+    None => RELEASE_VERSION,
+};
+
+const PRERELEASE: &str = match option_env!("DUTCHMAN_PRERELEASE") {
+    Some(pre) => pre,
+    None => "",
+};
+const JOINED: [u8; env!("CARGO_PKG_VERSION").len() + 1 + PRERELEASE.len()] =
+    joined(env!("CARGO_PKG_VERSION"), PRERELEASE);
+const RELEASE_VERSION: &str = if PRERELEASE.is_empty() {
+    env!("CARGO_PKG_VERSION")
+} else {
+    match std::str::from_utf8(&JOINED) {
+        Ok(version) => version,
+        Err(_) => env!("CARGO_PKG_VERSION"),
+    }
+};
+
+/// `base-pre` as bytes, at compile time (a const cannot `format!`).
+#[allow(clippy::indexing_slicing)]
+const fn joined<const N: usize>(base: &str, pre: &str) -> [u8; N] {
+    let mut out = [0u8; N];
+    // without a pre-release the array is one byte longer than base; it is not read then
+    if pre.is_empty() {
+        return out;
+    }
+    let (base, pre) = (base.as_bytes(), pre.as_bytes());
+    let mut i = 0;
+    while i < base.len() {
+        out[i] = base[i];
+        i += 1;
+    }
+    out[i] = b'-';
+    let mut j = 0;
+    while j < pre.len() {
+        out[i + 1 + j] = pre[j];
+        j += 1;
+    }
+    out
+}
+
+/// Parses `1.2.3`, `v1.2.3` or `1.2.3-rc.1` (an optional leading `v`, semver rules otherwise,
+/// so no leading zeros). Build metadata (`+abc`) is dropped: it does not take part in ordering.
+pub fn parse_version(text: &str) -> Option<semver::Version> {
+    let mut version = semver::Version::parse(text.strip_prefix('v').unwrap_or(text)).ok()?;
+    version.build = semver::BuildMetadata::EMPTY;
+    Some(version)
+}
+
+/// Whether `candidate` is a newer release than `installed`, by semver with pre-releases:
+/// `0.2.0-rc.1 < 0.2.0-rc.2 < 0.2.0 < 0.2.1`. False when either cannot be read.
+pub fn is_newer(candidate: &str, installed: &str) -> bool {
+    match (parse_version(candidate), parse_version(installed)) {
+        (Some(next), Some(current)) => next > current,
+        _ => false,
+    }
+}
+
+/// Whether `text` is a final release version (`1.2.3`, not `1.2.3-rc.1` or a nightly).
+pub fn is_final(text: &str) -> bool {
+    parse_version(text).is_some_and(|version| version.pre.is_empty())
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn candidates_sort_below_their_final_release() {
+        let order = [
+            "0.2.0-rc.1",
+            "0.2.0-rc.2",
+            "0.2.0-rc.10",
+            "0.2.0",
+            "0.2.1",
+            "v0.10.0",
+        ];
+        for pair in order.windows(2) {
+            assert!(is_newer(pair[1], pair[0]), "{} > {}", pair[1], pair[0]);
+            assert!(!is_newer(pair[0], pair[1]), "{} !> {}", pair[0], pair[1]);
+            assert!(!is_newer(pair[0], pair[0]));
+        }
+    }
+
+    #[test]
+    fn a_candidate_is_offered_its_final_release_and_never_the_reverse() {
+        assert!(is_newer("0.5.0", "0.5.0-rc.1"));
+        assert!(is_newer("v0.5.0", "0.5.0-rc.3"));
+        assert!(!is_newer("0.5.0-rc.1", "0.5.0"));
+        assert!(is_newer("0.5.0", "0.5.0-nightly.abc1234"));
+    }
+
+    #[test]
+    fn build_metadata_and_unreadable_versions_never_order() {
+        assert!(!is_newer("0.5.0+b", "0.5.0+a"));
+        assert!(!is_newer("0.5.1", "garbage"));
+        assert!(!is_newer("0.5", "0.4.0"));
+        assert!(!is_newer("01.0.0", "0.4.0"));
+    }
+
+    #[test]
+    fn only_plain_versions_are_final() {
+        assert!(is_final("1.2.3") && is_final("v1.2.3") && is_final("1.2.3+abc"));
+        assert!(!is_final("1.2.3-rc.1") && !is_final("nightly") && !is_final("1.2"));
+    }
+
+    #[test]
+    fn this_build_reports_its_version_with_any_candidate_suffix() {
+        let base = env!("CARGO_PKG_VERSION");
+        match option_env!("DUTCHMAN_PRERELEASE") {
+            Some(pre) if !pre.is_empty() && option_env!("DUTCHMAN_NIGHTLY_VERSION").is_none() => {
+                assert_eq!(BUILD_VERSION, format!("{base}-{pre}"));
+            }
+            _ if option_env!("DUTCHMAN_NIGHTLY_VERSION").is_none() => {
+                assert_eq!(BUILD_VERSION, base);
+            }
+            _ => {}
+        }
+        assert!(parse_version(BUILD_VERSION).is_some());
+    }
+}
+
 /// An installed command and the executable selected for it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tool {
@@ -25,6 +153,14 @@ fn valid_name(name: &str) -> bool {
 
 /// Per-user module folder; resolving it never creates it.
 pub fn modules_folder() -> Option<PathBuf> {
+    // `DUTCHMAN_USER_DIR` puts every per-user folder under one folder (as dutchman-telemetry's
+    // `isolated_dir`; this crate keeps no dependencies).
+    if let Some(dir) = std::env::var_os("DUTCHMAN_USER_DIR")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+    {
+        return Some(dir.join("modules"));
+    }
     module_folder_for(
         std::env::consts::OS,
         std::env::var_os("HOME").map(PathBuf::from),
@@ -198,7 +334,9 @@ pub fn installed_tools() -> Vec<Tool> {
             let Some(name) = filename.strip_prefix("dutchman-") else {
                 continue;
             };
-            if name != "launcher" && valid_name(name) && executable(&entry.path()) {
+            // The launcher and the Sync tray helper (`dutchman-sync`) are programs, not tools.
+            if !matches!(name, "launcher" | "sync") && valid_name(name) && executable(&entry.path())
+            {
                 tools.entry(name.to_owned()).or_insert_with(|| entry.path());
             }
         }
@@ -216,7 +354,7 @@ pub fn tool_version(path: &Path) -> Option<String> {
 }
 
 fn query(path: &Path, args: &[&str], first_line: bool) -> Option<String> {
-    let mut child = Command::new(path)
+    let mut child = background_command(path)
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -267,7 +405,7 @@ fn query(path: &Path, args: &[&str], first_line: bool) -> Option<String> {
 /// Replace this process on Unix; elsewhere wait with inherited standard streams.
 /// Exit codes outside 0 through 255 become 1.
 pub fn exec(path: &Path, args: &[OsString]) -> io::Result<i32> {
-    let mut command = Command::new(path);
+    let mut command = background_command(path);
     command.args(args);
     #[cfg(unix)]
     {
@@ -408,4 +546,38 @@ mod folder_tests {
             Some(PathBuf::from("/data/dutchman/modules"))
         );
     }
+}
+
+/// Create a command for background work without a new Windows console.
+/// Use `background_command_with_flags` when additional Windows flags are needed;
+/// `CommandExt::creation_flags` replaces flags rather than adding them.
+pub fn background_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    background_command_with_flags(program, 0)
+}
+
+/// Create a background command, preserving additional Windows creation flags.
+#[allow(clippy::disallowed_methods)] // The one place background commands are built.
+pub fn background_command_with_flags(
+    program: impl AsRef<std::ffi::OsStr>,
+    extra_flags: u32,
+) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x0800_0000 | extra_flags);
+    }
+    #[cfg(not(windows))]
+    let _ = extra_flags;
+    // Keep the binding mutable on Windows without platform-specific declarations.
+    let _ = &mut command;
+    command
+}
+
+/// Create a command that opens something the person asked to see (a file, a folder, a web page,
+/// an app or an installer), so it may show its own window. Everything else uses
+/// `background_command`.
+#[allow(clippy::disallowed_methods)] // The one place visible commands are built.
+pub fn visible_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    Command::new(program)
 }

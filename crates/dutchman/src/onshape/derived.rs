@@ -7,7 +7,7 @@ fn reference(
     found: &mut BTreeSet<(String, String, String)>,
 ) -> Result<()> {
     if depth > 64 {
-        return Err(response_error());
+        return Err(response_error(Call::Derived, Problem::Size));
     }
     if let (Some(d), Some(v), Some(e)) = (
         value.get("documentId").and_then(Value::as_str),
@@ -16,7 +16,7 @@ fn reference(
     ) {
         found.insert((id(d)?, id(v)?, id(e)?));
         if found.len() > 1000 {
-            return Err(response_error());
+            return Err(response_error(Call::Derived, Problem::Size));
         }
     }
     match value {
@@ -30,7 +30,12 @@ fn reference(
                 reference(child, depth + 1, found)?;
             }
         }
-        Value::Array(_) => return Err(response_error()),
+        Value::Array(_) => {
+            return Err(response_error(
+                Call::Derived,
+                Problem::Shape("derived reference shape unexpected"),
+            ))
+        }
         _ => {}
     }
     Ok(())
@@ -68,6 +73,12 @@ pub(super) fn capture_references<C: HttpClient>(
             continue;
         }
         let source = DocumentUrl {
+            host: fetcher
+                .session
+                .origin
+                .strip_prefix("https://")
+                .unwrap_or("")
+                .to_owned(),
             document,
             kind: "v".into(),
             version,
@@ -78,7 +89,12 @@ pub(super) fn capture_references<C: HttpClient>(
             source.document, source.version
         ));
         let mid = if resolution.exists() {
-            String::from_utf8(read_bounded(&resolution, 128)?).map_err(|_| response_error())?
+            String::from_utf8(read_bounded(&resolution, 128)?).map_err(|_| {
+                response_error(
+                    Call::Derived,
+                    Problem::Shape("derived cache shape unexpected"),
+                )
+            })?
         } else {
             let mid = current_microversion(fetcher.session, &source)?;
             private_write(&resolution, mid.as_bytes())?;
@@ -106,7 +122,7 @@ pub(super) fn capture_references<C: HttpClient>(
         let bytes = read_bounded(&output, MAX_TOTAL as u64)?;
         let mut archive = zip::ZipArchive::new(std::io::Cursor::new(bytes)).map_err(io_error)?;
         if archive.len() > 4096 {
-            return Err(response_error());
+            return Err(response_error(Call::Derived, Problem::Size));
         }
         let mut sources = BTreeMap::new();
         for i in 0..archive.len() {
@@ -119,8 +135,8 @@ pub(super) fn capture_references<C: HttpClient>(
                 .read_to_end(&mut data)
                 .map_err(io_error)?;
             if name == "manifest.json" {
-                let manifest: Value =
-                    serde_json::from_slice(&data).map_err(|_| response_error())?;
+                let manifest: Value = serde_json::from_slice(&data)
+                    .map_err(|_| response_error(Call::Derived, Problem::NotJson(Body::Cached)))?;
                 if let Some(map) = manifest.get("file_sources").and_then(Value::as_object) {
                     sources.extend(map.clone());
                 }

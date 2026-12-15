@@ -176,7 +176,7 @@ pub fn solidcraft(address: &str) -> Result<String, String> {
         .any(|c| c.is_control() || matches!(c, '\\' | '?' | '#'));
     let local = address.starts_with('/') && !address.starts_with("//");
     if !plain || !local {
-        return Err("--solidcraft must be the path SolidCraft is served at on this server's origin, such as /: one leading /, without backslashes, control characters, a query or a fragment (see \"Open in SolidCraft\" in docs/web.md)".to_owned());
+        return Err("--solidcraft must be the path SolidCraft is served at on this server's origin, such as /: one leading /, without backslashes, control characters, a query, or a fragment (see \"Open in SolidCraft\" in docs/web.md)".to_owned());
     }
     Ok(address.to_owned())
 }
@@ -449,7 +449,12 @@ async fn convert_in(
             .await
             .map_err(|err| server_error(&err))?;
     }
-    let mut options = ConvertOptions::default();
+    // An upload's source path is a scratch folder on this server, and the download holds only
+    // the designs, so no record is written.
+    let mut options = ConvertOptions {
+        no_link_record: true,
+        ..ConvertOptions::default()
+    };
     let mut files = 0usize;
     let mut total = 0u64;
     let mut zip_budget = app.config.zip;

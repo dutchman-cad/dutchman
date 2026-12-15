@@ -12,11 +12,14 @@ pub(super) fn map(
     ctx: &mut Context,
     report: &mut Report,
 ) -> Result<Value, String> {
+    let face_definition = definition;
+    let bridged = design_definition(feature, definition, ctx)?;
+    let definition = bridged.as_ref().unwrap_or(definition);
     if definition.get("modeled").and_then(Value::as_bool) == Some(true) {
-        // A nominal designation is not a helical construction recipe. In particular,
-        // CADIR's CosmeticThread does not carry hand, class or the actual groove profile.
-        // SolidCraft's modeled option cannot recover those facts. Do not turn this into
-        // an annotation on the unthreaded prefix: that would discard real geometry.
+        // A nominal designation is not a helical construction recipe. Hand, class
+        // and diameters alone do not establish the exact groove profile. The nominal
+        // target profile omits tolerance allowances. An annotation on the unthreaded
+        // prefix would discard real geometry.
         let designation = definition
             .get("designation")
             .and_then(Value::as_str)
@@ -28,11 +31,33 @@ pub(super) fn map(
             describe(feature),
             "history/modeled-thread-retained",
             format!(
-                "Modeled thread{designation} kept in the imported final geometry; its hand, tolerance class and exact groove profile are not resolved in CADIR, so an exact editable thread is not supported yet"
+                "Modeled thread{designation} kept in the imported final geometry; an exact groove profile with tolerance allowances cannot be reproduced by the target modeled thread, so an exact editable thread is not supported yet"
             ),
         );
-        return Err("a modeled thread's hand, tolerance class and exact groove profile are not resolved; an exact editable thread is not supported yet".to_owned());
+        return Err("a modeled thread requires an exact groove profile with tolerance allowances; an exact editable thread is not supported yet".to_owned());
     }
+    // Extended ThreadSpec records carry nominal size separately from the class
+    // diameters. Keep the annotation nominal and use class diameters only for geometry.
+    let mut normalized;
+    let definition = if let Some(spec) = definition.get("standard").filter(|v| v.is_object()) {
+        let size = spec
+            .get("size")
+            .and_then(Value::as_str)
+            .ok_or("its thread standard does not resolve a nominal size")?;
+        let (nominal, _, _) = designation_size(size)?;
+        normalized = definition.clone();
+        if let Some(fields) = normalized.as_object_mut() {
+            fields.insert("designation".to_owned(), json!(size));
+            fields.insert("diameter".to_owned(), json!(nominal));
+            fields.insert(
+                "standard".to_owned(),
+                spec.get("standard").cloned().unwrap_or(Value::Null),
+            );
+        }
+        &normalized
+    } else {
+        definition
+    };
     let diameter = number(definition.get("diameter")).filter(|v| *v > 0.0);
     let pitch = number(definition.get("pitch")).filter(|v| *v > 0.0);
     let (diameter, pitch) = diameter
@@ -59,7 +84,7 @@ pub(super) fn map(
         {
             let pitch_units = if inch { "mm or TPI" } else { "mm" };
             return Err(format!(
-                "its thread designation {source:?} specifies diameter {major} mm and pitch {lead} mm, but its numbers give diameter {diameter} mm and pitch {pitch} {pitch_units}; check the source thread table"
+                "its thread designation {source:?} specifies diameter {major} mm and pitch {lead} mm, but its numbers give diameter {diameter} mm and pitch {pitch} {pitch_units}; CADIR thread lengths must be in millimeters; check the source thread table and decoder unit conversion"
             ));
         }
         if inch || unified {
@@ -81,7 +106,8 @@ pub(super) fn map(
         }
         format!("M{diameter}x{pitch}")
     };
-    let (face, radius, axis, radial) = cylinder_point(
+    let (mut face, radius, axis, radial) = cylinder_point(
+        feature,
         ctx,
         definition.get("face").ok_or("its thread face is missing")?,
     )?;
@@ -90,16 +116,96 @@ pub(super) fn map(
         .and_then(Value::as_str)
         .and_then(|source| designation_size(source).ok())
         .map_or(diameter, |(major, _, _)| major);
-    if let Some(sketched) = resized_by_thread(ctx, axis, radius, nominal) {
+    let on_axis = [0, 1, 2].map(|i| {
+        face.get(i).copied().unwrap_or(0.0) - radial.get(i).copied().unwrap_or(0.0) * radius
+    });
+    let target_key = if thread_face_reversed(face_definition, ctx) {
+        "minor_diameter"
+    } else {
+        "major_diameter"
+    };
+    // A face read from the thread's input state is the cylinder before the thread, whatever
+    // made it (a sketch, a revolve or an imported body). Fusion resizes it to the class
+    // diameter, so the resize is proven from those two radii alone.
+    let input_resize = ((definition.pointer("/face/kind").and_then(Value::as_str)
+        == Some("historical")
+        || input_witness(definition.get("face").unwrap_or(&Value::Null), ctx).is_some())
+        && ctx.target_version >= crate::SolidCraftVersion::V0_54_1)
+        .then(|| number(definition.get(target_key)))
+        .flatten()
+        .map(|diameter| diameter / 2.0)
+        .filter(|after| {
+            *after > 0.0 && (after - radius).abs() > 1e-4 && (after - radius).abs() <= 0.03 * radius
+        });
+    if input_resize.is_none()
+        && number(definition.get(target_key))
+            .is_some_and(|diameter| diameter > 0.0 && (diameter / 2.0 - radius).abs() > 1e-4)
+    {
+        report.push_coded(Severity::Degraded, describe(feature),
+            "history/thread-face-resize-unproven",
+            "The face was resized by the thread; its class diameter does not match the resolved face, so reconstructing that resize is not supported yet");
+    }
+    let class_radius = [target_key]
+        .into_iter()
+        .filter_map(|key| number(definition.get(key)))
+        .any(|diameter| diameter > 0.0 && (diameter / 2.0 - radius).abs() <= 1e-6);
+    let extended = class_radius && ctx.target_version >= crate::SolidCraftVersion::V0_54_1;
+    // Without a stated class diameter, only the thread's own input state can prove the
+    // resize: exactly one coaxial cylinder just before it, within 3 % of the face.
+    let from_input_only = number(definition.get(target_key)).is_none()
+        && ctx.target_version >= crate::SolidCraftVersion::V0_54_1;
+    if let Some(after) = input_resize {
+        // The resize must pass the existing complete replay checks before it can replace
+        // the retained source geometry.
+        ctx.topological_replay_required = true;
+        let radial_offset = ((after - radius) * 1e9).round() / 1e9;
+        let offset = if thread_face_reversed(face_definition, ctx) {
+            -radial_offset
+        } else {
+            radial_offset
+        };
+        let body = single_live_body(ctx);
+        let id = ctx.id();
+        let mut resize = json!({"id": id, "type": "offset_face", "suppressed": false,
+            "name": format!("{} size", name(feature).unwrap_or("Thread")),
+            "faces": [face], "distance": format!("{offset} mm")});
+        if let (Some(body), Some(fields)) = (body, resize.as_object_mut()) {
+            fields.insert("body".to_owned(), json!(body));
+        }
+        ctx.extra.push(resize);
+        // The annotation picks the face where the resize leaves it.
+        face = std::array::from_fn(|i| {
+            face.get(i).copied().unwrap_or(0.0)
+                + radial.get(i).copied().unwrap_or(0.0) * radial_offset
+        });
+    } else if let Some(sketched) = resized_by_thread(ctx, on_axis, axis, radius, nominal, extended)
+        .or_else(|| {
+            // The cylinder as it was just before the thread proves the resize whatever made
+            // it (an imported body, a revolve, a sketch the reader does not resolve).
+            (extended || from_input_only)
+                .then(|| input_radius(feature, ctx, on_axis, axis, radius))
+                .flatten()
+        })
+    {
+        if extended || from_input_only {
+            // A geometric inference must pass the existing complete replay checks before
+            // it can replace the retained source geometry.
+            ctx.topological_replay_required = true;
+        }
         // Fusion sizes the face to the thread class's diameter (the middle of its
         // tolerance range), where the sketch kept the nominal size. A SolidCraft cosmetic
         // thread changes nothing, so the same resize is written as its own offset-face
         // feature on the sketched cylinder, just before the annotation.
-        let offset = ((radius - sketched) * 1e9).round() / 1e9;
+        let radial_offset = ((radius - sketched) * 1e9).round() / 1e9;
+        let offset = if thread_face_reversed(face_definition, ctx) {
+            -radial_offset
+        } else {
+            radial_offset
+        };
         let nominal_point = [
-            face[0] + radial[0] * (-offset),
-            face[1] + radial[1] * (-offset),
-            face[2] + radial[2] * (-offset),
+            face[0] + radial[0] * (-radial_offset),
+            face[1] + radial[1] * (-radial_offset),
+            face[2] + radial[2] * (-radial_offset),
         ];
         let body = single_live_body(ctx);
         let id = ctx.id();
@@ -110,6 +216,14 @@ pub(super) fn map(
             fields.insert("body".to_owned(), json!(body));
         }
         ctx.extra.push(resize);
+    } else if (class_radius
+        && (resized_by_thread(ctx, on_axis, axis, radius, nominal, true).is_some()
+            || input_radius(feature, ctx, on_axis, axis, radius).is_some()))
+        || (from_input_only && (radius - nominal / 2.0).abs() > 1e-4)
+    {
+        report.push_coded(Severity::Degraded, describe(feature),
+            "history/thread-face-resize-unproven",
+            "The face may have been resized by the thread; no supported resize from an earlier cylinder was proven, so the cosmetic annotation keeps today's geometry");
     }
     let length = match definition.pointer("/extent/kind").and_then(Value::as_str) {
         Some("through") => None,
@@ -123,6 +237,22 @@ pub(super) fn map(
     let id = ctx.id();
     let mut out = json!({"id": id, "type": "thread", "name": name(feature).unwrap_or("Thread"),
         "suppressed": false, "face": face, "designation": designation});
+    if unified
+        || definition
+            .get("designation")
+            .and_then(Value::as_str)
+            .and_then(|source| designation_size(source).ok())
+            .is_some_and(|(_, _, inch)| inch)
+    {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("form".to_owned(), json!("unified"));
+        }
+    }
+    if definition.pointer("/face/kind").and_then(Value::as_str) == Some("historical") {
+        if let (Some(body), Some(fields)) = (single_live_body(ctx), out.as_object_mut()) {
+            fields.insert("body".to_owned(), json!(body));
+        }
+    }
     if let Some(length) = length {
         if let Some(fields) = out.as_object_mut() {
             fields.insert("length".to_owned(), json!(format!("{length} mm")));
@@ -133,6 +263,123 @@ pub(super) fn map(
             "its source does not resolve whether the thread is modeled; kept as a cosmetic annotation, without reconstructing helical geometry");
     }
     Ok(out)
+}
+
+/// Pair the richer design record with its legacy projection by identity. Only literal
+/// class dimensions and an explicitly identified input face can establish a resize.
+fn design_definition(
+    feature: &Value,
+    definition: &Value,
+    ctx: &Context,
+) -> Result<Option<Value>, String> {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return Ok(None);
+    };
+    let mut records = ctx
+        .design
+        .get("features")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| row.get("id").and_then(Value::as_str) == Some(id));
+    let Some(record) = records.next() else {
+        return Ok(None);
+    };
+    if record
+        .pointer("/definition/operation/kind")
+        .and_then(Value::as_str)
+        != Some("thread")
+    {
+        return Ok(None);
+    }
+    let refused = "its design thread and model-history projection disagree; reconstructing its class diameter is not supported yet";
+    if records.next().is_some() {
+        return Err(refused.to_owned());
+    }
+    let thread = record
+        .pointer("/definition/operation/value")
+        .ok_or(refused)?;
+    fn literal(value: &Value) -> Option<&Value> {
+        (value.get("kind").and_then(Value::as_str) == Some("literal"))
+            .then(|| value.get("value"))
+            .flatten()
+    }
+    for (source, target) in [
+        ("/spec/standard/size", "designation"),
+        ("/spec/pitch", "pitch"),
+        ("/spec/modeled", "modeled"),
+    ] {
+        if let Some(value) = thread.pointer(source) {
+            if literal(value) != definition.get(target) {
+                return Err(refused.to_owned());
+            }
+        }
+    }
+    let mut out = definition.clone();
+    for key in ["major_diameter", "minor_diameter"] {
+        if let Some(value) = thread.pointer(&format!("/spec/{key}")) {
+            let value = literal(value)
+                .filter(|v| number(Some(v)).is_some_and(|n| n > 0.0))
+                .ok_or(refused)?;
+            if definition.get(key).is_some_and(|old| old != value) {
+                return Err(refused.to_owned());
+            }
+            if let Some(fields) = out.as_object_mut() {
+                fields.insert(key.to_owned(), value.clone());
+            }
+        }
+    }
+    let selection = thread.get("face").ok_or(refused)?;
+    let input = selection.pointer("/at/kind").and_then(Value::as_str) == Some("input");
+    let picks = selection.pointer("/picks/value").and_then(Value::as_array);
+    let resolved = picks
+        .filter(|picks| picks.len() == 1)
+        .and_then(|picks| picks.first())
+        .and_then(|pick| pick.get("resolved"))
+        .and_then(Value::as_array);
+    let ids = definition
+        .pointer("/face/value/faces")
+        .or_else(|| {
+            (definition.pointer("/face/kind").and_then(Value::as_str) == Some("faces"))
+                .then(|| definition.pointer("/face/value"))
+                .flatten()
+        })
+        .and_then(Value::as_array);
+    let same_face = selection.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+        && resolved.zip(ids).is_some_and(|(resolved, ids)| {
+            resolved.len() == 1
+                && ids.len() == 1
+                && resolved.first().is_some_and(|face| {
+                    face.get("kind").and_then(Value::as_str) == Some("face")
+                        && face.get("value") == ids.first()
+                })
+        });
+    if resolved.is_some() && ids.is_some() && !same_face {
+        return Err(refused.to_owned());
+    }
+    // The legacy face is final geometry even when this input pick resolves to it.
+    // Its radius can already be the class radius. The captured witness, not that
+    // final surface, establishes the cylinder SolidCraft must resize.
+    if input && input_witness(selection, ctx).is_some() {
+        if let Some(fields) = out.as_object_mut() {
+            fields.insert("face".to_owned(), selection.clone());
+        }
+    }
+    Ok(Some(out))
+}
+
+// The outward normal of an internal cylindrical face points toward its axis.
+fn thread_face_reversed(definition: &Value, ctx: &Context) -> bool {
+    definition
+        .pointer("/face/value/faces")
+        .or_else(|| definition.pointer("/face/value"))
+        .and_then(Value::as_array)
+        .and_then(|ids| ids.first())
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("faces", id))
+        .and_then(|face| face.get("reversed"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false)
 }
 
 /// Compare at the precision actually stated by a secondary table value, with a small
@@ -262,14 +509,90 @@ fn numbered_size(text: &str) -> Option<f64> {
     Some(0.060 + 0.013 * f64::from(gauge))
 }
 
+/// An unresolved named input pick can still prove the pre-thread cylinder.
+/// Resolved face picks continue through the existing identity-based path.
+fn input_witness<'a>(selection: &'a Value, ctx: &Context) -> Option<&'a Value> {
+    if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return None;
+    }
+    let picks = selection.pointer("/picks/value")?.as_array()?;
+    let [pick] = picks.as_slice() else {
+        return None;
+    };
+    if pick.pointer("/target/kind").and_then(Value::as_str) == Some("face")
+        && pick
+            .pointer("/target/value")
+            .and_then(Value::as_str)
+            .and_then(|id| ctx.row("faces", id))
+            .is_some()
+    {
+        return None;
+    }
+    let surface = pick.pointer("/witness/surface")?;
+    (surface.get("kind").and_then(Value::as_str) == Some("cylinder")).then_some(surface)
+}
+
 /// A cosmetic annotation does not change topology. Its final face can therefore supply a
 /// pick, unlike a cut or blend. Require a complete cylindrical band between two circular
 /// rims, so the midpoint is proven inside the selected face, away from its boundaries.
-fn cylinder_point(ctx: &Context, selection: &Value) -> Result<(V3, f64, V3, V3), String> {
+fn cylinder_point(
+    feature: &Value,
+    ctx: &Context,
+    selection: &Value,
+) -> Result<(V3, f64, V3, V3), String> {
     if selection.get("kind").and_then(Value::as_str) == Some("historical") {
-        return Err(
-            "its historical thread face has no resolved input surface geometry yet".to_owned(),
-        );
+        return historical_cylinder_point(feature, ctx, selection);
+    }
+    if let Some(witness) = input_witness(selection, ctx) {
+        let missing = "its thread requires exactly one resolved cylindrical face";
+        let origin = v3(witness.get("origin")).ok_or(missing)?;
+        let axis = v3(witness.get("axis")).and_then(unit).ok_or(missing)?;
+        let radius = number(witness.get("radius"))
+            .filter(|r| *r > 0.0)
+            .ok_or(missing)?;
+        let faces = ctx.arena("faces");
+        if faces.len() > 10_000 {
+            return Err(missing.to_owned());
+        }
+        let mut matches = faces.iter().filter_map(|face| {
+            let geometry = face
+                .get("surface")
+                .and_then(Value::as_str)
+                .and_then(|id| ctx.row("surfaces", id))?
+                .pointer("/geometry/value")?;
+            if geometry.get("kind").and_then(Value::as_str) != Some("cylinder") {
+                return None;
+            }
+            let direction = v3(geometry.get("axis")).and_then(unit)?;
+            let center = v3(geometry.get("origin"))?;
+            let delta = std::array::from_fn(|i| {
+                center.get(i).copied().unwrap_or_default()
+                    - origin.get(i).copied().unwrap_or_default()
+            });
+            let along = dot(delta, axis);
+            if dot(direction, axis).abs() < 1.0 - 1e-9
+                || dot(delta, delta) - along * along > 1e-8
+                || (number(geometry.get("radius"))? - radius).abs() > 0.03 * radius
+            {
+                return None;
+            }
+            Some((face, geometry))
+        });
+        let (face, geometry) = matches.next().ok_or(missing)?;
+        if matches.next().is_some() {
+            return Err(missing.to_owned());
+        }
+        // The final face is the cylinder after the thread, which a thread class may have
+        // resized by up to 3 %. The pick lies on the witness cylinder, the face before it.
+        let (mut point, after, axis, radial) = band_point(ctx, face, geometry).ok_or(
+            "its thread face needs two resolved complete circular rims on the same cylinder",
+        )?;
+        for (coordinate, direction) in point.iter_mut().zip(radial) {
+            *coordinate += direction * (radius - after);
+        }
+        return Ok((point, radius, axis, radial));
     }
     let ids = match selection.get("kind").and_then(Value::as_str) {
         Some("faces") => selection.get("value"),
@@ -296,6 +619,63 @@ fn cylinder_point(ctx: &Context, selection: &Value) -> Result<(V3, f64, V3, V3),
     band_point(ctx, face, geometry).ok_or_else(|| {
         "its thread face needs two resolved complete circular rims on the same cylinder".to_owned()
     })
+}
+
+// The input carrier identifies the unchanged cosmetic face on the one live body.
+// Do not require final rims: later cuts can remove or split those boundaries.
+fn historical_cylinder_point(
+    feature: &Value,
+    ctx: &Context,
+    selection: &Value,
+) -> Result<(V3, f64, V3, V3), String> {
+    let missing = "its historical thread face has no resolved input surface geometry yet";
+    let state = selection
+        .pointer("/value/state")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.row("feature_input_topologies", id))
+        .ok_or(missing)?;
+    if feature.get("id").is_none() || state.get("input_of") != feature.get("id") {
+        return Err("its thread input topology belongs to another feature".to_owned());
+    }
+    let ids = selection
+        .pointer("/value/faces")
+        .and_then(Value::as_array)
+        .filter(|ids| ids.len() == 1)
+        .ok_or(missing)?;
+    let id = ids.first().ok_or(missing)?;
+    let samples = state
+        .get("face_geometry")
+        .and_then(Value::as_array)
+        .filter(|rows| rows.len() <= 10_000)
+        .ok_or(missing)?;
+    let mut samples = samples.iter().filter(|row| row.get("face") == Some(id));
+    let geometry = samples
+        .next()
+        .and_then(|row| row.get("surface"))
+        .ok_or(missing)?;
+    if samples.next().is_some() || geometry.get("kind").and_then(Value::as_str) != Some("cylinder")
+    {
+        return Err("its historical thread face is not a unique cylinder".to_owned());
+    }
+    let origin = v3(geometry.get("origin")).ok_or(missing)?;
+    let axis = v3(geometry.get("axis")).and_then(unit).ok_or(missing)?;
+    let radius = number(geometry.get("radius"))
+        .filter(|r| *r > 0.0)
+        .ok_or(missing)?;
+    let radial = v3(geometry.get("ref_direction"))
+        .and_then(unit)
+        .ok_or(missing)?;
+    if dot(radial, axis).abs() > 1e-9 {
+        return Err("its historical thread cylinder frame is not perpendicular".to_owned());
+    }
+    if single_live_body(ctx).is_none() {
+        return Err("its historical thread needs one earlier named body".to_owned());
+    }
+    let point = std::array::from_fn(|i| {
+        origin.get(i).copied().unwrap_or_default()
+            + radial.get(i).copied().unwrap_or_default() * radius
+    });
+    Ok((point, radius, axis, radial))
 }
 
 fn band_point(ctx: &Context, face: &Value, geometry: &Value) -> Option<(V3, f64, V3, V3)> {
@@ -383,35 +763,173 @@ fn single_live_body(ctx: &Context) -> Option<String> {
     }
 }
 
+/// The radius the thread's face had just before the thread, from the thread's input state: the
+/// one radius among the cylinders coaxial with the face that lies within 3 % of the face's class
+/// radius `after` without equalling it. None when no input state is resolved, when a coaxial
+/// cylinder already has the class radius (nothing was resized), or when two radii qualify.
+fn input_radius(feature: &Value, ctx: &Context, on_axis: V3, axis: V3, after: f64) -> Option<f64> {
+    let states = ctx.arena("feature_input_topologies");
+    let mut states = states
+        .iter()
+        .filter(|row| row.get("input_of").is_some() && row.get("input_of") == feature.get("id"));
+    let state = states.next()?;
+    if states.next().is_some() {
+        return None;
+    }
+    let rows = state.get("face_geometry")?.as_array()?;
+    if rows.len() > 10_000 {
+        return None;
+    }
+    let mut candidates: Vec<f64> = Vec::new();
+    for row in rows {
+        let Some(surface) = row.get("surface") else {
+            continue;
+        };
+        if surface.get("kind").and_then(Value::as_str) != Some("cylinder") {
+            continue;
+        }
+        let (Some(direction), Some(origin), Some(radius)) = (
+            v3(surface.get("axis")).and_then(unit),
+            v3(surface.get("origin")),
+            number(surface.get("radius")),
+        ) else {
+            continue;
+        };
+        let delta = [0, 1, 2].map(|i| {
+            origin.get(i).copied().unwrap_or(0.0) - on_axis.get(i).copied().unwrap_or(0.0)
+        });
+        let along = dot(delta, axis);
+        if dot(direction, axis).abs() < 1.0 - 1e-9 || dot(delta, delta) - along * along > 1e-8 {
+            continue;
+        }
+        if radius <= 0.0 {
+            continue;
+        }
+        let change = (after - radius).abs();
+        if change <= 1e-4 {
+            return None;
+        }
+        if change <= 0.03 * radius && !candidates.iter().any(|r| (r - radius).abs() <= 1e-9) {
+            candidates.push(radius);
+        }
+    }
+    match candidates.as_slice() {
+        [before] => Some(*before),
+        _ => None,
+    }
+}
 /// Fusion can store a cosmetic thread's face at the thread class's diameter (Ø9.85 for an M10
 /// thread) while the sketch that made the cylinder keeps the nominal size (Ø10). A SolidCraft
 /// cosmetic thread changes nothing, so the sketch's size, not the stored face's, would be rebuilt
 /// unless the resize is written too.
-/// The sketch's radius when an earlier mapped sketch along the thread's axis has a circle of
-/// the nominal size and the stored face is slightly smaller (within a class allowance of 3 %).
-fn resized_by_thread(ctx: &Context, axis: V3, radius: f64, nominal: f64) -> Option<f64> {
+/// The sketch's radius when the stored face is slightly smaller than the nominal size (within a
+/// class allowance of 3 %) and an earlier mapped sketch made the cylinder at the nominal size:
+/// a circle in a sketch across the thread's axis (an extrude), or a line parallel to the axis at
+/// the nominal radius in a sketch that holds the axis (a revolve).
+fn resized_by_thread(
+    ctx: &Context,
+    on_axis: V3,
+    axis: V3,
+    radius: f64,
+    nominal: f64,
+    extended: bool,
+) -> Option<f64> {
     let wanted = nominal / 2.0;
     let shrink = wanted - radius;
-    if !(shrink > 1e-4 && shrink <= 0.03 * wanted) {
+    if !extended && !(shrink > 1e-4 && shrink <= 0.03 * wanted) {
         return None;
     }
-    ctx.sketches
-        .iter()
-        .filter(|(_, mapped)| dot(mapped.normal, axis).abs() >= 1.0 - 1e-9)
-        .find_map(|(id, _)| {
-            ctx.arena("sketch_entities")
-                .iter()
-                .filter(|entity| {
-                    entity.get("sketch").and_then(Value::as_str) == Some(id.as_str())
-                        && entity.get("construction").and_then(Value::as_bool) != Some(true)
-                        && entity.pointer("/geometry/kind").and_then(Value::as_str)
-                            == Some("circle")
+    let entities = ctx.arena("sketch_entities");
+    let drawn = |id: &str, kind: &str| -> Vec<&Value> {
+        entities
+            .iter()
+            .filter(|entity| {
+                entity.get("sketch").and_then(Value::as_str) == Some(id)
+                    && entity.get("construction").and_then(Value::as_bool) != Some(true)
+                    && entity.pointer("/geometry/kind").and_then(Value::as_str) == Some(kind)
+            })
+            .collect()
+    };
+    ctx.sketches.iter().find_map(|(id, mapped)| {
+        let across = dot(mapped.normal, axis).abs();
+        if across >= 1.0 - 1e-9 {
+            let circles = drawn(id, "circle");
+            if extended && circles.len() != 1 {
+                return None;
+            }
+            circles.into_iter().find_map(|entity| {
+                if extended {
+                    let center = entity.pointer("/geometry/center")?;
+                    let at = mapped.world([number(center.get("u"))?, number(center.get("v"))?]);
+                    let delta = [0, 1, 2].map(|i| {
+                        at.get(i).copied().unwrap_or(0.0) - on_axis.get(i).copied().unwrap_or(0.0)
+                    });
+                    let along = dot(delta, axis);
+                    if dot(delta, delta) - along * along > 1e-12 {
+                        return None;
+                    }
+                }
+                number(entity.pointer("/geometry/radius")).filter(|sketched| {
+                    if extended {
+                        *sketched > 0.0
+                            && (*sketched - radius).abs() > 1e-4
+                            && (*sketched - radius).abs() <= 0.03 * radius
+                    } else {
+                        (*sketched - wanted).abs() <= 1e-6
+                    }
                 })
-                .find_map(|entity| {
-                    number(entity.pointer("/geometry/radius"))
-                        .filter(|sketched| (sketched - wanted).abs() <= 1e-6)
+            })
+        } else if across <= 1e-9 {
+            drawn(id, "line")
+                .into_iter()
+                .find(|entity| {
+                    entity
+                        .get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|entity| revolved_at(mapped, entity, on_axis, axis, wanted))
                 })
-        })
+                .map(|_| wanted)
+        } else {
+            None
+        }
+    })
+}
+
+/// Whether the sketch line `entity` runs parallel to the axis through `on_axis` along `axis`,
+/// at distance `wanted` from it, so revolving it makes a cylinder of that radius.
+fn revolved_at(
+    mapped: &super::sketch::Mapped,
+    entity: &str,
+    on_axis: V3,
+    axis: V3,
+    wanted: f64,
+) -> bool {
+    let Some(curve) = mapped.curve(entity).filter(|curve| curve.kind == "line") else {
+        return false;
+    };
+    let end = |index: Option<usize>| {
+        index
+            .and_then(|index| mapped.points.get(index))
+            .map(|(_, at)| mapped.world(*at))
+    };
+    let (Some(a), Some(b)) = (end(curve.start), end(curve.end)) else {
+        return false;
+    };
+    let off_axis = |p: V3| {
+        let delta = [0, 1, 2]
+            .map(|i| p.get(i).copied().unwrap_or(0.0) - on_axis.get(i).copied().unwrap_or(0.0));
+        let along = dot(delta, axis);
+        let radial = [0, 1, 2].map(|i| {
+            delta.get(i).copied().unwrap_or(0.0) - along * axis.get(i).copied().unwrap_or(0.0)
+        });
+        (along, radial)
+    };
+    let ((from, ra), (to, rb)) = (off_axis(a), off_axis(b));
+    let gap =
+        [0, 1, 2].map(|i| ra.get(i).copied().unwrap_or(0.0) - rb.get(i).copied().unwrap_or(0.0));
+    (from - to).abs() > 1e-9
+        && (dot(ra, ra).sqrt() - wanted).abs() <= 1e-6
+        && dot(gap, gap).sqrt() <= 1e-6
 }
 
 #[cfg(test)]
@@ -438,6 +956,98 @@ mod tests {
     fn definition() -> Value {
         json!({"modeled": false, "face": {"kind": "faces", "value": ["f"]}, "diameter": 3.0,
             "pitch": 0.5, "extent": {"kind": "blind", "length": 6.0}})
+    }
+
+    #[test]
+    fn design_class_diameter_uses_the_witness_even_when_the_input_pick_resolves() {
+        let mut model = model();
+        let witness = model["surfaces"][0]["geometry"]["value"].clone();
+        model["surfaces"][0]["geometry"]["value"]["radius"] = json!(1.48);
+        for curve in model["curves"].as_array_mut().unwrap() {
+            curve["geometry"]["value"]["radius"] = json!(1.48);
+        }
+        let mut d = definition();
+        d["designation"] = json!("M3x0.5");
+        d["face"] = json!({"kind":"resolved","value":{"faces":["f"]}});
+        let feature = json!({"id":"thread"});
+        let design = json!({"features":[{"id":"thread", "definition":{"operation":{
+            "kind":"thread", "value":{
+                "face":{"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+                    "target":{"kind":"native","value":{}},
+                    "resolved":[{"kind":"face","value":"f"}],
+                    "witness":{"surface":witness}
+                }]}},
+                "spec":{"major_diameter":{"kind":"literal","value":2.96},
+                    "pitch":{"kind":"literal","value":0.5},
+                    "modeled":{"kind":"literal","value":false},
+                    "standard":{"size":{"kind":"literal","value":"M3x0.5"}}}
+            }
+        }}}]});
+        for target in ["0.55.0", "0.53.0"] {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target.parse().unwrap();
+            ctx.design = &design;
+            let mut report = Report::default();
+            let out = map(&feature, &d, &mut ctx, &mut report).unwrap();
+            if target == "0.55.0" {
+                assert_eq!(ctx.extra.len(), 1);
+                assert_eq!(ctx.extra[0]["distance"], "-0.02 mm");
+                assert_eq!(ctx.extra[0]["faces"][0], json!([1.5, 0.0, 4.0]));
+                assert_eq!(out["face"], json!([1.48, 0.0, 4.0]));
+                assert!(ctx.topological_replay_required);
+                assert!(report.losses().is_empty());
+            } else {
+                assert!(ctx.extra.is_empty());
+                assert!(format!("{report:?}").contains("thread-face-resize-unproven"));
+            }
+        }
+        {
+            let mut model = model.clone();
+            model["faces"][0]["reversed"] = json!(true);
+            let mut design = design.clone();
+            design["features"][0]["definition"]["operation"]["value"]["spec"]["major_diameter"]
+                ["value"] = json!(3.02);
+            design["features"][0]["definition"]["operation"]["value"]["spec"]["minor_diameter"] =
+                json!({"kind":"literal","value":2.96});
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.target_version = "0.55.0".parse().unwrap();
+            map(&feature, &d, &mut ctx, &mut Report::default()).unwrap();
+            assert_eq!(ctx.extra[0]["distance"], "0.02 mm");
+        }
+        // A different identity, a result-state selection, or an unresolved dimension
+        // cannot establish the input-to-class resize.
+        {
+            let mut design = design.clone();
+            design["features"][0]["definition"]["operation"]["value"]["face"]["at"]["kind"] =
+                json!("result");
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            ctx.target_version = "0.55.0".parse().unwrap();
+            map(&feature, &d, &mut ctx, &mut Report::default()).unwrap();
+            assert!(ctx.extra.is_empty());
+        }
+        for (pointer, value) in [
+            (
+                "/features/0/definition/operation/value/face/picks/value/0/resolved/0/value",
+                json!("other"),
+            ),
+            (
+                "/features/0/definition/operation/value/spec/major_diameter",
+                json!({"kind":"parameter","value":"p"}),
+            ),
+            (
+                "/features/0/definition/operation/value/spec/pitch/value",
+                json!(0.6),
+            ),
+        ] {
+            let mut design = design.clone();
+            *design.pointer_mut(pointer).unwrap() = value;
+            let mut ctx = Context::testing(&model);
+            ctx.design = &design;
+            assert!(map(&feature, &d, &mut ctx, &mut Report::default()).is_err());
+            assert!(ctx.extra.is_empty());
+        }
     }
 
     #[test]
@@ -489,6 +1099,18 @@ mod tests {
             .unwrap();
             assert_eq!(out["designation"], expected);
         }
+    }
+
+    #[test]
+    fn unlabeled_inch_numbers_are_not_guessed_from_the_designation() {
+        let reason = unified_result_for("0.50.0", "1/2-28 UNEF", 0.5, 28.0).unwrap_err();
+        assert!(reason.contains("diameter 12.7 mm"), "{reason}");
+        assert!(
+            reason.contains("CADIR thread lengths must be in millimeters"),
+            "{reason}"
+        );
+        let out = unified_result_for("0.50.0", "1/2-28 UNEF", 12.7, 25.4 / 28.0).unwrap();
+        assert_eq!(out["designation"], "1/2-28 UNEF");
     }
 
     fn unified_definition(designation: &str, diameter: f64, pitch: f64) -> Value {
@@ -588,6 +1210,7 @@ mod tests {
                 .unwrap_or_else(|reason| panic!("{designation}: {reason}"));
             assert_eq!(out["type"], "thread");
             assert_eq!(out["designation"], expected, "{designation}");
+            assert_eq!(out["form"], "unified", "{designation}");
         }
         // A wrong size is still refused.
         let reason = unified_result("#2-56 UNC-2A", 6.35, 0.4536).unwrap_err();
@@ -716,6 +1339,109 @@ mod tests {
     }
 
     #[test]
+    fn class_diameter_resizes_external_and_internal_cosmetic_faces() {
+        for (internal, face_radius, sketch_radius, distance) in [
+            (false, 3.933, 3.862, "0.071 mm"),
+            (true, 3.22275, 3.2, "-0.02275 mm"),
+        ] {
+            let mut d = definition();
+            d["standard"] =
+                json!({"standard": "ISO Metric profile", "size": "M8x1.25", "class": "6g"});
+            d["diameter"] = json!(7.866);
+            d["pitch"] = json!(1.25);
+            d["major_diameter"] = json!(7.866);
+            d["minor_diameter"] = json!(6.4455);
+            for (target, sketch, expected) in [
+                ("0.54.1", sketch_radius, true),
+                ("0.53.0", sketch_radius, false),
+                ("0.54.1", face_radius, false),
+            ] {
+                let mut model = class_sized_model(face_radius, sketch);
+                model["faces"][0]["reversed"] = json!(internal);
+                let mut ctx = Context::testing(&model);
+                ctx.target_version = target.parse().unwrap();
+                ctx.sketches.insert("s".to_owned(), flat_sketch());
+                let out = map(&json!({}), &d, &mut ctx, &mut Report::default()).unwrap();
+                assert_eq!(out["type"], "thread");
+                assert_eq!(!ctx.extra.is_empty(), expected, "{target} {internal}");
+                if expected {
+                    assert_eq!(ctx.extra[0]["distance"], distance);
+                    assert!((ctx.extra[0]["faces"][0][0].as_f64().unwrap() - sketch).abs() < 1e-9);
+                    assert!(ctx.topological_replay_required);
+                    assert_eq!(out["face"][0], face_radius);
+                }
+            }
+        }
+    }
+
+    /// A revolve profile drawn on the XZ plane: one line from `a` to `b` (sketch u = x, v = z).
+    fn revolve_sketch(a: [f64; 2], b: [f64; 2]) -> super::super::sketch::Mapped {
+        use super::super::sketch::{Curve, Shape};
+        let mut mapped = flat_sketch();
+        mapped.normal = [0.0, -1.0, 0.0];
+        mapped.y_dir = [0.0, 0.0, 1.0];
+        mapped.points = vec![("p0".to_owned(), a), ("p1".to_owned(), b)];
+        mapped.shapes.insert(
+            "e".to_owned(),
+            Shape::Curve(Curve {
+                pieces: Vec::new(),
+                index: 0,
+                id: "c0".to_owned(),
+                kind: "line",
+                start: Some(0),
+                end: Some(1),
+                center: None,
+            }),
+        );
+        mapped
+    }
+
+    fn revolved_model(face_radius: f64, construction: bool) -> Value {
+        let mut model = class_sized_model(face_radius, 1.5);
+        model["sketch_entities"] = json!([{"id": "e", "sketch": "s", "construction": construction,
+            "geometry": {"kind": "line", "start": {"u": 1.5, "v": 0.0}, "end": {"u": 1.5, "v": 8.0}}}]);
+        model
+    }
+
+    #[test]
+    fn a_thread_on_a_revolved_shank_smaller_than_the_profile_resizes_the_face_first() {
+        // An M3 shank revolved from a profile line at the nominal 1.5 mm radius; Fusion stored
+        // the threaded face at the class's 2.9312 mm diameter. Without the resize the replayed
+        // body keeps 3 mm and comes out about 2.57 mm3 larger over an 8 mm shank.
+        let mut d = definition();
+        d["designation"] = json!("M3x0.5");
+        let model = revolved_model(1.4656, false);
+        let mut ctx = Context::testing(&model);
+        ctx.sketches
+            .insert("s".to_owned(), revolve_sketch([1.5, 0.0], [1.5, 8.0]));
+        let out = map(&json!({}), &d, &mut ctx, &mut Report::default()).unwrap();
+        assert_eq!(out["type"], "thread");
+        assert_eq!(out["designation"], "M3x0.5");
+        assert_eq!(ctx.extra.len(), 1);
+        let resize = &ctx.extra[0];
+        assert_eq!(resize["type"], "offset_face");
+        let pick = resize["faces"][0][0].as_f64().unwrap();
+        assert!((pick - 1.5).abs() < 1e-9, "{pick}");
+        assert_eq!(resize["faces"][0][2], 4.0);
+        assert_eq!(resize["distance"], "-0.0344 mm");
+        // A face that matches the profile, a construction line, a line at another radius, a
+        // line across the axis or one not parallel to it needs no resize.
+        for (face, construction, a, b) in [
+            (1.5, false, [1.5, 0.0], [1.5, 8.0]),
+            (1.4656, true, [1.5, 0.0], [1.5, 8.0]),
+            (1.4656, false, [1.6, 0.0], [1.6, 8.0]),
+            (1.4656, false, [1.5, 4.0], [-1.5, 4.0]),
+            (1.4656, false, [1.5, 0.0], [-1.5, 8.0]),
+        ] {
+            let model = revolved_model(face, construction);
+            let mut ctx = Context::testing(&model);
+            ctx.sketches.insert("s".to_owned(), revolve_sketch(a, b));
+            assert!(map(&json!({}), &d, &mut ctx, &mut Report::default()).is_ok());
+            assert!(ctx.extra.is_empty(), "{face} {construction} {a:?} {b:?}");
+        }
+    }
+
+    #[test]
     fn unspecified_construction_keeps_an_annotation_and_reports_the_gap() {
         let model = model();
         let mut d = definition();
@@ -750,6 +1476,264 @@ mod tests {
                 assert!(loss.detail.contains(designation));
             }
         }
+    }
+
+    #[test]
+    fn modeled_thread_with_resolved_spec_still_requires_an_exact_target_profile() {
+        let model = json!({});
+        for hand in ["left", "right"] {
+            for class in [Some("6g"), None] {
+                let mut d = definition();
+                d["modeled"] = json!(true);
+                d["hand"] = json!(hand);
+                d["standard"] =
+                    json!({"standard": "ISO metric", "size": "M8x1.25", "class": class});
+                d["major_diameter"] = json!(8.0);
+                d["minor_diameter"] = json!(6.5);
+                d["pitch_diameter"] = json!(7.2);
+                d["pitch"] = json!(1.25);
+                let mut report = Report::default();
+                let mut ctx = Context::testing(&model);
+                let reason = map(&json!({}), &d, &mut ctx, &mut report).unwrap_err();
+                assert!(reason.contains("exact groove profile"));
+                assert!(reason.contains("tolerance allowances"));
+                assert!(!reason.contains("hand"));
+                assert!(ctx.extra.is_empty());
+                assert_eq!(
+                    report.losses()[0].code.as_deref(),
+                    Some("history/modeled-thread-retained")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn historical_thread_uses_its_own_cylinder_on_one_live_body() {
+        let mut model = model();
+        let surface = model["surfaces"][0]["geometry"]["value"].clone();
+        model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+            "face_geometry": [{"face": "old", "surface": surface, "reversed": false}]}]);
+        model["faces"] = json!([]); // Later cuts need not retain a complete final band.
+        let mut d = definition();
+        d["face"] = json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+        let feature = json!({"id": "thread"});
+        let run = |model: &Value| {
+            let mut ctx = Context::testing(model);
+            ctx.named_bodies
+                .push(("body".to_owned(), "Body".to_owned()));
+            map(&feature, &d, &mut ctx, &mut Report::default())
+        };
+        let out = run(&model).unwrap();
+        assert_eq!(out["body"], "Body");
+        model["feature_input_topologies"][0]["input_of"] = json!("other");
+        assert!(run(&model).unwrap_err().contains("another feature"));
+        model["feature_input_topologies"][0]["input_of"] = json!("thread");
+        model["feature_input_topologies"][0]["face_geometry"][0]["surface"]["radius"] = json!(-1.0);
+        assert!(run(&model).is_err());
+    }
+
+    fn input_witness_thread() -> (Value, Value) {
+        let mut model = model();
+        model["surfaces"][0]["geometry"]["value"]["radius"] = json!(3.9625);
+        for curve in model["curves"].as_array_mut().unwrap() {
+            curve["geometry"]["value"]["radius"] = json!(3.9625);
+        }
+        let mut d = definition();
+        d["face"] = json!({"at": {"kind": "input", "anchor": "evaluation#before-thread"},
+        "picks": {"kind": "named", "value": [{
+            "target": {"kind": "face", "value": "unresolved-face"},
+            "witness": {"surface": model["surfaces"][0]["geometry"]["value"]}
+        }]}});
+        d["designation"] = json!("M8x1.25");
+        d["diameter"] = json!(8.0);
+        d["pitch"] = json!(1.25);
+        d["major_diameter"] = json!(7.866);
+        (model, d)
+    }
+
+    #[test]
+    fn input_pick_witness_resizes_the_unique_cylinder() {
+        let (model, d) = input_witness_thread();
+        for target in ["0.54.1", "0.53.0"] {
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = target.parse().unwrap();
+            let mut report = Report::default();
+            let out = map(&json!({"id": "thread"}), &d, &mut ctx, &mut report).unwrap();
+            if target == "0.54.1" {
+                assert_eq!(ctx.extra.len(), 1);
+                assert_eq!(ctx.extra[0]["type"], "offset_face");
+                assert_eq!(ctx.extra[0]["distance"], "-0.0295 mm");
+                assert_eq!(ctx.extra[0]["faces"][0], json!([3.9625, 0.0, 4.0]));
+                assert!((out["face"][0].as_f64().unwrap() - 3.933).abs() < 1e-9);
+                assert!(ctx.topological_replay_required);
+            } else {
+                assert!(ctx.extra.is_empty());
+                assert!(format!("{report:?}").contains("thread-face-resize-unproven"));
+            }
+        }
+    }
+
+    #[test]
+    fn input_pick_witness_finds_the_cylinder_the_thread_resized() {
+        let (mut model, d) = input_witness_thread();
+        model["surfaces"][0]["geometry"]["value"]["radius"] = json!(3.933);
+        for curve in model["curves"].as_array_mut().unwrap() {
+            curve["geometry"]["value"]["radius"] = json!(3.933);
+        }
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.54.1".parse().unwrap();
+        let mut report = Report::default();
+        map(&json!({"id": "thread"}), &d, &mut ctx, &mut report).unwrap();
+        assert_eq!(ctx.extra.len(), 1);
+        assert_eq!(ctx.extra[0]["distance"], "-0.0295 mm");
+        let pick = ctx.extra[0]["faces"][0].as_array().unwrap();
+        assert!((pick[0].as_f64().unwrap() - 3.9625).abs() < 1e-9);
+    }
+
+    #[test]
+    fn input_pick_witness_refuses_two_matching_cylinders() {
+        let (mut model, d) = input_witness_thread();
+        let mut other = model["faces"][0].clone();
+        other["id"] = json!("other");
+        model["faces"].as_array_mut().unwrap().push(other);
+        let ctx = Context::testing(&model);
+        assert_eq!(
+            cylinder_point(&json!({"id": "thread"}), &ctx, &d["face"]).unwrap_err(),
+            "its thread requires exactly one resolved cylindrical face"
+        );
+    }
+
+    #[test]
+    fn input_pick_witness_refuses_a_non_cylinder_and_no_match() {
+        let (mut model, mut d) = input_witness_thread();
+        model["faces"] = json!([]);
+        for kind in ["cylinder", "plane"] {
+            if kind == "plane" {
+                model = input_witness_thread().0;
+            }
+            let ctx = Context::testing(&model);
+            d["face"]["picks"]["value"][0]["witness"]["surface"]["kind"] = json!(kind);
+            assert_eq!(
+                cylinder_point(&json!({"id": "thread"}), &ctx, &d["face"]).unwrap_err(),
+                "its thread requires exactly one resolved cylindrical face"
+            );
+        }
+    }
+
+    #[test]
+    fn historical_thread_resizes_its_input_cylinder_to_the_class_diameter() {
+        // An imported body's cylinder (r 3.9625) that Fusion's M8x1.25 6g thread stores at the
+        // class major diameter 7.866 (r 3.933); no sketch drew it.
+        let mut model = model();
+        let mut surface = model["surfaces"][0]["geometry"]["value"].clone();
+        surface["radius"] = json!(3.9625);
+        model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+            "face_geometry": [{"face": "old", "surface": surface, "reversed": false}]}]);
+        model["faces"] = json!([]);
+        let mut d = definition();
+        d["face"] = json!({"kind": "historical", "value": {"state": "state", "faces": ["old"]}});
+        d["designation"] = json!("M8x1.25");
+        d["diameter"] = json!(8.0);
+        d["pitch"] = json!(1.25);
+        d["major_diameter"] = json!(7.866);
+        let feature = json!({"id": "thread"});
+        fn run<'a>(
+            model: &'a Value,
+            feature: &Value,
+            d: &Value,
+            target: &str,
+        ) -> (Value, Context<'a>, Report) {
+            let mut ctx = Context::testing(model);
+            ctx.target_version = target.parse().unwrap();
+            ctx.named_bodies
+                .push(("body".to_owned(), "Body".to_owned()));
+            let mut report = Report::default();
+            let out = map(feature, d, &mut ctx, &mut report).unwrap();
+            (out, ctx, report)
+        }
+        let (out, ctx, report) = run(&model, &feature, &d, "0.54.1");
+        assert_eq!(ctx.extra.len(), 1, "{report:?}");
+        assert_eq!(ctx.extra[0]["type"], "offset_face");
+        assert_eq!(ctx.extra[0]["distance"], "-0.0295 mm");
+        assert_eq!(ctx.extra[0]["body"], "Body");
+        let radial = |point: &Value| point[0].as_f64().unwrap().hypot(point[1].as_f64().unwrap());
+        assert!((radial(&ctx.extra[0]["faces"][0]) - 3.9625).abs() < 1e-9);
+        assert!((radial(&out["face"]) - 3.933).abs() < 1e-9);
+        assert!(ctx.topological_replay_required);
+        assert!(!format!("{report:?}").contains("thread-face-resize-unproven"));
+        // Older targets keep today's geometry and say why.
+        let (_, ctx, report) = run(&model, &feature, &d, "0.53.0");
+        assert!(ctx.extra.is_empty());
+        assert!(format!("{report:?}").contains("thread-face-resize-unproven"));
+        // A class diameter more than 3 % away is not a thread class resize.
+        model["feature_input_topologies"][0]["face_geometry"][0]["surface"]["radius"] = json!(5.0);
+        let (_, ctx, _) = run(&model, &feature, &d, "0.54.1");
+        assert!(ctx.extra.is_empty());
+    }
+
+    #[test]
+    fn thread_without_class_diameter_resizes_from_its_only_input_cylinder() {
+        // Fusion states the face after the thread (r 3.933) and the cylinder just before it
+        // (r 3.9625), but no class diameter: the input state alone proves the resize.
+        let mut model = model();
+        model["surfaces"][0]["geometry"]["value"]["radius"] = json!(3.933);
+        for curve in 0..2 {
+            model["curves"][curve]["geometry"]["value"]["radius"] = json!(3.933);
+        }
+        let mut surface = model["surfaces"][0]["geometry"]["value"].clone();
+        surface["radius"] = json!(3.9625);
+        model["feature_input_topologies"] = json!([{"id": "state", "input_of": "thread",
+            "face_geometry": [{"face": "old", "surface": surface, "reversed": false}]}]);
+        let mut d = definition();
+        d["designation"] = json!("M8x1.25");
+        d["diameter"] = json!(8.0);
+        d["pitch"] = json!(1.25);
+        let feature = json!({"id": "thread"});
+        let run = |model: &Value, target: &str| {
+            let mut ctx = Context::testing(model);
+            ctx.target_version = target.parse().unwrap();
+            let mut report = Report::default();
+            map(&feature, &d, &mut ctx, &mut report).unwrap();
+            (ctx.extra.clone(), ctx.topological_replay_required)
+        };
+        let (extra, replay) = run(&model, "0.54.1");
+        assert_eq!(extra.len(), 1);
+        assert_eq!(extra[0]["type"], "offset_face");
+        assert_eq!(extra[0]["distance"], "-0.0295 mm");
+        assert!(replay);
+        // Older targets keep today's geometry.
+        assert!(run(&model, "0.53.0").0.is_empty());
+        // Two different candidate radii prove nothing.
+        let mut other = model["feature_input_topologies"][0]["face_geometry"][0].clone();
+        other["face"] = json!("other");
+        other["surface"]["radius"] = json!(3.95);
+        model["feature_input_topologies"][0]["face_geometry"]
+            .as_array_mut()
+            .unwrap()
+            .push(other);
+        assert!(run(&model, "0.54.1").0.is_empty());
+    }
+
+    #[test]
+    fn thread_without_class_or_input_reports_unproven_sizing() {
+        let mut model = model();
+        model["surfaces"][0]["geometry"]["value"]["radius"] = json!(3.933);
+        for curve in 0..2 {
+            model["curves"][curve]["geometry"]["value"]["radius"] = json!(3.933);
+        }
+        let mut d = definition();
+        d["designation"] = json!("M8x1.25");
+        d["diameter"] = json!(8.0);
+        d["pitch"] = json!(1.25);
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.54.1".parse().unwrap();
+        let mut report = Report::default();
+        map(&json!({}), &d, &mut ctx, &mut report).unwrap();
+        assert!(ctx.extra.is_empty());
+        assert!(report
+            .losses()
+            .iter()
+            .any(|loss| loss.code.as_deref() == Some("history/thread-face-resize-unproven")));
     }
 
     #[test]

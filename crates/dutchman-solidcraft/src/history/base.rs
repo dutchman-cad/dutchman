@@ -89,7 +89,8 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
     if let Some(twice) = later.iter().find(|row| !reapplies(row)) {
         return Err(format!(
             "its body is stored only as the design ends, and the later feature \"{}\" \
-             changes it",
+             changes it; we need a unique stored body from the end of this base feature \
+             to replay it, which is not supported yet for this file",
             name(twice).unwrap_or("?")
         ));
     }
@@ -104,6 +105,54 @@ fn place(feature: &Value, ids: &[&str], ctx: &mut Context) -> Result<Value, Stri
         );
     }
     Ok(mapped)
+}
+
+/// The reason an extrude cannot be written when the source keeps its wall thickness outside
+/// CADIR: the decoder's loss names this exact feature. Written as a solid it would fill the wall.
+pub(super) fn undecoded_wall(feature: &Value, losses: &[dutchman_core::Loss]) -> Option<String> {
+    if super::operation_kind(feature) != Some("extrude") {
+        return None;
+    }
+    named_loss(feature, losses, "/feature.extrude-wall-thickness-native").then(|| {
+        "its wall thickness is not decoded yet, so this thin extrude is not supported yet"
+            .to_owned()
+    })
+}
+
+/// The reason a fillet cannot be written when the decoder bound one of its edges by ranking
+/// several possible edges of the body before it: its loss names this exact feature. The edge it
+/// ranked first can be a mirror image of the rounded one, which rounds to the same volume, area
+/// and bounds, so the final comparison cannot always tell them apart.
+pub(super) fn ambiguous_fillet_edge(
+    feature: &Value,
+    losses: &[dutchman_core::Loss],
+) -> Option<String> {
+    if super::operation_kind(feature) != Some("fillet") {
+        return None;
+    }
+    named_loss(feature, losses, "/history.fillet-edge-ambiguous")
+        .then(|| FILLET_EDGE_AMBIGUOUS.to_owned())
+}
+
+/// The refusal [`ambiguous_fillet_edge`] gives.
+pub(super) const FILLET_EDGE_AMBIGUOUS: &str = "its edges include one the decoder picked as the likeliest of several possible edges, so it may not be the rounded one; choosing among them is not supported yet";
+
+/// Whether a decoder loss whose code ends with `suffix` names this exact feature, as its
+/// subject or as a word of its detail.
+fn named_loss(feature: &Value, losses: &[dutchman_core::Loss], suffix: &str) -> bool {
+    let Some(id) = feature.get("id").and_then(Value::as_str) else {
+        return false;
+    };
+    losses.iter().any(|loss| {
+        loss.code
+            .as_deref()
+            .is_some_and(|code| code.ends_with(suffix))
+            && (loss.subject == id
+                || loss
+                    .detail
+                    .split_whitespace()
+                    .any(|word| word.trim_end_matches(|c: char| c.is_ascii_punctuation()) == id))
+    })
 }
 
 /// Whether CADIR or a loss attributed to this feature proves a required input absent.
@@ -373,7 +422,9 @@ fn nested_model(model: &Model, nest: &cadmpeg_ir::history_body::HistoryBody, nam
         source_file: None,
         assembly: None,
         source_step: None,
+        configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     }
 }
 
@@ -476,11 +527,19 @@ pub(super) fn import_consumed(
     require_history_version(ctx)?;
     // A body an earlier feature (a Base Feature) made and this split consumes was imported when
     // that feature mapped: the split works on that body, which is not imported a second time.
-    if nest.produced_by.is_some() {
+    // A nest with no producer is the earlier state of a model body (`state_of`): when that
+    // body is already named, the split works on it, not on a duplicate import of its state.
+    let earlier = nest
+        .state_of
+        .as_ref()
+        .map(|body| body.as_str().to_owned())
+        .filter(|body| ctx.named_bodies.iter().any(|(known, _)| known == body));
+    if nest.produced_by.is_some() || earlier.is_some() {
+        let key = earlier.unwrap_or_else(|| nest.topology.body.id.as_str().to_owned());
         let made = ctx
             .named_bodies
             .iter()
-            .find(|(known, _)| known == nest.topology.body.id.as_str())
+            .find(|(known, _)| *known == key)
             .map(|(_, body)| body.clone());
         if let Some(body) = made {
             if !target.is_empty() {
@@ -714,6 +773,101 @@ mod tests {
     }
 
     #[test]
+    fn an_extrude_whose_wall_stays_native_is_refused_only_by_its_own_loss() {
+        let extrude = |id: &str| {
+            json!({"id": id, "name": "Wall", "definition": {"kind": "operation", "value": {
+                "kind": "extrude", "value": {"profile": {"kind": "planar", "value": {
+                    "kind": "native", "value": "synthetic:profile#1"}}}}}})
+        };
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.extrude-wall-thickness-native",
+            "Extrude synthetic:feature#5 retains its wall-thickness inputs in the native scope.",
+        );
+        assert!(
+            undecoded_wall(&extrude("synthetic:feature#5"), report.losses())
+                .is_some_and(|reason| reason.contains("thin extrude is not supported yet"))
+        );
+        // Another feature, even one whose id the named one starts with, keeps its mapping.
+        assert!(undecoded_wall(&extrude("synthetic:feature#5x"), report.losses()).is_none());
+        assert!(undecoded_wall(&extrude("synthetic:feature#6"), report.losses()).is_none());
+        // The detail may close the sentence right after the id.
+        let mut closed = Report::default();
+        closed.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/feature.extrude-wall-thickness-native",
+            "The wall of Extrude synthetic:feature#7.",
+        );
+        assert!(undecoded_wall(&extrude("synthetic:feature#7"), closed.losses()).is_some());
+        let mut revolve = extrude("synthetic:feature#5");
+        revolve["definition"]["value"]["kind"] = json!("revolve");
+        assert!(undecoded_wall(&revolve, report.losses()).is_none());
+    }
+
+    #[test]
+    fn a_fillet_whose_edge_was_ranked_among_several_is_refused_only_by_its_own_loss() {
+        let fillet = |id: &str, kind: &str| {
+            json!({"id": id, "name": "Fillet 1", "definition": {"kind": "operation",
+                "value": {"kind": kind, "value": {}}}})
+        };
+        let mut report = Report::default();
+        report.push_coded(
+            Severity::Degraded,
+            "source",
+            "f3d/history.fillet-edge-ambiguous",
+            "Fillet group 0 of feature synthetic:feature#5: the edge at slot 3 of history state 2 is the best-ranked deleted candidate of 2 candidates.",
+        );
+        let reason =
+            ambiguous_fillet_edge(&fillet("synthetic:feature#5", "fillet"), report.losses());
+        assert_eq!(reason.as_deref(), Some(FILLET_EDGE_AMBIGUOUS));
+        // The refusal carries its own named loss when it stops the history.
+        let mut notes = Report::default();
+        super::super::refusal::report(
+            &fillet("synthetic:feature#5", "fillet"),
+            FILLET_EDGE_AMBIGUOUS,
+            &mut notes,
+        );
+        assert_eq!(
+            notes.losses().first().and_then(|loss| loss.code.as_deref()),
+            Some("history/fillet-edge-ambiguous")
+        );
+        // Another feature, even one whose id the named one starts with, keeps its mapping.
+        assert!(
+            ambiguous_fillet_edge(&fillet("synthetic:feature#5x", "fillet"), report.losses())
+                .is_none()
+        );
+        assert!(
+            ambiguous_fillet_edge(&fillet("synthetic:feature#6", "fillet"), report.losses())
+                .is_none()
+        );
+        assert!(
+            ambiguous_fillet_edge(&fillet("synthetic:feature#5", "chamfer"), report.losses())
+                .is_none()
+        );
+        // An edge inferred from the only candidate, or taken from the shared edges, still maps.
+        for code in [
+            "f3d/history.fillet-edge-inferred",
+            "f3d/history.fillet-edge-covering",
+        ] {
+            let mut single = Report::default();
+            single.push_coded(
+                Severity::Degraded,
+                "source",
+                code,
+                "Fillet group 0 of feature synthetic:feature#5: the edge at slot 3 of history state 2 is inferred.",
+            );
+            assert!(ambiguous_fillet_edge(
+                &fillet("synthetic:feature#5", "fillet"),
+                single.losses()
+            )
+            .is_none());
+        }
+    }
+
+    #[test]
     fn an_unnamed_absence_loss_requires_a_single_possible_feature() {
         let feature = json!({"name": "Block", "definition": {"kind": "operation", "value": {
             "kind": "extrude", "value": {"profile": {"kind": "planar", "value": {
@@ -850,7 +1004,7 @@ mod tests {
         let err = map(&base(1), &definition, &mut ctx).unwrap_err();
         assert_eq!(
             err,
-            "its body is stored only as the design ends, and the later feature \"Move 1\" changes it"
+            "its body is stored only as the design ends, and the later feature \"Move 1\" changes it; we need a unique stored body from the end of this base feature to replay it, which is not supported yet for this file"
         );
         assert!(ctx.reapplied.is_empty());
     }

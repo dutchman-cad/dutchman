@@ -43,18 +43,25 @@ pub(super) fn spawn(install: &Install, tag: &str) -> Result<(), String> {
     };
     let scoop = find_scoop(shims)?;
     let folder = dutchman::diagnostics::default_folder()?;
-    std::fs::create_dir_all(&folder)
-        .map_err(|e| format!("Could not create the update log folder: {e}"))?;
+    std::fs::create_dir_all(&folder).map_err(|e| {
+        format!(
+            "Could not create the update log folder: {e}. Copy the command to retry in PowerShell."
+        )
+    })?;
     std::fs::write(folder.join("scoop-update.ps1"), SCRIPT)
-        .map_err(|e| format!("Could not write the Scoop update helper: {e}"))?;
+        .map_err(|e| format!("Could not write the Scoop update helper: {e}. Copy the command to retry in PowerShell."))?;
     // Initialize before launch so an interrupted helper is reported on the next start too.
-    std::fs::write(folder.join(LOG), "Scoop update is starting.\n")
-        .map_err(|e| format!("Could not create the Scoop update log: {e}"))?;
-    let result = handoff(std::process::id(), &scoop, shims, &folder, tag)
-        .command()
-        .spawn();
+    std::fs::write(folder.join(LOG), "Scoop update is starting.\n").map_err(|e| {
+        format!(
+            "Could not create the Scoop update log: {e}. Copy the command to retry in PowerShell."
+        )
+    })?;
+    let result = dutchman_core::activity::launch(
+        &mut handoff(std::process::id(), &scoop, shims, &folder, tag).command(),
+        "start the Scoop update helper",
+    );
     match result {
-        Ok(_) => Ok(()),
+        Ok(()) => Ok(()),
         Err(e) => {
             let _ = std::fs::remove_file(folder.join(LOG));
             Err(format!("Could not start the Scoop update helper: {e}. Copy the command to retry in PowerShell."))
@@ -93,7 +100,7 @@ fn parse_result(bytes: &[u8]) -> Option<Failure> {
             ),
         ),
         None => (
-            format!("v{}", env!("CARGO_PKG_VERSION")),
+            format!("v{}", dutchman::BUILD_VERSION),
             "Scoop did not report a completed update. Copy the command to retry in PowerShell."
                 .into(),
         ),
@@ -112,7 +119,7 @@ fn read_result(path: &Path) -> Option<Failure> {
         Err(e) => {
             let _ = std::fs::remove_file(path);
             return Some(Failure {
-                tag: format!("v{}", env!("CARGO_PKG_VERSION")),
+                tag: format!("v{}", dutchman::BUILD_VERSION),
                 error: format!(
                     "Could not read the Scoop update log: {e}. Copy the command to retry."
                 ),
@@ -131,7 +138,7 @@ fn read_result(path: &Path) -> Option<Failure> {
     match read {
         Ok(_) => parse_result(&bytes),
         Err(e) => Some(Failure {
-            tag: format!("v{}", env!("CARGO_PKG_VERSION")),
+            tag: format!("v{}", dutchman::BUILD_VERSION),
             error: format!("Could not read the Scoop update log: {e}. Copy the command to retry."),
             output: String::new(),
         }),

@@ -186,6 +186,7 @@ pub(super) fn profile(
         .get("deterministicIds")
         .and_then(Value::as_array)
         .is_some_and(|a| !a.is_empty())
+        && !whole_sketch_region_query(query)
     {
         return Err("deterministic sketch-region subsets are not supported yet".into());
     }
@@ -1089,4 +1090,68 @@ fn specification(
         );
     }
     Ok(threaded)
+}
+
+/// Whether a sketch-region query names every region of its own sketch: Onshape stores the
+/// resolved region ids beside `qSketchRegion(id + "<sketch>", <inner loops>)` even when the
+/// whole sketch was picked, so those ids are not a subset.
+fn whole_sketch_region_query(query: &Value) -> bool {
+    let (Some("BTMIndividualSketchRegionQuery-140"), Some(sketch), Some(string)) = (
+        query.get("btType").and_then(Value::as_str),
+        query.get("featureId").and_then(Value::as_str),
+        query.get("queryString").and_then(Value::as_str),
+    ) else {
+        return false;
+    };
+    let inner = match query.get("filterInnerLoops").and_then(Value::as_bool) {
+        Some(true) => "true",
+        Some(false) | None => "false",
+    };
+    let expected = format!("query=qSketchRegion(id+\"{sketch}\",{inner});");
+    let stripped: String = string.chars().filter(|c| !c.is_whitespace()).collect();
+    // The literal keeps its exact text, so ids that differ only in whitespace stay distinct.
+    string.contains(&format!("\"{sketch}\""))
+        && stripped == expected.replace(char::is_whitespace, "")
+}
+
+#[cfg(test)]
+mod whole_sketch_tests {
+    use super::whole_sketch_region_query;
+    use serde_json::json;
+
+    #[test]
+    fn a_whole_sketch_query_with_resolved_ids_is_not_a_subset() {
+        let query = |string: &str, inner: Option<bool>| {
+            let mut q = json!({"btType": "BTMIndividualSketchRegionQuery-140",
+                "featureId": "FsketchA", "queryString": string, "deterministicIds": ["JHD"]});
+            if let Some(inner) = inner {
+                q["filterInnerLoops"] = json!(inner);
+            }
+            q
+        };
+        assert!(whole_sketch_region_query(&query(
+            "query = qSketchRegion(id + \"FsketchA\", false);",
+            None
+        )));
+        assert!(whole_sketch_region_query(&query(
+            "query=qSketchRegion(id+\"FsketchA\",true);",
+            Some(true)
+        )));
+        // Another sketch, the other inner-loop setting, or a narrower query is a subset.
+        assert!(!whole_sketch_region_query(&query(
+            "query = qSketchRegion(id + \"FsketchB\", false);",
+            None
+        )));
+        assert!(!whole_sketch_region_query(&query(
+            "query = qSketchRegion(id + \"FsketchA\", false);",
+            Some(true)
+        )));
+        assert!(!whole_sketch_region_query(&query(
+            "query = qContainsPoint(qSketchRegion(id + \"FsketchA\", false), vector(0, 0, 0) * meter);",
+            None
+        )));
+        let mut other = query("query = qSketchRegion(id + \"FsketchA\", false);", None);
+        other["btType"] = json!("BTMIndividualQuery-138");
+        assert!(!whole_sketch_region_query(&other));
+    }
 }

@@ -5,21 +5,23 @@ use dutchman_core::{
 };
 use std::io::{Read, Seek};
 
-/// SolidCraft's default "Max plugin fuel" ceiling. A package runs with exactly the fuel its
-/// manifest declares and cannot read what the host would allow, so asking for more would make a
-/// default install refuse the plugin for every file. Designs whose estimate exceeds this go to
-/// the Dutchman app instead.
+/// The budget a package declares in its manifest: `runtime.limits` in `plugin.json`. A host
+/// without the `host@0.1` limits query, and every native test, judges against this. When the
+/// host answers, [`use_host_limits`] replaces it with what the host reports.
 pub(crate) const PLUGIN_FUEL: u64 = 100_000_000_000;
 
-/// The guest's linear memory: `runtime.limits.memory_mib` in the manifest, which SolidCraft grants
-/// when its Max plugin memory preference allows it. The plugin cannot read that preference, so
-/// the declared figure is the budget; a test keeps the two equal.
-#[cfg(test)]
+/// The guest's linear memory the manifest declares: `runtime.limits.memory_mib`.
+#[cfg(any(test, target_arch = "wasm32"))]
 pub(crate) const GUEST_MEMORY_MIB: u64 = 2048;
 
 /// What the memory estimate may spend of the guest's memory. The rest is the stack, the output
-/// design being written, and the allocator's slack.
+/// design being written, and the allocator's slack. This is a share of the memory the host
+/// reports (1.7 GB of 2048 MiB); [`peak_share`] keeps the ratio when the host grants more.
 pub(crate) const PEAK_BYTES: u64 = 1_700_000_000;
+
+/// A 32-bit WebAssembly guest addresses at most 4 GiB, whatever a host reports or grants.
+#[cfg(any(test, target_arch = "wasm32"))]
+const WASM32_CEILING: u64 = 4 << 30;
 
 /// Memory, then time, then fuel: the existing estimate gates against this budget.
 pub(crate) const PLUGIN_BUDGET: Budget = Budget {
@@ -27,13 +29,55 @@ pub(crate) const PLUGIN_BUDGET: Budget = Budget {
     seconds: 300,
     fuel: PLUGIN_FUEL,
 };
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct Budget {
     pub peak_bytes: u64,
     pub seconds: u64,
     pub fuel: u64,
 }
-pub(crate) const DOWNLOAD: &str = "https://github.com/dutchman-cad/dutchman/releases/latest";
+
+/// The part of `memory_bytes` the estimate may spend, in the ratio of the manifest's 1.7 GB to
+/// its 2048 MiB, with the memory capped at the wasm32 ceiling.
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn peak_share(memory_bytes: u64) -> u64 {
+    let memory = u128::from(memory_bytes.min(WASM32_CEILING));
+    let share = memory * u128::from(PEAK_BYTES) / u128::from(GUEST_MEMORY_MIB << 20);
+    u64::try_from(share).unwrap_or(u64::MAX)
+}
+
+#[cfg(any(test, target_arch = "wasm32"))]
+impl Budget {
+    /// The budget for what the host's `limits::get()` reports. A host with no fuel or time
+    /// limit reports `u64::MAX` for it, which no estimate exceeds, so that gate never fires.
+    /// Memory is always gated: 4 GiB is the most a wasm32 guest can address.
+    pub(crate) fn from_host(fuel_left: u64, deadline_ms: u64, memory_bytes: u64) -> Self {
+        Self {
+            peak_bytes: peak_share(memory_bytes),
+            seconds: deadline_ms / 1000,
+            fuel: fuel_left,
+        }
+    }
+}
+
+thread_local! {
+    static HOST_BUDGET: std::cell::Cell<Option<Budget>> = const { std::cell::Cell::new(None) };
+}
+
+/// Judge designs against what the host reports from now on (the guest runs on one thread).
+#[cfg(any(test, target_arch = "wasm32"))]
+pub(crate) fn use_host_limits(fuel_left: u64, deadline_ms: u64, memory_bytes: u64) {
+    HOST_BUDGET.set(Some(Budget::from_host(
+        fuel_left,
+        deadline_ms,
+        memory_bytes,
+    )));
+}
+
+/// The budget in force: the host's when it was read, else the manifest's.
+pub(crate) fn budget() -> Budget {
+    HOST_BUDGET.get().unwrap_or(PLUGIN_BUDGET)
+}
+pub(crate) const DOWNLOAD: &str = "https://dutchmancad.xyz/download";
 
 pub(crate) fn check<R: Read + Seek>(
     format: Format,
@@ -41,7 +85,7 @@ pub(crate) fn check<R: Read + Seek>(
     reader: R,
     history: bool,
 ) -> Result<(), Error> {
-    check_with(format, size, reader, history, PLUGIN_BUDGET)
+    check_with(format, size, reader, history, budget())
 }
 fn check_with<R: Read + Seek>(
     format: Format,
@@ -236,7 +280,7 @@ const BYTES_PER_FILE_BYTE: u64 = 60;
 impl PartsLoad {
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn new(main_bytes: u64) -> Self {
-        Self::with_peak(main_bytes, PEAK_BYTES)
+        Self::with_peak(main_bytes, budget().peak_bytes)
     }
     pub(crate) fn with_peak(main_bytes: u64, peak_bytes: u64) -> Self {
         Self {
@@ -261,20 +305,20 @@ impl PartsLoad {
     }
 }
 
-/// Fusion work envelope: 3 * (500M + 16K * expanded bytes + 100M * outer
-/// entries + 500M * indexed documents). Bytes are max(outer expanded bytes,
-/// summed inner expanded bytes); documents are not placed occurrences. No feature
-/// or B-rep payload is decoded. Saturation refuses counts whose cost overflows.
+/// Fusion work envelope: 500M + 45K * expanded bytes + 100M * outer entries + 500M * indexed
+/// documents. Bytes are max(outer expanded bytes, summed inner expanded bytes); documents are
+/// not placed occurrences. No feature or B-rep payload is decoded. Saturation refuses counts
+/// whose cost overflows.
 ///
-/// Calibrated at f174dac3 before this update in Wasmtime 50.0.2, history enabled and real CLI
-/// evaluation: arm (11,718,465 bytes / 4 entries / 2 documents),
-/// 167,740,144,095 fuel; MIC6 bed (261,515 / 17 / 1), 4,710,741,081;
-/// Mini inlet plate (260,519 / 17 / 1), 3,350,956,153; switch plate
-/// (198,568 / 17 / 1), 2,412,586,136. The unmultiplied model bounds all four;
-/// 3x reserves room for runtime differences and unseen feature complexity. The
-/// manifest requests SolidCraft's default cap. RailCore Mini (110,045,607 / 45 / 43)
-/// and 300ZL (74,341,274 / 71 / 69) exceed this budget as well as the old gate.
-/// Other formats retain their existing memory/time checks until measured.
+/// Measured with the 0.5.0 release component in Wasmtime 51.0.0, history enabled and real CLI
+/// evaluation, on 13 public Voron Trident parts, the fusion2URDF arm and two synthetic
+/// fixtures (docs/plugin.md lists the public ones). Work per expanded byte ranged from about 7K to
+/// 36K. The per-byte rate is 1.25x the hungriest part's, so every measured design is bounded
+/// with at least 1.27x to spare; the fixed terms are far above a unit cube's 69M. The old
+/// envelope, 3 * (500M + 16K * B + 100M * E + 500M * D), refused a 2 MB part that used 41.7
+/// billion steps. The manifest requests SolidCraft's default cap. The arm (11,718,465 / 4 / 2,
+/// 166 billion steps), RailCore Mini (110,045,607 / 45 / 43) and 300ZL (74,341,274 / 71 / 69)
+/// exceed this budget. Other formats retain their existing memory/time checks until measured.
 fn estimated_fuel(sizes: Sizes, parts: u64) -> Option<u64> {
     if !matches!(
         sizes.format,
@@ -284,10 +328,9 @@ fn estimated_fuel(sizes: Sizes, parts: u64) -> Option<u64> {
     }
     Some(
         500_000_000u64
-            .saturating_add(sizes.bytes.saturating_mul(16_000))
+            .saturating_add(sizes.bytes.saturating_mul(45_000))
             .saturating_add(sizes.members.saturating_mul(100_000_000))
-            .saturating_add(parts.saturating_mul(500_000_000))
-            .saturating_mul(3),
+            .saturating_add(parts.saturating_mul(500_000_000)),
     )
 }
 
@@ -447,6 +490,61 @@ mod tests {
     }
 
     #[test]
+    fn the_host_budget_replaces_the_constants() {
+        // SolidCraft 0.53: no fuel or time limit, 4 GiB of memory.
+        let open = Budget::from_host(u64::MAX, u64::MAX, 4 << 30);
+        assert_eq!(open.fuel, u64::MAX);
+        assert_eq!(open.seconds, u64::MAX / 1000);
+        // The manifest's ratio on 4 GiB: 3.4 GB, twice 1.7 GB.
+        assert_eq!(open.peak_bytes, 3_400_000_000);
+        // A design of ten thousand billion steps and a day of work passes those two gates.
+        let sizes = Sizes {
+            format: Format::FusionArchive,
+            bytes: 60_000_000,
+            members: 40,
+        };
+        assert!(check_sizes(sizes, 40, true, PLUGIN_BUDGET).is_err());
+        let message = check_sizes(
+            sizes,
+            40,
+            true,
+            Budget {
+                peak_bytes: u64::MAX,
+                ..open
+            },
+        );
+        assert!(message.is_ok(), "{message:?}");
+        // An older host reports the manifest's own figures and gets today's budget back.
+        assert_eq!(
+            Budget::from_host(PLUGIN_FUEL, 300_000, GUEST_MEMORY_MIB << 20),
+            PLUGIN_BUDGET
+        );
+    }
+
+    #[test]
+    fn memory_is_capped_at_the_wasm32_ceiling_whatever_the_host_says() {
+        assert_eq!(peak_share(u64::MAX), peak_share(4 << 30));
+        assert_eq!(peak_share(0), 0);
+        let budget = Budget::from_host(u64::MAX, u64::MAX, 4 << 30);
+        let sizes = Sizes {
+            format: Format::InventorPart,
+            bytes: 150_000_000,
+            members: 0,
+        };
+        let message = check_sizes(sizes, 1, true, budget).unwrap_err().to_string();
+        assert!(message.contains("of memory"), "{message}");
+        assert!(message.contains("Dutchman app"), "{message}");
+    }
+
+    #[test]
+    fn host_limits_are_what_check_judges_against() {
+        assert_eq!(budget(), PLUGIN_BUDGET);
+        use_host_limits(u64::MAX, u64::MAX, 4 << 30);
+        assert_eq!(budget().peak_bytes, 3_400_000_000);
+        HOST_BUDGET.set(None);
+    }
+
+    #[test]
     fn manifest_fuel_request_never_exceeds_solidcraft_default_cap() {
         const SOLIDCRAFT_DEFAULT_MAX_PLUGIN_FUEL: u64 = 100_000_000_000;
         let manifest: serde_json::Value =
@@ -461,7 +559,7 @@ mod tests {
         // Synthetic metadata: 40 documents is above 1e11 fuel, one is below it.
         let sizes = Sizes {
             format: Format::FusionArchive,
-            bytes: 1_000_000,
+            bytes: 2_000_000,
             members: 4,
         };
         let budget = Budget {
@@ -484,7 +582,8 @@ mod tests {
 
     #[test]
     fn fuel_envelope_accepts_calibration_metadata() {
-        // Numeric metadata only: no third-party design is a test fixture.
+        // Numeric metadata only: no third-party design is a test fixture. Each row is
+        // (format, expanded bytes, outer entries, documents, measured fuel) from docs/plugin.md.
         for (format, bytes, members, parts, measured) in [
             (
                 Format::FusionMultiDocument,
@@ -496,23 +595,47 @@ mod tests {
             (Format::FusionArchive, 261_515, 17, 1, 4_710_741_081),
             (Format::FusionArchive, 260_519, 17, 1, 3_350_956_153),
             (Format::FusionArchive, 198_568, 17, 1, 2_412_586_136),
+            (Format::FusionArchive, 2_014_550, 25, 1, 41_665_360_211),
+            (Format::FusionArchive, 1_431_564, 31, 1, 14_712_102_503),
+            (Format::FusionArchive, 577_728, 25, 1, 11_737_816_005),
+            (Format::FusionArchive, 13_221_126, 40, 1, 200_467_372_713),
+            (Format::FusionArchive, 2_671_910, 34, 1, 37_151_653_237),
+            (Format::FusionArchive, 12_716_421, 61, 1, 351_429_752_245),
+            (Format::FusionArchive, 8_795_657, 41, 1, 122_987_187_290),
+            (Format::FusionArchive, 19_899_473, 48, 1, 257_443_406_433),
+            (Format::FusionArchive, 5_196_135, 38, 1, 77_531_919_118),
+            (Format::FusionArchive, 26_353_573, 82, 1, 320_930_565_087),
+            (Format::FusionArchive, 3_841_091, 28, 1, 106_461_805_026),
+            (Format::FusionArchive, 6_363_790, 31, 1, 229_361_828_059),
+            (Format::FusionArchive, 16_543_475, 96, 1, 491_296_430_705),
+            (
+                Format::FusionMultiDocument,
+                11_718_465,
+                4,
+                2,
+                165_967_121_204,
+            ),
+            (Format::FusionArchive, 9_804, 4, 1, 69_058_852),
+            (Format::FusionArchive, 12_592, 8, 1, 116_905_861),
         ] {
             let sizes = Sizes {
                 format,
                 bytes,
                 members,
             };
-            assert!(estimated_fuel(sizes, parts).unwrap() >= 3 * measured);
+            let estimated = estimated_fuel(sizes, parts).unwrap();
+            // Every measured design needs less than the estimate, with a quarter to spare.
+            assert!(
+                estimated / 5 * 4 >= measured,
+                "{bytes} bytes: {estimated} < {measured}"
+            );
+            let fits = estimated <= PLUGIN_BUDGET.fuel;
+            if measured > PLUGIN_BUDGET.fuel {
+                assert!(!fits);
+            }
             for history in [false, true] {
-                // The arm's estimate is above the 1e11 budget, so it is routed to the app.
-                let fits = estimated_fuel(sizes, parts).unwrap() <= PLUGIN_BUDGET.fuel;
-                assert_eq!(fits, measured < 100_000_000_000);
                 let verdict = check_sizes(sizes, parts, history, PLUGIN_BUDGET);
-                if fits {
-                    assert!(verdict.is_ok());
-                } else {
-                    assert!(verdict.is_err());
-                }
+                assert_eq!(verdict.is_ok(), fits);
             }
         }
     }
@@ -666,7 +789,7 @@ mod tests {
         );
         // Fuel.
         let message = check_sizes(
-            sizes(Format::FusionArchive, 1_000_000),
+            sizes(Format::FusionArchive, 2_000_000),
             40,
             true,
             PLUGIN_BUDGET,

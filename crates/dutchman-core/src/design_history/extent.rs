@@ -2,7 +2,8 @@
 
 use serde_json::{json, Value};
 
-use super::json::{kind, number, payload};
+use super::json::{kind, payload};
+use super::parameters::Binder;
 
 /// One end of a span.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -12,10 +13,10 @@ enum End {
     ThroughAll,
 }
 
-fn end(limit: &Value) -> Result<End, String> {
+fn end(limit: &Value, binder: &Binder<'_>) -> Result<End, String> {
     match kind(limit) {
         Some("at_origin") => Ok(End::AtOrigin),
-        Some("amount") => Ok(End::Amount(number(payload(limit))?)),
+        Some("amount") => Ok(End::Amount(binder.number(payload(limit))?)),
         Some("through_all") => Ok(End::ThroughAll),
         Some(other) => Err(format!("a {other} limit is not projected yet")),
         None => Err("a limit is malformed".to_owned()),
@@ -23,14 +24,15 @@ fn end(limit: &Value) -> Result<End, String> {
 }
 
 /// How much a symmetric amount spans in all, from what the source says it measures.
-fn total(span: &Value) -> Result<f64, String> {
-    let amount = number(span.get("amount").ok_or("the span has no amount")?)?;
+fn total(span: &Value, binder: &Binder<'_>) -> Result<f64, String> {
+    let amount = binder.number(span.get("amount").ok_or("the span has no amount")?)?;
     if amount <= 0.0 {
         return Err("a symmetric amount is not positive".to_owned());
     }
     match span.get("measure").and_then(Value::as_str) {
         Some("total") => Ok(amount),
-        Some("per_side") => Ok(2.0 * amount),
+        Some("per_side") if (2.0 * amount).is_finite() => Ok(2.0 * amount),
+        Some("per_side") => Err("the symmetric total is too large to project".to_owned()),
         _ => Err("the source does not state what a symmetric amount measures".to_owned()),
     }
 }
@@ -44,18 +46,18 @@ fn through_all() -> Value {
 }
 
 /// The extent of an extrusion, and whether it runs against the direction the design states.
-pub(super) fn extrude(span: &Value) -> Result<(Value, bool), String> {
+pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool), String> {
     if kind(span) == Some("symmetric") {
         return Ok((
-            json!({"kind": "symmetric", "side": blind(total(span)?)}),
+            json!({"kind": "symmetric", "side": blind(total(span, binder)?)}),
             false,
         ));
     }
     if kind(span) != Some("between") {
         return Err("its span is malformed".to_owned());
     }
-    let start = end(span.get("start").ok_or("the span has no start")?)?;
-    let stop = end(span.get("end").ok_or("the span has no end")?)?;
+    let start = end(span.get("start").ok_or("the span has no start")?, binder)?;
+    let stop = end(span.get("end").ok_or("the span has no end")?, binder)?;
     if matches!(start, End::Amount(a) if a == 0.0) || matches!(stop, End::Amount(a) if a == 0.0) {
         return Err("an extent of zero length is not projected".to_owned());
     }
@@ -91,7 +93,7 @@ pub(super) fn extrude(span: &Value) -> Result<(Value, bool), String> {
 
 /// The extent of a revolution. A positive angle turns right-handed about the axis; the mapper
 /// proves which side that is, so a negative angle is not projected.
-pub(super) fn revolve(span: &Value) -> Result<Value, String> {
+pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String> {
     let angle = |amount: f64| -> Result<Value, String> {
         if amount > 0.0 {
             Ok(json!({"kind": "angle", "angle": amount}))
@@ -100,17 +102,41 @@ pub(super) fn revolve(span: &Value) -> Result<Value, String> {
         }
     };
     if kind(span) == Some("symmetric") {
-        return Ok(json!({"kind": "symmetric", "termination": angle(total(span)?)?}));
+        return Ok(json!({"kind": "symmetric", "termination": angle(total(span, binder)?)?}));
     }
     if kind(span) != Some("between") {
         return Err("its span is malformed".to_owned());
     }
-    let start = end(span.get("start").ok_or("the span has no start")?)?;
-    let stop = end(span.get("end").ok_or("the span has no end")?)?;
+    let start = end(span.get("start").ok_or("the span has no start")?, binder)?;
+    let stop = end(span.get("end").ok_or("the span has no end")?, binder)?;
     match (start, stop) {
         (End::AtOrigin, End::Amount(amount)) => {
             Ok(json!({"kind": "one_sided", "termination": angle(amount)?}))
         }
+        // Each amount measures travel on its own side, just as for extrusions.
+        // Keep both ends: the shared mapper decides whether SolidCraft can represent
+        // their combination, rather than silently replacing it with a one-sided turn.
+        (End::Amount(first), End::Amount(second)) => Ok(json!({
+            "kind": "two_sided", "first": angle(second)?, "second": angle(first)?
+        })),
+        (End::AtOrigin, End::ThroughAll) => Ok(json!({
+            "kind": "one_sided", "termination": {"kind": "through_all"}
+        })),
         _ => Err("this span of a revolution is not projected yet".to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn symmetric_totals_must_remain_finite() {
+        let span = json!({"kind": "symmetric", "measure": "per_side",
+            "amount": {"kind": "literal", "value": f64::MAX}});
+        let design = json!({});
+        let binder = Binder::new(&design);
+        assert!(extrude(&span, &binder).unwrap_err().contains("too large"));
+        assert!(revolve(&span, &binder).unwrap_err().contains("too large"));
     }
 }

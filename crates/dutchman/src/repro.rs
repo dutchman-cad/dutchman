@@ -155,7 +155,7 @@ fn build(input: &Path, out: &Path, kit: &Path, include_local_key: bool) -> Resul
         if let Some(retained) = model {
             narrow(retained, &failure, &writer, &mut narrowed, &mut trials)?;
         } else {
-            narrowed.limit("No decoded model is available at this failure stage; component, body, feature and sketch checks are not possible.");
+            narrowed.limit("No decoded model is available at this failure stage; component, body, feature, and sketch checks are not possible.");
         }
     }
     let result = finish_kit(
@@ -441,7 +441,7 @@ fn narrow(
         .is_some_and(|m| m.is_empty())
     {
         result.limit("No structured finding codes are available. Subset trials compare stage and category only; these are candidates, not a proven isolation of the same failure.");
-        result.limit("Writer trials run mapping, restatement and any replay as one writer operation; separate retries of those steps are not supported here.");
+        result.limit("Writer trials run mapping, restatement, and any replay as one writer operation; separate retries of those steps are not supported here.");
     }
     if !trial_matches(failure, &test_model(&model, failure, writer)) {
         result.limit("The captured model does not reproduce the same structured check codes in isolation. No smaller unit is claimed.");
@@ -455,7 +455,7 @@ fn narrow(
         ("features", "feature"),
         ("sketches", "sketch"),
     ] {
-        let document = serde_json::to_value(&model.ir).map_err(|e| e.to_string())?;
+        let document = dutchman_core::ir_wire::to_value(&model.ir).map_err(|e| e.to_string())?;
         if ["geometry", "model"]
             .iter()
             .filter_map(|home| document.get(home).and_then(Value::as_object))
@@ -569,7 +569,7 @@ fn kinds(model: &Model) -> Value {
     let mut features = std::collections::BTreeMap::<String, u64>::new();
     // Only enum discriminants from CADIR are accepted; source-native kind/name strings
     // cannot enter the anonymous output.
-    let document = serde_json::to_value(&model.ir).unwrap_or(Value::Null);
+    let document = dutchman_core::ir_wire::to_value(&model.ir).unwrap_or(Value::Null);
     for surface in &model.ir.geometry.surfaces {
         let value = serde_json::to_value(&surface.geometry).unwrap_or(Value::Null);
         let geometry = if value.get("kind").and_then(Value::as_str) == Some("solved") {

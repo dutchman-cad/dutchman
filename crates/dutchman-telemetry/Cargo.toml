@@ -1,0 +1,22 @@
+[package]
+name = "dutchman-telemetry"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+dutchman-launcher.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+getrandom.workspace = true
+tempfile.workspace = true
+fs2 = "0.4"
+
+[features]
+# Lets other crates' tests run an injected, enabled environment. Production reads
+# `TelemetryEnv::current`, which still needs the release-build gate.
+test-support = []
+
+[lints]
+workspace = true

@@ -3,8 +3,8 @@
 //! the export folder like any other input.
 //!
 //! One window, one [`Panel`]. While no exporter has announced itself (Stage::NoAgent) it shows
-//! the find-and-install part ([`installer`]): what is missing, a one-click install, and the one
-//! step the person does in Fusion. Once the exporter announces itself it carries on with the
+//! the find-and-set-up part ([`installer`]): it installs or opens the CAD Lifeboat app, which sets up
+//! the exporter, and tells the one step the person does in Fusion. Once the exporter announces itself it carries on with the
 //! job side: the inventory job and the design picker, the export job and its progress, Stop,
 //! cleanup and the plain-words errors. The protocol is in the exporter's `docs/job-protocol.md`.
 pub mod agent;
@@ -17,12 +17,6 @@ pub mod inventory;
 pub mod job;
 mod view;
 
-/// The one place in Dutchman's public text that names the exporter's project; everywhere else it
-/// is "the Fusion exporter".
-pub const PROJECT_NAME: &str = "Lifeboat's Fusion exporter";
-/// The exporter's project page.
-pub const PROJECT_URL: &str = "https://github.com/cad-lifeboat/fusion-bulk-export";
-
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -34,6 +28,13 @@ use agent::{Agent, Presence};
 use installer::Installer;
 use inventory::Inventory;
 use job::{Kind, Next, Status, Update};
+
+use crate::i18n::{self, Locale, Text};
+
+/// One of the window's own messages, in the app's language, with `values` filled in.
+pub(crate) fn say(text: Text, values: &[(&str, &str)]) -> String {
+    i18n::format(Locale::default(), text, values)
+}
 
 /// Where things live and how long to wait; replaced in tests and screenshots.
 #[derive(Clone, Debug)]
@@ -50,6 +51,8 @@ pub struct Env {
     pub give_up: Duration,
     /// How long a written job may wait for its first status before Dutchman gives up.
     pub no_answer: Duration,
+    /// How long to wait before offering help for an unacknowledged job.
+    pub waiting_hint: Duration,
 }
 
 impl Env {
@@ -68,6 +71,7 @@ impl Env {
             pid_alive: agent::pid_alive_system,
             give_up: Duration::from_secs(60),
             no_answer: Duration::from_secs(120),
+            waiting_hint: Duration::from_secs(15),
         }
     }
 
@@ -201,7 +205,7 @@ impl Panel {
     /// screenshots only).
     pub(crate) fn preview(&mut self, env: Env) {
         let mut installer = Installer::new();
-        installer.preview(None, installer::Install::Idle);
+        installer.preview(None, false, installer::Install::Idle);
         *self = Self {
             env,
             offered: true,
@@ -217,13 +221,14 @@ impl Panel {
         offered: bool,
         presence: Presence,
         installed: Option<&str>,
+        app: bool,
         step: installer::Install,
     ) {
         self.open = true;
         self.offered = offered;
         self.stage = Stage::NoAgent;
         self.presence = presence;
-        self.installer.preview(installed, step);
+        self.installer.preview(installed, app, step);
         // Looking at the real agent folder would replace the state shown.
         self.last_agent_check = Some(Instant::now() + Duration::from_secs(3600));
     }
@@ -257,6 +262,15 @@ impl Panel {
     }
 
     /// What the agent folder says now, with the heartbeat rule applied.
+    pub(crate) fn update_busy(&mut self) -> bool {
+        self.installer.drain();
+        let presence = self.look();
+        self.running.is_some()
+            || matches!(self.installer.state(), installer::Install::Running)
+            || matches!(presence, Presence::Unresponsive(_))
+            || matches!(presence, Presence::Running(ref a) if a.busy.is_some())
+    }
+
     fn look(&mut self) -> Presence {
         let presence = match self.env.cad_dir.as_deref() {
             Some(cad) => agent::presence_in(cad, agent::now_secs(), &self.env.pid_alive),
@@ -276,7 +290,7 @@ impl Panel {
         match self.look() {
             Presence::Running(agent) | Presence::Unresponsive(agent) => Ok(agent),
             Presence::Invalid(why) => Err(why),
-            Presence::Absent | Presence::Gone => Err("The Fusion exporter is not running. Open Fusion with the exporter switched on, then try again.".to_owned()),
+            Presence::Absent | Presence::Gone => Err(say(Text::FusionExportNotRunning, &[])),
         }
     }
 
@@ -328,7 +342,12 @@ impl Panel {
         self.stage = Stage::Listing;
         let folder = self.inventory_folder();
         let started = std::fs::create_dir_all(&folder)
-            .map_err(|why| format!("Cannot use Dutchman's folder for Fusion exports: {why}"))
+            .map_err(|why| {
+                say(
+                    Text::FusionExportListFolder,
+                    &[("reason", &why.to_string())],
+                )
+            })
             .and_then(|()| {
                 let _ = std::fs::remove_file(folder.join("inventory.json"));
                 let id = job::new_id();
@@ -374,7 +393,12 @@ impl Panel {
         self.agent = Some(agent.clone());
         self.ended = None;
         let started = std::fs::create_dir_all(&folder)
-            .map_err(|why| format!("Cannot use Dutchman's folder for Fusion exports: {why}"))
+            .map_err(|why| {
+                say(
+                    Text::FusionExportExportFolder,
+                    &[("reason", &why.to_string())],
+                )
+            })
             .and_then(|()| {
                 let id = job::new_id();
                 let request = job::build_job(&id, Kind::Export, &folder, &designs);
@@ -455,9 +479,7 @@ impl Panel {
             return;
         };
         match running.kind {
-            Kind::Inventory => {
-                self.list_failed("Stopped waiting for the list of your designs.".into())
-            }
+            Kind::Inventory => self.list_failed(say(Text::FusionExportStoppedWaitingList, &[])),
             Kind::Export => {
                 self.stage = if self.inventory.is_some() {
                     Stage::Picking
@@ -465,7 +487,7 @@ impl Panel {
                     Stage::ListFailed
                 };
                 self.error = Some((
-                    "Stopped waiting. If Fusion is still exporting, it carries on; choose the same designs again to follow on where it stops.".into(),
+                    say(Text::FusionExportStoppedWaitingExport, &[]),
                     Next::Nothing,
                 ));
             }
@@ -494,15 +516,24 @@ impl Panel {
                 };
                 self.stage = Stage::Finished;
                 self.ended = Some(Ended { status, folder });
-                self.tell_if_closed("The export from Fusion stopped: Fusion went away. Open Export from Fusion to carry on.");
+                self.tell_if_closed(Text::FusionExportClosedGone);
             }
         }
     }
 
-    fn tell_if_closed(&mut self, text: &str) {
+    fn tell_if_closed(&mut self, text: Text) {
         if !self.open {
-            self.notice = Some(text.to_owned());
+            self.notice = Some(say(text, &[]));
         }
+    }
+
+    /// Offer help only while no exporter has acknowledged the written job.
+    fn show_waiting_hint(&self) -> bool {
+        self.running.as_ref().is_some_and(|running| {
+            let waited = running.since.elapsed();
+            let first_status_missing = running.status.is_none();
+            first_status_missing && waited >= self.env.waiting_hint
+        })
     }
 
     /// While a job waits: the heartbeat and process rule for the exporter, and the time the
@@ -619,7 +650,7 @@ impl Panel {
                         }
                     });
                 } else if status.state == "canceled" {
-                    self.list_failed("Listing your designs was stopped.".into());
+                    self.list_failed(say(Text::FusionExportListCanceled, &[]));
                 } else {
                     let (text, _) = job::reason_info(
                         status.reason.as_deref().unwrap_or("error"),
@@ -642,9 +673,7 @@ impl Panel {
                 }
                 self.stage = Stage::Finished;
                 self.ended = Some(Ended { status, folder });
-                self.tell_if_closed(
-                    "The export from Fusion ended with problems. Open Export from Fusion to see them.",
-                );
+                self.tell_if_closed(Text::FusionExportClosedProblems);
                 None
             }
         }
@@ -669,7 +698,7 @@ impl Panel {
         };
         if self.inventory.is_none() {
             self.list_error
-                .get_or_insert_with(|| "There is no list of your designs yet.".into());
+                .get_or_insert_with(|| say(Text::FusionExportNoList, &[]));
         }
     }
 }

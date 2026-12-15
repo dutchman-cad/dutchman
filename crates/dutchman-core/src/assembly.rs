@@ -400,6 +400,7 @@ pub(crate) fn read(
         finder,
         open,
         &mut SolidWorksReads::new(),
+        None,
     )
 }
 
@@ -410,9 +411,6 @@ pub(crate) fn release_solidworks_display(model: &mut Model, report: &mut Report)
     // vertex/triangle arrays into a JSON value just to visit their metadata.
     for mesh in &model.ir.model.tessellations {
         if let Some(source) = &mesh.source_object {
-            if let Some(name) = &source.name {
-                crate::names::saw_stored(name, report);
-            }
             for path in &source.instance_path {
                 crate::names::saw_stored(path, report);
             }
@@ -445,11 +443,12 @@ pub(crate) fn release_solidworks_display(model: &mut Model, report: &mut Report)
     });
 }
 
-// The SolidWorks reader supplies only the saved active configuration. All requests
-// that fall back to it share this cache, across sibling assemblies too. Cache
-// decoded models, not resolved trees: cycle and depth checks depend on the ancestors.
-type SolidWorksReads = BTreeMap<PathBuf, Result<std::rc::Rc<Model>, (Stage, String)>>;
+// Configuration selections have separate decoded model cache entries.
+// Cache decoded models, not resolved trees: cycle and depth checks depend on ancestors.
+type SolidWorksReads =
+    BTreeMap<(PathBuf, Option<String>), Result<std::rc::Rc<Model>, (Stage, String)>>;
 
+#[allow(clippy::too_many_arguments)] // Decode context plus the occurrence configuration.
 fn read_cached(
     format: Format,
     input: &Path,
@@ -458,16 +457,37 @@ fn read_cached(
     finder: &Finder,
     open: &mut Vec<PathBuf>,
     reads: &mut SolidWorksReads,
+    configuration: Option<&str>,
 ) -> Result<Model, Error> {
     let key = input.canonicalize().unwrap_or_else(|_| input.to_path_buf());
-    let mut model = match reads.get(&key) {
+    let cache_key = (key.clone(), configuration.map(str::to_owned));
+    let mut model = match reads.get(&cache_key) {
         Some(Ok(source)) => source.as_ref().clone(),
-        _ => decode(format, input, report)?,
+        _ => {
+            let base_key = (key.clone(), None);
+            let mut model = match reads.get(&base_key) {
+                Some(Ok(source)) => source.as_ref().clone(),
+                _ => {
+                    let mut source = decode(format, input, report)?;
+                    if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
+                        release_solidworks_display(&mut source, report);
+                        reads
+                            .entry(base_key)
+                            .or_insert_with(|| Ok(std::rc::Rc::new(source.clone())));
+                    }
+                    source
+                }
+            };
+            if let Some(requested) = configuration {
+                solidworks::select_configuration(&mut model, requested, report);
+            }
+            model
+        }
     };
     if matches!(format, Format::SolidWorksPart | Format::SolidWorksAssembly) {
         release_solidworks_display(&mut model, report);
         reads
-            .entry(key.clone())
+            .entry(cache_key)
             .or_insert_with(|| Ok(std::rc::Rc::new(model.clone())));
     }
     if format.is_assembly() || format == Format::FreeCadDocument {
@@ -493,6 +513,45 @@ fn read_cached(
         model.assembly = resolved?;
     }
     Ok(model)
+}
+
+/// Preserve a Solid Edge link whose file is unavailable, including its source pose.
+#[allow(clippy::too_many_arguments)]
+fn keep_solid_edge_empty(
+    model: &Model,
+    occurrence: &Value,
+    name: &Option<String>,
+    file: &str,
+    folder: &Path,
+    reason: &str,
+    report: &mut Report,
+    parts: &mut Vec<Model>,
+    identities: &mut Vec<Option<String>>,
+    placements: &mut Vec<Placement>,
+) -> Result<(), Error> {
+    if parts.len() >= MAX_PARTS {
+        return Err(Error::Assembly(format!(
+            "over Dutchman's limit of {MAX_PARTS} part files"
+        )));
+    }
+    let mut empty = model.clone();
+    empty.ir = cadmpeg_ir::CadIr::empty();
+    empty.assembly = None;
+    empty.name = file.to_owned();
+    empty.source_file = None;
+    let part = parts.len();
+    parts.push(empty);
+    identities.push(None);
+    placements.push(Placement {
+        name: name.clone(),
+        part,
+        transform: transform(occurrence).map_err(Error::Assembly)?,
+        hidden: occurrence_hidden(occurrence, false),
+        unproven: false,
+    });
+    report.push_at(Stage::Input, Severity::Dropped, name.as_deref().unwrap_or(file),
+        format!("Solid Edge reference {file} could not be found beside {} or in the search folders: {reason}; its empty occurrence is kept", folder.display()));
+    Ok(())
 }
 
 /// Reads the parts the assembly `model`, read from `input`, places, found by `finder`. A
@@ -526,6 +585,7 @@ pub(crate) fn resolve(
     }
     occurrences.sort_by_key(|row| row.get("ordinal").and_then(Value::as_u64));
 
+    let solid_edge = Format::from_path(input) == Some(Format::SolidEdgeAssembly);
     let folder = input_folder(input);
     let mut parts: Vec<Model> = Vec::new();
     let mut identities = Vec::new();
@@ -549,6 +609,21 @@ pub(crate) fn resolve(
             .pointer("/prototype/document/path")
             .and_then(Value::as_str)
         else {
+            if solid_edge {
+                keep_solid_edge_empty(
+                    model,
+                    occurrence,
+                    &name,
+                    "unread reference",
+                    folder,
+                    "the referenced file name is not supported yet",
+                    report,
+                    &mut parts,
+                    &mut identities,
+                    &mut placements,
+                )?;
+                continue;
+            }
             leave_out(
                 report,
                 &mut left_out,
@@ -560,7 +635,14 @@ pub(crate) fn resolve(
         };
         let file = file_name(stored);
         let format = match Format::from_path(Path::new(file)) {
-            Some(format @ (Format::InventorPart | Format::InventorAssembly)) => format,
+            Some(format @ (Format::InventorPart | Format::InventorAssembly)) if !solid_edge => {
+                format
+            }
+            Some(
+                format @ (Format::SolidEdgePart
+                | Format::SolidEdgeSheetMetal
+                | Format::SolidEdgeAssembly),
+            ) if solid_edge => format,
             _ => {
                 leave_out(
                     report,
@@ -572,31 +654,55 @@ pub(crate) fn resolve(
                 continue;
             }
         };
-        let path = match finder.locate(stored, folder) {
-            Ok(found) => {
-                crate::names::saw_path(&found.path, report);
-                if let Some((count, used)) = found.ambiguous {
-                    crate::names::saw_stored(&used, report);
-                    report.push_at(
-                        Stage::Input,
-                        Severity::Info,
-                        file,
-                        format!("{count} files in the project have this name; used \"{used}\""),
-                    );
+        let path =
+            match if solid_edge {
+                finder.sibling_first(file, folder)
+            } else {
+                finder.inventor(stored, folder)
+            } {
+                Ok(found) => {
+                    crate::names::saw_path(&found.path, report);
+                    if crate::locate::inventor_backup(&found.path) {
+                        report.push_at(Stage::Input, Severity::Info, file,
+                        "used an OldVersions copy because no current file of this name was found");
+                    }
+                    if let Some((count, used)) = found.ambiguous {
+                        crate::names::saw_stored(&used, report);
+                        report.push_at(
+                            Stage::Input,
+                            Severity::Info,
+                            file,
+                            format!("{count} files in the project have this name; used \"{used}\""),
+                        );
+                    }
+                    found.path
                 }
-                found.path
-            }
-            Err(missing) => {
-                leave_out(
-                    report,
-                    &mut left_out,
-                    (&subject, &name, Some(file)),
-                    Stage::Input,
-                    format!("{file}: {missing}"),
-                );
-                continue;
-            }
-        };
+                Err(missing) => {
+                    if solid_edge {
+                        keep_solid_edge_empty(
+                            model,
+                            occurrence,
+                            &name,
+                            file,
+                            folder,
+                            &missing.to_string(),
+                            report,
+                            &mut parts,
+                            &mut identities,
+                            &mut placements,
+                        )?;
+                        continue;
+                    }
+                    leave_out(
+                        report,
+                        &mut left_out,
+                        (&subject, &name, Some(file)),
+                        Stage::Input,
+                        format!("{file}: {missing}"),
+                    );
+                    continue;
+                }
+            };
         let part = match by_file.get(&path) {
             Some(known) => known.clone(),
             None => {
@@ -687,11 +793,30 @@ pub(crate) fn resolve(
             "the assembly places no parts: it is empty, as Inventor's assembly templates are",
         );
     } else if placements.is_empty() {
-        return Err(Error::Assembly(
-            "none of the assembly's parts could be found or read; if they are elsewhere, give \
-             the project folder that holds them"
-                .to_owned(),
-        ));
+        let mut reasons: BTreeMap<String, usize> = BTreeMap::new();
+        for left in &left_out {
+            // Remove the per-file prefix so repeated failures count together.
+            let reason = left
+                .file
+                .as_ref()
+                .and_then(|file| left.reason.strip_prefix(file))
+                .unwrap_or(&left.reason)
+                .trim_start_matches(": ")
+                .to_owned();
+            *reasons.entry(reason).or_default() += 1;
+        }
+        let mut reasons: Vec<_> = reasons.into_iter().collect();
+        reasons.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let summary = reasons
+            .iter()
+            .take(5)
+            .map(|(reason, count)| format!("{count}: {reason}"))
+            .collect::<Vec<_>>()
+            .join("; ");
+        return Err(Error::Assembly(format!(
+            "none of the assembly's parts could be found or read ({summary}); if they are elsewhere, \
+             give the project folder that holds them"
+        )));
     }
     Ok(Assembly {
         own_part: None,
@@ -824,15 +949,73 @@ fn local_components_with_threads(
     positions: crate::PartPositions,
     report: &mut Report,
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
-    let packed = serde_json::to_string(&model.ir).map_err(|err| err.to_string())?;
+    let packed = crate::ir_wire::to_string(&model.ir).map_err(|err| err.to_string())?;
     let source = slicing::Packed::read(&packed)?;
     let mut document = source.document()?;
+    restore_sketch_profiles(&mut document, &source.sketch_profile_counts()?);
     if let Some(model) = document.get_mut("model") {
         products::project(model)?;
     }
     local_components_in_document(
         model, external, threads, positions, report, &source, document,
     )
+}
+
+/// A decoder may retain a sketch selection beside a fallback historical face.
+/// Restore that resolved selection before slicing so its sketch comes along too.
+fn restore_sketch_profiles(document: &mut Value, sketches: &BTreeMap<String, usize>) {
+    let Some(features) = document
+        .pointer_mut("/model/features")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    for feature in features {
+        let replacement = (|| {
+            let profile = feature.pointer("/definition/value/value/profile/value")?;
+            if profile.get("kind")?.as_str()? != "historical_faces" {
+                return None;
+            }
+            let properties = feature.get("source_properties")?;
+            let sketch = properties.get("historical_face_sketch")?.as_str()?;
+            let namespace = feature
+                .get("id")?
+                .as_str()?
+                .split_once('@')
+                .map(|(prefix, _)| prefix);
+            let qualified = namespace.and_then(|prefix| {
+                sketch
+                    .strip_prefix("f3d:")
+                    .map(|suffix| format!("{prefix}@{suffix}"))
+            });
+            let sketch = if sketches.contains_key(sketch) {
+                sketch.to_owned()
+            } else {
+                qualified?
+            };
+            let count = *sketches.get(&sketch)?;
+            let indices = properties.get("historical_face_profiles")?.as_str()?;
+            if indices.len() > 100_000 {
+                return None;
+            }
+            let profiles = indices
+                .split(',')
+                .map(|n| n.parse::<usize>().ok().filter(|i| *i < count))
+                .collect::<Option<Vec<_>>>()?;
+            if profiles.is_empty() {
+                return None;
+            }
+            Some(
+                serde_json::json!({"kind": "sketch_profiles", "value": {"sketch": sketch, "profiles": profiles}}),
+            )
+        })();
+        if let (Some(replacement), Some(profile)) = (
+            replacement,
+            feature.pointer_mut("/definition/value/value/profile/value"),
+        ) {
+            *profile = replacement;
+        }
+    }
 }
 
 fn local_components_in_document(
@@ -844,6 +1027,7 @@ fn local_components_in_document(
     source: &slicing::Packed<'_>,
     mut document: Value,
 ) -> Result<Option<(Assembly, Vec<String>)>, String> {
+    source_occurrence_order(&mut document);
     let displayed = poses::select(model, &mut document, positions, report)?;
     let unproven = poses::unproven(&document, report);
     let wire = document.get("model").unwrap_or(&Value::Null);
@@ -856,14 +1040,29 @@ fn local_components_in_document(
     // its other designs) is an external occurrence holding local ones: it is placed as a
     // sub-assembly of them.
     let all = arena("occurrences");
-    let holds_local = |row: &Value| {
-        let id = row.get("id").and_then(Value::as_str);
-        id.is_some()
-            && all.iter().any(|child| {
-                scope(child) == Some("local")
-                    && child.pointer("/parent/occurrence").and_then(Value::as_str) == id
+    if all.len() > MAX_PLACEMENTS {
+        return Err(format!("it places over {MAX_PLACEMENTS} components"));
+    }
+    let keep_empty_links = model.ir.geometry.bodies.is_empty();
+    for row in all.iter().filter(|row| {
+        matches!(scope(row), Some("external" | "unresolved"))
+            && row.get("id").and_then(Value::as_str).is_some_and(|id| {
+                !external.contains_key(id)
+                    && !all.iter().any(|child| {
+                        child.pointer("/parent/occurrence").and_then(Value::as_str) == Some(id)
+                    })
             })
-    };
+    }) {
+        report.push(
+            Severity::Dropped,
+            row.get("name").and_then(Value::as_str).unwrap_or("linked component"),
+            if keep_empty_links {
+                "the referenced design is not in this file; its empty occurrence is kept. Export a Fusion .f3z containing the linked design to include its geometry"
+            } else {
+                "the referenced design is not in this file; its occurrence is left out. Export a Fusion .f3z containing the linked design to include its geometry"
+            },
+        );
+    }
     let mut occurrences: Vec<&Value> = all
         .iter()
         .filter(|row| {
@@ -873,8 +1072,18 @@ fn local_components_in_document(
                 .is_some_and(|id| external.contains_key(id));
             match scope(row) {
                 Some("local") => true,
-                Some("external") => holds_local(row) || filled,
-                // An insertion the file doesn't hold, filled from another file.
+                Some("external") => {
+                    keep_empty_links
+                        || filled
+                        || row.get("id").and_then(Value::as_str).is_some_and(|id| {
+                            all.iter().any(|child| {
+                                scope(child) == Some("local")
+                                    && child.pointer("/parent/occurrence").and_then(Value::as_str)
+                                        == Some(id)
+                            })
+                        })
+                }
+                Some("unresolved") => keep_empty_links || filled,
                 _ => filled,
             }
         })
@@ -1020,8 +1229,32 @@ fn local_components_in_document(
     let mut identities = std::mem::take(&mut tree.part_identities);
     let worlds = world_placements(&occurrences)?;
     let inserted = inserted_designs(&occurrences);
-    let ordered = joints_in_timeline_order(arena("assembly_joints"), arena("features"));
-    let (joints, mut left_out) = joints(&ordered, &tree.paths, &worlds, &inserted);
+    let aliases = native_joint_aliases(&document);
+    let mut frame_paths = tree.paths.clone();
+    let mut frame_worlds = worlds.clone();
+    for (alias, actual) in &aliases {
+        if alias.rsplit('#').next() == actual.rsplit(['#', ':']).next() {
+            continue;
+        }
+        if let Some(located) = tree.paths.get(actual.as_str()) {
+            frame_paths.insert(alias.as_str(), located.clone());
+            if let Some(world) = worlds.get(actual.as_str()).copied() {
+                frame_worlds.insert(alias.as_str(), world);
+            }
+        }
+    }
+    let mut source_joints = arena("assembly_joints").to_vec();
+    freecad_ground_rows(model, &mut source_joints);
+    let member_joints = per_instance_member_joints(&source_joints, &occurrences);
+    let normalized = joint_container_frames(
+        &member_joints,
+        &aliases,
+        &frame_paths,
+        &frame_worlds,
+        &inserted,
+    );
+    let ordered = joints_in_timeline_order(&normalized, arena("features"));
+    let (joints, mut left_out) = joints(&ordered, &frame_paths, &frame_worlds, &inserted);
 
     let own_part = if !loose.is_empty() {
         parts.push(tree.sliced(Slice::Loose, &loose, model.name.clone())?);
@@ -1164,6 +1397,191 @@ fn local_components_in_document(
     let texts = left_out.iter().map(|note| note.text.clone()).collect();
     assembly.joint_notes = left_out;
     Ok(Some((assembly, texts)))
+}
+
+/// Joint path UUIDs come from decoded placement records, rather than neutral xref ids.
+fn native_joint_aliases(document: &Value) -> Vec<(String, String)> {
+    let mut keys = BTreeMap::new();
+    for arena in ["design_component_occurrences", "xref_references"] {
+        for row in document
+            .pointer(&format!("/native/f3d/{arena}"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            let Some(id) = row.get("id").and_then(Value::as_str) else {
+                continue;
+            };
+            let key = row
+                .get("occurrence_guid")
+                .and_then(Value::as_str)
+                .or_else(|| {
+                    row.pointer("/placement_source/occurrence_guid")
+                        .and_then(Value::as_str)
+                });
+            if let Some(key) = key {
+                keys.insert(id, key);
+            }
+        }
+    }
+    document
+        .pointer("/model/occurrences")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|row| {
+            let actual = row.get("id")?.as_str()?;
+            let key = keys.get(row.get("native_ref")?.as_str()?)?;
+            Some((format!("{actual}#{key}"), actual.to_owned()))
+        })
+        .collect()
+}
+
+/// The v11 Fusion legacy projection states nested connector frames in the referenced
+/// occurrence, while the assembly builder consumes them in the explicitly named container.
+/// Rebase only when decoded UUID bindings identify that occurrence in this insertion.
+fn joint_container_frames(
+    joints: &[Value],
+    aliases: &[(String, String)],
+    paths: &BTreeMap<&str, Located>,
+    worlds: &BTreeMap<&str, Placement3x4>,
+    inserted: &BTreeMap<&str, &str>,
+) -> Vec<Value> {
+    let mut normalized = joints.to_vec();
+    for joint in &mut normalized {
+        let mut unresolved = false;
+        if let Some(connectors) = joint
+            .pointer_mut("/operands/value/connectors")
+            .and_then(Value::as_array_mut)
+        {
+            for connector in connectors {
+                let operand = connector.get("operand").unwrap_or(&Value::Null);
+                let key = operand
+                    .pointer("/container/occurrence_path")
+                    .and_then(Value::as_array)
+                    .and_then(|path| path.last())
+                    .and_then(Value::as_str);
+                let Some(key) = key else { continue };
+                if !aliases
+                    .iter()
+                    .any(|(alias, _)| alias.rsplit('#').next() == Some(key))
+                {
+                    continue;
+                }
+                let frame = connector.get("frame").and_then(matrix);
+                let resolved = side_path(operand, paths, worlds, inserted).ok();
+                let Some((frame, (located, container, leaf))) = frame.zip(resolved) else {
+                    unresolved = true;
+                    continue;
+                };
+                let bound = aliases.iter().any(|(alias, actual)| {
+                    alias.rsplit('#').next() == Some(key)
+                        && paths
+                            .get(actual.as_str())
+                            .is_some_and(|path| path.own == located.own)
+                });
+                if !bound {
+                    unresolved = true;
+                    continue;
+                }
+                let frame = compose(&compose(&inverse(&container), &leaf), &frame);
+                if !frame.iter().flatten().all(|value| value.is_finite()) {
+                    unresolved = true;
+                    continue;
+                }
+                if let Some(fields) = connector.as_object_mut() {
+                    fields.insert("frame".to_owned(), serde_json::json!(frame));
+                }
+            }
+        }
+        if unresolved {
+            if let Some(fields) = joint.as_object_mut() {
+                fields.insert("frame_projection_error".to_owned(),Value::String("a nested joint frame is not supported yet: its source occurrence is not projected; kept the source placements".to_owned()));
+            }
+        }
+    }
+    normalized
+}
+
+/// Preserve source traversal order within each holder: CADIR arenas use UUID order,
+/// while unnamed occurrences and component variants are numbered by traversal order.
+fn source_occurrence_order(document: &mut Value) {
+    let mut ranks = BTreeMap::new();
+    for arena in ["design_component_occurrences", "xref_references"] {
+        for record in document
+            .pointer(&format!("/native/f3d/{arena}"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+        {
+            if let (Some(id), Some(rank)) = (
+                record.get("id").and_then(Value::as_str),
+                record
+                    .get("record_index")
+                    .or_else(|| record.pointer("/placement_source/carrier_record_index"))
+                    .and_then(Value::as_u64),
+            ) {
+                if products::is_member_identity(id) {
+                    ranks.insert(id.to_owned(), rank);
+                }
+            }
+        }
+    }
+    let leaves: BTreeSet<String> = document
+        .pointer("/model/product_definitions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|row| {
+            row.get("occurrences")
+                .and_then(Value::as_array)
+                .is_none_or(Vec::is_empty)
+        })
+        .filter_map(|row| row.get("id").and_then(Value::as_str).map(str::to_owned))
+        .collect();
+    let Some(rows) = document
+        .pointer_mut("/model/occurrences")
+        .and_then(Value::as_array_mut)
+    else {
+        return;
+    };
+    let mut holders = BTreeMap::<(String, String), Vec<(usize, u64)>>::new();
+    for (index, row) in rows.iter().enumerate() {
+        if let Some(rank) = row
+            .get("native_ref")
+            .and_then(Value::as_str)
+            .and_then(|id| ranks.get(id))
+        {
+            let Some(definition) = definition_key(row).filter(|id| leaves.contains(*id)) else {
+                continue;
+            };
+            let parent = row
+                .pointer("/parent/occurrence")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            holders
+                .entry((parent.to_owned(), definition.to_owned()))
+                .or_default()
+                .push((index, *rank));
+        }
+    }
+    for slots in holders.values() {
+        let mut ordered: Vec<(u64, Value)> = slots
+            .iter()
+            .filter_map(|(slot, rank)| Some((*rank, rows.get(*slot)?.clone())))
+            .collect();
+        ordered.sort_by_key(|(rank, _)| *rank);
+        for ((slot, _), (_, row)) in slots.iter().zip(ordered) {
+            if let Some(target) = rows.get_mut(*slot) {
+                *target = row;
+            }
+        }
+    }
+    for (index, row) in rows.iter_mut().enumerate() {
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("ordinal".to_owned(), serde_json::json!(index));
+        }
+    }
 }
 
 fn is_root_component(row: &Value) -> bool {
@@ -1346,7 +1764,7 @@ fn source_posed(document: &Value) -> BTreeSet<String> {
             let Some(index) = owner
                 .get("native_ref")
                 .and_then(Value::as_str)
-                .filter(|id| !id.starts_with("f3d:xref/"))
+                .filter(|id| !products::is_member_identity(id))
                 .and_then(|id| carriers.get(id))
             else {
                 break;
@@ -1385,6 +1803,37 @@ fn source_posed(document: &Value) -> BTreeSet<String> {
 /// [`place_by_joints_with`] with no world poses.
 fn place_by_joints(assembly: &mut Assembly, posed: &BTreeSet<Vec<usize>>) -> Vec<String> {
     place_by_joints_with(assembly, posed, &BTreeSet::new(), &BTreeSet::new())
+}
+
+/// Rebase the connector along with its endpoint when an identity organiser is the
+/// movable island. Otherwise a leaf-local frame would be applied to the organiser.
+fn lift_identity_joint_side(
+    assembly: &Assembly,
+    path: &mut Vec<usize>,
+    frame: &mut Placement3x4,
+    common: usize,
+) {
+    let original = path.clone();
+    let Some(original_world) = world_at(assembly, &original) else {
+        return;
+    };
+    for depth in common.saturating_add(1)..original.len() {
+        let Some(candidate) = original.get(..depth) else {
+            continue;
+        };
+        let Some((_, parent)) = candidate.split_last() else {
+            continue;
+        };
+        let (Some(at), Some(above)) = (world_at(assembly, candidate), world_at(assembly, parent))
+        else {
+            continue;
+        };
+        if same(&compose(&inverse(&above), &at), &IDENTITY) {
+            *frame = compose(&compose(&inverse(&at), &original_world), frame);
+            *path = candidate.to_vec();
+            break;
+        }
+    }
 }
 
 /// Place joined parts from stored poses and constraints. Closing joints anchor
@@ -1441,26 +1890,8 @@ fn place_by_joints_with(
             .zip(&joint.b)
             .take_while(|(a, b)| a == b)
             .count();
-        for path in [&mut joint.a, &mut joint.b] {
-            let original = path.clone();
-            for depth in common + 1..original.len() {
-                let Some(candidate) = original.get(..depth) else {
-                    continue;
-                };
-                let Some((_, parent)) = candidate.split_last() else {
-                    continue;
-                };
-                let (Some(at), Some(above)) =
-                    (world_at(assembly, candidate), world_at(assembly, parent))
-                else {
-                    continue;
-                };
-                if same(&compose(&inverse(&above), &at), &IDENTITY) {
-                    *path = candidate.to_vec();
-                    break;
-                }
-            }
-        }
+        lift_identity_joint_side(assembly, &mut joint.a, &mut joint.frame_a, common);
+        lift_identity_joint_side(assembly, &mut joint.b, &mut joint.frame_b, common);
     }
     keep_holders_the_joints_agree_on(assembly, posed, &mut joints);
     let mut notes = Vec::new();
@@ -2338,6 +2769,27 @@ fn group_member(id: &str) -> Option<(&str, u64)> {
 /// The joints that can be written between placed parts, and a note for each that cannot.
 /// `paths` gives where each occurrence is placed; `worlds`, its placement in the world as
 /// cadmpeg stores it.
+/// Internal linkage proof for the design port; the conversion path above keeps
+/// reading assembly_joints. Resolve either complete reading with the same mapper.
+#[allow(dead_code)]
+fn design_joints(
+    rows: crate::ir_read::ScopeRead<Value, String>,
+    paths: &BTreeMap<&str, Located>,
+    worlds: &BTreeMap<&str, Placement3x4>,
+    inserted: &BTreeMap<&str, &str>,
+) -> (crate::ir_read::ScopeRead<Joint, String>, Vec<JointNote>) {
+    let references: Vec<_> = rows.rows.iter().collect();
+    let (joints, notes) = joints(&references, paths, worlds, inserted);
+    (
+        crate::ir_read::ScopeRead {
+            rows: joints,
+            source: rows.source,
+            fallback: rows.fallback,
+        },
+        notes,
+    )
+}
+
 fn joints(
     rows: &[&Value],
     paths: &BTreeMap<&str, Located>,
@@ -2382,6 +2834,11 @@ fn joints(
                 family: family.clone(),
             });
         };
+        // Report motion independently of connector resolution: a missing part must not
+        // hide a second loss of the source drive. Keep the static joint when it resolves.
+        for reason in unsupported_drives(row) {
+            note(reason);
+        }
         match result {
             // A joint from a part inside a copy would hold the whole copy; when another joint
             // already joins that copy itself to the same occurrence, it holds the copy, and
@@ -2414,6 +2871,133 @@ fn joints(
     (joints, notes)
 }
 
+/// cadmpeg states the joints of a member document once, naming the occurrence that inserts the
+/// document first. A document inserted more than once has no joints for its other insertions,
+/// so each of those gets its own copy of the joint, rebased onto its insertion: the same joint
+/// ids, in the same place in the order, and the original first.
+fn per_instance_member_joints(joints: &[Value], occurrences: &[&Value]) -> Vec<Value> {
+    let mut prototype_of: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut inserts: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    for row in occurrences {
+        if let (Some(id), Some(definition)) = (
+            row.get("id").and_then(Value::as_str),
+            row.pointer("/prototype/definition").and_then(Value::as_str),
+        ) {
+            prototype_of.insert(id, definition);
+            inserts.entry(definition).or_default().push(id);
+        }
+    }
+    let mut out = joints.to_vec();
+    for joint in joints {
+        // A member document's own joints carry its scope in the id (`f3d:<key>@model:joint#`).
+        if !joint
+            .get("id")
+            .and_then(Value::as_str)
+            .is_some_and(|id| id.contains("@model:joint#"))
+        {
+            continue;
+        }
+        let pointers = [
+            "/operands/value/connector/operand/container",
+            "/operands/value/connectors/0/operand/container",
+            "/operands/value/connectors/1/operand/container",
+        ];
+        let mut named: BTreeSet<&str> = BTreeSet::new();
+        for pointer in pointers {
+            if let Some(container) = joint.pointer(pointer) {
+                if container.get("kind").and_then(Value::as_str) == Some("occurrence") {
+                    named.extend(container.get("occurrence").and_then(Value::as_str));
+                }
+            }
+        }
+        let instanced: Vec<&str> = named
+            .into_iter()
+            .filter(|id| {
+                prototype_of
+                    .get(id)
+                    .and_then(|definition| inserts.get(definition))
+                    .is_some_and(|all| all.len() > 1)
+            })
+            .collect();
+        // Two different inserted documents in one joint cannot be paired up by position.
+        let [base] = instanced.as_slice() else {
+            continue;
+        };
+        let Some(all) = prototype_of.get(base).and_then(|d| inserts.get(d)) else {
+            continue;
+        };
+        for sibling in all.iter().filter(|id| *id != base) {
+            let mut copy = joint.clone();
+            for pointer in pointers {
+                if let Some(container) = copy.pointer_mut(pointer) {
+                    if container.get("occurrence").and_then(Value::as_str) == Some(*base) {
+                        container["occurrence"] = Value::String((*sibling).to_owned());
+                    }
+                }
+            }
+            out.push(copy);
+        }
+    }
+    out
+}
+
+/// CADIR v11's FreeCAD reader states grounding on an occurrence's base design state,
+/// rather than in the model joint arena. Feed it through the existing rigid-ground mapper.
+fn freecad_ground_rows(model: &Model, rows: &mut Vec<Value>) {
+    let grounded: BTreeSet<&str> = model
+        .ir
+        .design
+        .scopes
+        .iter()
+        .flat_map(|scope| scope.occurrences.iter())
+        .filter(|(id, state)| id.as_str().starts_with("fcstd:") && state.grounded == Some(true))
+        .map(|(id, _)| id.as_str())
+        .collect();
+    for id in grounded {
+        if rows.iter().any(|row| {
+            row.pointer("/operands/kind").and_then(Value::as_str) == Some("grounded")
+                && row
+                    .pointer("/operands/value/connector/operand/container/occurrence")
+                    .and_then(Value::as_str)
+                    == Some(id)
+        }) {
+            continue;
+        }
+        rows.push(serde_json::json!({
+            "id": format!("{id}:ground"), "suppressed": false,
+            "operands": {"kind":"grounded", "value": {
+                "connector": {"frame": IDENTITY, "operand": {
+                    "container": {"kind":"occurrence", "occurrence":id},
+                    "subelements": []
+                }}, "offset_frame": IDENTITY
+            }}
+        }));
+    }
+}
+
+/// Motion laws are not static joint values. Never silently treat a drive as its
+/// current pose, or claim that writing a movable joint preserves its animation.
+fn unsupported_drives(row: &Value) -> Vec<String> {
+    row.get("drives")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, drive)| {
+            let name = drive
+                .get("name")
+                .or_else(|| drive.get("id"))
+                .and_then(Value::as_str);
+            let label = name.map_or_else(String::new, |name| format!(" {name:?}"));
+            format!(
+                "drive {}{label} is left out: joint motion laws are not supported yet; \
+                 set positions manually in SolidCraft",
+                index + 1
+            )
+        })
+        .collect()
+}
+
 /// A joint row's kind: `grounded` for a joint to the ground, else its pair kind.
 fn family(row: &Value) -> Option<String> {
     let operands = row.get("operands")?;
@@ -2439,6 +3023,9 @@ fn joint(
     worlds: &BTreeMap<&str, Placement3x4>,
     inserted: &BTreeMap<&str, &str>,
 ) -> Result<(Joint, Option<String>, bool), String> {
+    if let Some(reason) = row.get("frame_projection_error").and_then(Value::as_str) {
+        return Err(reason.to_owned());
+    }
     let operands = row.get("operands").unwrap_or(&Value::Null);
     if operands.get("kind").and_then(Value::as_str) == Some("grounded") {
         let operand = operands
@@ -3140,7 +3727,7 @@ impl<'a> Tree<'a> {
         let definition =
             definition_key(occurrence).ok_or("a component placement names no component")?;
         let id = occurrence.get("id").and_then(Value::as_str).unwrap_or("");
-        let external = scope(occurrence) == Some("external");
+        let external = matches!(scope(occurrence), Some("external" | "unresolved"));
         let inner: Vec<&'a Value> = self.children.get(id).cloned().unwrap_or_default();
         for child in &inner {
             transform(child)?;
@@ -3192,16 +3779,20 @@ impl<'a> Tree<'a> {
             name
         };
         let model = if inner.is_empty() {
-            if bodies.is_empty() && self.all_owned {
-                self.sliced(Slice::Empty, &[], name)?
-            } else if bodies.is_empty() && self.some_owned {
-                self.unattributed.push(name.clone());
-                self.sliced(Slice::Empty, &[], name)?
-            } else if bodies.is_empty() {
-                return Err(format!(
-                    "cadmpeg does not say which bodies belong to component {}",
-                    name_of(row).unwrap_or(definition)
-                ));
+            if bodies.is_empty() {
+                if let Some(part) = historical_component(self.model, definition, name.clone())? {
+                    part
+                } else if self.all_owned || external {
+                    self.sliced(Slice::Empty, &[], name)?
+                } else if self.some_owned {
+                    self.unattributed.push(name.clone());
+                    self.sliced(Slice::Empty, &[], name)?
+                } else {
+                    return Err(format!(
+                        "cadmpeg does not say which bodies belong to component {}",
+                        name_of(row).unwrap_or(definition)
+                    ));
+                }
             } else {
                 self.sliced(Slice::Definition(definition), &bodies, name)?
             }
@@ -3217,29 +3808,38 @@ impl<'a> Tree<'a> {
             let placed = self.placements(&inner, shared);
             self.open.pop();
             let mut placements = placed?;
-            let own_part = if !bodies.is_empty() {
+            let historical = if bodies.is_empty() {
+                historical_component(self.model, definition, format!("{name} bodies"))?
+            } else {
+                None
+            };
+            let own_part = if !bodies.is_empty() || historical.is_some() {
                 // The component's own bodies are the same in every layout: sliced once.
                 let shared_bodies = self
                     .layouts
                     .of_component
                     .get(definition)
                     .is_some_and(|layouts| layouts.len() > 1);
-                let own = match self.own_bodies.get(definition) {
-                    Some(cached) => {
-                        let mut own = cached.clone();
-                        own.name = format!("{name} bodies");
-                        own
-                    }
-                    None => {
-                        let own = self.sliced(
-                            Slice::Definition(definition),
-                            &bodies,
-                            format!("{name} bodies"),
-                        )?;
-                        if shared_bodies {
-                            self.own_bodies.insert(definition, own.clone());
+                let own = if let Some(own) = historical {
+                    own
+                } else {
+                    match self.own_bodies.get(definition) {
+                        Some(cached) => {
+                            let mut own = cached.clone();
+                            own.name = format!("{name} bodies");
+                            own
                         }
-                        own
+                        None => {
+                            let own = self.sliced(
+                                Slice::Definition(definition),
+                                &bodies,
+                                format!("{name} bodies"),
+                            )?;
+                            if shared_bodies {
+                                self.own_bodies.insert(definition, own.clone());
+                            }
+                            own
+                        }
                     }
                 };
                 let hidden = all_hidden(&own);
@@ -3355,6 +3955,63 @@ fn name_of(definition: &Value) -> Option<&str> {
         .into_iter()
         .find_map(|key| definition.get(key).and_then(Value::as_str))
         .filter(|name| !name.trim().is_empty())
+}
+
+/// A component whose final output was consumed still has its last own result.
+/// Use only an exact, unique producer/output binding; never a later body's geometry.
+fn historical_component(
+    model: &Model,
+    definition: &str,
+    name: String,
+) -> Result<Option<Model>, String> {
+    let last = model
+        .ir
+        .model
+        .features
+        .iter()
+        .filter(|feature| {
+            feature
+                .product_definition
+                .as_ref()
+                .is_some_and(|id| id.as_str() == definition)
+                && feature.suppressed != Some(true)
+                && !feature.evaluation.outputs().is_empty()
+        })
+        .max_by_key(|feature| feature.ordinal);
+    let Some(feature) = last else { return Ok(None) };
+    let [output] = feature.evaluation.outputs().as_slice() else {
+        return Ok(None);
+    };
+    let output = output.as_str();
+    let mut nests = model.ir.model.history_bodies.iter().filter(|nest| {
+        nest.produced_by.as_ref() == Some(&feature.id)
+            && (nest.topology.body.id.as_str() == output
+                || nest
+                    .state_of
+                    .as_ref()
+                    .is_some_and(|id| id.as_str() == output))
+    });
+    let Some(nest) = nests.next() else {
+        return Ok(None);
+    };
+    if nests.next().is_some() {
+        return Ok(None);
+    }
+    let mut snapshot = model.clone();
+    snapshot.assembly = None;
+    snapshot.ir.geometry = nest.topology.to_topology();
+    let mut document = crate::ir_wire::to_value(&snapshot.ir).map_err(|e| e.to_string())?;
+    if let Some(model) = document.get_mut("model") {
+        products::project(model)?;
+    }
+    only(
+        &snapshot,
+        &document,
+        &[nest.topology.body.id.as_str()],
+        HistoryOwner::Definition(definition),
+        name,
+    )
+    .map(Some)
 }
 
 /// `model` reduced to `bodies`, the geometry they reach and the history that builds them,
@@ -3734,7 +4391,9 @@ fn slice(
         source_file: model.source_file.clone(),
         assembly: None,
         source_step: None,
+        configuration_geometry: Default::default(),
         merge_bodies: false,
+        openscad: None,
     })
 }
 
@@ -3753,13 +4412,11 @@ fn typed_part(
     let mut ir = cadmpeg_ir::CadIr::empty();
     // A component slice is a fragment: its document root can lie outside it.
     ir.fragment = true;
-    ir.repro.clone_from(&source.repro);
     ir.source.clone_from(&source.source);
     ir.tolerances = source.tolerances;
     // The design records of the rows kept: every other record of the design stays with the
     // design it came from, rather than being copied into each of its components.
     ir.design = crate::ir_retain::design(&source.design, &kept);
-    ir.process = source.process.clone();
     ir.geometry = crate::ir_retain::geometry(&source.geometry, &kept);
     ir.model = crate::ir_retain::model(&source.model, &kept)?;
     for feature in &mut ir.model.features {
@@ -3774,8 +4431,7 @@ fn typed_part(
             sketch.placement = moved.ok_or("a carried sketch's plane is malformed")?;
         }
     }
-    ir.set_scope(source.scope())
-        .map_err(|err| err.to_string())?;
+    ir.set_scope(source.scope());
     Ok(ir)
 }
 
@@ -3787,6 +4443,9 @@ fn edit_feature(
     carried_features: &BTreeSet<String>,
     definition: Option<&str>,
 ) -> Result<(), String> {
+    // Prepared sketch references guide traversal. Keep the decoded historical-face
+    // fallback here: its retained loop list is evidence for candidate selections,
+    // not proof that all those loops bound the region the user selected.
     // A sketch feature carried in from another component is this one's now.
     if carried_features.contains(feature.id.as_str()) {
         feature.product_definition = match definition {
@@ -3941,8 +4600,160 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn native_occurrence_order_survives_uuid_order_and_preserves_names() {
+        let mut document = json!({"model":{"product_definitions":[{"id":"part","occurrences":[]}],"occurrences":[
+            {"id":"uuid-a","native_ref":"f3d:member@native#two","parent":{"kind":"root"},"prototype":{"kind":"local","definition":"part"}},
+            {"id":"uuid-z","native_ref":"f3d:member@native#one","parent":{"kind":"root"},"prototype":{"kind":"local","definition":"part"}},
+            {"id":"named","name":"Stored label","parent":{"kind":"root"}}
+        ]},"native":{"f3d":{"design_component_occurrences":[
+            {"id":"f3d:member@native#one","record_index":100},
+            {"id":"f3d:member@native#two","record_index":200}
+        ]}}});
+        source_occurrence_order(&mut document);
+        assert_eq!(document["model"]["occurrences"][0]["id"], "uuid-z");
+        assert_eq!(document["model"]["occurrences"][1]["id"], "uuid-a");
+        assert_eq!(document["model"]["occurrences"][2]["name"], "Stored label");
+        assert_eq!(document["model"]["occurrences"][1]["ordinal"], 1);
+    }
+
+    #[test]
+    fn a_native_nested_key_retains_its_known_insertion_frame() {
+        let paths = BTreeMap::from([(
+            "insert",
+            Located {
+                path: vec![0],
+                own: vec![0],
+                shared: None,
+            },
+        )]);
+        let pose = at([10.0, 0.0, 0.0], 0.0);
+        let worlds = BTreeMap::from([("insert", pose)]);
+        let operand = json!({"container":{"kind":"occurrence","occurrence":"insert","occurrence_path":["native-only-key"]}});
+        let result = side_path(&operand, &paths, &worlds, &BTreeMap::new()).unwrap();
+        assert_eq!(result.0.own, vec![0]);
+        assert!(same(&result.1, &pose));
+        assert!(same(&result.2, &pose));
+    }
+
+    #[test]
+    fn nested_native_frames_are_rebased_without_rewriting_operands() {
+        let paths = BTreeMap::from([
+            (
+                "insert",
+                Located {
+                    path: vec![0],
+                    own: vec![0],
+                    shared: None,
+                },
+            ),
+            (
+                "leaf",
+                Located {
+                    path: vec![0, 0],
+                    own: vec![0, 0],
+                    shared: None,
+                },
+            ),
+            (
+                "leaf#native-key",
+                Located {
+                    path: vec![0, 0],
+                    own: vec![0, 0],
+                    shared: None,
+                },
+            ),
+        ]);
+        let worlds = BTreeMap::from([
+            ("insert", at([100.0, 0.0, 0.0], 0.0)),
+            ("leaf", at([110.0, 0.0, 0.0], 0.0)),
+            ("leaf#native-key", at([110.0, 0.0, 0.0], 0.0)),
+        ]);
+        let rows = vec![json!({"operands":{"kind":"pair","value":{"connectors":[{
+            "operand":{"container":{"kind":"occurrence","occurrence":"insert","occurrence_path":["native-key"]}},
+            "frame":at([3.0,0.0,0.0],0.0)
+        }]}}})];
+        let aliases = vec![("leaf#native-key".to_owned(), "leaf".to_owned())];
+        let converted = joint_container_frames(&rows, &aliases, &paths, &worlds, &BTreeMap::new());
+        assert_eq!(
+            converted[0]["operands"]["value"]["connectors"][0]["frame"],
+            json!(at([13.0, 0.0, 0.0], 0.0))
+        );
+        assert_eq!(
+            converted[0]["operands"]["value"]["connectors"][0]["operand"],
+            rows[0]["operands"]["value"]["connectors"][0]["operand"]
+        );
+        let legacy = joint_container_frames(&rows, &[], &paths, &worlds, &BTreeMap::new());
+        assert_eq!(legacy, rows);
+    }
+
+    #[test]
+    fn lifting_an_identity_holder_keeps_the_connectors_world_frame() {
+        let model = nested(
+            false,
+            Some(json!([
+                placed(0, "frame", root(), 0.0),
+                placed(1, "block", inside(0), 10.0)
+            ])),
+        );
+        let assembly = local_assembly_with_positions(&model, crate::PartPositions::FirstPlaced)
+            .unwrap()
+            .unwrap();
+        let mut path = vec![0, 0];
+        let mut frame = at([3.0, 0.0, 0.0], 0.0);
+        let before = compose(&world_at(&assembly, &path).unwrap(), &frame);
+        lift_identity_joint_side(&assembly, &mut path, &mut frame, 0);
+        assert_eq!(path, vec![0]);
+        assert!(same(
+            &before,
+            &compose(&world_at(&assembly, &path).unwrap(), &frame)
+        ));
+        assert!(same(&frame, &at([13.0, 0.0, 0.0], 0.0)));
+    }
+
+    #[test]
+    fn solid_edge_reads_siblings_nested_parts_and_keeps_missing_links() {
+        let project = Project::new(&[
+            (
+                "top.asm",
+                vec![
+                    occurrence(1, r"C:\author\child.asm", root(), 2.0),
+                    occurrence(2, "missing.psm", root(), 5.0),
+                ],
+            ),
+            ("child.asm", vec![occurrence(3, "part.par", root(), 3.0)]),
+        ]);
+        std::fs::write(project.dir.path().join("PART.PAR"), b"").unwrap();
+        let decode = |format: Format, path: &Path, report: &mut Report| {
+            if format == Format::SolidEdgePart {
+                Ok(project.cube.clone())
+            } else {
+                project.decode(format, path, report)
+            }
+        };
+        let mut report = Report::default();
+        let model = read(
+            Format::SolidEdgeAssembly,
+            &project.dir.path().join("top.asm"),
+            &mut report,
+            &decode,
+            &Finder::new(&PartSearch::project(project.dir.path())),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        let counts = model.assembly.unwrap().completeness();
+        assert_eq!((counts.placed, counts.placed_empty), (2, 1));
+        let messages: Vec<&str> = report
+            .losses()
+            .iter()
+            .map(|loss| loss.detail.as_str())
+            .collect();
+        assert!(messages.iter().any(|detail| detail.contains("missing.psm")));
+        assert!(messages.iter().all(|detail| !detail.contains("Fusion")));
+    }
+
     fn placed_document(model: &Model) -> Value {
-        let mut document = serde_json::to_value(&model.ir).unwrap();
+        let mut document = crate::ir_wire::to_value(&model.ir).unwrap();
         products::project(&mut document["model"]).unwrap();
         document
     }
@@ -4008,7 +4819,7 @@ mod tests {
                 return Ok(self.cube.clone());
             }
             let rows = self.assemblies.get(&name).cloned().unwrap_or_default();
-            let mut wire = serde_json::to_value(&self.cube.ir).unwrap();
+            let mut wire = crate::ir_wire::to_value(&self.cube.ir).unwrap();
             wire["model"]["occurrences"] = Value::Array(rows);
             Ok(Model {
                 ir: crate::test_products::read(&wire),
@@ -4016,7 +4827,9 @@ mod tests {
                 name: name.trim_end_matches(".iam").to_owned(),
                 source_file: Some(name),
                 source_step: None,
+                configuration_geometry: Default::default(),
                 merge_bodies: false,
+                openscad: None,
                 assembly: None,
             })
         }
@@ -4409,7 +5222,7 @@ mod tests {
             &mut Report::default(),
         )
         .unwrap();
-        let mut wire = serde_json::to_value(&part.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&part.ir).unwrap();
         let body = wire["geometry"]["bodies"][0]["id"]
             .as_str()
             .unwrap()
@@ -4436,7 +5249,7 @@ mod tests {
     #[test]
     fn unproven_positions_account_for_bodies_without_occurrences() {
         let model = with_components(true);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let mut orphan = wire["geometry"]["bodies"][0].clone();
         orphan["id"] = json!("synthetic:test:body#unplaced");
         wire["geometry"]["bodies"]
@@ -4449,11 +5262,11 @@ mod tests {
             .push(json!({
                 "id": "synthetic:test:component#unplaced", "kind": "part",
                 "bodies": ["synthetic:test:body#unplaced"], "sketches": [], "bom_properties": {},
-                "storage": {"kind": "embedded"}, "tessellations": [], "occurrences": [],
-                "instance_bodies": [], "representations": []
+                "storage": {"kind": "embedded"}, "occurrences": [],
+                "instance_bodies": []
             }));
         let model = Model {
-            ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+            ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
             ..model
         };
         let mut report = Report::default();
@@ -4513,7 +5326,7 @@ mod tests {
             crate::PartPositions::FirstPlaced,
         ] {
             let model = with_components(true);
-            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             let fallback = "f3d:model:component#fallback/stored-frame-occurrence";
             let renamed = wire["model"]["occurrences"][0]["id"].clone();
             wire["model"]["occurrences"][0]["id"] = json!(fallback);
@@ -4533,7 +5346,7 @@ mod tests {
                 {"id":"f3d:Design/BulkStream.dat:design-component-occurrence#11", "transform": IDENTITY}
             ]);
             let model = Model {
-                ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+                ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
                 ..model
             };
             let mut report = Report::default();
@@ -4549,6 +5362,43 @@ mod tests {
                 .any(|(part, reason)| part == "Unplaced block"
                     && *reason == crate::PlacementAssumption::Identity));
             assert!(assembly.placements.iter().all(|p| p.transform == IDENTITY));
+            // A fallback inside an inserted document inherits its holder's frame.
+            // Check a noncommuting rotation/translation explicitly: identity at the
+            // document root must not become identity in the outer assembly's world.
+            let project =
+                Project::new(&[("top.iam", vec![occurrence(0, "cube.ipt", root(), 0.0)])]);
+            let mut top = project.read("top.iam", &mut Report::default()).unwrap();
+            let outer = top.assembly.as_mut().unwrap();
+            let holder = [
+                [0.0, -1.0, 0.0, 40.0],
+                [1.0, 0.0, 0.0, 50.0],
+                [0.0, 0.0, 1.0, 60.0],
+            ];
+            outer.placements[0].transform = holder;
+            let part = outer.placements[0].part;
+            let fallback_index = assembly.placements.iter().position(|p| p.unproven).unwrap();
+            let decoded_index = assembly
+                .placements
+                .iter()
+                .position(|p| !p.unproven)
+                .unwrap();
+            let mut inserted = assembly.clone();
+            inserted.placements[decoded_index].transform[0][3] = 7.0;
+            outer.parts[part].assembly = Some(inserted);
+            assert_eq!(world_at(outer, &[0, fallback_index]), Some(holder));
+            let expected_child = [
+                [0.0, -1.0, 0.0, 40.0],
+                [1.0, 0.0, 0.0, 57.0],
+                [0.0, 0.0, 1.0, 60.0],
+            ];
+            assert_eq!(world_at(outer, &[0, decoded_index]), Some(expected_child));
+            // Matching frames alone are not independent evidence. The decoded
+            // identity stays proven; the fallback remains unplaced after nesting.
+            let nested = outer.completeness();
+            assert_eq!(nested.placed, 2);
+            assert_eq!(nested.unplaced_count(), 1);
+            assert_eq!(nested.placements(), 3);
+
             let counts = assembly.completeness();
             assert_eq!(counts.placed, 1);
             assert_eq!(counts.unplaced.get("Unplaced block"), Some(&1));
@@ -4564,7 +5414,7 @@ mod tests {
     fn unproven_positions_are_not_counted_as_placed() {
         for undecoded in [false, true] {
             let model = with_components(true);
-            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["occurrences"][0]["native_ref"] = json!("f3d:xref:reference#1");
             wire["model"]["occurrences"][0]["name"] = json!("Panel");
             wire["native"]["f3d"]["xref_references"] = json!([
@@ -4580,7 +5430,7 @@ mod tests {
                 ]);
             }
             let model = Model {
-                ir: cadmpeg_ir::CadIr::from_json(&wire.to_string()).unwrap(),
+                ir: crate::ir_wire::from_str(&wire.to_string()).unwrap(),
                 ..model
             };
             let mut report = Report::default();
@@ -4713,7 +5563,7 @@ mod tests {
     #[test]
     fn component_slicing_reports_an_appearance_binding_without_a_target() {
         let mut model = with_components(true);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["appearances"] = json!([{"id": "synthetic:test:appearance#red", "base_color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}, "properties": {}, "textures": []}]);
         wire["model"]["appearance_bindings"] = json!([{"id": "synthetic:test:appearance-binding#missing", "target": {"entity": {"kind": "face", "value": "synthetic:test:face#missing"}}, "appearance": "synthetic:test:appearance#red", "channels": {}}]);
         model.ir = crate::test_products::read(&wire);
@@ -4753,7 +5603,7 @@ mod tests {
     #[test]
     fn an_unplaced_appearance_target_is_distinguished_from_a_missing_target() {
         let mut model = with_components(true);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let body = wire["geometry"]["bodies"][0]["id"].clone();
         wire["model"]["product_definitions"]
             .as_array_mut()
@@ -4791,7 +5641,7 @@ mod tests {
     #[test]
     fn shared_slices_keep_complete_instance_scopes_and_only_their_appearances() {
         let model = with_components(true);
-        let original = serde_json::to_value(&model.ir).unwrap();
+        let original = crate::ir_wire::to_value(&model.ir).unwrap();
         let mut wire = original.clone();
         let geometry = wire["geometry"].as_object_mut().unwrap();
         geometry.remove("product_definitions");
@@ -4887,11 +5737,11 @@ mod tests {
 
     #[test]
     fn cadir_has_no_component_appearance_target_and_an_occurrence_one_is_left_out() {
-        let mut wire = serde_json::to_value(&with_components(true).ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&with_components(true).ir).unwrap();
         wire["model"]["appearances"] = json!([{"id": "synthetic:test:appearance#red", "base_color": {"r": 1.0, "g": 0.0, "b": 0.0, "a": 1.0}, "properties": {}, "textures": []}]);
         let binding = |kind: &str| json!([{"id": "synthetic:test:appearance-binding#unsupported", "target": {"entity": {"kind": kind, "value": "f3d:model:component#block"}}, "appearance": "synthetic:test:appearance#red", "channels": {}}]);
         wire["model"]["appearance_bindings"] = binding("component");
-        let error = cadmpeg_ir::CadIr::from_json(&wire.to_string())
+        let error = crate::ir_wire::from_str(&wire.to_string())
             .unwrap_err()
             .to_string();
         assert!(error.contains("component"), "{error}");
@@ -4939,7 +5789,7 @@ mod tests {
     #[test]
     fn the_designs_own_loose_bodies_keep_their_part_identity() {
         let model = with_components(true);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let mut loose = wire["geometry"]["bodies"][0].clone();
         loose["id"] = json!("synthetic:cube:body#loose");
         wire["geometry"]["bodies"]
@@ -4961,7 +5811,7 @@ mod tests {
     #[test]
     fn a_component_cadmpeg_cannot_attribute_bodies_to_stays_beside_those_that_have_them() {
         let model = with_components(true);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let mut loose = wire["geometry"]["bodies"][0].clone();
         loose["id"] = json!("synthetic:cube:body#loose");
         wire["geometry"]["bodies"]
@@ -5038,7 +5888,7 @@ mod tests {
             &mut Report::default(),
         )
         .unwrap();
-        let mut wire = serde_json::to_value(&part.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&part.ir).unwrap();
         let body = wire["geometry"]["bodies"][0]["id"].clone();
         let sketch = wire["model"]["sketches"][0]["id"].clone();
         let mut copy = wire["geometry"]["bodies"][0].clone();
@@ -5074,7 +5924,7 @@ mod tests {
     }
 
     fn feature_ids(part: &Model) -> Vec<String> {
-        let wire = serde_json::to_value(&part.ir).unwrap();
+        let wire = crate::ir_wire::to_value(&part.ir).unwrap();
         wire["model"]["features"]
             .as_array()
             .into_iter()
@@ -5084,9 +5934,82 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_current_component_resolves_its_last_exact_historical_output() {
+        let mut model = with_history(true);
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let owner = "f3d:model:component#block";
+        let output = "test:consumed:body#saved";
+        wire["model"]["features"][0]["product_definition"] = json!(owner);
+        wire["model"]["features"][0]["outputs"] = json!([output]);
+        let producer = wire["model"]["features"][0]["id"].clone();
+        let mut topology = wire["geometry"].clone();
+        let mut body = topology["bodies"][0].clone();
+        body["id"] = json!(output);
+        topology.as_object_mut().unwrap().remove("bodies");
+        topology["body"] = body;
+        topology.as_object_mut().unwrap().retain(|key, _| {
+            matches!(
+                key.as_str(),
+                "body"
+                    | "regions"
+                    | "shells"
+                    | "faces"
+                    | "loops"
+                    | "coedges"
+                    | "edges"
+                    | "vertices"
+                    | "surfaces"
+                    | "curves"
+                    | "pcurves"
+                    | "points"
+            )
+        });
+        for region in topology["regions"].as_array_mut().unwrap() {
+            region["body"] = json!(output);
+        }
+        wire["model"]["history_bodies"] = json!([{
+            "id":"test:history-body:consumed#saved", "produced_by":producer,
+            "state":{"ordinal":1,"identifier":1}, "topology":topology
+        }]);
+        wire["model"]["product_definitions"][0]["bodies"] = json!([]);
+        let child = wire["model"]["occurrences"][1]["id"].clone();
+        for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
+            if definition["id"] == owner {
+                definition["occurrences"] = json!([child]);
+            } else if definition["storage"]["kind"] == "file" {
+                definition["occurrences"]
+                    .as_array_mut()
+                    .unwrap()
+                    .retain(|id| id != &child);
+            }
+        }
+        model.ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+        let part = historical_component(&model, owner, "saved".into())
+            .unwrap()
+            .unwrap();
+        assert_eq!(part.ir.geometry.bodies[0].id.as_str(), output);
+        assert!(feature_ids(&part).contains(&producer.as_str().unwrap().to_owned()));
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let holder = assembly
+            .parts
+            .iter()
+            .find_map(|part| part.assembly.as_ref())
+            .unwrap();
+        let own = &holder.parts[holder.own_part.unwrap()];
+        assert_eq!(own.ir.geometry.bodies[0].id.as_str(), output);
+        let mut duplicate = model.ir.model.history_bodies[0].clone();
+        duplicate.id =
+            cadmpeg_ir::ids::HistoryBodyId::mint("test:history-body:consumed#ambiguous").unwrap();
+        model.ir.model.history_bodies.push(duplicate);
+        assert!(historical_component(&model, owner, "ambiguous".into())
+            .unwrap()
+            .is_none());
+    }
+
+    #[test]
     fn a_component_carries_the_history_bodies_its_own_features_make() {
         let model = with_history(true);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let block = wire["model"]["features"][0]["id"].clone();
         let nest = |id: &str, by: &Value| {
             let mut body = wire["geometry"]["bodies"][0].clone();
@@ -5125,7 +6048,7 @@ mod tests {
         );
         // The expanded and the compact row index carry the same.
         let expanded = placed_document(&model);
-        let text = serde_json::to_string(&model.ir).unwrap();
+        let text = crate::ir_wire::to_string(&model.ir).unwrap();
         let packed = slicing::Packed::read(&text).unwrap();
         let mut document = packed.document().unwrap();
         products::project(&mut document["model"]).unwrap();
@@ -5148,7 +6071,7 @@ mod tests {
     #[test]
     fn a_component_carries_the_input_and_result_states_of_its_own_features() {
         let model = with_history(true);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let block = wire["model"]["features"][0]["id"].clone();
         let other = json!("synthetic:copy:feature#other");
         let result = |id: &str, of: &Value| {
@@ -5158,7 +6081,7 @@ mod tests {
         let input = |id: &str, of: &Value| {
             json!({"id": format!("synthetic:input:state#{id}"),
             "input_of": of, "bodies": [], "faces": [], "edges": [], "vertices": [],
-            "edge_geometry": [], "face_owners": []})
+            "edge_geometry": [], "face_owners": [], "face_geometry": [], "body_writers": []})
         };
         // Nothing points at these rows: each names only its feature.
         wire["model"]["feature_result_topologies"] =
@@ -5192,7 +6115,7 @@ mod tests {
         );
         // The expanded and the compact row index carry the same.
         let expanded = placed_document(&model);
-        let text = serde_json::to_string(&model.ir).unwrap();
+        let text = crate::ir_wire::to_string(&model.ir).unwrap();
         let packed = slicing::Packed::read(&text).unwrap();
         let mut document = packed.document().unwrap();
         products::project(&mut document["model"]).unwrap();
@@ -5235,7 +6158,7 @@ mod tests {
     #[test]
     fn a_component_keeps_the_history_body_its_split_consumed() {
         let part = with_history(true);
-        let mut wire = serde_json::to_value(&part.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&part.ir).unwrap();
         let split = "synthetic:test:feature#split";
         let body_id = wire["geometry"]["bodies"][0]["id"].clone();
         wire["model"]["features"].as_array_mut().unwrap().push(json!({
@@ -5275,7 +6198,7 @@ mod tests {
         };
         let assembly = local_assembly(&part).unwrap().unwrap();
         let ids = |part: &Model| {
-            let wire = serde_json::to_value(&part.ir).unwrap();
+            let wire = crate::ir_wire::to_value(&part.ir).unwrap();
             wire["model"]["history_bodies"]
                 .as_array()
                 .into_iter()
@@ -5293,7 +6216,7 @@ mod tests {
         // Both index representations carry consumed bodies without expanding their topology
         // into the document used to discover component ownership.
         let expanded = placed_document(&part);
-        let text = serde_json::to_string(&part.ir).unwrap();
+        let text = crate::ir_wire::to_string(&part.ir).unwrap();
         let packed = slicing::Packed::read(&text).unwrap();
         let mut document = packed.document().unwrap();
         products::project(&mut document["model"]).unwrap();
@@ -5325,7 +6248,7 @@ mod tests {
             &mut Report::default(),
         )
         .unwrap();
-        let mut wire = serde_json::to_value(&part.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&part.ir).unwrap();
         let body = wire["geometry"]["bodies"][0]["id"].clone();
         let mut builder = String::new();
         for feature in wire["model"]["features"].as_array_mut().unwrap() {
@@ -5367,7 +6290,8 @@ mod tests {
     #[test]
     fn a_sketch_another_component_builds_is_carried_in_at_its_place() {
         let source = |model: &Model| {
-            serde_json::to_value(&model.ir).unwrap()["model"]["sketches"][0]["placement"]["frame"]
+            crate::ir_wire::to_value(&model.ir).unwrap()["model"]["sketches"][0]["placement"]
+                ["frame"]
                 .clone()
         };
         let (model, builder) = with_layout_sketch(0);
@@ -5379,7 +6303,7 @@ mod tests {
             .find(|part| part.name == "Block")
             .unwrap();
         // The sketch feature comes along as Block's own, so Block's history has its sketch.
-        let wire = serde_json::to_value(&block.ir).unwrap();
+        let wire = crate::ir_wire::to_value(&block.ir).unwrap();
         let carried = wire["model"]["features"]
             .as_array()
             .unwrap()
@@ -5472,7 +6396,9 @@ mod tests {
             source_file: None,
             assembly: None,
             source_step: None,
+            configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
         }
     }
 
@@ -5497,13 +6423,13 @@ mod tests {
         // cadmpeg leaves root-level features unowned. When the root component is folded into
         // an embedded part, its slice must still take them.
         let model = repeated_sketch_part([0.0, 0.0], selected_layout_profile());
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let root = "f3d:model:component#root";
         let body = wire["model"]["product_definitions"][0]["bodies"].clone();
         wire["model"]["product_definitions"] = json!([{
             "id": root, "kind": "part", "bodies": body, "sketches": [], "bom_properties": {},
-            "storage": {"kind": "file", "document": {}}, "tessellations": [], "occurrences": [],
-            "instance_bodies": [], "representations": []
+            "storage": {"kind": "file", "document": {}}, "occurrences": [],
+            "instance_bodies": []
         }]);
         wire["model"]["occurrences"] = json!([]);
         for feature in wire["model"]["features"].as_array_mut().unwrap() {
@@ -5513,7 +6439,7 @@ mod tests {
                 .remove("product_definition");
         }
         let model = Model {
-            ir: serde_json::from_value(wire).unwrap(),
+            ir: crate::ir_wire::from_value(wire).unwrap(),
             ..model
         };
         let document = placed_document(&model);
@@ -5532,7 +6458,7 @@ mod tests {
         );
         assert_eq!(kept.len(), 2, "{kept:?}");
         // With loose bodies as well, each unowned feature and parameter lives in one slice.
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["geometry"]["bodies"]
             .as_array_mut()
             .unwrap()
@@ -5542,7 +6468,7 @@ mod tests {
             "ordinal": 0, "dependencies": [], "properties": {}
         }]);
         let with_loose = Model {
-            ir: serde_json::from_value(wire).unwrap(),
+            ir: crate::ir_wire::from_value(wire).unwrap(),
             ..model
         };
         let document = placed_document(&with_loose);
@@ -5555,7 +6481,7 @@ mod tests {
         );
         let loose = slice_of(&["synthetic:model:body#loose"], HistoryOwner::Root);
         let parameters = |part: &Model| {
-            serde_json::to_value(&part.ir).unwrap()["model"]["parameters"]
+            crate::ir_wire::to_value(&part.ir).unwrap()["model"]["parameters"]
                 .as_array()
                 .map_or(0, Vec::len)
         };
@@ -5568,11 +6494,83 @@ mod tests {
     }
 
     #[test]
+    fn historical_face_metadata_carries_the_sketch_and_preserves_the_face_fallback() {
+        let selection = json!({"kind": "historical_faces", "value": {"state": "synthetic:model:state#input", "faces": ["synthetic:model:face#top"], "native": ["synthetic cap"]}});
+        let mut model = repeated_sketch_part([100.0, 10.0], selection.clone());
+        let baseline = local_assembly(&model).unwrap().unwrap();
+        let baseline_part = baseline
+            .parts
+            .iter()
+            .find(|p| feature_ids(p).contains(&"synthetic:model:feature#extrude".to_owned()))
+            .unwrap();
+        assert!(!feature_ids(baseline_part).contains(&"synthetic:model:feature#sketch".to_owned()));
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        let extrude = wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|feature| feature["id"] == "synthetic:model:feature#extrude")
+            .unwrap();
+        extrude["source_properties"] = json!({
+            "historical_face_sketch": "synthetic:model:sketch#layout",
+            "historical_face_profiles": "0"
+        });
+        model.ir = crate::test_products::read(&wire);
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        let part = assembly
+            .parts
+            .iter()
+            .find(|p| feature_ids(p).contains(&"synthetic:model:feature#extrude".to_owned()))
+            .unwrap();
+        let wire = crate::ir_wire::to_value(&part.ir).unwrap();
+        let features = wire["model"]["features"].as_array().unwrap();
+        assert!(feature_ids(part).contains(&"synthetic:model:feature#sketch".to_owned()));
+        let extrude = features
+            .iter()
+            .find(|f| f["id"] == "synthetic:model:feature#extrude")
+            .unwrap();
+        assert_eq!(
+            extrude["definition"]["value"]["value"]["profile"]["value"],
+            selection
+        );
+    }
+
+    #[test]
+    fn historical_face_metadata_requires_a_resolved_sketch_and_profile_indices() {
+        for (reference, indices, restored) in [
+            ("f3d:model:sketch#ring", "0,1", true),
+            ("f3d:model:sketch#missing", "0,1", false),
+            ("f3d:model:sketch#ring", "0,2", false),
+            ("f3d:model:sketch#ring", "0,no", false),
+            ("f3d:model:sketch#ring", "", false),
+        ] {
+            let original = json!({"kind": "historical_faces", "value": {"faces": ["top"]}});
+            let mut document = json!({"model": {"features": [{"id": "f3d:public@model:feature#cut", "source_properties": {
+                "historical_face_sketch": reference, "historical_face_profiles": indices
+            }, "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"profile": {"kind": "planar", "value": original}}}}}]}});
+            restore_sketch_profiles(
+                &mut document,
+                &BTreeMap::from([("f3d:public@model:sketch#ring".to_owned(), 2)]),
+            );
+            let result = &document["model"]["features"][0]["definition"]["value"]["value"]
+                ["profile"]["value"];
+            if restored {
+                assert_eq!(
+                    result,
+                    &json!({"kind": "sketch_profiles", "value": {"sketch": "f3d:public@model:sketch#ring", "profiles": [0,1]}})
+                );
+            } else {
+                assert_eq!(result, &original);
+            }
+        }
+    }
+
+    #[test]
     fn a_repeated_component_carries_a_sketch_at_the_only_fitting_instance() {
         let model = repeated_sketch_part([100.0, 10.0], selected_layout_profile());
         let part = slice_repeated_sketch(&model);
         assert!(feature_ids(&part).contains(&"synthetic:model:feature#sketch".to_owned()));
-        let wire = serde_json::to_value(&part.ir).unwrap();
+        let wire = crate::ir_wire::to_value(&part.ir).unwrap();
         let frame = &wire["model"]["sketches"][0]["placement"]["frame"];
         assert_eq!(frame["origin"], json!({"x": 0.0, "y": 0.0, "z": 0.0}));
         assert_eq!(frame["u_axis"], json!({"x": 0.0, "y": 1.0, "z": 0.0}));
@@ -5620,10 +6618,10 @@ mod tests {
     #[test]
     fn a_repeated_component_checks_every_curve_for_a_whole_sketch_selection() {
         let selection = json!({"kind": "sketch", "value": "synthetic:model:sketch#layout"});
-        let model = repeated_sketch_part([100.0, 10.0], selection);
+        let model = repeated_sketch_part([100.0, 10.0], selection.clone());
         let part = slice_repeated_sketch(&model);
         assert!(!feature_ids(&part).contains(&"synthetic:model:feature#sketch".to_owned()));
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["sketch_entities"]
             .as_array_mut()
             .unwrap()
@@ -5643,7 +6641,7 @@ mod tests {
     #[test]
     fn a_native_selection_of_the_same_sketch_does_not_stop_the_instance_check() {
         let model = repeated_sketch_part([100.0, 10.0], selected_layout_profile());
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"].as_array_mut().unwrap().push(json!({"id": "synthetic:model:feature#native", "ordinal": 2, "suppressed": false, "product_definition": "f3d:model:component#block", "definition": {"kind": "operation", "value": {"kind": "extrude", "value": {"profile": {"kind":"planar", "value": {"kind": "sketch_selection",
                 "value": {"sketch": "synthetic:model:sketch#layout", "selections": ["native"]}}}, "direction": {"kind": "profile_normal"}, "start": {"kind": "profile_plane"}, "extent": {"kind": "one_sided", "side": {"termination": {"kind": "blind", "length": 1.0}}}, "op": "join"}}}, "dependencies": [], "source_properties": {}, "source_content": [], "outputs": []}));
         let model = Model {
@@ -5663,7 +6661,7 @@ mod tests {
 
     fn with_owned_history() -> Model {
         let model = with_history(false);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"][0]["product_definition"] = json!("f3d:model:component#block");
         wire["model"]["features"][0]["outputs"] = json!([]);
         wire["model"]["features"][1]["product_definition"] = json!("f3d:model:component#other");
@@ -5693,7 +6691,7 @@ mod tests {
             .unwrap();
             let block = &assembly.parts[0];
             assert_eq!(feature_ids(block), [feature_ids(&model)[0].clone()]);
-            let wire = serde_json::to_value(&block.ir).unwrap();
+            let wire = crate::ir_wire::to_value(&block.ir).unwrap();
             assert_eq!(wire["model"]["parameters"].as_array().unwrap().len(), 1);
             assert_eq!(wire["model"]["parameters"][0]["name"], "block_length");
             // Other consumes Block's sketch, but cannot pull in its owned sketch feature.
@@ -5707,7 +6705,7 @@ mod tests {
     #[test]
     fn a_body_centers_list_two_components_share_is_left_out_of_both() {
         let model = with_owned_history();
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let shared = "1:0,0,1;2:0,0,2";
         wire["model"]["features"][0]["source_properties"] = json!({"body_centers": shared});
         wire["model"]["features"][1]["source_properties"] = json!({"body_centers": shared});
@@ -5716,7 +6714,7 @@ mod tests {
             ..model
         };
         let centers = |model: &Model| -> Vec<Value> {
-            let wire = serde_json::to_value(&model.ir).unwrap();
+            let wire = crate::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["features"]
                 .as_array()
                 .unwrap()
@@ -5768,7 +6766,7 @@ mod tests {
     #[test]
     fn another_components_feature_is_not_seeded_by_outputs_or_followed_from_a_sketch() {
         let model = with_owned_history();
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let sketch = wire["model"]["sketches"][0]["id"].clone();
         wire["model"]["product_definitions"][0]["sketches"] = json!([sketch]);
         wire["model"]["features"][0]["product_definition"] = json!("f3d:model:component#other");
@@ -5789,7 +6787,7 @@ mod tests {
     #[test]
     fn timeline_predecessors_do_not_bring_another_parts_history() {
         let model = with_owned_history();
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let mut predecessor = history_sphere();
         predecessor["ordinal"] = json!(0);
         wire["model"]["features"][0]["ordinal"] = json!(101);
@@ -5814,7 +6812,7 @@ mod tests {
     fn root_owned_history_goes_only_to_the_loose_body_part_when_it_exists() {
         for loose in [false, true] {
             let model = with_owned_history();
-            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             let feature = history_sphere();
             wire["model"]["features"]
                 .as_array_mut()
@@ -5854,7 +6852,7 @@ mod tests {
                         feature_ids(&assembly.parts[own]),
                         [feature["id"].as_str().unwrap()]
                     );
-                    let wire = serde_json::to_value(&assembly.parts[own].ir).unwrap();
+                    let wire = crate::ir_wire::to_value(&assembly.parts[own].ir).unwrap();
                     assert_eq!(wire["model"]["parameters"].as_array().unwrap().len(), 1);
                     assert_eq!(wire["model"]["parameters"][0]["name"], "root_length");
                 }
@@ -5865,7 +6863,7 @@ mod tests {
     #[test]
     fn a_sub_assemblys_own_bodies_keep_its_owned_history() {
         let model = nested(true, None);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let mut feature = history_sphere();
         feature["product_definition"] = json!("f3d:model:component#frame");
         wire["model"]["features"] = json!([feature]);
@@ -5895,7 +6893,7 @@ mod tests {
     #[test]
     fn an_unknown_scope_does_not_seed_root_owned_history() {
         let model = with_history(false);
-        let document = serde_json::to_value(&model.ir).unwrap();
+        let document = crate::ir_wire::to_value(&model.ir).unwrap();
         let body = model.ir.geometry.bodies[0].id.to_string();
         let part = only(
             &model,
@@ -5922,7 +6920,7 @@ mod tests {
         // Every body belongs to `Block`, so `Carriage`, naming none and holding none, is
         // empty rather than unattributed.
         let model = with_components(true);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["product_definitions"]
             .as_array_mut()
             .unwrap()
@@ -5956,6 +6954,81 @@ mod tests {
         assert!(!counts.is_complete());
     }
 
+    #[test]
+    fn external_occurrences_without_brep_stay_placed() {
+        for kind in ["external", "unresolved"] {
+            let mut occurrence = placed(0, "frame", root(), 25.0);
+            occurrence["prototype"] = json!({"kind": kind});
+            let (part, mut wire) = nested_wire(false, Some(json!([occurrence])));
+            for rows in wire["geometry"].as_object_mut().unwrap().values_mut() {
+                if rows.is_array() {
+                    *rows = json!([]);
+                }
+            }
+            wire["model"]["product_definitions"] = json!([]);
+            let mut model = Model {
+                ir: crate::test_products::read(&wire),
+                ..part
+            };
+            let mut report = Report::default();
+            crate::local_components(&mut model, 1, crate::PartPositions::Smart, &mut report);
+            let assembly = model
+                .assembly
+                .as_ref()
+                .expect("external occurrence becomes an assembly");
+            assert_eq!(assembly.placements.len(), 1);
+            assert_eq!(assembly.placements[0].transform[0][3], 25.0);
+            assert!(assembly.parts[0].ir.geometry.bodies.is_empty());
+            assert!(!assembly.completeness().is_complete());
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("linked") || loss.detail.contains("referenced")));
+        }
+    }
+
+    #[test]
+    fn unavailable_links_do_not_change_an_assembly_with_geometry() {
+        let original = local_components(&nested(false, None)).unwrap().unwrap().0;
+        for kind in ["external", "unresolved"] {
+            let mut missing = placed(3, "missing", root(), 25.0);
+            missing["prototype"] = json!({"kind": kind});
+            let model = nested(
+                false,
+                Some(json!([
+                    placed(0, "frame", root(), 100.0),
+                    placed(1, "block", inside(0), 0.0),
+                    placed(2, "block", inside(0), 30.0),
+                    missing,
+                ])),
+            );
+            let mut report = Report::default();
+            let (assembly, _) = local_components_with_threads(
+                &model,
+                &BTreeMap::new(),
+                1,
+                crate::PartPositions::Smart,
+                &mut report,
+            )
+            .unwrap()
+            .unwrap();
+            assert_eq!(assembly.placements.len(), original.placements.len());
+            assert_eq!(assembly.parts.len(), original.parts.len());
+            assert_eq!(
+                assembly.placements[0].transform,
+                original.placements[0].transform
+            );
+            assert_eq!(
+                assembly.completeness().placed_empty,
+                original.completeness().placed_empty
+            );
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.detail.contains("occurrence is left out")));
+        }
+    }
+
     /// cadmpeg's example cube, owned by component `Block`, placed twice inside a `Frame`
     /// placed 100 mm along X. `frame_owns` gives the frame the cube too; `rows` replaces the
     /// occurrences.
@@ -5974,7 +7047,7 @@ mod tests {
             &mut Report::default(),
         )
         .unwrap();
-        let mut wire = serde_json::to_value(&part.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&part.ir).unwrap();
         let body = wire["geometry"]["bodies"][0]["id"].clone();
         let frame_bodies = if frame_owns { json!([body]) } else { json!([]) };
         wire["model"]["product_definitions"] = json!([
@@ -6005,7 +7078,7 @@ mod tests {
 
     /// `model` with these assembly joints.
     fn with_joints(model: Model, joints: Value) -> Model {
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["assembly_joints"] = joints;
         Model {
             ir: crate::test_products::read(&wire),
@@ -6016,7 +7089,7 @@ mod tests {
     /// The model with a feature at each ordinal naming the joint with that key, as cadmpeg
     /// binds a joint to the timeline step that made it.
     fn with_joint_features(model: Model, bound: &[(u64, &str)]) -> Model {
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let features = wire["model"]["features"].as_array_mut().unwrap();
         for (ordinal, joint) in bound {
             features.push(json!({
@@ -7075,7 +8148,7 @@ mod tests {
                 stored.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
                 let timeline = with_joints(model.clone(), json!(stored));
                 let mut wire =
-                    serde_json::to_value(&with_joint_features(timeline, &bound).ir).unwrap();
+                    crate::ir_wire::to_value(&with_joint_features(timeline, &bound).ir).unwrap();
                 if posed {
                     wire["native"]["f3d"]["xref_references"] = json!([
                         {"id": "f3d:xref:reference#0", "current_pose": {"carrier_record_index": 7}}
@@ -7245,7 +8318,7 @@ mod tests {
     /// `model` with the `design_component_occurrences` records `ids` carrying current poses,
     /// so the occurrences that name them as their `native_ref` are posed.
     fn with_current_poses(model: Model, ids: &[&str]) -> Model {
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let placed = placed_document(&model);
         let occurrences: Vec<_> = placed["model"]["occurrences"]
             .as_array()
@@ -7268,7 +8341,7 @@ mod tests {
 
     /// Ensures a component `mid` exists. Tree fixtures install it before assigning children.
     fn with_mid(model: Model) -> Model {
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         if wire["model"]["product_definitions"]
             .as_array()
             .unwrap()
@@ -7490,7 +8563,7 @@ mod tests {
             connector_at(0, &[], facing(at([-20.0, 0.0, 0.0], 0.0)))
         )]);
         let mut wire =
-            serde_json::to_value(&with_joints(model.clone(), joints.clone()).ir).unwrap();
+            crate::ir_wire::to_value(&with_joints(model.clone(), joints.clone()).ir).unwrap();
         wire["native"]["f3d"]["design_component_occurrences"] = json!([
             {"id": "f3d:Design/BulkStream.dat:design-component-occurrence#7",
              "current_pose": {"carrier_record_index": 9, "transform": at([12.0, 0.0, 0.0], 0.0)}},
@@ -7502,7 +8575,13 @@ mod tests {
         let (assembly, notes) = local_components(&posed).unwrap().unwrap();
         let frame = world_at(&assembly, &[0]).unwrap();
         assert!(near(&frame, &at([120.0, 0.0, 0.0], 0.0)), "{frame:?}");
-        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert_eq!(
+            notes.len(),
+            1,
+            "{notes:?} joints={} {:?}",
+            posed.ir.model.assembly_joints.len(),
+            assembly.joints
+        );
         // A decoder-bound display pose works without any native current pose,
         // survives compact metadata extraction, and outranks this touching joint
         // (1 mm from where the joint puts the frame, so its blocks stay in the model's extent).
@@ -7590,7 +8669,7 @@ mod tests {
                 ),
             ]),
         );
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["native"]["f3d"]["xref_references"] = json!([
             {"id": "f3d:xref:reference#1", "contained_poses": [
                 {"contained_record_index": 11}
@@ -7671,6 +8750,126 @@ mod tests {
         assert_eq!(
             source_posed(&wire),
             BTreeSet::from(["insert".to_owned(), "other".to_owned()])
+        );
+    }
+
+    #[test]
+    fn a_member_inside_an_xref_instance_is_written_at_instance_times_inner_local() {
+        // The instance is turned and moved; the member inside it has a local of its own (as
+        // an inner occurrence of the referenced design does). Its world pose is the instance
+        // placement followed by that local, in every nesting depth, never the bare instance.
+        let mut instance = placed(0, "frame", root(), 0.0);
+        instance["native_ref"] = json!("f3d:xref:reference#1-occurrence-0");
+        instance["transform"] = json!(at([100.0, 20.0, 5.0], 0.5));
+        let mut inner = placed(1, "frame", inside(0), 0.0);
+        inner["transform"] = json!(at([-1.063, -1.921, -0.07], 0.0));
+        let mut deeper = placed(2, "block", inside(1), 0.0);
+        deeper["transform"] = json!(at([3.0, 4.0, 0.0], 0.25));
+        let model = nested(false, Some(json!([instance, inner, deeper])));
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
+        wire["native"]["f3d"]["xref_references"] =
+            json!([{"id": "f3d:xref:reference#1-occurrence-0"}]);
+        let model = Model {
+            ir: crate::test_products::read(&wire),
+            ..model
+        };
+        let (assembly, _) = local_components(&model).unwrap().unwrap();
+        let one = compose(
+            &at([100.0, 20.0, 5.0], 0.5),
+            &at([-1.063, -1.921, -0.07], 0.0),
+        );
+        let two = compose(&one, &at([3.0, 4.0, 0.0], 0.25));
+        assert!(near(
+            &world_at(&assembly, &[0]).unwrap(),
+            &at([100.0, 20.0, 5.0], 0.5)
+        ));
+        let written = world_at(&assembly, &[0, 0]).unwrap();
+        assert!(near(&written, &one), "{written:?} != {one:?}");
+        assert!(!near(&written, &at([100.0, 20.0, 5.0], 0.5)));
+        let written = world_at(&assembly, &[0, 0, 0]).unwrap();
+        assert!(near(&written, &two), "{written:?} != {two:?}");
+    }
+
+    #[test]
+    fn a_joint_native_path_uses_the_deepest_projected_container() {
+        let located = |own: Vec<usize>| Located {
+            path: own.clone(),
+            own,
+            shared: None,
+        };
+        let paths: BTreeMap<&str, Located> = BTreeMap::from([
+            ("f3d:model:occurrence#holder", located(vec![0])),
+            ("f3d:model:occurrence#part", located(vec![0, 1])),
+        ]);
+        let worlds = BTreeMap::new();
+        let inserted = BTreeMap::new();
+        let operand = |path: Value| {
+            json!({"container": {"kind": "occurrence", "occurrence": "f3d:model:occurrence#holder",
+                "occurrence_path": path}, "object": "x", "subelements": []})
+        };
+        // A key a placed occurrence carries moves the joint to that occurrence.
+        let placed = side_path(&operand(json!(["part"])), &paths, &worlds, &inserted).unwrap();
+        assert_eq!(placed.0.own, vec![0, 1]);
+        // Native-only nested keys retain the explicitly named container, as on main.
+        let holder = side_path(&operand(json!(["gone"])), &paths, &worlds, &inserted).unwrap();
+        assert_eq!(holder.0.own, vec![0]);
+    }
+
+    #[test]
+    fn a_member_documents_joint_is_applied_once_per_insertion_of_the_document() {
+        let occurrence = |id: &str, definition: &str| json!({"id": id, "prototype": {"kind": "local", "definition": definition}});
+        let rows = [
+            occurrence(
+                "f3d:model:occurrence#xref-1-0",
+                "f3d:xref:product-definition#member",
+            ),
+            occurrence(
+                "f3d:model:occurrence#xref-1-1",
+                "f3d:xref:product-definition#member",
+            ),
+            occurrence(
+                "f3d:model:occurrence#xref-2-0",
+                "f3d:xref:product-definition#other",
+            ),
+        ];
+        let rows: Vec<&Value> = rows.iter().collect();
+        let joint = |id: &str, occurrence: &str| {
+            json!({"id": id, "operands": {"kind": "pair", "value": {"connectors": [
+                {"operand": {"container": {"kind": "root"}}},
+                {"operand": {"container": {"kind": "occurrence", "occurrence": occurrence,
+                    "occurrence_path": ["part"]}}}]}}})
+        };
+        let joints = [
+            joint("f3d:key.f3d@model:joint#1", "f3d:model:occurrence#xref-1-0"),
+            // A joint of the document's root design, and one of a document inserted once.
+            joint("f3d:model:joint#2", "f3d:model:occurrence#xref-1-0"),
+            joint("f3d:key.f3d@model:joint#3", "f3d:model:occurrence#xref-2-0"),
+        ];
+        let applied = per_instance_member_joints(&joints, &rows);
+        let named: Vec<(&str, &str)> = applied
+            .iter()
+            .map(|row| {
+                (
+                    row["id"].as_str().unwrap(),
+                    row.pointer("/operands/value/connectors/1/operand/container/occurrence")
+                        .and_then(Value::as_str)
+                        .unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ("f3d:key.f3d@model:joint#1", "f3d:model:occurrence#xref-1-0"),
+                ("f3d:model:joint#2", "f3d:model:occurrence#xref-1-0"),
+                ("f3d:key.f3d@model:joint#3", "f3d:model:occurrence#xref-2-0"),
+                ("f3d:key.f3d@model:joint#1", "f3d:model:occurrence#xref-1-1"),
+            ]
+        );
+        // The path inside the document is kept: only the insertion changes.
+        assert_eq!(
+            applied[3].pointer("/operands/value/connectors/1/operand/container/occurrence_path"),
+            Some(&json!(["part"]))
         );
     }
 
@@ -8006,6 +9205,28 @@ mod tests {
         assert_eq!(suppressed, [false, true]);
     }
 
+    #[test]
+    fn every_motion_drive_is_reported_even_when_the_joint_cannot_resolve() {
+        // Synthetic projection rows exercise loss reporting without assuming a native
+        // codec's drive-law representation. Missing connectors deliberately refuse joints.
+        let row = json!({"drives": [{"id": "synthetic:drive#1"}, {},
+            {"name": "Travel"}]});
+        let (kept, notes) = joints(
+            &[&row],
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+        );
+        assert!(kept.is_empty());
+        assert_eq!(notes.len(), 4);
+        assert!(notes[0].text.contains("drive 1 \"synthetic:drive#1\""));
+        assert!(notes[1].text.contains("drive 2 is left out"));
+        assert!(notes[2].text.contains("drive 3 \"Travel\""));
+        assert!(notes.iter().all(|note| note.text.starts_with("joint 1:")));
+        assert!(unsupported_drives(&json!({"drives": []})).is_empty());
+        assert!(unsupported_drives(&json!({})).is_empty());
+    }
+
     fn joint(key: u32, kind: Value, a: Value, b: Value) -> Value {
         json!({"id": format!("f3d:model:joint#{key}"), "operands": {"kind": "pair", "value": {"kind": kind, "connectors": [a, b]}}, "suppressed": false, "drives": []})
     }
@@ -8129,7 +9350,7 @@ mod tests {
     /// it, named `Gripper`) holding a block 5 mm along x, joined by `joints`.
     fn with_inserted_design(joints: Value) -> Model {
         let model = nested(false, Some(json!([])));
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let mut finger = placed(9, "block", json!({}), 5.0);
         finger["id"] = json!("f3d:xref/role-1/model:occurrence#finger");
         finger["parent"] = inside(8);
@@ -8504,7 +9725,7 @@ mod tests {
 
         // When the block's only body is hidden, every placement of it is hidden; the part
         // is placed all the same, so its geometry stays in the design.
-        let mut wire = serde_json::to_value(&nested(false, None).ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&nested(false, None).ir).unwrap();
         wire["geometry"]["bodies"][0]["visible"] = json!(false);
         let model = Model {
             ir: crate::test_products::read(&wire),
@@ -8602,6 +9823,54 @@ mod tests {
         let mut held = assembly.held.clone();
         held.sort();
         assert_eq!(held, [vec![0], vec![0, 0]]);
+    }
+
+    #[test]
+    fn issue_858_nested_components_keep_rotations_and_translations() {
+        // Synthetic cube and neutral Fusion occurrence graph: no reporter geometry.
+        // A rotated holder makes flattening and reversed composition observable.
+        let mut holder = placed(0, "frame", root(), 40.0);
+        holder["transform"] = json!([
+            [0.0, -1.0, 0.0, 40.0],
+            [1.0, 0.0, 0.0, 20.0],
+            [0.0, 0.0, 1.0, 10.0]
+        ]);
+        let mut child = placed(1, "block", inside(0), 7.0);
+        child["transform"] = json!([
+            [1.0, 0.0, 0.0, 7.0],
+            [0.0, 0.0, -1.0, 3.0],
+            [0.0, 1.0, 0.0, 2.0]
+        ]);
+        let model = nested(
+            false,
+            Some(json!([holder, child, placed(2, "block", inside(0), 13.0)])),
+        );
+        let assembly = local_assembly(&model).unwrap().unwrap();
+        assert_eq!(assembly.placements.len(), 1, "keep the holder at the root");
+        let outer = &assembly.placements[0];
+        let inner = assembly.parts[outer.part].assembly.as_ref().unwrap();
+        assert_eq!(
+            inner.placements.len(),
+            2,
+            "keep both children in the holder"
+        );
+        assert_eq!(inner.parts.len(), 1, "reuse the component definition");
+        assert_eq!(
+            compose(&outer.transform, &inner.placements[0].transform),
+            [
+                [0.0, 0.0, 1.0, 37.0],
+                [1.0, 0.0, 0.0, 27.0],
+                [0.0, 1.0, 0.0, 12.0],
+            ]
+        );
+        assert_eq!(
+            compose(&outer.transform, &inner.placements[1].transform),
+            [
+                [0.0, -1.0, 0.0, 40.0],
+                [1.0, 0.0, 0.0, 33.0],
+                [0.0, 0.0, 1.0, 10.0],
+            ]
+        );
     }
 
     #[test]
@@ -8792,7 +10061,7 @@ mod tests {
         // The new neutral graph cannot express a parent placement directly. Check
         // the assembly builder's refusal on a malformed projected placed tree.
         let model = nested(false, None);
-        let text = serde_json::to_string(&model.ir).unwrap();
+        let text = crate::ir_wire::to_string(&model.ir).unwrap();
         let source = slicing::Packed::read(&text).unwrap();
         let mut document = source.document().unwrap();
         products::project(&mut document["model"]).unwrap();
@@ -8874,7 +10143,7 @@ mod tests {
     #[test]
     fn parallel_slices_keep_parts_names_histories_and_tree_order_identical() {
         let mut unnamed = nested(true, None);
-        let mut wire = serde_json::to_value(&unnamed.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&unnamed.ir).unwrap();
         for definition in wire["model"]["product_definitions"].as_array_mut().unwrap() {
             definition.as_object_mut().unwrap().remove("name");
         }
@@ -8917,7 +10186,7 @@ mod tests {
             model.ir.geometry.points.reverse();
             model.ir.fragment = true;
             let expanded = placed_document(&model);
-            let text = serde_json::to_string(&model.ir).unwrap();
+            let text = crate::ir_wire::to_string(&model.ir).unwrap();
             let packed = slicing::Packed::read(&text).unwrap();
             let mut document = packed.document().unwrap();
             products::project(&mut document["model"]).unwrap();
@@ -8951,8 +10220,8 @@ mod tests {
                 let actual =
                     only_indexed(&model, &index, &bodies, owner, "part".to_owned()).unwrap();
                 assert_eq!(
-                    serde_json::to_value(&actual.ir).unwrap(),
-                    serde_json::to_value(&expected.ir).unwrap()
+                    crate::ir_wire::to_value(&actual.ir).unwrap(),
+                    crate::ir_wire::to_value(&expected.ir).unwrap()
                 );
             }
         }
@@ -8966,7 +10235,7 @@ mod tests {
             (10.0, true, 0.0, "instances"),
         ] {
             let model = with_components(true);
-            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             wire["model"]["occurrences"][0]["native_ref"] =
                 json!("f3d:Design/BulkStream.dat:design-component-occurrence#11");
             wire["native"]["f3d"]["design_component_occurrences"] = json!([
@@ -9021,7 +10290,7 @@ mod tests {
     fn smart_positions_admit_rigid_inserted_copies_independently_of_record_order() {
         for reversed in [false, true] {
             let model = with_components(true);
-            let mut wire = serde_json::to_value(&model.ir).unwrap();
+            let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
             let mut third = wire["model"]["occurrences"][1].clone();
             third["id"] = json!("f3d:model:occurrence#third");
             third["transform"] = json!(at([100.0, 0.0, 0.0], 0.0));
@@ -9085,7 +10354,7 @@ mod tests {
     #[test]
     fn smart_positions_reject_a_pose_that_breaks_a_touching_fixed_joint() {
         let model = with_components(true);
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         let mut records = Vec::new();
         for (index, x) in [(0, 10.0), (1, 30.0)] {
             wire["model"]["occurrences"][index]["native_ref"] = json!(format!(
@@ -9123,7 +10392,7 @@ mod tests {
 
     /// `model` with these saved-scene displayed poses (occurrence key, x in mm).
     fn with_displayed(model: &Model, poses: &[(u32, f64)]) -> Model {
-        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let mut wire = crate::ir_wire::to_value(&model.ir).unwrap();
         wire["native"]["f3d"]["display_poses"] = json!(poses
             .iter()
             .map(|(key, x)| json!({
@@ -9289,5 +10558,142 @@ mod tests {
             );
             assert_eq!(report.part_positions().unwrap().1.holder_conflicts, 1);
         }
+    }
+    #[test]
+    fn design_joint_rows_resolve_like_legacy_fixed_revolute_and_slider_rows() {
+        use crate::joints::tests::{document, expected, feature, joint as design_joint};
+        for (motion, family) in [
+            (json!({"kind":"rigid"}), "fixed"),
+            (json!({"kind":"revolute","value":{"axis":"z"}}), "revolute"),
+            (json!({"kind":"slider","value":{"axis":"z"}}), "slider"),
+        ] {
+            let view = crate::ir_read::ReadView::from_test_document(document(vec![feature(
+                "joint",
+                design_joint(motion),
+            )]));
+            let rows = crate::joints::read(&view, "assembly", Vec::new);
+            assert_eq!(rows.source, crate::ir_read::Source::Design);
+            let paths = BTreeMap::from([
+                (
+                    "a",
+                    Located {
+                        path: vec![0],
+                        own: vec![0],
+                        shared: None,
+                    },
+                ),
+                (
+                    "b",
+                    Located {
+                        path: vec![1],
+                        own: vec![1],
+                        shared: None,
+                    },
+                ),
+            ]);
+            let worlds = BTreeMap::from([
+                ("a", at([10.0, 0.0, 0.0], 0.0)),
+                ("b", at([10.0, 0.0, 25.0], 0.3)),
+            ]);
+            let legacy = expected("joint", family);
+            let (baseline, baseline_notes) = joints(&[&legacy], &paths, &worlds, &BTreeMap::new());
+            let (result, notes) = design_joints(rows, &paths, &worlds, &BTreeMap::new());
+            assert_eq!(result.rows, baseline);
+            assert_eq!(result.rows.len(), 1);
+            assert!(baseline_notes.is_empty());
+            assert!(notes.is_empty());
+        }
+    }
+}
+
+// Keep the assembly port proof beside the mapper so it exercises the same operand,
+// frame, motion and grounding normalization used by conversion.
+#[cfg(all(test, feature = "design-port-tests"))]
+mod design_joint_parity {
+    use super::*;
+    use crate::ir_read::{ReadView, Source};
+    use crate::joints::tests::{document, expected, feature, joint};
+    use serde_json::json;
+
+    fn mapped(rows: &[Value]) -> (Vec<Joint>, Vec<JointNote>) {
+        let paths = BTreeMap::from([
+            (
+                "a",
+                Located {
+                    path: vec![0],
+                    own: vec![0],
+                    shared: None,
+                },
+            ),
+            (
+                "b",
+                Located {
+                    path: vec![1],
+                    own: vec![1],
+                    shared: None,
+                },
+            ),
+        ]);
+        let worlds = BTreeMap::from([("a", IDENTITY), ("b", IDENTITY)]);
+        joints(
+            &rows.iter().collect::<Vec<_>>(),
+            &paths,
+            &worlds,
+            &BTreeMap::new(),
+        )
+    }
+
+    #[test]
+    fn design_joint_motion_and_grounding_equal_legacy_mapping() {
+        for (motion, family) in [
+            (json!({"kind":"rigid"}), "fixed"),
+            (json!({"kind":"revolute","value":{"axis":"z"}}), "revolute"),
+            (json!({"kind":"slider","value":{"axis":"z"}}), "slider"),
+        ] {
+            for suppressed in [false, true] {
+                let mut wire = document(vec![feature("f", joint(motion.clone()))]);
+                wire["design"]["features"][0]["suppressed"]["value"] = json!(suppressed);
+                wire["design"]["scopes"][0]["occurrences"] = json!({"a":{"grounded":true}});
+                let ground = json!({"id":"a:ground","suppressed":false,
+                    "operands":{"kind":"grounded","value":{
+                    "connector":{"frame":IDENTITY,"operand":{"container":{
+                    "kind":"occurrence","occurrence":"a"},"subelements":[]}},
+                    "offset_frame":IDENTITY}}});
+                let mut baseline = expected("f", family);
+                baseline["suppressed"] = json!(suppressed);
+                let baseline = vec![baseline, ground];
+                for legacy_present in [false, true] {
+                    wire["model"]["assembly_joints"] = if legacy_present {
+                        json!(baseline)
+                    } else {
+                        json!([])
+                    };
+                    let view = ReadView::from_test_document(wire.clone());
+                    let design = crate::joints::read(&view, "assembly", || baseline.clone());
+                    assert_eq!(design.source, Source::Design);
+                    assert_eq!(mapped(&design.rows), mapped(&baseline));
+                    assert!(!mapped(&design.rows).0.is_empty());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn unresolved_second_joint_keeps_all_legacy_mapper_results() {
+        let mut wire = document(vec![
+            feature("first", joint(json!({"kind":"rigid"}))),
+            feature("second", joint(json!({"kind":"rigid"}))),
+        ]);
+        wire["design"]["features"][1]["definition"]["operation"]["value"]["connectors"][0]
+            ["resolved"] = Value::Null;
+        let baseline = vec![expected("first", "fixed"), expected("second", "fixed")];
+        let view = ReadView::from_test_document(wire);
+        let design = crate::joints::read(&view, "assembly", || baseline.clone());
+        assert_eq!(design.source, Source::Legacy);
+        assert!(matches!(
+            design.fallback,
+            Some(crate::ir_read::Fallback::Incomplete(_))
+        ));
+        assert_eq!(mapped(&design.rows), mapped(&baseline));
     }
 }

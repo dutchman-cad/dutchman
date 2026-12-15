@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use super::{version, MAX_BYTES};
+use crate::i18n::{self, Locale, Text};
+use crate::updates::say;
 
 mod appimage;
 mod msi;
@@ -20,6 +22,110 @@ mod windows;
 /// The message shown when GitHub cannot be reached during a download.
 pub(super) fn unreachable_message() -> &'static str {
     windows::UNREACHABLE
+}
+
+/// Button cards show the failure alone; logs and standalone errors keep recovery advice.
+/// Match only known trailing advice, so periods in OS reasons and paths are preserved.
+pub(crate) fn failure_headline(error: &str) -> &str {
+    for (full, headline) in [
+        (
+            Text::UpdatePackageMetadataTooLarge,
+            Text::UpdatePackageMetadataTooLargeHeadline,
+        ),
+        (
+            Text::UpdatePackageMetadataUnread,
+            Text::UpdatePackageMetadataUnreadHeadline,
+        ),
+        (
+            Text::UpdatePackageScoopNotFound,
+            Text::UpdatePackageScoopNotFoundHeadline,
+        ),
+        (
+            Text::UpdatePackageHomebrewNotFound,
+            Text::UpdatePackageHomebrewNotFoundHeadline,
+        ),
+        (
+            Text::UpdatePackageOutputUnread,
+            Text::UpdatePackageOutputUnreadHeadline,
+        ),
+        (
+            Text::UpdatePackageOutputUncaptured,
+            Text::UpdatePackageOutputUncapturedHeadline,
+        ),
+        (
+            Text::UpdatePackageStartFailed,
+            Text::UpdatePackageStartFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageStdoutUncaptured,
+            Text::UpdatePackageStdoutUncapturedHeadline,
+        ),
+        (
+            Text::UpdatePackageStderrUncaptured,
+            Text::UpdatePackageStderrUncapturedHeadline,
+        ),
+        (
+            Text::UpdatePackageTimedOut,
+            Text::UpdatePackageTimedOutHeadline,
+        ),
+        (
+            Text::UpdatePackageOutputWorkerStopped,
+            Text::UpdatePackageOutputWorkerStoppedHeadline,
+        ),
+        (Text::UpdatePackageExited, Text::UpdatePackageExitedHeadline),
+        (
+            Text::UpdatePackageWaitFailed,
+            Text::UpdatePackageWaitFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageWorkerStopped,
+            Text::UpdatePackageWorkerStoppedHeadline,
+        ),
+        (
+            Text::UpdatePackageWorkerStartFailed,
+            Text::UpdatePackageWorkerStartFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageDownloadWorkerStopped,
+            Text::UpdatePackageDownloadWorkerStoppedHeadline,
+        ),
+        (
+            Text::UpdatePackageDownloadWorkerStartFailed,
+            Text::UpdatePackageDownloadWorkerStartFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageInstallerWorkerStopped,
+            Text::UpdatePackageInstallerWorkerStoppedHeadline,
+        ),
+        (
+            Text::UpdatePackageHelperStartFailed,
+            Text::UpdatePackageHelperStartFailedHeadline,
+        ),
+        (
+            Text::UpdatePackageRestartWorkerStartFailed,
+            Text::UpdatePackageRestartWorkerStartFailedHeadline,
+        ),
+    ] {
+        let full = i18n::text(Locale::default(), full);
+        let headline = i18n::text(Locale::default(), headline);
+        if let Some(advice) = full.strip_prefix(headline) {
+            if let Some(message) = error.strip_suffix(advice) {
+                return message;
+            }
+        }
+    }
+    for advice in [
+        " Retry, or download the installer from dutchmancad.xyz.",
+        " Copy the command to retry in PowerShell.",
+        " Copy the command to retry.",
+        " Close other Dutchman copies and restart before updating this portable folder.",
+        " Use the manual download link to get the new version.",
+    ] {
+        if let Some(message) = error.strip_suffix(advice) {
+            return message;
+        }
+    }
+    error
 }
 
 /// Marks a job as only downloading until finished or dropped (also on a panic), so Dutchman
@@ -235,13 +341,14 @@ impl Install {
     }
 
     pub fn label(&self) -> &'static str {
-        match self.action() {
-            Action::Download => "Download",
-            Action::Homebrew => "Update with Homebrew",
-            Action::Scoop => "Update with Scoop",
-            Action::Msi => "Install (closes Dutchman)",
-            Action::Zip | Action::AppImage => "Update now",
-        }
+        let label = match self.action() {
+            Action::Download => Text::UpdateWindowDownload,
+            Action::Homebrew => Text::UpdatePackageWithHomebrew,
+            Action::Scoop => Text::UpdatePackageWithScoop,
+            Action::Msi => Text::UpdatePackageInstallCloses,
+            Action::Zip | Action::AppImage => Text::UpdatePackageUpdateNow,
+        };
+        i18n::text(Locale::default(), label)
     }
 
     fn restart(&self) -> Result<Spec, String> {
@@ -255,22 +362,21 @@ impl Install {
             Self::Msi(folder) | Self::Zip(folder) => {
                 Ok(Spec::new(folder.join("dutchman-gui.exe"), &[]))
             }
-            Self::AppImage(_) => Err("The AppImage restarts through its own helper.".into()),
-            Self::Direct => {
-                Err("This copy uses a direct download. Download and open the new version.".into())
-            }
+            Self::AppImage(_) => Err(say(Text::UpdatePackageAppImageHelper, &[])),
+            Self::Direct => Err(say(Text::UpdatePackageDirectDownload, &[])),
         }
     }
 }
 
 pub fn parse_version(install: &Install, bytes: &[u8]) -> Result<String, String> {
     if bytes.len() > MAX_BYTES {
-        return Err("Package metadata is too large.".into());
+        return Err(say(Text::UpdatePackageMetadataTooLarge, &[]));
     }
-    let text = std::str::from_utf8(bytes).map_err(|_| "Package metadata could not be read.")?;
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| say(Text::UpdatePackageMetadataUnread, &[]))?;
     let candidate = if matches!(install, Install::Scoop(_)) {
         let value: serde_json::Value =
-            serde_json::from_str(text).map_err(|_| "Package metadata could not be read.")?;
+            serde_json::from_str(text).map_err(|_| say(Text::UpdatePackageMetadataUnread, &[]))?;
         value
             .get("version")
             .and_then(serde_json::Value::as_str)
@@ -315,7 +421,7 @@ pub fn parse_version(install: &Install, bytes: &[u8]) -> Result<String, String> 
     let tag = format!("v{candidate}");
     version(&tag)
         .map(|_| tag)
-        .ok_or_else(|| "No stable package version was found. Try Check now later.".into())
+        .ok_or_else(|| say(Text::UpdatePackageNoStableVersion, &[]))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -334,20 +440,16 @@ impl Spec {
             detached: false,
         }
     }
+    /// The command to run, started through the activity log.
     fn command(&self) -> Command {
-        let mut command = Command::new(&self.program);
+        // DETACHED_PROCESS keeps the installer independent of the updater.
+        let mut command = dutchman_core::background_command_with_flags(
+            &self.program,
+            if self.detached { 0x0000_0008 } else { 0 },
+        );
         command.args(&self.args).stdin(Stdio::null());
         if self.detached {
             command.stdout(Stdio::null()).stderr(Stdio::null());
-        }
-        #[cfg(windows)]
-        {
-            use std::os::windows::process::CommandExt;
-            const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-            const DETACHED_PROCESS: u32 = 0x0000_0008;
-            command.creation_flags(
-                CREATE_NO_WINDOW | if self.detached { DETACHED_PROCESS } else { 0 },
-            );
         }
         if self.no_auto_update {
             command.env("HOMEBREW_NO_AUTO_UPDATE", "1");
@@ -383,7 +485,7 @@ fn find_scoop(shims: &Path) -> Result<PathBuf, String> {
             &[user_shims.join("scoop.ps1"), shims.join("scoop.ps1")],
         )
     })
-    .ok_or_else(|| "Scoop was not found. Copy the command and run it in PowerShell.".into())
+    .ok_or_else(|| say(Text::UpdatePackageScoopNotFound, &[]))
 }
 
 fn plan(install: &Install) -> Result<Vec<Spec>, String> {
@@ -397,7 +499,7 @@ fn plan(install: &Install) -> Result<Vec<Spec>, String> {
                     "/usr/local/bin/brew".into(),
                 ],
             )
-            .ok_or("Homebrew was not found. Copy the command and run it in a terminal.")?;
+            .ok_or_else(|| say(Text::UpdatePackageHomebrewNotFound, &[]))?;
             let mut upgrade = Spec::new(
                 &brew,
                 if matches!(install, Install::Cask(_)) {
@@ -409,16 +511,11 @@ fn plan(install: &Install) -> Result<Vec<Spec>, String> {
             upgrade.no_auto_update = true;
             Ok(vec![Spec::new(brew, &["update"]), upgrade])
         }
-        Install::Msi(_) => Err(
-            "Windows installer updates need Dutchman to close. Choose Install (closes Dutchman)."
-                .into(),
-        ),
-        Install::Scoop(_) => {
-            Err("Scoop needs Dutchman to close before updating. Choose Update and restart.".into())
-        }
-        Install::Zip(_) => Err("Choose Update now to update this portable copy.".into()),
-        Install::AppImage(_) => Err("Choose Update now to update this AppImage.".into()),
-        Install::Direct => Err("Use Download to update this copy.".into()),
+        Install::Msi(_) => Err(say(Text::UpdatePackageMsiNeedsClose, &[])),
+        Install::Scoop(_) => Err(say(Text::UpdatePackageScoopNeedsClose, &[])),
+        Install::Zip(_) => Err(say(Text::UpdatePackageZipUpdateNow, &[])),
+        Install::AppImage(_) => Err(say(Text::UpdatePackageAppImageUpdateNow, &[])),
+        Install::Direct => Err(say(Text::UpdatePackageUseDownload, &[])),
     }
 }
 
@@ -434,9 +531,12 @@ fn pipe_output(
             let mut buffer = [0; 1024];
             let mut line = Vec::new();
             loop {
-                let count = reader
-                    .read(&mut buffer)
-                    .map_err(|error| format!("Could not read package-manager output: {error}"))?;
+                let count = reader.read(&mut buffer).map_err(|error| {
+                    say(
+                        Text::UpdatePackageOutputUnread,
+                        &[("reason", &error.to_string())],
+                    )
+                })?;
                 if count == 0 {
                     break;
                 }
@@ -457,25 +557,43 @@ fn pipe_output(
             }
             Ok(())
         })
-        .map_err(|e| format!("Could not capture package-manager output: {e}"))
+        .map_err(|e| {
+            say(
+                Text::UpdatePackageOutputUncaptured,
+                &[("reason", &e.to_string())],
+            )
+        })
 }
 
+/// Why update steps and restarts start a program, for the activity log.
+const UPDATE: &str = "update Dutchman";
+const RESTART: &str = "restart Dutchman after an update";
+
 fn run_command(spec: &Spec, deadline: Instant, output: Output) -> Result<(), String> {
-    let mut child = spec
-        .command()
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("Could not start {}: {e}", spec.program.display()))?;
+    run_for(spec, UPDATE, deadline, output)
+}
+
+fn run_for(spec: &Spec, purpose: &str, deadline: Instant, output: Output) -> Result<(), String> {
+    let mut command = spec.command();
+    command.stdout(Stdio::piped()).stderr(Stdio::piped());
+    let mut child = dutchman_core::activity::spawn(&mut command, purpose).map_err(|e| {
+        say(
+            Text::UpdatePackageStartFailed,
+            &[
+                ("program", &spec.program.display().to_string()),
+                ("reason", &e.to_string()),
+            ],
+        )
+    })?;
     let readers = (|| {
         let stdout = child
             .stdout
             .take()
-            .ok_or("Could not capture package-manager stdout.")?;
+            .ok_or_else(|| say(Text::UpdatePackageStdoutUncaptured, &[]))?;
         let stderr = child
             .stderr
             .take()
-            .ok_or("Could not capture package-manager stderr.")?;
+            .ok_or_else(|| say(Text::UpdatePackageStderrUncaptured, &[]))?;
         Ok::<_, String>(vec![
             pipe_output(stdout, output.clone())?,
             pipe_output(stderr, output)?,
@@ -493,24 +611,24 @@ fn run_command(spec: &Spec, deadline: Instant, output: Output) -> Result<(), Str
         if Instant::now() >= deadline {
             let _ = child.kill();
             let _ = child.wait();
-            return Err(
-                "The update timed out after 15 minutes. Copy the command to finish in a terminal."
-                    .into(),
-            );
+            return Err(say(Text::UpdatePackageTimedOut, &[]));
         }
         match child.try_wait() {
             Ok(Some(status)) if readers.iter().all(|reader| reader.is_finished()) => {
                 for reader in readers {
-                    reader.join().map_err(|_| {
-                        "The package output worker stopped. Copy the command to retry."
-                    })??;
+                    reader
+                        .join()
+                        .map_err(|_| say(Text::UpdatePackageOutputWorkerStopped, &[]))??;
                 }
                 return if status.success() {
                     Ok(())
                 } else {
-                    Err(format!(
-                        "{} exited with {status}. Copy the command to retry in a terminal.",
-                        spec.program.display()
+                    Err(say(
+                        Text::UpdatePackageExited,
+                        &[
+                            ("program", &spec.program.display().to_string()),
+                            ("status", &status.to_string()),
+                        ],
                     ))
                 };
             }
@@ -518,7 +636,10 @@ fn run_command(spec: &Spec, deadline: Instant, output: Output) -> Result<(), Str
             Err(error) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return Err(format!("Could not wait for the package manager: {error}"));
+                return Err(say(
+                    Text::UpdatePackageWaitFailed,
+                    &[("reason", &error.to_string())],
+                ));
             }
         }
     }
@@ -555,6 +676,15 @@ fn execute(
     if let Ok(mut p) = progress.lock() {
         p.finish(result);
     }
+}
+
+fn download_progress_line(downloading: bool, seconds: u64) -> String {
+    let step = if downloading {
+        "Downloading the update: waiting for the server…"
+    } else {
+        "Checking the update and getting it ready…"
+    };
+    format!("{step} ({seconds} seconds elapsed).")
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -633,9 +763,7 @@ impl Job {
             .lock()
             .map(|p| p.clone())
             .unwrap_or_else(|_| Progress {
-                phase: Phase::Failed(
-                    "The update worker stopped. Copy the command to retry.".into(),
-                ),
+                phase: Phase::Failed(say(Text::UpdatePackageWorkerStopped, &[])),
                 tail: VecDeque::new(),
             })
     }
@@ -676,7 +804,10 @@ impl Job {
             })
         {
             if let Ok(mut p) = failed.lock() {
-                p.finish(Err(format!("Could not start the update worker: {error}")));
+                p.finish(Err(say(
+                    Text::UpdatePackageWorkerStartFailed,
+                    &[("reason", &error.to_string())],
+                )));
             }
         }
     }
@@ -696,25 +827,51 @@ impl Job {
                 // True for the whole download (checksum and package), cleared before the
                 // verification and install, and cleared if this thread panics.
                 let guard = Downloading::start(&downloading);
+                // A separate heartbeat keeps the window informative even during a stalled
+                // read, hashing or disk I/O. Dropping the sender stops it on every exit.
+                let (heartbeat, receiver) = std::sync::mpsc::channel::<()>();
+                let state = progress.clone();
+                let repaint = ctx.clone();
+                let flag = downloading.clone();
+                let started = Instant::now();
+                let _ = std::thread::Builder::new()
+                    .name("update-progress".into())
+                    .spawn(move || {
+                        while matches!(
+                            receiver.recv_timeout(Duration::from_secs(3)),
+                            Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+                        ) {
+                            if let Ok(mut p) = state.lock() {
+                                p.line(download_progress_line(
+                                    flag.load(Ordering::SeqCst),
+                                    started.elapsed().as_secs(),
+                                ));
+                            }
+                            repaint.request_repaint();
+                        }
+                    });
                 let fetch = ending_download(&guard, &windows::download);
                 let result = windows::prepare(&install, &tag, &fetch).and_then(|package| {
                     if let Some(package) = package {
                         *prepared
                             .lock()
-                            .map_err(|_| "The installer download worker stopped.")? = Some(package);
+                            .map_err(|_| say(Text::UpdatePackageDownloadWorkerStopped, &[]))? =
+                            Some(package);
                         Ok(Phase::Ready)
                     } else {
                         Ok(Phase::Installed)
                     }
                 });
+                drop(heartbeat);
                 if let Ok(mut p) = progress.lock() {
                     p.phase = result.unwrap_or_else(Phase::Failed);
                 }
                 ctx.request_repaint();
             });
         if let Err(error) = result {
-            self.set_phase(Phase::Failed(format!(
-                "Could not start the download worker: {error}"
+            self.set_phase(Phase::Failed(say(
+                Text::UpdatePackageDownloadWorkerStartFailed,
+                &[("reason", &error.to_string())],
             )));
         }
     }
@@ -735,10 +892,10 @@ impl Job {
                 let result = if matches!(install, Install::Msi(_)) {
                     prepared
                         .lock()
-                        .map_err(|_| "The installer worker stopped.".to_owned())
+                        .map_err(|_| say(Text::UpdatePackageInstallerWorkerStopped, &[]))
                         .and_then(|mut p| {
                             p.take()
-                                .ok_or("Download the installer before installing.".into())
+                                .ok_or_else(|| say(Text::UpdatePackageDownloadFirst, &[]))
                         })
                         .and_then(|package| msi::spawn(&install, &tag, package))
                 } else {
@@ -754,8 +911,9 @@ impl Job {
             })
         {
             if let Ok(mut p) = failed.lock() {
-                p.phase = Phase::Failed(format!(
-                    "Could not start the update helper: {error}. Open the release page to retry."
+                p.phase = Phase::Failed(say(
+                    Text::UpdatePackageHelperStartFailed,
+                    &[("reason", &error.to_string())],
                 ));
             }
         }
@@ -783,21 +941,33 @@ impl Job {
                 } else {
                     install.restart().and_then(|spec| {
                         if matches!(install, Install::Cask(_)) {
-                            run_command(&spec, Instant::now() + TIMEOUT, Arc::new(|_| {}))
+                            run_for(&spec, RESTART, Instant::now() + TIMEOUT, Arc::new(|_| {}))
                         } else {
-                            spec.command().stdout(Stdio::null()).stderr(Stdio::null())
-                                .spawn().map(|_| ()).map_err(|e| format!("Could not restart Dutchman: {e}. Open it from its installed location."))
+                            let mut command = spec.command();
+                            command.stdout(Stdio::null()).stderr(Stdio::null());
+                            dutchman_core::activity::launch(&mut command, RESTART).map_err(|e| {
+                                say(
+                                    Text::UpdatePackageRestartFailed,
+                                    &[("reason", &e.to_string())],
+                                )
+                            })
                         }
                     })
                 };
                 if let Ok(mut p) = progress.lock() {
-                    p.phase = match result { Ok(()) => Phase::Restarted, Err(e) => Phase::Failed(e) };
+                    p.phase = match result {
+                        Ok(()) => Phase::Restarted,
+                        Err(e) => Phase::Failed(e),
+                    };
                 }
                 ctx.request_repaint();
             })
         {
             if let Ok(mut p) = failed.lock() {
-                p.phase = Phase::Failed(format!("Could not start the restart worker: {error}"));
+                p.phase = Phase::Failed(say(
+                    Text::UpdatePackageRestartWorkerStartFailed,
+                    &[("reason", &error.to_string())],
+                ));
             }
         }
     }

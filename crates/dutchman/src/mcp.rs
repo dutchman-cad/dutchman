@@ -122,13 +122,13 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": {"tools": {}},
-                "serverInfo": {"name": "dutchman", "version": env!("CARGO_PKG_VERSION")},
+                "serverInfo": {"name": "dutchman", "version": crate::BUILD_VERSION},
                 "instructions": format!(
                     "Converts native CAD files ({}) into SolidCraft designs (.sc). Use \
                      read_report to diagnose an existing desktop or watch result without decoding; \
                      its full report contains private local paths and must stay local. Use \
                      inspect to see what a file would carry across, contents to list its \
-                     bodies, features and parameters with what maps, convert for one file, \
+                     bodies, features, and parameters with what maps, convert for one file, \
                      convert_all for many. Paths are on the machine running this server; give \
                      absolute paths. Use diagnose_narrow for anonymous local failure narrowing and rebuild recipes; no diagnostic tool sends files.",
                     dutchman_core::Format::supported_names()
@@ -220,11 +220,15 @@ fn option_properties() -> Map<String, Value> {
         "diagnostics_default": {"type": "boolean", "default": false, "description": "Save in the platform diagnostics folder, retaining the newest 50 logs. Cannot be combined with diagnostics."},
         "diagnostics": {"type": "string", "description": "Absolute path to append an anonymous live diagnostic JSONL log. Includes progress and resource samples even if a conversion never finishes; no names or file contents."},
         "to": {"type": "string", "enum": ["solidcraft", "freecad"], "default": "solidcraft", "description": "Output format: SolidCraft design or self-contained FreeCAD rebuild macro."},
-        "preset": {"type": "string", "enum": ["fast", "standard", "full"], "default": "standard", "description": "Fast keeps shape only; Standard keeps history, sketches and joints but budgets history before decoding; Full never drops history for memory."},
+        "preset": {"type": "string", "enum": ["fast", "standard", "full"], "default": "standard", "description": "Fast keeps shape only; Standard keeps history, sketches, and joints but budgets history before decoding; Full never drops history for memory."},
         "history": {"type": "boolean", "default": true, "description": "Keep feature history when the preset allows it; false narrows the preset like import_only."},
         "sketches": {"type": "boolean", "default": true, "description": "Keep reference sketches when the preset allows it. Sketches needed by retained history stay."},
         "joints": {"type": "boolean", "default": true, "description": "Keep assembly joints when the preset allows it; false keeps the selected placements before joint solving."},
         "part_positions": {"type": "string", "enum": ["smart", "last-shown", "first-placed"], "default": "smart", "description": "Part positions: Smart, As last shown in the original program, or As first placed."},
+        "board_mask": {"type": "string", "enum": ["conformal", "flat"], "default": "conformal"},
+        "board_variant": {"type": "string", "description": "Named board variant"},
+        "layers": {"type":"array", "items":{"type":"object","properties":{"source":{"type":"string"},"role":{"type":"string"}},"required":["source","role"],"additionalProperties":false}, "description":"Board source layers and drawing roles"},
+        "board_bodies": {"type": "string", "enum": ["standard", "file", "none"], "default": "file", "description": "Circuit board models: file (default) keeps the board models and fills missing models per part with standard stand-ins; standard selects Dutchman packages; none places parts without 3D bodies when advertised by the module."},
         "copper": {"type": "string", "enum": ["outer", "all"], "default": "outer", "description": "Circuit boards: copper layers to read. Outer is the top and bottom faces; all adds each inner copper layer (needs an electronics module that supports it, else the outer layers are read and the report says so)."},
         "stored_placements": {"type": "boolean", "default": false, "description": "Place parts where they were first placed, ignoring later moves"},
         "no_memory_check": {"type": "boolean", "default": false, "description": "Run and check history even when estimated peak memory exceeds available memory; also disables Standard's history budget and history-check skipping."},
@@ -243,6 +247,10 @@ fn option_properties() -> Map<String, Value> {
         "overwrite": {
             "type": "boolean",
             "description": "Replace an existing .sc file at the output (default false). Without it an existing file is never replaced: the design is written to the next free name, `name (2).sc`, and the report says where.",
+        },
+        "link_record": {
+            "type": "boolean",
+            "description": "Write <output stem>.link.json beside the design: which source file, and which of its bytes, it was converted from (default true).",
         },
         "solidcraft_version": {
             "type": "string",
@@ -282,67 +290,87 @@ fn search_property() -> Value {
 }
 
 fn onshape_fetch(args: &Map<String, Value>) -> Result<Value, String> {
-    let parsed = (|| -> Result<crate::onshape::FetchOptions, String> {
-        only(
-            args,
-            &[
-                "document_url",
-                "out",
-                "version",
-                "max_calls",
-                "bearer_token_file",
-            ],
-        )
-        .map_err(|_| {
-            "Use only document_url, out, version, max_calls, and bearer_token_file".to_owned()
-        })?;
-        let document_url = args
-            .get("document_url")
-            .and_then(Value::as_str)
-            .ok_or("document_url is required and must be a string")?;
-        let text = |name: &str| -> Result<Option<String>, String> {
-            match args.get(name) {
-                None => Ok(None),
-                Some(Value::String(value)) => Ok(Some(value.clone())),
-                _ => Err(format!("{name} must be a string")),
-            }
-        };
-        let max_calls = match args.get("max_calls") {
-            None => None,
-            Some(value) => Some(
-                value
-                    .as_u64()
-                    .and_then(|v| u32::try_from(v).ok())
-                    .ok_or("max_calls must be a whole number from 0 to 4294967295")?,
-            ),
-        };
-        Ok(crate::onshape::FetchOptions {
-            document_url: document_url.into(),
-            out: text("out")?.map(std::path::PathBuf::from),
-            version: text("version")?,
-            bearer_token_file: text("bearer_token_file")?.map(std::path::PathBuf::from),
-            max_calls,
-            yes: false,
-            json: true,
-        })
-    })();
+    let parsed = onshape_fetch_options(args);
     Ok(match parsed {
         Ok(options) => crate::onshape::run(&options),
         Err(_) => crate::json::onshape_fetch(&Err(crate::onshape::Error::new(
             crate::onshape::ErrorKind::Url,
-            "Use document_url (string), optional out, version, and bearer_token_file (strings), and max_calls (whole number from 0 to 4294967295). No other arguments are accepted.",
+            "Use document_url (string), optional out, version, and bearer_token_file (strings), max_calls (whole number from 0 to 4294967295), min_interval (seconds, 0 to 600), and assembly_step (boolean). No other arguments are accepted.",
         ))),
+    })
+}
+
+fn onshape_fetch_options(
+    args: &Map<String, Value>,
+) -> Result<crate::onshape::FetchOptions, String> {
+    only(
+        args,
+        &[
+            "document_url",
+            "out",
+            "version",
+            "max_calls",
+            "min_interval",
+            "bearer_token_file",
+            "assembly_step",
+        ],
+    )
+    .map_err(|_| {
+        "Use only document_url, out, version, max_calls, min_interval, assembly_step, and bearer_token_file"
+            .to_owned()
+    })?;
+    let document_url = args
+        .get("document_url")
+        .and_then(Value::as_str)
+        .ok_or("document_url is required and must be a string")?;
+    let text = |name: &str| -> Result<Option<String>, String> {
+        match args.get(name) {
+            None => Ok(None),
+            Some(Value::String(value)) => Ok(Some(value.clone())),
+            _ => Err(format!("{name} must be a string")),
+        }
+    };
+    let max_calls = match args.get("max_calls") {
+        None => None,
+        Some(value) => Some(
+            value
+                .as_u64()
+                .and_then(|v| u32::try_from(v).ok())
+                .ok_or("max_calls must be a whole number from 0 to 4294967295")?,
+        ),
+    };
+    let min_interval = match args.get("min_interval") {
+        None => 0.0,
+        Some(value) => value
+            .as_f64()
+            .filter(|v| v.is_finite() && (0.0..=crate::onshape::MAX_MIN_INTERVAL).contains(v))
+            .ok_or("The minimum interval must be a number of seconds from 0 to 600.")?,
+    };
+    Ok(crate::onshape::FetchOptions {
+        min_interval,
+        assembly_step: match args.get("assembly_step") {
+            None => false,
+            Some(Value::Bool(v)) => *v,
+            _ => return Err("assembly_step must be a boolean".into()),
+        },
+        document_url: document_url.into(),
+        out: text("out")?.map(std::path::PathBuf::from),
+        version: text("version")?,
+        bearer_token_file: text("bearer_token_file")?.map(std::path::PathBuf::from),
+        max_calls,
+        yes: false,
+        json: true,
     })
 }
 
 fn tools() -> Value {
     let input = json!({
         "type": "string",
-        "description": "Absolute path of a CAD file. Call formats for supported extensions, reader status and what Dutchman converts. Creo and NX parts share .prt and are distinguished by contents; their geometry converts without feature history.",
+        "description": "Absolute path of a CAD file. Call formats for supported extensions, reader status, and what Dutchman converts. Creo and NX parts share .prt and are distinguished by contents; their geometry converts without feature history.",
     });
     let mut convert = option_properties();
     convert.insert("input".to_owned(), input.clone());
-    convert.insert("dry_run".to_owned(), json!({"type": "boolean", "default": false, "description": "Return estimate, choices and fits from a quick pre-read, without decoding or writing. Output is optional."}));
+    convert.insert("dry_run".to_owned(), json!({"type": "boolean", "default": false, "description": "Return estimate, choices, and fits from a quick pre-read, without decoding or writing. Output is optional."}));
     convert.insert(
         "output".to_owned(),
         json!({"type": "string", "description": "Absolute path of the .sc (legacy .solidcraft or .solvecraft) or .FCMacro file to write, matching to. An existing file there is never replaced unless overwrite is true; the design is written to the next free numbered name instead. If supplied, diagnostics is also written at its specified path."}),
@@ -380,7 +408,7 @@ fn tools() -> Value {
     all.insert("report_counts".into(), json!({"type":"boolean", "description":"Use counts and fixed categories only at report_anon. Review before sharing; no salt or key."}));
     all.insert(
         "report_anon".to_owned(),
-        json!({"type": "string", "description": "Absolute path to also write an anonymous report to: counts, causes and timings with no file names, paths or geometry, safe to share (docs/report-anon.md). The result's report_anon gives its path and the salt of its file ids, which stays private."}),
+        json!({"type": "string", "description": "Absolute path to also write an anonymous report to: counts, causes, and timings with no file names, paths, or geometry, safe to share (docs/report-anon.md). The result's report_anon gives its path and the salt of its file ids, which stays private."}),
     );
     all.insert(
         "report_salt".to_owned(),
@@ -413,7 +441,7 @@ fn tools() -> Value {
     let mut listed = json!([
         {
             "name": "read_report",
-            "description": "Read a saved per-file conversion report without decoding or converting. Returns the full dutchman.convert/1 report plus loss_groups by code and stage, including feature outcomes, placements and verification when recorded. LOCAL USE ONLY: like convert and inspect, this reply contains private names and paths; keep it out of remote assistants and public reports. Anonymous diagnostic tools remain anonymous.",
+            "description": "Read a saved per-file conversion report without decoding or converting. Returns the full dutchman.convert/1 report plus loss_groups by code and stage, including feature outcomes, placements, and verification when recorded. LOCAL USE ONLY: like convert and inspect, this reply contains private names and paths; keep it out of remote assistants and public reports. Anonymous diagnostic tools remain anonymous.",
             "inputSchema": {"type": "object", "properties": {
                 "input": {"type": "string", "description": "Absolute path of a .sc design (reads its adjacent <stem>.report.json), .report.json, or .failed.json. The original and design need not exist."}
             }, "required": ["input"], "additionalProperties": false},
@@ -427,13 +455,18 @@ fn tools() -> Value {
             "name": "onshape_fetch", "title": "Fetch your Onshape document",
             "description": "Fetch your own Onshape document with saved browser sign-in, local API keys, or an external bearer token into an offline bundle. Uses Onshape's API. Document data goes directly from Onshape to this computer; browser sign-in exchanges codes and tokens through Dutchman's relay. Returns dutchman.onshape-fetch/1.",
             "inputSchema": {"type": "object", "properties": {
-                "document_url": {"type": "string"}, "out": {"type": "string", "description": "Bundle file path. An existing file is replaced only after a successful fetch."},
+                "document_url": {"type": "string", "description": "HTTPS document link on cad.onshape.com or <company>.onshape.com; Enterprise links use that company’s API keys."}, "out": {"type": "string", "description": "Bundle file path. An existing file is replaced only after a successful fetch."},
                 "version": {"type": "string", "description": "Immutable Onshape version ID overriding the URL."},
                 "bearer_token_file": {"type": "string", "description": "Private local token file path. Alternatively set DUTCHMAN_ONSHAPE_BEARER_TOKEN in the server environment. Never pass a token value."},
-                "max_calls": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself."}
+                "assembly_step": {"type": "boolean", "default": false, "description": "Also capture an assembly STEP; 2 to 22 more API calls, depending on how long Onshape takes. Failure leaves bundle conversion available."},
+                "min_interval": {"type": "number", "minimum": 0, "maximum": 600, "description": "Optional least number of seconds between Onshape API calls in this fetch, and before the next fetch in this session starts (0 to 600, default 0: no added wait). A 429 still waits for Retry-After."},
+            "max_calls": {"type": "integer", "minimum": 0, "maximum": 4294967295u64, "description": "Optional hard ceiling on real Onshape API calls (cached replies cost none), and the go-ahead to spend up to it. Omitted, the tool estimates first and, if the fetch is above 50 calls, stops before fetching with error code onshape/approval and estimated_calls; ask the user (Onshape Free plans allow 2,500 calls a year), then call again with max_calls set. The tool never asks anyone itself."}
             }, "required": ["document_url"], "additionalProperties": false},
             "outputSchema": {"type": "object", "properties": {
                 "schema": {"const": "dutchman.onshape-fetch/1"}, "ok": {"type": "boolean"},
+                "assembly_step": {"type": ["string", "null"], "description": "Written assembly STEP sidecar, when available."},
+                "notes": {"type": "array", "items": {"type": "string"}, "description": "Non-fatal gaps in captured references."},
+                "assembly_step_note": {"type": ["string", "null"], "description": "Non-fatal optional assembly STEP export or save note."},
                 "calls": {"type": "integer", "minimum": 0}, "cache_hits": {"type": "integer", "minimum": 0},
                 "output": {"type": "string"}, "microversion": {"type": "string"},
                 "estimated_calls": {"type": "integer", "minimum": 0, "description": "With error onshape/approval: the calls the fetch is estimated to need, including the calls already made to list the document."},
@@ -471,11 +504,11 @@ fn tools() -> Value {
         {
             "name": "convert_all",
             "title": "Convert many CAD files",
-            "description": "Convert CAD files, folders and project ZIPs into SolidCraft designs under one folder. Plans top-level assemblies and unused parts, ignores lock files, and keeps adjacent STEP exports as native-file fallbacks. Returns the dutchman.convert-all/1 report.",
+            "description": "Convert CAD files, folders, and project ZIPs into SolidCraft designs under one folder. Plans top-level assemblies and unused parts, ignores lock files, and keeps adjacent STEP exports as native-file fallbacks. Returns the dutchman.convert-all/1 report.",
             "inputSchema": {"type": "object", "properties": all, "required": ["inputs", "out_dir"], "additionalProperties": false},
         },
         {
-            "name": "report_preview", "description": "Prepare or preview a local report. Returns only sizes, roles and signature; never bundle contents. Nothing is sent. Converted files can use signature converted-with-problem in a fresh folder. Reuse the diagnostic file id. Bundle is the default when a proven bundle exists. Decode refusals have no bundle yet.",
+            "name": "report_preview", "description": "Prepare or preview a local report. Returns only sizes, roles, and signature; never bundle contents. Nothing is sent. Converted files can use signature converted-with-problem in a fresh folder. Reuse the diagnostic file id. Bundle is the default when a proven bundle exists. Decode refusals have no bundle yet.",
             "inputSchema": {"type": "object", "properties": {"folder": {"type": "string"}, "report_id": {"type": "string"}, "source_format": {"type": "string"}, "signature": {"type": "string"}}, "required": ["folder"], "additionalProperties": false}
         },
         {
@@ -484,7 +517,7 @@ fn tools() -> Value {
         },
         {
             "name": "repro", "title": "Make a minimum reproduction kit",
-            "description": "Run a local conversion and narrow structured check failures. Writes a kit under out and returns anonymous.json, a summary and kit paths. Never upload the original or local-key.json. include_local_key is only for a client keeping the returned names local.",
+            "description": "Run a local conversion and narrow structured check failures. Writes a kit under out and returns anonymous.json, a summary, and kit paths. Never upload the original or local-key.json. include_local_key is only for a client keeping the returned names local.",
             "inputSchema": {"type": "object", "properties": {
                 "input": input, "out": {"type": "string", "description": "Absolute path of a fresh local output folder."},
                 "include_local_key": {"type": "boolean", "default": false, "description": "Return private names for local use only. Keep this response local; never include it in an issue or send it to a remote assistant."}
@@ -643,7 +676,7 @@ fn count(arguments: &Arguments, key: &str) -> Result<Option<NonZeroUsize>, Strin
     }
 }
 
-const OPTIONS: [&str; 22] = [
+const OPTIONS: [&str; 27] = [
     "diagnostics",
     "diagnostics_default",
     "threads",
@@ -654,6 +687,10 @@ const OPTIONS: [&str; 22] = [
     "stored_placements",
     "part_positions",
     "copper",
+    "layers",
+    "board_bodies",
+    "board_mask",
+    "board_variant",
     "no_memory_check",
     "to",
     "import_only",
@@ -664,9 +701,19 @@ const OPTIONS: [&str; 22] = [
     "stand_up",
     "no_stand_up",
     "overwrite",
+    "link_record",
     "project",
     "search",
 ];
+
+/// The `board_bodies` argument: `file` (default) or `standard`.
+fn board_bodies(arguments: &Arguments) -> Result<dutchman_core::BoardBodies, String> {
+    match arguments.get("board_bodies") {
+        None | Some(Value::Null) => Ok(Default::default()),
+        Some(Value::String(value)) => value.parse(),
+        Some(_) => Err("board_bodies must be standard, file, or none".to_owned()),
+    }
+}
 
 /// The `copper` argument: `outer` (default) or `all`.
 fn copper_layers(arguments: &Arguments) -> Result<dutchman_core::CopperLayers, String> {
@@ -700,6 +747,28 @@ fn part_search(arguments: &Arguments) -> Result<PartSearch, String> {
         project,
         also,
         copper: copper_layers(arguments)?,
+        board_bodies: board_bodies(arguments)?,
+        layers: arguments
+            .get("layers")
+            .map(|v| {
+                serde_json::from_value(v.clone()).map_err(|e| format!("Could not read layers: {e}"))
+            })
+            .transpose()?
+            .unwrap_or_default(),
+        board_mask: match arguments.get("board_mask") {
+            None => Default::default(),
+            Some(Value::String(value)) => value.parse()?,
+            Some(_) => return Err("board_mask must be conformal or flat".to_owned()),
+        },
+        models_dir: None,
+        board_variant: arguments
+            .get("board_variant")
+            .map(|v| {
+                v.as_str()
+                    .map(str::to_owned)
+                    .ok_or("board_variant must be a name")
+            })
+            .transpose()?,
     })
 }
 
@@ -720,7 +789,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         None | Some(Value::Null) => None,
         Some(Value::String(version)) => Some(version.parse()?),
         Some(_) => {
-            return Err("solidcraft_version must be a version string such as 0.25.1".to_owned())
+            return Err("solidcraft_version must be a version string such as 0.25.1".to_owned());
         }
     };
     let threads = match arguments.get("threads") {
@@ -734,7 +803,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         None | Some(Value::Null) => dutchman_core::PartPositions::Smart,
         Some(Value::String(value)) => value.parse()?,
         Some(_) => {
-            return Err("part_positions must be smart, last-shown, or first-placed".to_owned())
+            return Err("part_positions must be smart, last-shown, or first-placed".to_owned());
         }
     };
     if flag(arguments, "stored_placements", false)?
@@ -757,6 +826,8 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         return Err("stand_up and no_stand_up cannot be combined; choose one orientation".into());
     }
     Ok(ConvertOptions {
+        telemetry_entry: None,
+        telemetry_fusion_inputs: Vec::new(),
         threads,
         diagnostics_default,
         diagnostics: match arguments.get("diagnostics") {
@@ -774,9 +845,9 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
                 "fast" => crate::choices::Preset::Fast,
                 "standard" => crate::choices::Preset::Standard,
                 "full" => crate::choices::Preset::Full,
-                _ => return Err("preset must be fast, standard or full".to_owned()),
+                _ => return Err("preset must be fast, standard, or full".to_owned()),
             },
-            Some(_) => return Err("preset must be fast, standard or full".to_owned()),
+            Some(_) => return Err("preset must be fast, standard, or full".to_owned()),
         },
         import_only: import_only || !history,
         no_sketches: !flag(arguments, "sketches", true)?,
@@ -786,6 +857,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         no_memory_check: flag(arguments, "no_memory_check", false)?,
         no_verify: !flag(arguments, "verify", true)?,
         write_replay: false,
+        no_link_record: !flag(arguments, "link_record", true)?,
         replace: flag(arguments, "overwrite", false)?,
         no_clobber: false,
         solidcraft,
@@ -797,6 +869,13 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         project: search.project,
         search: search.also,
         copper: search.copper,
+        board_bodies: search.board_bodies,
+        layers: search.layers.clone(),
+        file_layers: Default::default(),
+        board_bodies_explicit: false,
+        board_mask: search.board_mask,
+        board_variant: search.board_variant.clone(),
+        models_dir: search.models_dir.clone(),
         part: None,
     })
 }
@@ -845,6 +924,7 @@ fn convert(arguments: &Arguments) -> Result<Value, String> {
         let program =
             std::env::current_exe().map_err(|err| format!("cannot find this program: {err}"))?;
         let job = crate::batch::Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input,
@@ -941,7 +1021,7 @@ fn convert_all(arguments: &Arguments) -> Result<Value, String> {
             key: optional("report_key")?.map(|key| crate::resolve_file(key, options.replace)),
         }),
         None if arguments.contains_key("report_salt") || arguments.contains_key("report_key") => {
-            return Err("report_salt and report_key need report_anon".to_owned())
+            return Err("report_salt and report_key need report_anon".to_owned());
         }
         None => None,
     };
@@ -1069,6 +1149,16 @@ mod tests {
                 mode.name()
             );
         }
+        for mode in ["standard", "file", "none"] {
+            let parsed = options(json!({"board_bodies": mode}).as_object().unwrap()).unwrap();
+            assert_eq!(parsed.board_bodies.name(), mode);
+            assert_eq!(parsed.part_search().board_bodies.name(), mode);
+            assert!(parsed
+                .to_args()
+                .windows(2)
+                .any(|p| p[0] == "--board-bodies" && p[1] == mode));
+        }
+        assert!(options(json!({"board_bodies": "box"}).as_object().unwrap()).is_err());
         let all = options(json!({"copper": "all"}).as_object().unwrap()).unwrap();
         assert_eq!(all.copper, dutchman_core::CopperLayers::All);
         assert_eq!(all.part_search().copper, dutchman_core::CopperLayers::All);
@@ -1450,8 +1540,8 @@ fn diagnostic_schema(name: &str) -> &'static str {
 
 fn diagnostic_tools() -> Vec<Value> {
     [
-        ("extract_repro", "Cut, prove and shrink a private bundle locally without narrowing. Nothing is sent.", vec!["input", "out"]),
-        ("verify_repro", "Replay a saved bundle locally. Returns sizes, manifest and reproduction status only.", vec!["folder"]),
+        ("extract_repro", "Cut, prove, and shrink a private bundle locally without narrowing. Nothing is sent.", vec!["input", "out"]),
+        ("verify_repro", "Replay a saved bundle locally. Returns sizes, manifest, and reproduction status only.", vec!["folder"]),
         ("diagnose", "Rank numbered parts locally under time and memory limits.", vec!["input", "out"]),
         ("diagnose_narrow", "Resume automatic narrowing, returning the anonymous signature and rebuild recipe.", vec!["input", "out"]),
         ("convert_part", "Try one numbered part, optionally with neighbors; discard the converted geometry.", vec!["input", "part"]),
@@ -1479,7 +1569,7 @@ fn diagnostic_tools() -> Vec<Value> {
             properties.insert("memory_mb".into(),json!({"type":"integer","minimum":256,"description":"Alias of memory_limit_mb; choose one."}));
         }
         if name == "diagnose" { properties.insert("narrow".into(),json!({"type":"boolean","default":false})); }
-        json!({"name": name, "description": format!("{description} Results carry no names, paths or geometry."),
+        json!({"name": name, "description": format!("{description} Results carry no names, paths, or geometry."),
             "inputSchema": {"type": "object", "properties": properties, "required": required, "additionalProperties": false}})
     }).collect()
 }
@@ -1634,5 +1724,44 @@ mod bundle_tools_tests {
         );
         assert!(response.is_some());
         assert!(!format!("{response:?}").contains("design-name"));
+    }
+}
+
+#[cfg(test)]
+mod board_mask_variant_tests {
+    use super::*;
+    #[test]
+    fn worker_args_include_board_choices() {
+        let opts = options(
+            serde_json::json!({"board_mask":"flat","board_variant":"Assembly A"})
+                .as_object()
+                .unwrap(),
+        )
+        .unwrap();
+        let args = opts.to_args();
+        assert!(args
+            .windows(2)
+            .any(|p| p[0] == "--board-mask" && p[1] == "flat"));
+        assert!(args
+            .windows(2)
+            .any(|p| p[0] == "--board-variant" && p[1] == "Assembly A"));
+    }
+}
+
+#[cfg(test)]
+mod pace_options_tests {
+    #[test]
+    fn mcp_pace_reaches_fetch_options_without_network() {
+        let args = serde_json::json!({"document_url": "synthetic", "min_interval": 1.25});
+        let options = super::onshape_fetch_options(args.as_object().unwrap()).unwrap();
+        assert_eq!(options.min_interval, 1.25);
+        for value in [
+            serde_json::json!(-1),
+            serde_json::json!(601),
+            serde_json::json!("slow"),
+        ] {
+            let args = serde_json::json!({"document_url": "synthetic", "min_interval": value});
+            assert!(super::onshape_fetch_options(args.as_object().unwrap()).is_err());
+        }
     }
 }

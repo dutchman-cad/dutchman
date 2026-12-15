@@ -1,5 +1,6 @@
 """Run the workflow's ARM retry gate against recorded job outcomes."""
 import os
+import itertools
 import re
 from pathlib import Path
 import subprocess
@@ -83,20 +84,22 @@ class ArmRetryTests(unittest.TestCase):
         for first in ("success", "failure", "cancelled", "skipped"):
             for cancelled in (False, True):
                 for event in ("merge_group", "pull_request", "push", "schedule", "workflow_dispatch"):
-                    for code in ("true", "false"):
+                    for code, window in itertools.product(("true", "false"), ("", "1")):
                         expression = condition
                         values = {"always()": True, "cancelled()": cancelled,
+                                  "vars.RELEASE_WINDOW": window,
                                   "github.event_name": event, "needs.changes.outputs.code": code,
                                   "needs.changes.outputs.full": str(event not in ("merge_group", "pull_request")).lower(),
                                   "needs.test-arm.result": first}
                         for key, value in values.items():
                             expression = expression.replace(key, repr(value))
                         expression = re.sub(r"!(?!=)", "not ", expression.replace("&&", "and").replace("||", "or"))
-                        with self.subTest(first=first, cancelled=cancelled, event=event, code=code):
+                        with self.subTest(first=first, cancelled=cancelled, event=event, code=code, window=window):
                             self.assertEqual(
                                 eval(expression, {"__builtins__": {}}),
                                 not cancelled and event not in ("pull_request", "merge_group") and code == "true"
-                                and first in ("failure", "cancelled"),
+                                and first in ("failure", "cancelled")
+                                and not (event == "schedule" and window == "1"),
                             )
 
     def test_every_merge_group_runner_job_has_an_explicit_timeout(self):

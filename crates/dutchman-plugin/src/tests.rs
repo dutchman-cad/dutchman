@@ -301,7 +301,7 @@ fn all_conversion_results_use_the_desktop_words() {
             check,
             features: Vec::new(),
         });
-        let host = crate::report::host(&report);
+        let host = crate::report::host(&report, false);
         assert_eq!(host["summary"], expected);
         assert_eq!(host["details"]["result"], expected);
     }
@@ -324,9 +324,11 @@ fn manifest_entries_reference_the_packaged_ship_icon() {
 #[test]
 fn manifest_tells_people_where_to_open_files() {
     let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+    // SolidCraft 0.52 refuses to install a plugin whose description is over 240 printable characters.
+    assert!(manifest["description"].as_str().unwrap().chars().count() <= 240);
     assert_eq!(
         manifest["description"],
-        "Open Fusion, Inventor, SolidWorks or FreeCAD files with File > Open. Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case."
+        "Open Fusion, Inventor, SolidWorks, Solid Edge, and FreeCAD files and designs exported from Onshape with the Dutchman app or CAD Lifeboat, with File > Open. In active development, provided as is: keep a copy of your designs."
     );
 }
 
@@ -341,7 +343,7 @@ fn loss_rows_keep_readable_feature_names_and_match_desktop_counts() {
         "FusionAssetName[Active]/Breps.BlobParts/opaque is not supported yet",
     );
     report.push(Severity::Dropped, "Hole1", "Hole left out");
-    let host = crate::report::host(&report);
+    let host = crate::report::host(&report, false);
     assert_eq!(
         host["summary"],
         "Converted; Losses: 1 Info, 1 Degraded, 1 Dropped"
@@ -364,6 +366,8 @@ fn failures_keep_a_readable_part_name_without_its_folders() {
 fn folder_refusal_names_the_grant_and_its_purpose() {
     assert!(crate::notice::needs_part_folder("Frame.IAM"));
     assert!(crate::notice::needs_part_folder("rig.sldasm"));
+    assert!(crate::notice::needs_part_folder("gearbox.asm"));
+    assert!(!crate::notice::needs_part_folder("plate.par"));
     assert!(!crate::notice::needs_part_folder("bracket.ipt"));
     assert!(!crate::notice::needs_part_folder("arm.f3z"));
     let text = crate::notice::folder_access("rig.sldasm", "Input folder only");
@@ -451,6 +455,103 @@ fn manifest() -> Value {
     serde_json::from_str(include_str!("../plugin.json")).unwrap()
 }
 
+// SolidCraft uses this manifest version in the import dialog's about line.
+#[test]
+fn dialog_manifest_version_matches_the_built_crate() {
+    assert_eq!(manifest()["version"], env!("CARGO_PKG_VERSION"));
+}
+
+const PLATE: &[u8] =
+    include_bytes!("../../dutchman-core/tests/fixtures/onshape-plate-fillet.onshape-bundle");
+const CUSTOM: &[u8] =
+    include_bytes!("../../dutchman-core/tests/fixtures/onshape-unsupported.onshape-bundle");
+
+fn convert_bundle(name: &str, bytes: &'static [u8]) -> (Vec<u8>, Value) {
+    let (design, report) = convert(
+        name,
+        Options::default(),
+        &|_, _| Ok(bytes.into()),
+        &|_, _| None,
+        None,
+    )
+    .unwrap();
+    (design, serde_json::from_str(&report).unwrap())
+}
+
+#[test]
+fn downloaded_onshape_bundles_open_offline_with_the_reader_losses() {
+    for (name, bytes) in [
+        ("plate.onshape-bundle", PLATE),
+        ("custom.onshape-bundle", CUSTOM),
+    ] {
+        let (design, report) = convert_bundle(name, bytes);
+        let document = document(&design);
+        assert!(
+            !document["features"].as_array().unwrap().is_empty(),
+            "{name}"
+        );
+        // Every loss the Onshape reader reports reaches the plugin's report, as with
+        // `dutchman convert`.
+        let mut read = dutchman_core::Report::default();
+        dutchman_core::read_bytes(
+            dutchman_core::Format::OnshapeBundle,
+            Path::new(name),
+            bytes,
+            &mut read,
+        )
+        .unwrap();
+        let reasons: Vec<&str> = report["details"]["losses"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|loss| loss["reason"].as_str())
+            .collect();
+        for loss in read.losses() {
+            assert!(
+                reasons.iter().any(|reason| reason.contains(&loss.detail)),
+                "{name}: {} missing from {report:#}",
+                loss.detail
+            );
+        }
+    }
+    let (_, report) = convert_bundle("custom.onshape-bundle", CUSTOM);
+    assert!(
+        report.to_string().contains("onshape/history.not-supported"),
+        "{report:#}"
+    );
+}
+
+#[test]
+fn a_file_that_is_not_an_onshape_bundle_gets_a_plain_refusal() {
+    let error = convert(
+        "plate.onshape-bundle",
+        Options::default(),
+        &|_, _| Ok(CUBE.into()),
+        &|_, _| None,
+        None,
+    )
+    .unwrap_err();
+    let text = crate::notice::failure_in("plate.onshape-bundle", &error);
+    let lower = text.to_lowercase();
+    assert!(
+        !lower.contains("corrupt") && !lower.contains("invalid"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_manifest_asks_for_no_network_access() {
+    let manifest = manifest();
+    let permissions: Vec<_> = manifest["runtime"]["permissions"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .cloned()
+        .collect();
+    assert_eq!(permissions, ["input_folder"]);
+    assert!(!manifest.to_string().to_lowercase().contains("network"));
+}
+
 #[test]
 fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
     let manifest = manifest();
@@ -469,7 +570,19 @@ fn manifest_registers_one_importer_for_every_format_dutchman_reads() {
         .collect();
     assert_eq!(
         extensions,
-        ["f3d", "f3z", "ipt", "iam", "sldprt", "sldasm", "fcstd"]
+        [
+            "f3d",
+            "f3z",
+            "ipt",
+            "iam",
+            "sldprt",
+            "sldasm",
+            "par",
+            "psm",
+            "asm",
+            "fcstd",
+            "onshapebundle"
+        ]
     );
     // Each registered extension is a file the plugin converts, and the other way round.
     for extension in &extensions {
@@ -525,7 +638,8 @@ fn manifest_names_the_oldest_solidcraft_that_serves_what_it_uses() {
     assert!(parts.iter().all(|p| p.parse::<u32>().is_ok()), "{minimum}");
     // Importer support (#20425) first shipped in SolidCraft 0.50.0; 0.49.1 lacks it.
     let numbers: Vec<u32> = parts.iter().map(|p| p.parse().unwrap()).collect();
-    assert!(numbers >= vec![0, 50, 0], "{minimum}");
+    // The static `craft:host/limits` import (capability `host@0.1`) first shipped in 0.52.0.
+    assert!(numbers >= vec![0, 52, 0], "{minimum}");
     let capabilities: Vec<_> = manifest["capabilities"]
         .as_array()
         .unwrap()
@@ -540,6 +654,7 @@ fn manifest_names_the_oldest_solidcraft_that_serves_what_it_uses() {
             "evaluate@0.2",
             "folders@0.1",
             "formats@0.2",
+            "host@0.1",
             "user-storage@0.1"
         ]
     );
@@ -555,13 +670,18 @@ fn only_the_three_dialog_options_are_saved_and_offered() {
         include_hidden_bodies: true,
         parts_folder: Some("/a/folder/that/is/not/saved".into()),
     };
-    let saved = encode(&options);
+    let saved = encode(&options, "f3d", None);
     assert_eq!(
         serde_json::from_str::<Value>(&saved).unwrap(),
-        serde_json::json!({"editable_history":false,"up_axis":"stand_up","include_hidden_bodies":true})
+        serde_json::json!({
+            "editable_history": false, "up_axis": "stand_up", "include_hidden_bodies": true,
+            "formats": {"fusion": {
+                "editable_history": false, "up_axis": "stand_up", "include_hidden_bodies": true
+            }}
+        })
     );
     // What is saved comes back as the form's defaults, and the manifest offers every one.
-    let offered: Value = serde_json::from_str(&field_defaults(Some(&saved))).unwrap();
+    let offered: Value = serde_json::from_str(&field_defaults(Some(&saved), "f3d")).unwrap();
     let schema = &manifest()["runtime"]["entries"][0]["input_schema"]["properties"];
     for (field, default) in [
         ("editable_history", serde_json::json!(false)),
@@ -572,14 +692,15 @@ fn only_the_three_dialog_options_are_saved_and_offered() {
         assert!(schema.get(field).is_some());
     }
     assert!(offered["fields"].get(crate::PARTS_FOLDER).is_none());
+    let stored: Value = serde_json::from_str(&saved).unwrap();
     assert!(
-        serde_json::from_str::<Options>(&saved).is_ok(),
+        serde_json::from_str::<Options>(&stored["formats"]["fusion"].to_string()).is_ok(),
         "stored options are valid options"
     );
     // The automatic axis, the default, is saved and offered like the others.
-    let automatic = encode(&Options::default());
+    let automatic = encode(&Options::default(), "ipt", None);
     assert_eq!(
-        serde_json::from_str::<Value>(&field_defaults(Some(&automatic))).unwrap()["fields"]
+        serde_json::from_str::<Value>(&field_defaults(Some(&automatic), "ipt")).unwrap()["fields"]
             ["up_axis"]["default"],
         "auto"
     );
@@ -591,14 +712,98 @@ fn only_the_three_dialog_options_are_saved_and_offered() {
         Some("{}"),
         Some(r#"{"up_axis":"left"}"#),
     ] {
-        assert_eq!(field_defaults(stored), r#"{"fields":{}}"#, "{stored:?}");
+        assert_eq!(
+            field_defaults(stored, "f3d"),
+            r#"{"fields":{}}"#,
+            "{stored:?}"
+        );
     }
     assert_eq!(
-        field_defaults(Some(
-            r#"{"editable_history":"yes","include_hidden_bodies":false}"#
-        )),
+        field_defaults(
+            Some(r#"{"editable_history":"yes","include_hidden_bodies":false}"#),
+            "f3d"
+        ),
         r#"{"fields":{"include_hidden_bodies":{"default":false}}}"#
     );
+}
+
+#[test]
+fn options_are_remembered_for_each_format_separately() {
+    use crate::settings::{encode, field_defaults, format_key};
+    let fusion = Options {
+        editable_history: false,
+        ..Options::default()
+    };
+    let inventor = Options {
+        up_axis: crate::UpAxis::StandUp,
+        include_hidden_bodies: true,
+        ..Options::default()
+    };
+    // An Inventor import after a Fusion one keeps both formats' choices.
+    let after_fusion = encode(&fusion, "F3D", None);
+    let both = encode(&inventor, "iam", Some(&after_fusion));
+    let defaults = |extension: &str| -> Value {
+        serde_json::from_str(&field_defaults(Some(&both), extension)).unwrap()
+    };
+    assert_eq!(
+        defaults("f3z")["fields"],
+        serde_json::json!({
+            "editable_history": {"default": false},
+            "include_hidden_bodies": {"default": false},
+            "up_axis": {"default": "auto"}
+        })
+    );
+    assert_eq!(
+        defaults("ipt")["fields"],
+        serde_json::json!({
+            "editable_history": {"default": true},
+            "include_hidden_bodies": {"default": true},
+            "up_axis": {"default": "stand_up"}
+        })
+    );
+    // A format with no choices of its own is offered the latest choice (Inventor's here).
+    assert_eq!(defaults("sldprt")["fields"], defaults("iam")["fields"]);
+    // So is a file of a format Dutchman does not know, or no file at all.
+    assert_eq!(defaults("")["fields"], defaults("iam")["fields"]);
+    // Damaged earlier settings are dropped instead of failing the save.
+    let fresh = encode(&fusion, "fcstd", Some("not json"));
+    assert_eq!(
+        serde_json::from_str::<Value>(&fresh).unwrap()["formats"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .collect::<Vec<_>>(),
+        ["freecad"]
+    );
+    // Every extension the manifest registers belongs to a format.
+    for extension in manifest()["runtime"]["entries"][0]["extensions"]
+        .as_array()
+        .unwrap()
+    {
+        assert!(
+            format_key(extension.as_str().unwrap()).is_some(),
+            "{extension}"
+        );
+    }
+}
+
+#[test]
+fn parts_folder_is_shown_only_for_files_that_can_have_parts() {
+    let folder =
+        &manifest()["runtime"]["entries"][0]["input_schema"]["properties"][crate::PARTS_FOLDER];
+    assert_eq!(
+        folder["x-solidcraft-visible-when"],
+        serde_json::json!({"file": "extension", "in": ["iam", "sldasm", "asm", "f3d", "f3z"]})
+    );
+    // The other options apply to every format and carry no condition.
+    for field in ["editable_history", "up_axis", "include_hidden_bodies"] {
+        assert!(
+            manifest()["runtime"]["entries"][0]["input_schema"]["properties"][field]
+                .get("x-solidcraft-visible-when")
+                .is_none(),
+            "{field}"
+        );
+    }
 }
 
 #[test]
@@ -620,4 +825,335 @@ fn picked_folder_refusal_names_its_own_grant_and_not_the_install_grant() {
             ["title"],
         "Folder with the parts"
     );
+}
+
+/// `std::time::Instant::now()` panics on wasm32-unknown-unknown, where the plugin runs. History
+/// inference and the host check read it and the guest hit `unreachable` on a large Fusion design
+/// (#1243).
+/// Code on the plugin's path takes its clock from `dutchman_core::time`; the few uses left are
+/// command-line-only (the SolidCraft CLI runner, version probing, and a test).
+#[test]
+fn the_plugin_path_never_reads_the_std_clock() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let native_only = [
+        "dutchman-core/src/time.rs",
+        "dutchman-core/src/package.rs",
+        // Runs a board module as a process, which the plugin cannot start.
+        "dutchman-core/src/module.rs",
+        // Compiled out on wasm.
+        "dutchman-solidcraft/src/drawing.rs",
+        "dutchman-solidcraft/src/compare.rs",
+        "dutchman-solidcraft/src/version_cache.rs",
+    ];
+    let mut found = Vec::new();
+    let mut folders = vec![
+        root.join("dutchman-core/src"),
+        root.join("dutchman-solidcraft/src"),
+    ];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                folders.push(path);
+                continue;
+            }
+            let relative = path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/");
+            if !relative.ends_with(".rs") || native_only.contains(&relative.as_str()) {
+                continue;
+            }
+            for (number, line) in std::fs::read_to_string(&path).unwrap().lines().enumerate() {
+                let code = line.split("//").next().unwrap_or("");
+                // The CLI runner stages a file and starts a process: it never runs in the guest.
+                let cli = relative == "dutchman-solidcraft/src/evaluator.rs"
+                    && code.contains("let deadline = std::time::Instant::now() + timeout;");
+                if code.contains("std::time::") && code.contains("Instant") && !cli {
+                    found.push(format!("{relative}:{}", number + 1));
+                }
+            }
+        }
+    }
+    assert!(
+        found.is_empty(),
+        "use dutchman_core::time::Instant, which never panics on wasm32: {found:?}"
+    );
+}
+
+#[test]
+fn plugin_dialog_catalog_selects_german_without_changing_options() {
+    use crate::settings::field_updates;
+    let saved = r#"{"editable_history":false,"up_axis":"as_is","include_hidden_bodies":true}"#;
+    for locale in ["de", "de-DE", "de_AT", "DE-ch"] {
+        let context = serde_json::json!({"locale":locale,"values":{},"file":{}}).to_string();
+        let patch: Value = serde_json::from_str(&field_updates(Some(saved), &context)).unwrap();
+        assert_eq!(
+            patch["fields"]["editable_history"]["title"],
+            "Bearbeitbaren Verlauf beibehalten"
+        );
+        assert_eq!(patch["fields"]["editable_history"]["default"], false);
+        assert_eq!(patch["fields"]["up_axis"]["default"], "as_is");
+        assert_eq!(patch["fields"]["include_hidden_bodies"]["default"], true);
+        assert_eq!(patch["fields"]["up_axis"]["oneOf"][0]["const"], "auto");
+        assert!(patch["fields"]["parts_folder"].get("default").is_none());
+    }
+    for context in [
+        "{}",
+        "null",
+        "broken",
+        r#"{"locale":42}"#,
+        r#"{"locale":"fr-FR"}"#,
+        r#"{"locale":"en-US"}"#,
+        r#"{"locale":"deutsch"}"#,
+    ] {
+        assert_eq!(
+            field_updates(Some(saved), context),
+            crate::settings::field_defaults(Some(saved), "")
+        );
+    }
+}
+
+#[test]
+fn translated_dialog_keeps_the_selected_formats_saved_options() {
+    use crate::settings::{encode, field_updates};
+    let fusion = Options {
+        editable_history: false,
+        up_axis: crate::UpAxis::AsIs,
+        include_hidden_bodies: true,
+        ..Options::default()
+    };
+    let saved = encode(&fusion, "f3d", None);
+    let saved = encode(&Options::default(), "ipt", Some(&saved));
+    for locale in ["de-DE", "en-US"] {
+        for extension in ["f3d", "ipt", "unknown"] {
+            let context = serde_json::json!({
+                "locale": locale, "file": {"extension": extension}
+            })
+            .to_string();
+            let patch: Value =
+                serde_json::from_str(&field_updates(Some(&saved), &context)).unwrap();
+            let defaults: Value =
+                serde_json::from_str(&crate::settings::field_defaults(Some(&saved), extension))
+                    .unwrap();
+            for field in ["editable_history", "up_axis", "include_hidden_bodies"] {
+                assert_eq!(
+                    patch["fields"][field]["default"],
+                    defaults["fields"][field]["default"]
+                );
+            }
+            if locale == "de-DE" {
+                assert_eq!(patch["fields"]["up_axis"]["title"], "Aufwärtsachse");
+            }
+        }
+    }
+}
+
+#[test]
+fn plugin_catalogs_cover_manifest_text_and_preserve_choice_values() {
+    let manifest: Value = serde_json::from_str(include_str!("../plugin.json")).unwrap();
+    let english: Value = serde_json::from_str(include_str!("../locales/en.json")).unwrap();
+    let german: Value = serde_json::from_str(include_str!("../locales/de.json")).unwrap();
+    assert_eq!(english["description"], manifest["description"]);
+    assert!(german["description"]
+        .as_str()
+        .is_some_and(|text| !text.is_empty()));
+    let fields = &manifest["runtime"]["entries"][0]["input_schema"]["properties"];
+    for (name, field) in fields.as_object().unwrap() {
+        for key in ["title", "description", "oneOf"] {
+            if let Some(text) = field.get(key) {
+                assert_eq!(&english["fields"][name][key], text);
+                assert!(german["fields"][name].get(key).is_some());
+            }
+        }
+    }
+    for (source, translated) in english["fields"]["up_axis"]["oneOf"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .zip(german["fields"]["up_axis"]["oneOf"].as_array().unwrap())
+    {
+        assert_eq!(source["const"], translated["const"]);
+    }
+}
+
+#[test]
+fn solid_edge_imports_reach_the_source_reader() {
+    // No native bytes are needed: a host read refusal proves the importer accepts the
+    // suffix and hands the file to the shared conversion path before decoding.
+    for extension in ["par", "psm", "asm", "PAR", "PSM", "ASM"] {
+        let name = format!("synthetic.{extension}");
+        let error = convert(
+            &name,
+            Options::default(),
+            &|path, limit| {
+                assert_eq!(path, Path::new(&name));
+                assert_eq!(limit, dutchman_core::MAX_INPUT_BYTES);
+                Err(dutchman_core::Error::Decode(
+                    "Synthetic host read refusal".into(),
+                ))
+            },
+            &|_, _| None,
+            None,
+        )
+        .unwrap_err();
+        assert!(matches!(error, dutchman_core::Error::Decode(ref message)
+            if message == "Synthetic host read refusal"));
+    }
+}
+
+/// Every moment the plugin is the limit says what it can't do, then "Use the Dutchman app" with
+/// the download link.
+fn says_use_the_app(text: &str) {
+    assert!(text.contains("Use the Dutchman app: "), "{text}");
+    assert!(text.contains(crate::preflight::DOWNLOAD), "{text}");
+}
+
+#[test]
+fn an_opened_onshape_download_says_the_app_fetches_onshape_with_or_without_keys() {
+    let (_, report) = convert_bundle("plate.onshape-bundle", PLATE);
+    let first = &report["items"][0];
+    assert_eq!(first["code"], "dutchman.app");
+    let line = first["message"].as_str().unwrap();
+    says_use_the_app(line);
+    assert!(
+        line.contains(".onshape-bundle file") && line.contains("already downloaded"),
+        "{line}"
+    );
+    assert!(
+        line.contains("can't download from Onshape or open an Onshape link"),
+        "{line}"
+    );
+    assert!(
+        line.contains("with or without an Onshape API key (CAD Lifeboat, no keys needed)"),
+        "{line}"
+    );
+    assert_eq!(report["details"]["use_the_dutchman_app"], line);
+    // A file that is not an Onshape download gets no such line.
+    let (_, cube) = convert(
+        "cube.f3d",
+        Options::default(),
+        &|_, _| Ok(CUBE.into()),
+        &|_, _| None,
+        None,
+    )
+    .unwrap();
+    assert!(!cube.contains("dutchman.app"), "{cube}");
+}
+
+#[test]
+fn a_design_with_missing_parts_says_the_plugin_cannot_fetch_them() {
+    for inserted in [false, true] {
+        let mut report = dutchman_core::Report::default();
+        if inserted {
+            report.record_missing_inserted_designs(&["Washer".into()]);
+        } else {
+            report.record_missing_links(&["Bolt".into()]);
+        }
+        let host = crate::report::host(&report, false);
+        assert!(host["summary"].as_str().unwrap().starts_with("Incomplete."));
+        let first = &host["items"][0];
+        assert_eq!(first["title"], "Use the Dutchman app");
+        let line = first["message"].as_str().unwrap();
+        says_use_the_app(line);
+        assert!(
+            line.contains("can't look for or download the missing parts"),
+            "{line}"
+        );
+        assert!(line.contains("Fusion and Google Drive links"), "{line}");
+        assert!(host.to_string().contains("Use the Dutchman app"));
+    }
+}
+
+#[test]
+fn the_app_line_survives_a_report_trimmed_to_fit_the_host() {
+    let mut report = dutchman_core::Report::default();
+    report.record_missing_links(&["Bolt".into()]);
+    for n in 0..6000 {
+        report.push(
+            dutchman_core::Severity::Dropped,
+            format!("Feature{n}"),
+            "x".repeat(300),
+        );
+    }
+    let text = crate::report::encode(&report, false).unwrap();
+    assert!(text.len() <= crate::MAX_REPORT_BYTES);
+    let report: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(report["items"][0]["code"], "dutchman.app");
+    says_use_the_app(report["items"][0]["message"].as_str().unwrap());
+}
+
+#[test]
+fn files_the_plugin_does_not_open_say_what_the_app_opens() {
+    use dutchman_core::Error;
+    let mut seen = Vec::new();
+    for (name, error, expect) in [
+        (
+            "part.step",
+            Error::NotSupportedYet {
+                format: dutchman_core::Format::Step,
+            },
+            "opens only Fusion, Inventor, SolidWorks, and FreeCAD files and downloaded Onshape files, one file at a time",
+        ),
+        (
+            "design.url",
+            Error::UnknownFormat {
+                path: "design.url".into(),
+            },
+            "can't open a link or download anything",
+        ),
+        (
+            "board.kicad_pcb",
+            Error::NotSupportedYet {
+                format: dutchman_core::Format::ModuleBoard,
+            },
+            "can't open circuit boards",
+        ),
+        (
+            "folder.zip",
+            Error::UnknownFormat {
+                path: "folder.zip".into(),
+            },
+            "whole folders, and batches",
+        ),
+    ] {
+        let text = crate::notice::failure_in(name, &error);
+        says_use_the_app(&text);
+        assert!(text.contains(expect), "{name}: {text}");
+        seen.push(text);
+    }
+    assert!(seen[1].contains("Onshape, Fusion, and Google Drive links"));
+    assert!(seen[2].contains("electronics boards"));
+}
+
+#[test]
+fn a_file_or_result_over_the_plugin_size_says_use_the_app() {
+    use dutchman_core::Error;
+    let too_large = Error::TooLarge {
+        path: "big.f3d".into(),
+        bytes: 2 << 30,
+        limit: 1 << 30,
+    };
+    let result =
+        Error::Encode("Converted design exceeds 256 MiB; convert fewer parts at once".into());
+    for error in [too_large, result] {
+        let text = crate::notice::failure_in("big.f3d", &error);
+        says_use_the_app(&text);
+        assert!(
+            text.contains("can't take a file or a result this large"),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_folder_says_the_app_reads_folders_itself() {
+    for text in [
+        crate::notice::folder_access("rig.sldasm", "Input folder only"),
+        crate::notice::parts_folder_access("rig.sldasm", "no approved directory"),
+    ] {
+        says_use_the_app(&text);
+        assert!(text.contains("SolidCraft said:"), "{text}");
+    }
 }

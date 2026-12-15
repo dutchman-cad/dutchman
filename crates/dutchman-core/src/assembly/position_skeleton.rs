@@ -187,7 +187,9 @@ fn level<'a>(
                     source_file: None,
                     assembly: None,
                     source_step: None,
+                    configuration_geometry: Default::default(),
                     merge_bodies: false,
+                    openscad: None,
                 });
                 inner.placements.push(Placement {
                     unproven: false,
@@ -210,7 +212,9 @@ fn level<'a>(
             source_file: None,
             assembly: inner,
             source_step: None,
+            configuration_geometry: Default::default(),
             merge_bodies: false,
+            openscad: None,
         });
         assembly.placements.push(Placement {
             unproven: false,

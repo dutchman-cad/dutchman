@@ -261,7 +261,7 @@ fn input_state_body(
 /// stores the slots it affected: a slot names the one body whose creating feature affected
 /// exactly that slot. Any slot that is not held, repeated, or matched by other than one named
 /// body leaves the whole selection unresolved.
-fn slot_bodies(
+pub(super) fn slot_bodies(
     source: &Value,
     held: &[Value],
     selection: &Value,
@@ -615,19 +615,27 @@ const TOPOLOGY: [&str; 8] = [
 /// Most vertices looked at to place a body on one side of a plane.
 const VERTEX_LIMIT: usize = 100_000;
 
-/// The positions of a body's vertices, in its own frame; `None` when the body is moved by a
-/// transform of its own, or its topology does not reach its vertices.
+/// The positions of a body's vertices, placed by the body's own transform when it has one;
+/// `None` when that transform is not a 3x4 matrix, or the body's topology does not reach its
+/// vertices.
 fn vertices(ctx: &Context, body: &str) -> Option<Vec<[f64; 3]>> {
-    let row = ctx.row("bodies", body)?;
-    if row.get("transform").is_some_and(|t| !t.is_null()) {
-        return None;
+    let body_row = ctx.row("bodies", body)?;
+    if let Some(transform) = body_row.get("transform").filter(|t| !t.is_null()) {
+        let rows = transform.as_array()?;
+        if rows.len() != 3
+            || rows
+                .iter()
+                .any(|r| r.as_array().is_none_or(|r| r.len() != 4))
+        {
+            return None;
+        }
     }
     let mut seen = std::collections::BTreeSet::new();
-    let mut queue = vec![row];
+    let mut queue = vec![body_row];
     let mut points = Vec::new();
     while let Some(row) = queue.pop() {
         if let Some(position) = super::sketch::v3(row.get("position")) {
-            points.push(position);
+            points.push(super::faces::placed(body_row, position)?);
         }
         let mut refs = Vec::new();
         strings(row, &mut refs);
@@ -718,6 +726,75 @@ fn consumed_target(
     super::base::import_consumed(source, target, ctx)
 }
 
+/// Partition historical input faces by an earlier datum plane, or by the plane of flat input
+/// faces with the tool surface extended, without removing material.
+/// A single named body scopes the picks; final-body selections cannot stand in for input faces.
+pub(super) fn split_face(
+    source: &Value,
+    definition: &Value,
+    ctx: &mut Context,
+) -> Result<Value, String> {
+    if !crate::VersionGate::SplitFaceHistory.supported(ctx.target_version) {
+        return Err("splitting input faces needs SolidCraft 0.52 or newer; not supported yet on this target".to_owned());
+    }
+    if definition.pointer("/method/kind").and_then(Value::as_str) != Some("surface_intersection")
+        || definition
+            .pointer("/method/extend")
+            .and_then(Value::as_bool)
+            != Some(true)
+    {
+        return Err("splitting input faces requires a resolved surface intersection with an extended tool; other projection methods are not supported yet".to_owned());
+    }
+    let selection = definition.get("targets").unwrap_or(&Value::Null);
+    let points = match selection.get("kind").and_then(Value::as_str) {
+        Some("historical") => super::face_profile::interior_points(
+            source,
+            selection.get("value").unwrap_or(&Value::Null),
+            ctx,
+        )?,
+        Some("historical_partial") => {
+            return Err("some split input faces are not resolved yet".to_owned())
+        }
+        found => return Err(super::unsupported_selection("split input face", found)),
+    };
+    let names: std::collections::BTreeSet<_> =
+        ctx.named_bodies.iter().map(|(_, name)| name).collect();
+    let body = match names.into_iter().collect::<Vec<_>>().as_slice() {
+        [name] if !ctx.unnamed_bodies => (*name).clone(),
+        _ => return Err("its split faces are not on a unique earlier named body".to_owned()),
+    };
+    let tool = definition.get("tool").unwrap_or(&Value::Null);
+    let (origin, normal) = match tool.get("kind").and_then(Value::as_str) {
+        Some("plane") => {
+            let datum = tool
+                .pointer("/value/plane")
+                .and_then(Value::as_str)
+                .and_then(|id| ctx.planes.get(id))
+                .ok_or("its face splitting plane is not an earlier resolved datum plane")?;
+            let frame = super::datum::value(datum);
+            let origin =
+                v3(frame.get("origin")).ok_or("its face splitting plane is not placed")?;
+            let normal =
+                v3(frame.get("normal")).ok_or("its face splitting plane is not placed")?;
+            (origin, normal)
+        }
+        // The tool surface, extended, is the plane its flat faces lie on.
+        Some("faces") => face_tool(
+            source,
+            tool.get("value").unwrap_or(&Value::Null),
+            ctx,
+            "input faces",
+        )?,
+        _ => return Err("splitting input faces by tools other than one datum plane or flat faces is not supported yet".to_owned()),
+    };
+    let plane = plane(origin, normal)?;
+    let id = ctx.id();
+    Ok(
+        json!({"id": id, "name": name(source).map(str::to_owned).unwrap_or_else(|| format!("SplitFace{id}")),
+        "type": "split_face", "suppressed": false, "body": body, "faces": points, "plane": plane}),
+    )
+}
+
 /// Splits one body by a plane or coplanar input faces. SolidCraft keeps the body's name for the piece
 /// on the side the plane's normal points to and names the piece on the other side; the
 /// source's two result bodies are matched to them by the side their vertices lie on. When they
@@ -743,7 +820,13 @@ pub(super) fn split(
 /// body but not which body holds them, so only a planar face, whose surface extended is the
 /// plane, is mapped. Faces that are not coplanar and selections the source does not resolve
 /// to input faces are refused.
-fn face_tool(source: &Value, value: &Value, ctx: &Context) -> Result<([f64; 3], [f64; 3]), String> {
+/// `split` names what the tool splits, for the messages.
+fn face_tool(
+    source: &Value,
+    value: &Value,
+    ctx: &Context,
+    split: &str,
+) -> Result<([f64; 3], [f64; 3]), String> {
     let found = value.get("kind").and_then(Value::as_str);
     let selection = match found {
         Some("historical") => value.get("value").unwrap_or(&Value::Null),
@@ -770,8 +853,7 @@ fn face_tool(source: &Value, value: &Value, ctx: &Context) -> Result<([f64; 3], 
         let (origin, normal) = super::face_profile::coplanar_faces(source, selection, ctx)
             .map_err(|why| {
                 if why.contains("not planar") {
-                    "splitting a body by faces that do not lie on one plane is not supported yet"
-                        .to_owned()
+                    format!("splitting {split} by faces that do not lie on one plane is not supported yet")
                 } else {
                     why
                 }
@@ -781,7 +863,7 @@ fn face_tool(source: &Value, value: &Value, ctx: &Context) -> Result<([f64; 3], 
     }
     let (origin, normal) = super::face_profile::planar_face(source, selection, ctx).map_err(|why| {
         if why.contains("not planar") {
-            "splitting a body by a face that is not flat is not supported yet: the source does not say which body holds the face".to_owned()
+            format!("splitting {split} by a face that is not flat is not supported yet: the source does not say which body holds the face")
         } else {
             why
         }
@@ -815,7 +897,12 @@ fn split_bodies(source: &Value, definition: &Value, ctx: &mut Context) -> Result
                 .ok_or("its splitting plane is not placed")?;
             (origin, normal)
         }
-        Some("faces") => face_tool(source, tool.get("value").unwrap_or(&Value::Null), ctx)?,
+        Some("faces") => face_tool(
+            source,
+            tool.get("value").unwrap_or(&Value::Null),
+            ctx,
+            "a body",
+        )?,
         _ => return Err("its splitting tool is not resolved".to_owned()),
     };
     let plane = plane(origin, normal)?;

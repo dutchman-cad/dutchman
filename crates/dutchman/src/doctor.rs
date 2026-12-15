@@ -130,7 +130,7 @@ pub fn run(
             }
             digest.update(format!(
                 "{}:{index}:{:?}:{:?}:{:?}:{:?}",
-                env!("CARGO_PKG_VERSION"),
+                crate::BUILD_VERSION,
                 settings.options.to_args(),
                 settings.time_limit,
                 settings.memory_limit,
@@ -225,7 +225,8 @@ pub fn run(
     let reports = reports
         .into_inner()
         .map_err(|_| "Folder checks stopped unexpectedly.".to_owned())?;
-    let report = summarize(&reports, plan.problems.len(), workers, settings.memory);
+    let mut report = summarize(&reports, plan.problems.len(), workers, settings.memory);
+    crate::identity::add(&mut report);
     diagnose::write_file(
         &out.join("report.json"),
         &serde_json::to_vec_pretty(&report).map_err(|e| e.to_string())?,
@@ -548,6 +549,7 @@ mod tests {
     #[test]
     fn a_rerun_replaces_only_inside_its_own_folder() {
         let job = |output: &str| batch::Job {
+            checked_output: None,
             project_files: None,
             fallback: None,
             input: PathBuf::from("a.f3d"),
