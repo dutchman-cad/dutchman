@@ -896,6 +896,50 @@ mod tests {
     }
 
     #[test]
+    fn degenerate_conversion_reports_contain_only_finite_numbers() {
+        fn check(value: &Value) {
+            match value {
+                Value::Number(number) => assert!(number.as_f64().unwrap().is_finite()),
+                Value::Array(values) => values.iter().for_each(check),
+                Value::Object(fields) => fields.values().for_each(check),
+                _ => {}
+            }
+        }
+        let ratio = |numerator: f64, denominator: f64| numerator / denominator;
+        let undefined_ratio = ratio(0.0, 0.0);
+        for measurement in [0.0, undefined_ratio, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut written = cube();
+            written["bodies"][0]["volume_mm3"] = json!(measurement);
+            written["bodies"][0]["area_mm2"] = json!(measurement);
+            // A collapsed box has zero-length edges.
+            written["bodies"][0]["bbox"] = json!({"min":[0,0,0],"max":[0,0,0]});
+            let host = Host {
+                written,
+                parameter: measurement,
+            };
+            let mut report = Report::default();
+            let _outcome = compare_report(
+                &host,
+                DEFAULT_TIMEOUT,
+                b"written",
+                b"source",
+                Expected {
+                    solids: 1,
+                    ..Expected::default()
+                },
+                None,
+                &model(),
+                "check",
+                &mut report,
+            );
+            assert!(!report.verification_checks().is_empty());
+            let encoded = serde_json::to_string(report.verification_checks()).unwrap();
+            let decoded: Value = serde_json::from_str(&encoded).unwrap();
+            check(&decoded);
+        }
+    }
+
+    #[test]
     fn parameters_without_comparable_mapped_values_do_not_request_replay() {
         #[derive(Debug)]
         struct NoParameterReplay;

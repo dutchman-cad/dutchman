@@ -324,6 +324,12 @@ fn put(row: &mut Value, key: &str, value: Value) {
     }
 }
 
+// Keep non-finite derived measurements out of the report without changing the
+// values used to rank bodies or detect findings.
+fn finite_measurement(value: Option<f64>) -> Option<f64> {
+    value.filter(|value| value.is_finite())
+}
+
 fn relative(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     a.zip(b)
         .map(|(a, b)| (a - b).abs() / a.abs().max(b.abs()).max(1e-6))
@@ -410,8 +416,8 @@ fn compare_values(source: &Value, reference: &Value) -> Result<Value, ()> {
             put(
                 &mut row,
                 "differences",
-                json!({"volume_relative": volume, "area_relative": area,
-                "bbox_max_mm": box_error, "placement_mm": moved,
+                json!({"volume_relative": finite_measurement(volume), "area_relative": finite_measurement(area),
+                "bbox_max_mm": finite_measurement(box_error), "placement_mm": finite_measurement(moved),
                 "faces": body.faces.zip(want.faces).map(|(a,b)| a.abs_diff(b))}),
             );
             if body.volume.is_none()
@@ -470,6 +476,49 @@ mod tests {
         json!({"name": "private", "volume_mm3": volume, "area_mm2": 600.0,
             "bbox": {"min": [x,0,0], "max": [x+10.0,10,10]}, "faces": 6})
     }
+    fn assert_finite_numbers(value: &Value) {
+        match value {
+            Value::Number(number) => assert!(number.as_f64().unwrap().is_finite()),
+            Value::Array(values) => values.iter().for_each(assert_finite_numbers),
+            Value::Object(fields) => fields.values().for_each(assert_finite_numbers),
+            _ => {}
+        }
+    }
+
+    #[test]
+    fn degenerate_comparison_reports_contain_only_finite_numbers() {
+        for (source_volume, reference_volume) in [
+            (0.0, 0.0),
+            (f64::MAX, -f64::MAX),
+            (f64::NAN, f64::INFINITY),
+            (f64::NEG_INFINITY, 0.0),
+        ] {
+            let body = |volume| json!({
+                "volume_mm3": volume, "area_mm2": volume,
+                "bbox": {"min": [0,0,0], "max": [0,0,0]}, "edges": 1
+            });
+            let report = compare_values(
+                &json!({"bodies": [body(source_volume)]}),
+                &json!({"bodies": [body(reference_volume)]}),
+            )
+            .unwrap();
+            let text = serde_json::to_string(&report).unwrap();
+            let decoded: Value = serde_json::from_str(&text).unwrap();
+            assert_finite_numbers(&decoded);
+            let differences = &decoded["parts"][0]["differences"];
+            if source_volume == 0.0 {
+                assert_eq!(differences["volume_relative"], 0.0);
+            } else {
+                assert!(differences["volume_relative"].is_null());
+                assert!(differences["area_relative"].is_null());
+            }
+        }
+        for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            assert_eq!(finite_measurement(Some(value)), None);
+        }
+        assert_eq!(finite_measurement(Some(0.25)), Some(0.25));
+    }
+
     #[test]
     fn matches_reordered_geometry_and_flags_moved_body_worst_first() {
         let result = compare_values(
