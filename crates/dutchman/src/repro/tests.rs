@@ -447,7 +447,10 @@ fn repro_written_kit_shares_only_anonymous_structure() {
     finish_kit(&input, &kit, false, &failure, &narrowed, model.source_file).unwrap();
     let text = std::fs::read_to_string(kit.join("anonymous.json")).unwrap();
     let anonymous: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(anonymous["failure"]["findings"], json!({"parameter_domain": 1}));
+    assert_eq!(
+        anonymous["failure"]["findings"],
+        json!({"parameter_domain": 1})
+    );
     assert_eq!(anonymous["narrowing"]["path"], json!(narrowed.path));
     assert_eq!(anonymous["retained_unit_kinds"], narrowed.kinds);
     for private in [
