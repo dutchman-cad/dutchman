@@ -68,13 +68,13 @@ class Changelog(unittest.TestCase):
                 self.assertIn(heading, str(caught.exception))
 
     def test_check_rejects_bad_fragment_names(self):
-        for name in ("Upper.md", "under_score.md", "version-0.61.md", "two--hyphens.md",
+        for name in ("Upper.md", "under_score.md", "two--hyphens.md",
                      "-leading.md", "trailing-.md", ".hidden.md", "notes.txt", "shout.MD",
                      "no-suffix"):
             with self.subTest(name=name):
                 path = self.root / "changelog.d" / name
                 path.write_text("### Docs\n\n- Guide.\n", encoding="utf-8")
-                with self.assertRaisesRegex(ValueError, "kebab-case") as caught:
+                with self.assertRaisesRegex(ValueError, "single hyphens or dots") as caught:
                     CHANGELOG.check(self.root)
                 self.assertIn(name, str(caught.exception))
                 path.unlink()

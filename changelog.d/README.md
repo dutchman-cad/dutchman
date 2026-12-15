@@ -2,8 +2,8 @@
 
 For each change, add `changelog.d/<short-slug>.md` instead of editing `CHANGELOG.md`.
 Use a distinct, descriptive filename so parallel pull requests can add changes independently.
-Filenames are lowercase kebab-case (letters, digits, and single hyphens) ending in `.md`; write
-a version such as 0.61 as `0-61`. No two fragments may carry the same bullet text.
+Filenames are lowercase letters and digits, separated by single hyphens or dots, ending in `.md`
+(such as `solidcraft-0.64.md`). No two fragments may carry the same bullet text.
 The first line is `### <Heading>`, followed by a blank line and one or more `- ` bullet items.
 Wrap at about 95 columns, indent continuations by two spaces, and use Oxford commas.
 For example:

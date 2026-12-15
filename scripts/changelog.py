@@ -19,7 +19,7 @@ HEADINGS = (
     "cadmpeg",
     "Docs",
 )
-FRAGMENT_NAME = re.compile(r"[a-z0-9]+(?:-[a-z0-9]+)*\.md")
+FRAGMENT_NAME = re.compile(r"[a-z0-9]+(?:[.-][a-z0-9]+)*\.md")
 
 
 def fragments(root: Path) -> list[tuple[Path, str, str]]:
@@ -49,13 +49,13 @@ def fragments(root: Path) -> list[tuple[Path, str, str]]:
 
 
 def check_names(root: Path) -> None:
-    """Require lowercase kebab-case .md names for everything in changelog.d/."""
+    """Require lowercase hyphen- or dot-separated .md names for everything in changelog.d/."""
     for path in sorted((root / "changelog.d").iterdir()):
         # Hidden files such as .DS_Store are not fragments unless they end in .md.
         if path.name == "README.md" or path.name.startswith(".") and path.suffix != ".md":
             continue
         if not FRAGMENT_NAME.fullmatch(path.name):
-            raise ValueError(f"{path}: use a lowercase kebab-case name ending in .md, "
+            raise ValueError(f"{path}: use lowercase letters and digits with single hyphens or dots, ending in .md, "
                              "such as sketch-circles.md.")
 
 
