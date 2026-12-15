@@ -1,3 +1,4 @@
 ### Command line and install
 
-- Refuse conflicting project ZIP paths before extraction, and name refused entries in messages.
+- Extract project ZIPs with Windows folder separators safely, prevent file overwrites,
+  and name refused entries in messages.
