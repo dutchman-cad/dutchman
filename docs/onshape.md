@@ -760,7 +760,7 @@ Part Studio history accepts fillets with the default `allowEdgeOverflow: true`;
 `onshape/sketch.text-not-supported`, retaining other solved entities. Region
 boundaries on lines can keep the interval between two INTERSECT vertices with
 opposite side tags, where both partner lines cross within their stored segments.
-Parallel lines, non-line partners and ambiguous crossings remain not supported yet.
+Parallel lines, non-line partners, and ambiguous crossings remain not supported yet.
 A UNION of face queries selects one region per face with one deterministic id each.
 A full circle can also be trimmed to an arc by two opposite-side INTERSECT
 vertices when each partner has exactly one solved crossing. Stored tangency can
@@ -801,7 +801,7 @@ Repeated deterministic region IDs select a region once when both occurrences res
 
 General deterministic edge and face selections also deduplicate repeats after resolving them in the same feature rollback state. Conflicting resolved targets and duplicate rollback entity definitions remain refused.
 
-Same-document and version-pinned external Variable Studio snapshots seed scalar, length and angle variables before local features. Their evaluated values are retained with `onshape/history.variable-evaluated`; external expressions are not imported. Final local variable snapshots do not seed earlier features, and true forward references remain refused.
+Same-document and version-pinned external Variable Studio snapshots seed scalar, length, and angle variables before local features. Their evaluated values are retained with `onshape/history.variable-evaluated`; external expressions are not imported. Final local variable snapshots do not seed earlier features, and true forward references remain refused.
 
 Empty document and version IDs on a Variable Studio reference mean a same-document import; they are accepted as discriminators, not treated as missing required text. Missing or non-string discriminators and unpinned external imports remain refused.
 
