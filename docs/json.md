@@ -356,6 +356,8 @@ its designs when a pre-read exceeds the budget; it also includes that file's ref
 
 ## `dutchman.convert/1`
 
+Conversion results, including each entry in `dutchman.convert-all/1`'s `results` array, do not record a content hash of the input file.
+
 Local `input.path` and `output.path` values are absolute or relative to the working
 folder of the process that ran the conversion, not to the JSON report or the output
 folder. Supplied paths retain their spelling; they are not made absolute or canonicalized.
