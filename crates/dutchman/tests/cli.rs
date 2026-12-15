@@ -3114,6 +3114,58 @@ fn dutchman_with(args: &[&str], env: &[(&str, &str)]) -> Output {
     command.test_output().unwrap()
 }
 
+/// Keep every key and array entry, but normalize scalar values to JSON types.
+/// This is a shape contract: timings, memory, paths, and build identity vary by run.
+fn diagnose_json_shape(value: &serde_json::Value) -> serde_json::Value {
+    use serde_json::Value;
+    match value {
+        Value::Object(fields) => Value::Object(
+            fields
+                .iter()
+                .map(|(key, value)| (key.clone(), diagnose_json_shape(value)))
+                .collect(),
+        ),
+        Value::Array(values) => Value::Array(values.iter().map(diagnose_json_shape).collect()),
+        Value::Null => Value::Null,
+        Value::Bool(_) => Value::from("boolean"),
+        Value::Number(_) => Value::from("number"),
+        Value::String(_) => Value::from("string"),
+    }
+}
+
+#[test]
+fn diagnose_json_cube_report_shape_matches_golden() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dutchman(&[
+        "diagnose",
+        &fixture("generated_unit_cube.f3d"),
+        "--out",
+        dir.path().to_str().unwrap(),
+        "--memory-limit",
+        "8",
+        "--json",
+    ]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result = json_of(&output);
+    assert_eq!(result["schema"], "dutchman.diagnose/1");
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["status"], "complete");
+    assert_eq!(result["report"]["summary"]["ok"], 1);
+    let saved: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(dir.path().join("diagnose/report.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(result["report"], saved);
+    let expected: serde_json::Value =
+        serde_json::from_str(include_str!("golden/diagnose_cube_shape.json")).unwrap();
+    // Review field changes against docs/json.md before updating the golden.
+    assert_eq!(diagnose_json_shape(&result), expected);
+}
+
 #[cfg(feature = "freecad")]
 fn diagnose_report(out: &std::path::Path) -> serde_json::Value {
     serde_json::from_slice(&std::fs::read(out.join("diagnose/report.json")).unwrap()).unwrap()
