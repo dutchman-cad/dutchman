@@ -4744,3 +4744,67 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+// Set temp variables only on the child; parallel tests retain their own temp roots.
+fn conversion_temp_cleanup(batch: bool, broken: bool) {
+    let root = tempfile::tempdir().unwrap();
+    let temp = root.path().join("system-temp");
+    std::fs::create_dir(&temp).unwrap();
+    let input = root.path().join("input");
+    std::fs::create_dir(&input).unwrap();
+    let design = input.join("cube.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &design).unwrap();
+    let failed = input.join("broken.f3d");
+    if broken || batch {
+        std::fs::write(&failed, b"not a design").unwrap();
+    }
+    let output = root.path().join("output.sc");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+    command
+        .env("TMPDIR", &temp)
+        .env("TMP", &temp)
+        .env("TEMP", &temp)
+        .env("DUTCHMAN_NO_TRASH", "1")
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none");
+    if batch {
+        command
+            .args(["convert-all", "--json", "--jobs", "2", "--out-dir"])
+            .arg(root.path().join("outputs"))
+            .arg(&input);
+    } else {
+        command.args(["convert", "--json"]);
+        command
+            .arg(if broken { &failed } else { &design })
+            .arg(&output);
+    }
+    let result = command.test_output().unwrap();
+    assert_eq!(result.status.success(), !broken && !batch, "{result:?}");
+    let report = json_of(&result);
+    if batch {
+        assert_eq!(report["converted"], 1, "{report}");
+        assert_eq!(report["failed"], 1, "{report}");
+    } else {
+        assert_eq!(report["ok"], !broken, "{report}");
+        assert_eq!(output.is_file(), !broken);
+    }
+    let remaining: Vec<_> = std::fs::read_dir(&temp)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert!(remaining.is_empty(), "temporary folders left: {remaining:?}");
+}
+
+#[test]
+fn temporary_folders_are_removed_after_successful_convert() {
+    conversion_temp_cleanup(false, false);
+}
+
+#[test]
+fn temporary_folders_are_removed_after_failed_convert() {
+    conversion_temp_cleanup(false, true);
+}
+
+#[test]
+fn temporary_folders_are_removed_after_convert_all() {
+    conversion_temp_cleanup(true, false);
+}
