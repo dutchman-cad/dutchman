@@ -756,6 +756,10 @@ paths, and a design already there is kept: the new one gets the next free name
 (`part (2).sc`) unless `--replace` is set; edited linked companions
 are kept and reported as a conflict. Single-file output paths are unchanged.
 
+If no designs are found (the folder is empty or contains only unsupported files),
+Dutchman says so and points to `dutchman formats` for supported extensions. The exit
+code is 0 when no attempted conversions failed.
+
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
 ### Watch a folder

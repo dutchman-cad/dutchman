@@ -580,6 +580,15 @@ pub fn text(report: &Value, verbose: bool) -> String {
         }
     }
     let count = |key: &str| report.get(key).and_then(Value::as_u64).unwrap_or(0);
+    if report
+        .get("results")
+        .and_then(Value::as_array)
+        .is_some_and(Vec::is_empty)
+    {
+        out.push_str(
+            "No designs were found. Run `dutchman formats` to see the supported file extensions.\n",
+        );
+    }
     let revisions = report.get("skipped_revisions").and_then(Value::as_array);
     let older = revisions.map_or(0, Vec::len) as u64;
     out.push_str(&revision_skip_text(report));

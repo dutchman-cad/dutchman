@@ -766,6 +766,9 @@ dutchman convert-all --json --out-dir /abs/converted /abs/project
 ```
 
 Exit codes: 0 converted, 1 could not convert (report has `ok: false`), 2 usage error.
+`convert-all` also exits 0 when no designs are found in an empty folder or a folder
+with only unsupported files. Its text report points to `dutchman formats` for the
+supported file extensions.
 
 FreeCAD signed horizontal and vertical sketch distances convert to positive dimension
 magnitudes at their solved positions. Their signed parameters and expressions remain

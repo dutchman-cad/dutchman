@@ -930,6 +930,36 @@ fn folder_outputs_mirror_nested_duplicate_names_and_rerun_in_place() {
 }
 
 #[test]
+fn convert_all_reports_no_designs_in_empty_or_unsupported_folders() {
+    for unsupported in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let input = root.path().join("input");
+        std::fs::create_dir(&input).unwrap();
+        if unsupported {
+            let nested = input.join("nested");
+            std::fs::create_dir(&nested).unwrap();
+            std::fs::write(nested.join("notes.txt"), "Synthetic notes, not a design").unwrap();
+        }
+        let output = root.path().join("output");
+        let out = dutchman(&[
+            "convert-all",
+            "--out-dir",
+            output.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ]);
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let text = String::from_utf8(out.stdout).unwrap();
+        assert!(text.contains("No designs were found"), "{text}");
+        assert!(text.contains("dutchman formats"), "{text}");
+        assert!(text.contains("supported file extensions"), "{text}");
+        assert!(text.contains("0 converted, 0 failed"), "{text}");
+        if unsupported {
+            assert!(text.contains("1 skipped"), "{text}");
+        }
+    }
+}
+
+#[test]
 fn convert_all_converts_a_folder_and_reports_each_file() {
     let root = std::env::temp_dir().join(format!("dutchman-batch-{}", std::process::id()));
     let project = root.join("project");
