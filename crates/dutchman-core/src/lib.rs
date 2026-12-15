@@ -1406,8 +1406,7 @@ mod output_checks {
             // Release the writer even if an assertion below fails.
             let absent = !output.exists();
             let staged: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
-            let partial =
-                std::fs::read(staged.first().unwrap().as_ref().unwrap().path()).unwrap();
+            let partial = std::fs::read(staged.first().unwrap().as_ref().unwrap().path()).unwrap();
             resume.send(()).unwrap();
             worker.join().unwrap().unwrap();
             assert!(absent, "the final name must stay absent during the write");
