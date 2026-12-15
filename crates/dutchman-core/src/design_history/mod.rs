@@ -324,6 +324,11 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
             return None;
         }
     };
+    // The final geometry is a contradiction check, never an input-state cache.
+    // Attribute its count only to a history with one scope and one body owner.
+    if plan.order.scopes.len() == 1 && plan.owners.values().collect::<BTreeSet<_>>().len() <= 1 {
+        plan.final_body_count = Some(ir.geometry.bodies.len());
+    }
     let outputs_index = states::StateIndex::new(ir);
     plan.datum_inputs = plan
         .order
@@ -568,6 +573,8 @@ struct Plan {
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
+    /// Saved single-owner body count, used only to veto contradictory inference.
+    final_body_count: Option<usize>,
     order: timeline::Order,
     /// Design feature records by id.
     features: BTreeMap<String, Value>,
@@ -657,6 +664,7 @@ impl Plan {
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             result_topologies: Vec::new(),
+            final_body_count: None,
             positions,
             order,
             features,

@@ -1605,6 +1605,66 @@ fn unread_join_after_an_active_seed_and_apply_needs_no_evaluations() {
 }
 
 #[test]
+fn unread_join_refuses_unexplained_saved_bodies_but_keeps_later_new_bodies() {
+    for later_body in [false, true] {
+        let active = |n, name, op| {
+            let mut row = feature(n, name, op);
+            row["suppressed"] = json!({"kind":"literal","value":false});
+            row
+        };
+        let mut features = vec![
+            active(1, "Seed", extrude(1, Some(blind(5.0)), new_body())),
+            active(2, "Join", extrude(2, Some(blind(3.0)), unread_join())),
+        ];
+        let mut sketches = vec![square_sketch(1, 1), square_sketch(2, 2)];
+        if later_body {
+            features.push(active(
+                3,
+                "Later body",
+                extrude(3, Some(blind(2.0)), new_body()),
+            ));
+            sketches.push(square_sketch(3, 3));
+        }
+        let ir = design_only(features, sketches, None);
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        let mut body = wire["geometry"]["bodies"][0].clone();
+        body["id"] = json!("test:geometry:body#second");
+        wire["geometry"]["bodies"]
+            .as_array_mut()
+            .unwrap()
+            .push(body);
+        let mut ir = crate::ir_wire::from_value(wire).unwrap();
+        assert_eq!(ir.geometry.bodies.len(), 2);
+        assert!(ir.design.evaluations.is_empty());
+        let mut report = Report::default();
+        project(&mut ir, &mut report).unwrap();
+        let projected = rows(&ir);
+        let join = projected.iter().find(|row| row["name"] == "Join").unwrap();
+        if later_body {
+            assert_eq!(operation(join)["value"]["op"], "join");
+            assert!(report.losses().iter().any(|loss| loss.code.as_deref()
+                == Some(super::CODE_INFERRED_TARGET)
+                && loss.subject == "Join"));
+        } else {
+            assert_eq!(operation(join)["kind"], "native");
+            assert!(report
+                .losses()
+                .iter()
+                .any(|loss| loss.subject == "Join"
+                    && loss.detail.contains("source keeps more bodies")));
+            assert!(!report
+                .losses()
+                .iter()
+                .any(|loss| loss.code.as_deref() == Some(super::CODE_INFERRED_TARGET)));
+            assert_eq!(
+                operation(projected.iter().find(|row| row["name"] == "Seed").unwrap())["kind"],
+                "extrude"
+            );
+        }
+    }
+}
+
+#[test]
 fn structural_native_nodes_project_without_a_refusal() {
     // The shared projection must not depend on the source codec's namespace. A native kind is
     // always `codec:name`, so a bare name cannot be stated at all.

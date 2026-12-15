@@ -484,6 +484,54 @@ fn single_body_proof(feature: &str, plan: &Plan) -> Result<bool, String> {
     Ok(count == 1)
 }
 
+/// A join can leave disconnected lumps. Count the complete known history's
+/// body owners only to detect that contradiction in the saved final geometry;
+/// never use final geometry to assert how many bodies an earlier input held.
+fn refuse_body_count_contradiction(plan: &Plan) -> Result<(), String> {
+    let Some(saved) = plan.final_body_count else {
+        return Ok(());
+    };
+    let mut count = 0usize;
+    let mut timeline: Vec<_> = plan.positions.iter().collect();
+    timeline.sort_by_key(|(_, position)| **position);
+    for (id, _) in timeline {
+        let Some(row) = plan.features.get(id) else {
+            return Ok(());
+        };
+        let Some(op) = row.pointer("/definition/operation") else {
+            return Ok(());
+        };
+        if matches!(kind(op), Some("sketch" | "datum")) {
+            continue;
+        }
+        if super::suppressed(row) != Ok(Some(false)) {
+            return Ok(());
+        }
+        if !matches!(kind(op), Some("extrude" | "revolve"))
+            || op.pointer("/value/profile").is_none()
+        {
+            return Ok(());
+        }
+        match op.pointer("/value/output/boolean").and_then(kind) {
+            Some("new_body") => {
+                count = count
+                    .checked_add(1)
+                    .ok_or("its body count exceeds the limit")?
+            }
+            Some("apply") => match op.pointer("/value/output/boolean/op").and_then(kind) {
+                Some("join") if count == 0 => count = 1,
+                Some("join" | "cut" | "intersect") if count > 0 => {}
+                _ => return Ok(()),
+            },
+            _ => return Ok(()),
+        }
+    }
+    if saved > count {
+        return Err("unread Boolean targets are not supported yet: the source keeps more bodies than the stated body owners explain; a Boolean may leave separate bodies".into());
+    }
+    Ok(())
+}
+
 /// The exact unread selection admitted as an existing single body, excluding
 /// the separate empty-part join that starts a new body.
 pub(super) fn inferred_boolean_target(output: &Value, feature: &str, plan: &Plan) -> bool {
@@ -519,6 +567,7 @@ fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str
             if boolean.get("targets")
                 == Some(&json!({"kind":"selected","at":{"kind":"input"},"picks":{"kind":"unread"}}))
             {
+                refuse_body_count_contradiction(plan)?;
                 if !plan
                     .input_topologies
                     .iter()

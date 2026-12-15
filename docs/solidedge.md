@@ -129,3 +129,7 @@ provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-fa
 selector by identity or point: `flip` switches between the face facing most upward
 and the other face. A stated source reference face therefore retains a named
 refusal rather than being discarded.
+The inference is refused when a complete, known single-owner history cannot
+explain the saved body's count: a Boolean can leave separate bodies even when
+it has only one earlier body owner. A later explicit new-body feature can explain
+an additional saved body and does not by itself block an earlier join.
