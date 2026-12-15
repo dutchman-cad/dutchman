@@ -764,7 +764,7 @@ impl Batch {
                     ui.label(card.prepared.metadata("bundle", false).to_string());
                 });
                 if !card.prepared.can_send_bundle() {
-                    ui.label(format!("Too large: {} Use this original file with the private-send card's DM/upload-link route.", report_send::SIZE_NOTICE));
+                    ui.label(crate::i18n::format(crate::i18n::current_locale(), crate::i18n::Text::UiFormatted7, &[("a0", report_send::SIZE_NOTICE)]));
                 } else if card.sent {
                     ui.label(t(Text::BatchReady));
                 } else if !card.status.is_empty() {

@@ -459,7 +459,7 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
         let paths: Vec<PathBuf> = pollster::block_on(async {
             match kind {
                 Pick::Files => dialog
-                    .set_title("Add designs")
+                    .set_title(crate::i18n::ui_text("Add designs"))
                     .add_filter("CAD designs", &crate::file_filters::cad_designs())
                     .add_filter("Drawings", &crate::file_filters::drawings())
                     .add_filter("Fusion tool libraries", &["tools", "json"])
@@ -467,12 +467,12 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                     .await
                     .unwrap_or_default(),
                 Pick::Folder => dialog
-                    .set_title("Add a folder of designs")
+                    .set_title(crate::i18n::ui_text("Add a folder of designs"))
                     .pick_folders()
                     .await
                     .unwrap_or_default(),
                 Pick::Output => dialog
-                    .set_title("Choose the output folder")
+                    .set_title(crate::i18n::ui_text("Choose the output folder"))
                     .pick_folder()
                     .await
                     .into_iter()
@@ -484,19 +484,19 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                     .into_iter()
                     .collect(),
                 Pick::Project => dialog
-                    .set_title("Choose the project folder for assemblies' part files")
+                    .set_title(crate::i18n::ui_text("Choose the project folder for assemblies' part files"))
                     .pick_folder()
                     .await
                     .into_iter()
                     .collect(),
                 Pick::SearchFolder(_) => dialog
-                    .set_title("Choose a folder holding the missing part files")
+                    .set_title(crate::i18n::ui_text("Choose a folder holding the missing part files"))
                     .pick_folder()
                     .await
                     .into_iter()
                     .collect(),
                 Pick::SaveLog(_) => dialog
-                    .set_title("Save the full log")
+                    .set_title(crate::i18n::ui_text("Save the full log"))
                     .set_file_name("dutchman.log")
                     .add_filter("Log", &["log", "txt"])
                     .save_file()
@@ -504,13 +504,13 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                     .into_iter()
                     .collect(),
                 Pick::SolidCraftCli => dialog
-                    .set_title("Choose solidcraft-cli")
+                    .set_title(crate::i18n::ui_text("Choose solidcraft-cli"))
                     .pick_file()
                     .await
                     .into_iter()
                     .collect(),
                 Pick::SearchFile(_) => dialog
-                    .set_title("Find a missing part file")
+                    .set_title(crate::i18n::ui_text("Find a missing part file"))
                     .add_filter(
                         "Inventor parts and assemblies",
                         &crate::file_filters::extensions([

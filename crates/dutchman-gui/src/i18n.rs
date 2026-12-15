@@ -908,6 +908,139 @@ texts! {
     SyncOfferCannotOpen => "sync_offer.cannot_open" [reason],
     /// The link beside the keep-up-to-date switch; opens the Dutchman Sync page of the guide.
     HelpMenuAboutSync => "help_menu.about_sync",
+    UiAudit0 => "ui.audit_0",
+    UiAudit3 => "ui.audit_3",
+    UiAudit4 => "ui.audit_4",
+    UiAudit5 => "ui.audit_5",
+    UiAudit6 => "ui.audit_6",
+    UiAudit7 => "ui.audit_7",
+    UiAudit8 => "ui.audit_8",
+    UiAudit9 => "ui.audit_9",
+    UiAudit10 => "ui.audit_10",
+    UiAudit12 => "ui.audit_12",
+    UiAudit15 => "ui.audit_15",
+    UiAudit16 => "ui.audit_16",
+    UiAudit17 => "ui.audit_17",
+    UiAudit18 => "ui.audit_18",
+    UiAudit20 => "ui.audit_20",
+    UiAudit21 => "ui.audit_21",
+    UiAudit22 => "ui.audit_22",
+    UiAudit23 => "ui.audit_23",
+    UiAudit24 => "ui.audit_24",
+    UiAudit25 => "ui.audit_25",
+    UiAudit26 => "ui.audit_26",
+    UiAudit27 => "ui.audit_27",
+    UiAudit28 => "ui.audit_28",
+    UiAudit29 => "ui.audit_29",
+    UiAudit30 => "ui.audit_30",
+    UiAudit31 => "ui.audit_31",
+    UiAudit32 => "ui.audit_32",
+    UiAudit33 => "ui.audit_33",
+    UiAudit34 => "ui.audit_34",
+    UiAudit35 => "ui.audit_35",
+    UiAudit36 => "ui.audit_36",
+    UiAudit37 => "ui.audit_37",
+    UiAudit38 => "ui.audit_38",
+    UiAudit39 => "ui.audit_39",
+    UiAudit40 => "ui.audit_40",
+    UiAudit41 => "ui.audit_41",
+    UiAudit42 => "ui.audit_42",
+    UiAudit43 => "ui.audit_43",
+    UiAudit44 => "ui.audit_44",
+    UiAudit45 => "ui.audit_45",
+    UiAudit46 => "ui.audit_46",
+    UiAudit47 => "ui.audit_47",
+    UiAudit48 => "ui.audit_48",
+    UiAudit49 => "ui.audit_49",
+    UiAudit50 => "ui.audit_50",
+    UiAudit51 => "ui.audit_51",
+    UiAudit53 => "ui.audit_53",
+    UiAudit54 => "ui.audit_54",
+    UiAudit55 => "ui.audit_55",
+    UiAudit56 => "ui.audit_56",
+    UiAudit57 => "ui.audit_57",
+    UiAudit58 => "ui.audit_58",
+    UiAudit59 => "ui.audit_59",
+    UiAudit60 => "ui.audit_60",
+    UiAudit61 => "ui.audit_61",
+    UiAudit62 => "ui.audit_62",
+    UiAudit63 => "ui.audit_63",
+    UiAudit64 => "ui.audit_64",
+    UiAudit65 => "ui.audit_65",
+    UiAudit66 => "ui.audit_66",
+    UiAudit67 => "ui.audit_67",
+    UiAudit68 => "ui.audit_68",
+    UiAudit69 => "ui.audit_69",
+    UiAudit70 => "ui.audit_70",
+    UiAudit71 => "ui.audit_71",
+    UiAudit72 => "ui.audit_72",
+    UiAudit73 => "ui.audit_73",
+    UiAudit75 => "ui.audit_75",
+    UiAudit76 => "ui.audit_76",
+    UiAudit77 => "ui.audit_77",
+    UiAudit78 => "ui.audit_78",
+    UiAudit79 => "ui.audit_79",
+    UiAudit80 => "ui.audit_80",
+    UiAudit81 => "ui.audit_81",
+    UiAudit82 => "ui.audit_82",
+    UiAudit83 => "ui.audit_83",
+    UiAudit84 => "ui.audit_84",
+    UiAudit85 => "ui.audit_85",
+    UiAudit86 => "ui.audit_86",
+    UiAudit87 => "ui.audit_87",
+    UiAudit89 => "ui.audit_89",
+    UiAudit90 => "ui.audit_90",
+    UiAudit91 => "ui.audit_91",
+    UiAudit92 => "ui.audit_92",
+    UiAudit93 => "ui.audit_93",
+    UiAudit94 => "ui.audit_94",
+    UiAudit95 => "ui.audit_95",
+    UiAudit97 => "ui.audit_97",
+    UiAudit98 => "ui.audit_98",
+    UiAudit99 => "ui.audit_99",
+    UiAudit100 => "ui.audit_100",
+    UiAudit101 => "ui.audit_101",
+    UiAudit102 => "ui.audit_102",
+    UiAudit104 => "ui.audit_104",
+    UiAudit105 => "ui.audit_105",
+    UiAudit106 => "ui.audit_106",
+    UiAudit107 => "ui.audit_107",
+    UiAudit108 => "ui.audit_108",
+    UiAudit109 => "ui.audit_109",
+    UiAudit110 => "ui.audit_110",
+    UiAudit111 => "ui.audit_111",
+    UiAudit112 => "ui.audit_112",
+    UiFormatted0 => "ui.formatted_0" [a0, size, a1],
+    UiFormatted1 => "ui.formatted_1" [a0],
+    UiFormatted2 => "ui.formatted_2" [a0],
+    UiFormatted3 => "ui.formatted_3" [a0],
+    UiFormatted4 => "ui.formatted_4" [a0, a1, a2, a3],
+    UiFormatted5 => "ui.formatted_5" [a0, a1, a2],
+    UiFormatted6 => "ui.formatted_6" [name, feature],
+    UiFormatted7 => "ui.formatted_7" [a0],
+    SettingsTitle => "ui.SettingsTitle",
+    SettingsUpdates => "ui.SettingsUpdates",
+    SettingsHeader => "ui.SettingsHeader",
+    UpdatesDisabled => "ui.updates_disabled" [version, reason],
+    UiHelper0 => "ui.helper_0",
+    UiHelper1 => "ui.helper_1",
+    UiHelper2 => "ui.helper_2",
+    UiHelper3 => "ui.helper_3",
+    UiHelper4 => "ui.helper_4",
+    UiHelper5 => "ui.helper_5",
+    UiHelper6 => "ui.helper_6",
+    UiHelper7 => "ui.helper_7",
+    UiHelper8 => "ui.helper_8",
+    UiHelper9 => "ui.helper_9",
+    UiHelper10 => "ui.helper_10",
+    UiHelper11 => "ui.helper_11",
+    UiHelper12 => "ui.helper_12",
+    UiHelper13 => "ui.helper_13",
+    UiHelper14 => "ui.helper_14",
+    UiHelper15 => "ui.helper_15",
+    UiHelper16 => "ui.helper_16",
+    UiHelper17 => "ui.helper_17",
+    UiHelper18 => "ui.helper_18",
 }
 
 /// A language the app has a catalog for.
@@ -1087,6 +1220,15 @@ pub(crate) fn current_locale() -> Locale {
     } else {
         Locale::En
     }
+}
+
+/// Catalog lookup for static widget text at the desktop boundary.
+pub(crate) fn ui_text(source: &str) -> &str {
+    let catalogs = catalogs();
+    let Some((id, _)) = catalogs.en.iter().find(|(_, english)| english.as_str() == source) else {
+        return source;
+    };
+    lookup(catalogs, current_locale(), id)
 }
 
 pub(crate) fn board_text(source: &str) -> String {
@@ -1303,6 +1445,18 @@ mod tests {
         assert_eq!(code, catalog);
         for value in en.values() {
             assert!(!value.trim().is_empty());
+        }
+    }
+
+    #[test]
+    fn every_text_key_has_a_current_german_translation() {
+        let catalogs = catalogs();
+        assert!(catalogs.de.pending.is_empty());
+        for key in Text::ALL {
+            let entry = catalogs.de.done.get(key.id()).unwrap();
+            assert_eq!(entry.source, text(Locale::En, *key));
+            assert!(!entry.text.trim().is_empty(), "{}", key.id());
+            assert_eq!(text(Locale::De, *key), entry.text);
         }
     }
 
