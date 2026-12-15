@@ -12210,17 +12210,28 @@ fn point_ended_extrudes_use_fixed_distances() {
                 &model,
                 &SolidCraftWriter::new().verification(Verification::Off),
             );
-            assert!(history_line(&report).starts_with("2 of 2 features rebuilt"),
-                "{}", history_line(&report));
+            assert!(
+                history_line(&report).starts_with("2 of 2 features rebuilt"),
+                "{}",
+                history_line(&report)
+            );
             let extent = &document["features"][1]["extent"];
             // Two blind sides are stored positive first, regardless of source direction.
-            assert_eq!(extent["distance"], if reverse && two_sided { "2 mm" } else { "13 mm" });
+            assert_eq!(
+                extent["distance"],
+                if reverse && two_sided {
+                    "2 mm"
+                } else {
+                    "13 mm"
+                }
+            );
             if two_sided {
                 assert_eq!(extent["distance2"], if reverse { "13 mm" } else { "2 mm" });
             }
             assert!(extent.get("to").is_none());
-            assert!(report.losses().iter().any(|loss|
-                loss.detail.contains("fixed distance and no longer follows the point")));
+            assert!(report.losses().iter().any(|loss| loss
+                .detail
+                .contains("fixed distance and no longer follows the point")));
         }
     }
 }
@@ -23044,13 +23055,13 @@ fn design_point_ends_become_fixed_distances() {
         "inputs": [], "after": [], "resolved_in": {},
         "resolved": {"x": 7.0, "y": -4.0, "z": 10.0}
     }});
-    let (document, report) = projected(design_block(design_span(
-        json!({"kind": "at_origin"}), end,
-    )));
+    let (document, report) =
+        projected(design_block(design_span(json!({"kind": "at_origin"}), end)));
     assert_eq!(document["features"][1]["extent"]["distance"], "10 mm");
     assert!(history_line(&report).starts_with("2 of 2 features rebuilt"));
-    assert!(report.losses().iter().any(|loss|
-        loss.detail.contains("fixed distance and no longer follows the point")));
+    assert!(report.losses().iter().any(|loss| loss
+        .detail
+        .contains("fixed distance and no longer follows the point")));
 }
 
 #[test]
