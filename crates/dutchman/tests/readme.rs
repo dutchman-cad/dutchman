@@ -1,7 +1,68 @@
-//! The README's download table links the latest published release's version-less files, so it
-//! never points at a release before it is published.
+//! Keep README format claims and published download links in sync with their sources.
 
 use std::path::Path;
+
+#[test]
+fn the_readmes_formats_match_the_json_catalog() {
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .args(["formats", "--json"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let catalog: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let formats = catalog["formats"].as_array().unwrap();
+    let readme = include_str!("../../../README.md");
+    let table = readme
+        .split_once("<!-- formats: generated from dutchman formats --markdown -->")
+        .unwrap()
+        .1
+        .split_once("<!-- /formats -->")
+        .unwrap()
+        .0;
+    let mut documented = std::collections::BTreeSet::new();
+    for line in table.lines().filter(|line| line.starts_with("| ")) {
+        let cells: Vec<_> = line.split('|').map(str::trim).collect();
+        let name = cells[1];
+        if name == "Format" {
+            continue;
+        }
+        // A suffix alone cannot distinguish Creo, NX, and unidentified .prt files.
+        let catalog_name = if name == "Unidentified part (Creo or NX)" {
+            "Creo or NX part"
+        } else {
+            name
+        };
+        let matches: Vec<_> = formats
+            .iter()
+            .filter(|row| {
+                row["name"]
+                    .as_str()
+                    .unwrap()
+                    .split_once(" (")
+                    .unwrap()
+                    .0
+                    == catalog_name
+            })
+            .collect();
+        assert_eq!(matches.len(), 1, "README format {name:?} needs a JSON entry");
+        let row = matches[0];
+        let extension = format!("`.{}`", row["extension"].as_str().unwrap());
+        assert!(
+            cells[2].split(", ").any(|file| file == extension),
+            "README format {name:?} must list {extension}"
+        );
+        let id = row["id"].as_str().unwrap();
+        assert!(documented.insert(id), "README repeats format {id}");
+    }
+    let advertised: std::collections::BTreeSet<_> = formats
+        .iter()
+        .map(|row| row["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        documented, advertised,
+        "README and dutchman formats --json must list the same format ids"
+    );
+}
 
 #[test]
 fn the_readme_links_the_latest_published_downloads() {
