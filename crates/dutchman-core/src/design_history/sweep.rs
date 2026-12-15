@@ -342,7 +342,8 @@ fn native_options(op: &Value) -> Result<(), String> {
     Ok(())
 }
 
-/// Project only explicit, unoriented bodies at the feature input.
+/// Project explicit, unoriented bodies at the feature input. "All" omits the
+/// list because an unscoped SolidCraft sweep acts on every body at that step.
 fn targets(value: &Value) -> Result<Option<Value>, String> {
     let refusal = "its sweep target form is not supported yet";
     if kind(value) == Some("all") {
@@ -678,5 +679,23 @@ mod native_edge_regressions {
             .read(&selection, "path")
             .unwrap_err()
             .contains("ambiguous"));
+    }
+}
+
+#[cfg(test)]
+mod all_target_tests {
+    use super::*;
+
+    #[test]
+    fn all_sweep_targets_use_the_unscoped_boolean() {
+        assert_eq!(targets(&json!({"kind":"all"})).unwrap(), None);
+    }
+
+    #[test]
+    fn unsupported_sweep_target_form_keeps_named_refusal() {
+        assert_eq!(
+            targets(&json!({"kind":"native"})).unwrap_err(),
+            "its sweep target form is not supported yet"
+        );
     }
 }

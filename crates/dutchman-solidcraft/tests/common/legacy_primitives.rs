@@ -71,6 +71,13 @@ fn coil(value: &Value) -> Option<Value> {
     let boolean = match result.get("kind")?.as_str()? {
         "boolean" => {
             let mut targets = super::body::selection(result.get("targets")?, "body")?;
+            // The fixture states input bodies, without claiming an earlier
+            // feature generated them. Their identities resolve in that input.
+            if let Some(picks) = targets["picks"]["value"].as_array_mut() {
+                for pick in picks {
+                    pick["target"] = json!({"kind":"native","value":{}});
+                }
+            }
             targets["kind"] = json!("selected");
             json!({"kind": "apply", "op": {"kind": result.get("operation")?}, "targets": targets})
         }

@@ -322,3 +322,7 @@ vertices. The stricter proof against SolidCraft's rebuilt edge still follows.
 Missing vertices, unsupported placements, and unproven curve data retain the
 existing refusal. Sampling does not enable curved flange attachments or relax
 shell, draft, pattern, or blend replay checks.
+
+SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
+including when verification is turned off and the rebuilt history stays hidden beside
+its original geometry.
