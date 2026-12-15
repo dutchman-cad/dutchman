@@ -426,7 +426,9 @@ Large batches:
   reported as failed. Any file also stops if the computer really runs low on memory, and the rest carry on. A file that crashes the converter fails alone.
 - **Carry on where you stopped.** `--journal FILE` records each file's result as it finishes. Its folder is made if it does not exist yet, as are those of `--report-anon` and `--report-key` (for `convert` too).
   Run the same command again and the files already recorded, unchanged since, are not
-  converted again; their results come from the journal. Files another version of Dutchman
+  converted again; their results come from the journal. A file counts as changed when its
+  size or its modification time differs from what the journal recorded; it is converted again
+  and its new result is recorded. Files another version of Dutchman
   recorded, or an older journal format (before 0.1.4), are converted again.
 - **Every positional argument is an input.** `convert-all` takes files and folders only; the
   output folder is `--out-dir DIR`. A missing argument that looks like an output path (no
