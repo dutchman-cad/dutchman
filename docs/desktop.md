@@ -1,7 +1,9 @@
 # The desktop app
 
 The window opens wider than tall (1280 by 800 points, or 90% of a smaller monitor) and
-never smaller than 520 by 420.
+never smaller than 520 by 420. In a wide window, the choices and results columns scroll
+separately above the Convert bar. The results scrollbar includes the batch summary and
+private upload review, so its Send and Cancel buttons can be brought fully into view.
 
 ## Fusion tool libraries
 
@@ -284,7 +286,7 @@ Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
 notice explaining when the installed SolidCraft is newer than Dutchman knows, too old
 (before minor 0.18), or older and the selected target loses editable history. Only the last case suggests newer SolidCraft for more history;
-0.44 patch 1 through 0.62 currently need no such notice. The notice never blocks conversion.
+0.44 patch 1 through 0.64 currently need no such notice. The notice never blocks conversion.
 The pill shows the detected release, or **SolidCraft not found** with a download link in its
 panel. **Advanced > SolidCraft version…** opens the same panel. Narrow windows show only
 the version or **not found**, shorten **Update**, and put theme choices in a menu.
@@ -308,7 +310,7 @@ tool that is too slow to answer, as SolidCraft's can be the first time it runs, 
 `solidcraft-cli` beside it. Without one, the panel says so: on Windows, the single-file SolidCraft
 download leaves it out, and the portable ZIP and the MSI installer include it.
 
-Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in default (currently 0.52, because 0.53's evaluation is slow), even when history checking is off. **Automatic** follows the detected installation; **0.25 and newer** keeps supported FreeCAD helices as editable coils.
+Choose the target with the **Target SolidCraft** selector: it defaults to the found CLI's version, else the built-in default (currently 0.60), even when history checking is off. **Match installed SolidCraft (0.60 if none is found)** follows the detected installation (capped at the built-in default), or uses the default when none is found. The remaining choices, in order, are **SolidCraft 0.64 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**. The last choice targets the older compatible format and keeps supported FreeCAD helices as editable coils.
 
 History checking stays on by default. Before a SolidCraft rebuild, Dutchman compares the
 memory needed for a second build with free memory, using what the design holds after
@@ -430,6 +432,20 @@ log so you can attach it without guessing which file belongs to the run. An olde
 version is shown as an advisory notice, such as "This log is from Dutchman 0.2.5; this is
 0.2.6." It never blocks conversion.
 
+For a completed batch, **Send these N files privately** opens one review of the
+problem files only. It lists each source attachment and the exact summary metadata.
+Nothing is sent before **Send**. Send uploads each summary and original source through
+the same cloud report inbox, with per-file sending, sent, too-large, or failure results.
+The same request and attachment limits apply. Too-large files are named in the review;
+use the original file with the private-send card's DM/upload-link route instead.
+There is no automatic summary-only substitution. The review explains that uploads go privately
+to us, logs stay on this computer, and the files are never used as public tests.
+
+The batch group headings and private-send entry button follow the app language override
+(`DUTCHMAN_LANGUAGE=de` for German). CI screenshot comparisons cover both languages
+at 1280×800 in day and night themes. Private review captures show the heading,
+consent and first file at the top, then scroll to show Send and Cancel at the bottom.
+
 Onshape result cards also offer **Show bundle** and **Send to Dutchman**. The fetched
 `.onshape-bundle` stays beside the `.sc` with the same base name after the app closes,
 including when you opened the document by pasting or dropping its link. It is named after
@@ -488,10 +504,10 @@ A release candidate build reports `X.Y.Z-rc.N` (its Updates row and `dutchman --
 is offered the final `X.Y.Z`; a nightly (`X.Y.Z-nightly.<commit>`) is too. Only final releases
 are ever offered, to anyone: the app, the Electronics module and CAD Lifeboat have no channel
 for candidates.
-SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.52) is
-older than the newest supported release (0.62), the default is the recommended version: a
-SolidCraft on it, at any patch, shows **Up to date (0.52 is the recommended version)** in
-Settings and gets no update offer, and an older SolidCraft is offered 0.52, not 0.53. A
+SolidCraft opens its releases page. While Dutchman's default SolidCraft (currently 0.60) is
+older than the newest supported release (0.64), the default is the recommended version: a
+SolidCraft on it, at any patch, shows **Up to date (0.60 is the recommended version)** in
+Settings and gets no update offer, and an older SolidCraft is offered 0.60, not 0.64. A
 SolidCraft already on the newest release is supported and shows **Up to date**. When the
 default and the newest release match again, any older SolidCraft is offered the newest. Offers wait until conversions, diagnosis, and Fusion exports
 finish. While installation runs, new conversions and exports wait. **Remind me later** waits three days; **Skip these versions** remembers each item and
@@ -810,7 +826,12 @@ SolidCraft can open a converted design's actions directly in Dutchman:
 
 When Dutchman Sync is installed, **Keep this folder up to date** starts the helper
 when switched on, including when it was stopped. Switching off saves the folder
-setting. Quitting Sync turns the switch off within a second.
+setting. Quitting Sync turns the switch off within a second. **About Dutchman Sync**, beside
+the switch, opens the [Dutchman Sync](keep-up-to-date.md#dutchman-sync) page of the guide in
+your browser.
+After one file converts to a design, its card offers **Keep it up to date** (with the line "Will
+you keep editing this file? Dutchman Sync converts it again whenever it changes."), which opens
+Dutchman Sync with that file's folder and the output folder already added.
 Sync's first-run source/output picker closes after **Start** and shows a notification.
 Open its status window from the tray or launcher. At startup, Auto-update off leaves
 sources alone; Auto-update on prepares only sources without an output.
@@ -841,3 +862,9 @@ includes FreeCAD documents containing TechDraw pages.
 Update failure cards state what happened, with recovery actions on their buttons. The
 release-check headline is “Could not check for updates.”; its **Retry** and **Download page**
 buttons provide the next step. Standalone errors and logs retain recovery instructions.
+
+The GUI screenshot workflow covers the Dutchman Sync first-screen explanation and the
+post-conversion offer in English and German at 1280×800, in Day and Night themes.
+Its artifacts include side-by-side language comparisons for checking text fit.
+
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.64. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.

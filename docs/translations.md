@@ -1,6 +1,9 @@
 # Translating the desktop app
 
-The desktop app's text moves into catalogs one window at a time. The diagnosis window
+The desktop app's text moves into catalogs one window at a time.
+The batch results keep counts in their headings and actions on separate lines. The private
+batch upload review uses the English and German catalogs for its title, privacy explanation,
+attachment sizes, summary headers, and readiness labels. Sizes use B, KiB, and MiB. The diagnosis window
 (**Diagnose this file**), the folder check page (**Check a folder**), the problem report
 review (**Send a problem report**), Onshape controls, the Electronics module's version line and
 buttons in Settings, the **Export from Fusion** window's CAD Lifeboat install and open step,
@@ -43,6 +46,13 @@ progress, the pause, and how long it lasts, done or stopped, and the reason an e
 with the **Stop**, **Open**, and **Download CAD Lifeboat** buttons. The message CAD Lifeboat adds
 itself and the errors when the export job can't be written stay English for now.
 
+The completed batch summary uses English and German catalog text, with count-neutral
+labels for perfect conversions, real problems, notes, and private sends. Translated batch ids
+belong only in the translated catalog, not in the pending catalog.
+
+The batch private-send review uses English and German catalog text for its consent notice,
+**Send** and **Cancel** buttons, and successful-send confirmation.
+
 The saved Onshape API pacing control and queued-batch confirmation, including the call
 and pacing estimate and the confirmation buttons use English and German catalog text.
 The pacing value uses a decimal comma in German and accepts comma input. Batch estimates
@@ -68,10 +78,16 @@ name it. So does the note on a SolidCraft update offer. The update request's own
 a check that was replaced by a newer one, a server with no saved copy or a response that is too
 large, stay English for now.
 
+The **Keep it up to date** line and button under a converted file, the **About Dutchman Sync** link
+beside the keep-up-to-date switch, and the sentence under Dutchman Sync's first heading use the
+catalogs too.
+
 The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
-add-folder page and the reasons it gives when a folder can't be added or saved. The Onshape
-status, program names, and errors from the system, such as one from the start-at-login setting,
-stay English for now.
+add-folder page and the reasons it gives when a folder can't be added or saved. The first-screen heading, folder labels and dialogs, start-at-login control, notifications,
+relative check times and Onshape status also have German translations. Program names and
+errors from the system, such as one from the start-at-login setting, stay as supplied.
+The Sync screenshot test includes the German first screen at 1280×800, with bounds checks
+for its labels, buttons, and validation message.
 
 The **These files already exist** window, shown before a conversion that would replace files in
 the output folder, uses the catalogs for its heading, note, and buttons. The reason given for each
@@ -161,3 +177,16 @@ this override in an isolated child process.
 
 The drop zone’s “Circuit boards: {programs}” line and its list conjunction use the catalogs.
 Program names come from the Electronics module and are not translated.
+
+The Sync explanation, conversion offer, and About link have German catalog entries.
+`sync_explanation_screenshots` and `sync_conversion_offer_screenshots` render these views
+in English and German, in day and night themes at 1280×800. These ignored UI tests run in
+the GUI screenshots workflow with `test-support` enabled.
+
+The CI integration test `sync_window_german_screenshots` renders the Sync first screen
+at 1280×800 in English and German, in Day and Night themes, and checks every accessible
+label stays inside the window. Its `sync-window-german-first-screen-{en,de}-{Day,Night}.png`
+images and `sync-window-german-first-screen-en-de-{Day,Night}.png` comparisons use a distinct
+prefix from the Sync explanation screenshots. `sync-window-german-validation-de-{Day,Night}.png`
+shows the German message after Start is pressed without choosing a folder. These renders
+run in the screenshot workflow's `--test ui` target; the Sync unit tests remain in place.

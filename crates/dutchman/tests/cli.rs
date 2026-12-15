@@ -389,7 +389,8 @@ fn convert_reports_what_became_of_the_history() {
     ]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("history: flattened: the design carries no feature history"),
+        String::from_utf8_lossy(&out.stdout).contains("geometry without history")
+            && !stderr.contains("history: flattened:"),
         "{stderr}"
     );
 
@@ -1012,7 +1013,8 @@ fn convert_all_converts_a_folder_and_reports_each_file() {
     assert!(
         lines[2..lines.len() - 2]
             .iter()
-            .all(|line| line.starts_with("           ") && line.contains(": ")),
+            .all(|line| line.starts_with("           ")
+                && (line.contains(": ") || line.trim().starts_with("Developer details ("))),
         "{stdout}"
     );
     assert!(
@@ -1083,12 +1085,16 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
     assert!(!stderr.contains("export/native."), "{stderr}");
     assert!(!stderr.contains("source-native record(s)"), "{stderr}");
     assert!(
-        stderr.contains("so no declared identity was verified. …\n"),
+        stderr.contains("Developer details (")
+            && !stderr.contains("so no declared identity was verified"),
         "{stderr}"
     );
     assert!(!stderr.contains("Agreement is consistency"), "{stderr}");
     assert!(
-        stderr.ends_with("--verbose prints every note in full)\n"),
+        stderr
+            .lines()
+            .last()
+            .is_some_and(|line| line.starts_with("Developer details (")),
         "{stderr}"
     );
 
