@@ -32,7 +32,37 @@ pub(super) fn project(
         .filter(|(id, _)| plan.positions.get(*id).is_some_and(|p| p < current))
         .map(|(id, row)| (id.as_str(), row))
         .collect();
-    let row = normalize(operation, &sketches, &earlier, binder)?;
+    let section = operation
+        .get("section")
+        .map(|section| section.get("value").unwrap_or(section));
+    let target_kind = section
+        .and_then(|s| s.pointer("/picks/value/0/target"))
+        .and_then(kind);
+    let resolved = if matches!(target_kind, Some("sketch_region" | "sketch_entity")) {
+        let section = section.ok_or("its helix section is unresolved")?;
+        if section
+            .pointer("/picks/value")
+            .and_then(Value::as_array)
+            .map(Vec::len)
+            != Some(1)
+        {
+            return Err("its helix path/section is unresolved".into());
+        }
+        let (sketch, _) = super::ops::profile(Some(section), feature, plan, _sketches)?;
+        let (selected, _) = super::ops::swept_profile(Some(section), feature, plan, _sketches)?;
+        _sketches
+            .require_complete_profile(&selected, sketch)
+            .map_err(|reason| {
+                format!(
+                    "its helix {} selection is not supported yet: {reason}",
+                    target_kind.unwrap_or("unstated")
+                )
+            })?;
+        Some(sketch)
+    } else {
+        None
+    };
+    let row = normalize(operation, &sketches, &earlier, binder, resolved)?;
     let dependencies = super::sweep::dependencies(&row, feature, plan, _sketches)?;
     Ok((json!({"kind":"helical_sweep","value":row}), dependencies))
 }
@@ -41,6 +71,7 @@ fn normalize(
     sketches: &BTreeMap<&str, &Value>,
     earlier: &BTreeMap<&str, &Value>,
     binder: &Binder<'_>,
+    resolved: Option<&str>,
 ) -> Result<Value, String> {
     // Validate the public normalized contract, including all unknown fields, before
     // reading its resolved values. Bounded before serde traverses constructions.
@@ -85,12 +116,15 @@ fn normalize(
     let target = selected
         .get("target")
         .ok_or("its helix section target is missing")?;
-    if kind(target) != Some("sketch") {
-        return Err("its helix section selection is not supported yet".into());
-    }
-    let sketch_id = payload(target)
-        .as_str()
-        .ok_or("its helix section sketch is missing")?;
+    let sketch_id = match kind(target) {
+        Some("sketch") => payload(target)
+            .as_str()
+            .ok_or("its helix section sketch is missing")?,
+        Some("sketch_region" | "sketch_entity") => resolved
+            .ok_or("its helix section has no complete sketch-loop proof")?,
+        Some(other) => return Err(format!("its helix {other} section selection is not supported yet")),
+        None => return Err("its helix section target kind is missing".into()),
+    };
     let sketch = sketches
         .get(sketch_id)
         .ok_or("its helix profile is not an earlier mapped sketch")?;

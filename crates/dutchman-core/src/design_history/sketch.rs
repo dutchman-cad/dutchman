@@ -729,6 +729,59 @@ impl Sketches<'_> {
         boundaries
     }
 
+    /// A coil currently consumes a whole sketch, so a narrower operand must prove
+    /// exactly the same loops. Never broaden a trimmed or partial selection.
+    pub(super) fn require_complete_profile(
+        &self,
+        selected: &Value,
+        sketch: &str,
+    ) -> Result<(), String> {
+        let boundaries = self.boundaries(sketch);
+        let failure = "the pick does not identify exactly all loops of one mapped sketch";
+        if boundaries.is_empty() {
+            return Err(failure.into());
+        }
+        let mut indices = Vec::new();
+        match kind(selected) {
+            Some("sketch_profiles") => {
+                for index in rows(payload(selected), "profiles") {
+                    indices.push(index.as_u64().ok_or(failure)?);
+                }
+            }
+            Some("sketch_regions") => {
+                for region in rows(payload(selected), "regions") {
+                    if kind(region) != Some("loops") {
+                        return Err(failure.into());
+                    }
+                    indices.push(region.get("outer").and_then(Value::as_u64).ok_or(failure)?);
+                    for hole in rows(region, "holes") {
+                        indices.push(hole.as_u64().ok_or(failure)?);
+                    }
+                }
+            }
+            Some("sketch_entities") => {
+                let entities: Vec<_> = rows(payload(selected), "entities").collect();
+                if let (Some(entity), Some(boundary)) = (entities.first(), boundaries.first()) {
+                    if entities.len() == 1 && boundaries.len() == 1
+                        && boundary.as_array().is_some_and(|edges| edges.len() == 1)
+                        && boundary.pointer("/0/entity") == Some(*entity)
+                    {
+                        return Ok(());
+                    }
+                }
+                return Err(failure.into());
+            }
+            _ => return Err(failure.into()),
+        }
+        indices.sort_unstable();
+        if indices.len() != boundaries.len()
+            || indices.iter().copied().ne(0..boundaries.len() as u64)
+        {
+            return Err(failure.into());
+        }
+        Ok(())
+    }
+
     pub(super) fn selected(&self, selection: &Value, sketch: &str) -> Value {
         let native: Vec<&str> = selection
             .pointer("/picks/value")

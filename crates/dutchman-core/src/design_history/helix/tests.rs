@@ -34,6 +34,7 @@ fn operand(doc: &Value) -> Result<Value, String> {
         &sketches,
         &earlier,
         &Binder::new(design),
+        None,
     )
 }
 #[test]
@@ -82,8 +83,91 @@ fn parameter_laws_keep_the_binding_as_well_as_the_resolved_number() {
         &sketches,
         &earlier,
         &binder,
+        None,
     )
     .unwrap();
     assert_eq!(row["construction"]["pitch"], 5.0);
     assert_eq!(binder.take(), ["pitch"]);
+}
+
+#[test]
+fn complete_region_and_entity_picks_share_the_profile_resolver() {
+    let sketch = "test:model:sketch#s";
+    let entity = "test:model:sketch-entity#circle";
+    let mut doc = document("pitch_height", "right");
+    doc["design"]["sketch_entities"] = json!([
+        crate::design_history::tests::typed_region_carrier(
+            sketch, entity, "circle", json!({"center":{"u":0.,"v":0.},"radius":3.}),
+        )
+    ]);
+    let region = json!({"kind":"sketch_region","value":{"sketch":sketch,
+        "region":{"outer":[{"entity":entity}],"holes":[]}}});
+    for target in [region, json!({"kind":"sketch_entity","value":entity})] {
+        let selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":target}]}});
+        let sketches = Sketches::new(&doc["design"]);
+        let selection = sketches.profile_selection(&selection, sketch).unwrap();
+        let selected = sketches.selected(&selection, sketch);
+        sketches.require_complete_profile(&selected, sketch).unwrap();
+    }
+}
+
+#[test]
+fn incomplete_trimmed_duplicate_and_unresolved_loops_stay_refused() {
+    let sketch = "test:model:sketch#s";
+    let design = json!({"sketch_entities":[
+        crate::design_history::tests::typed_region_carrier(sketch,
+            "test:model:sketch-entity#a", "circle",
+            json!({"center":{"u":0.,"v":0.},"radius":3.})),
+        crate::design_history::tests::typed_region_carrier(sketch,
+            "test:model:sketch-entity#b", "circle",
+            json!({"center":{"u":10.,"v":0.},"radius":2.}))
+    ]});
+    let sketches = Sketches::new(&design);
+    for regions in [
+        json!([{"kind":"loops","outer":0,"holes":[]}]),
+        json!([{"kind":"loops","outer":0,"holes":[0]}]),
+        json!([{"kind":"loops","outer":null,"holes":[1]}]),
+        json!([{"kind":"trimmed","outer_boundary":[],"hole_boundaries":[]}]),
+        json!([{"kind":"unresolved","reason":"ambiguous boundary"}]),
+    ] {
+        assert!(sketches.require_complete_profile(
+            &json!({"kind":"sketch_regions","value":{"sketch":sketch,"regions":regions}}), sketch,
+        ).is_err());
+    }
+    sketches.require_complete_profile(&json!({"kind":"sketch_regions","value":{
+        "sketch":sketch,"regions":[{"kind":"loops","outer":0,"holes":[1]}]}}), sketch).unwrap();
+}
+
+#[test]
+fn unsupported_target_kinds_have_distinct_reasons() {
+    for target in [
+        json!({"kind":"native","value":{}}),
+        json!({"kind":"feature","value":"test:model:feature#source"}),
+        json!({"kind":"feature_result","value":"test:model:feature#source"}),
+        json!({"kind":"sketch_frame","value":{"sketch":"test:model:sketch#s","entity":"origin"}}),
+    ] {
+        let mut doc = document("pitch_height", "right");
+        doc["design"]["features"][1]["definition"]["operation"]["value"]["section"]["picks"]["value"][0]["target"] = target.clone();
+        let reason = operand(&doc).unwrap_err();
+        assert!(reason.contains(target["kind"].as_str().unwrap()), "{reason}");
+    }
+}
+
+#[test]
+fn resolved_region_keeps_earlier_sketch_and_suppression_guards() {
+    let mut doc = document("pitch_height", "right");
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["section"]["picks"]["value"][0]["target"] =
+        json!({"kind":"sketch_region","value":{"sketch":"test:model:sketch#s",
+            "region":{"outer":[],"holes":[]}}});
+    let design = &doc["design"];
+    let sketches = BTreeMap::from([("test:model:sketch#s", &design["sketches"][0])]);
+    let operation = &design["features"][1]["definition"]["operation"]["value"];
+    let earlier = BTreeMap::from([("sketch-owner", &design["features"][0])]);
+    let binder = Binder::new(design);
+    assert!(normalize(operation, &sketches, &earlier, &binder, Some("test:model:sketch#s")).is_ok());
+    assert!(normalize(operation, &sketches, &BTreeMap::new(), &binder, Some("test:model:sketch#s")).is_err());
+    let suppressed = json!({"suppressed":true});
+    let earlier = BTreeMap::from([("sketch-owner", &suppressed)]);
+    assert_eq!(normalize(operation, &sketches, &earlier, &binder, Some("test:model:sketch#s")).unwrap_err(),
+        "its helix profile is suppressed");
 }
