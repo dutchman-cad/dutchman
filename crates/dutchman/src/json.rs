@@ -3549,6 +3549,59 @@ mod plain_note_tests {
     }
 
     #[test]
+    fn repeated_loss_code_totals_match_rows_in_text_and_json() {
+        // Synthetic design report: several independent features lose editable history.
+        let mut report = Report::default();
+        let cases = [
+            ("history/body-fallback-imported", 3usize),
+            ("history/curved-end-imported", 2usize),
+        ];
+        for (code, count) in cases {
+            for index in 0..count {
+                report.push_coded_at(
+                    if index == 0 {
+                        dutchman_core::Stage::Project
+                    } else {
+                        dutchman_core::Stage::Map
+                    },
+                    Severity::Degraded,
+                    format!("Synthetic block: feature {index}"),
+                    code,
+                    "Stored synthetic feature result retained",
+                );
+            }
+        }
+        let rows = losses(&report);
+        let saved = json!({"ok": true, "losses": rows});
+        let indexed = with_loss_groups(saved.clone());
+        assert_eq!(indexed["losses"], saved["losses"]);
+        let rows = saved["losses"].as_array().unwrap();
+        assert_eq!(rows.len(), 5);
+        let text = loss_lines(rows, false);
+        assert_eq!(text.len(), cases.len());
+        for (code, expected) in cases {
+            let matching: Vec<_> = rows.iter().filter(|row| row["code"] == code).collect();
+            assert_eq!(matching.len(), expected);
+            let sentence = matching[0]["summary"].as_str().unwrap();
+            assert!(
+                text.iter().any(|(line, _)| {
+                    line == &format!("Degraded: {sentence} ({expected} notes)")
+                }),
+                "{text:?}"
+            );
+            let groups = indexed["loss_groups"].as_array().unwrap();
+            let mut total = 0;
+            for group in groups.iter().filter(|group| group["code"] == code) {
+                let count = group["count"].as_u64().unwrap();
+                assert_eq!(count as usize, group["losses"].as_array().unwrap().len());
+                total += count;
+            }
+            assert_eq!(total, expected as u64);
+        }
+        assert_eq!(loss_lines(rows, true).len(), rows.len());
+    }
+
+    #[test]
     fn the_json_report_keeps_every_note_and_adds_a_summary() {
         let mut report = Report::default();
         report.push_coded(
