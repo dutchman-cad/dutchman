@@ -10200,7 +10200,14 @@ fn copy_report_matches_convert_text_report() {
         harness.step();
     }
     harness.run_steps(2);
-    harness.get_by_label("Copy report").click_accesskit();
+    let copy_report = if std::env::var("DUTCHMAN_LANGUAGE")
+        .is_ok_and(|language| language == "de" || language == "de-DE")
+    {
+        "Bericht kopieren"
+    } else {
+        "Copy report"
+    };
+    harness.get_by_label(copy_report).click_accesskit();
     harness.step();
     assert_eq!(
         copied_texts(&harness),

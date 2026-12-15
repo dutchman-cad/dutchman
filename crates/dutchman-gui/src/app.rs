@@ -5683,7 +5683,13 @@ impl App {
             .and_then(|row| row.report.as_ref());
         heading.context_menu(|ui| {
             if ui
-                .add_enabled(report.is_some(), egui::Button::new("Copy report"))
+                .add_enabled(
+                    report.is_some(),
+                    egui::Button::new(crate::i18n::text(
+                        self.report_locale,
+                        crate::i18n::Text::ReportPanelCopyReport,
+                    )),
+                )
                 .clicked()
             {
                 if let Some(report) = report {

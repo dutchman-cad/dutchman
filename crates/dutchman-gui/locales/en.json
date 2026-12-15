@@ -13,6 +13,7 @@
   "diagnose.report_ready": "The ZIP contains the small file's geometry. Review it before choosing where to send it. Nothing was sent.",
   "diagnose.open_folder": "Open diagnosis folder",
   "diagnose.close": "Close",
+  "report_panel.copy_report": "Copy report",
   "report_panel.question": "Is there a problem? Is something missing?",
   "report_panel.about": "About {name}",
   "report_panel.no_file_intro": "Tell us on Discord, before or after you convert. A GitHub issue is the backup.",

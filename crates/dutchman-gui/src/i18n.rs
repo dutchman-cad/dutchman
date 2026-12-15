@@ -513,6 +513,8 @@ texts! {
     DiagnoseClose => "diagnose.close",
     /// The "Is there a problem?" panel's heading, also pinned at the top while it scrolls away.
     ReportPanelQuestion => "report_panel.question",
+    /// Copy the selected file's complete text report from the heading context menu.
+    ReportPanelCopyReport => "report_panel.copy_report",
     /// The file the panel is about, by name.
     ReportPanelAbout => "report_panel.about" [name],
     /// Under the heading before any file has been converted.
