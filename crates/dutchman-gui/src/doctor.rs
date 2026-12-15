@@ -252,7 +252,12 @@ impl Page {
             crate::ui_key::tag(ui.label(t(Text::DoctorIntro)), "doctor.intro");
             crate::ui_key::tag(ui.label(t(Text::DoctorPrivacy)), "doctor.privacy");
             ui.add_enabled_ui(!self.running, |ui| {
-                if crate::ui_key::tag(ui.button(t(Text::DoctorChooseFolder)), "doctor.choose_folder").clicked() {
+                if crate::ui_key::tag(
+                    ui.button(t(Text::DoctorChooseFolder)),
+                    "doctor.choose_folder",
+                )
+                .clicked()
+                {
                     self.pick(false, ctx);
                 }
                 if let Some(input) = &self.input {
@@ -262,7 +267,10 @@ impl Page {
                     ui.label(plan);
                 }
                 ui.horizontal(|ui| {
-                    crate::ui_key::tag(ui.label(t(Text::DoctorConcurrentDesigns)), "doctor.concurrent_designs");
+                    crate::ui_key::tag(
+                        ui.label(t(Text::DoctorConcurrentDesigns)),
+                        "doctor.concurrent_designs",
+                    );
                     ui.add(egui::DragValue::new(&mut self.jobs).range(1..=64));
                     crate::ui_key::tag(ui.label(t(Text::DoctorTotalMemory)), "doctor.total_memory");
                     ui.add(egui::DragValue::new(&mut self.memory_mb).range(256..=1_048_576));
@@ -272,27 +280,40 @@ impl Page {
                     .as_ref()
                     .is_some_and(|p| p.is_file() && dutchman::batch::extension_of(p) != "zip");
                 if file {
-                    if crate::ui_key::tag(ui.button(t(Text::DoctorAddMatchingStep)), "doctor.add_matching_step").clicked() {
+                    if crate::ui_key::tag(
+                        ui.button(t(Text::DoctorAddMatchingStep)),
+                        "doctor.add_matching_step",
+                    )
+                    .clicked()
+                    {
                         self.pick(true, ctx);
                     }
                     if let Some(step) = &self.step {
-                        crate::ui_key::tag(ui.label(i18n::format(
-                            locale,
-                            Text::DoctorMatchingStepPath,
-                            &[("path", &step.display().to_string())],
-                        )), "doctor.matching_step_path");
+                        crate::ui_key::tag(
+                            ui.label(i18n::format(
+                                locale,
+                                Text::DoctorMatchingStepPath,
+                                &[("path", &step.display().to_string())],
+                            )),
+                            "doctor.matching_step_path",
+                        );
                     }
                     ui.horizontal(|ui| {
-                        crate::ui_key::tag(ui.label(t(Text::DoctorPartToCheck)), "doctor.part_to_check");
+                        crate::ui_key::tag(
+                            ui.label(t(Text::DoctorPartToCheck)),
+                            "doctor.part_to_check",
+                        );
                         ui.add(egui::DragValue::new(&mut self.target).range(1..=100_000));
                     });
                 }
-                if crate::ui_key::tag(ui
-                    .add_enabled(
+                if crate::ui_key::tag(
+                    ui.add_enabled(
                         self.input.is_some(),
                         egui::Button::new(t(Text::DoctorStart)),
-                    ), "doctor.start")
-                    .clicked()
+                    ),
+                    "doctor.start",
+                )
+                .clicked()
                 {
                     self.start(ctx);
                 }
@@ -351,22 +372,28 @@ impl Page {
                             } else {
                                 Text::DoctorStatusConverted
                             };
-                            crate::ui_key::tag(ui.label(i18n::format(
-                                locale,
-                                Text::DoctorFileStatus,
-                                &[("number", &number.to_string()), ("status", t(status))],
-                            )), "doctor.file_status");
-                            if counts.is_some() {
-                                crate::ui_key::tag(ui.label(i18n::format(
+                            crate::ui_key::tag(
+                                ui.label(i18n::format(
                                     locale,
-                                    Text::DoctorPlacements,
-                                    &[
-                                        ("placed", &n("placed").to_string()),
-                                        ("placements", &n("placements").to_string()),
-                                        ("placed_empty", &n("placed_empty").to_string()),
-                                        ("left_out", &n("left_out").to_string()),
-                                    ],
-                                )), "doctor.placements");
+                                    Text::DoctorFileStatus,
+                                    &[("number", &number.to_string()), ("status", t(status))],
+                                )),
+                                "doctor.file_status",
+                            );
+                            if counts.is_some() {
+                                crate::ui_key::tag(
+                                    ui.label(i18n::format(
+                                        locale,
+                                        Text::DoctorPlacements,
+                                        &[
+                                            ("placed", &n("placed").to_string()),
+                                            ("placements", &n("placements").to_string()),
+                                            ("placed_empty", &n("placed_empty").to_string()),
+                                            ("left_out", &n("left_out").to_string()),
+                                        ],
+                                    )),
+                                    "doctor.placements",
+                                );
                             }
                         }
                     }
@@ -407,11 +434,14 @@ impl Page {
                         } else {
                             &codes
                         };
-                        crate::ui_key::tag(ui.label(i18n::format(
-                            locale,
-                            Text::DoctorOccurrences,
-                            &[("count", &count.to_string()), ("codes", codes)],
-                        )), "doctor.occurrences");
+                        crate::ui_key::tag(
+                            ui.label(i18n::format(
+                                locale,
+                                Text::DoctorOccurrences,
+                                &[("count", &count.to_string()), ("codes", codes)],
+                            )),
+                            "doctor.occurrences",
+                        );
                     }
                     ui.collapsing(t(Text::DoctorReportDetails), |ui| {
                         ui.monospace(serde_json::to_string_pretty(anonymous).unwrap_or_default());
@@ -440,9 +470,15 @@ fn comparison_ui(ui: &mut egui::Ui, locale: Locale, title: &str, comparison: Opt
     };
     ui.separator();
     ui.label(title);
-    crate::ui_key::tag(ui.label(i18n::text(locale, Text::DoctorAdvisory)), "doctor.advisory");
+    crate::ui_key::tag(
+        ui.label(i18n::text(locale, Text::DoctorAdvisory)),
+        "doctor.advisory",
+    );
     if comparison.get("status").and_then(Value::as_str) != Some("measured") {
-        crate::ui_key::tag(ui.label(i18n::text(locale, Text::DoctorMeasurementsUnavailable)), "doctor.measurements_unavailable");
+        crate::ui_key::tag(
+            ui.label(i18n::text(locale, Text::DoctorMeasurementsUnavailable)),
+            "doctor.measurements_unavailable",
+        );
     }
     for row in comparison
         .get("parts")
@@ -462,11 +498,14 @@ fn comparison_ui(ui: &mut egui::Ui, locale: Locale, title: &str, comparison: Opt
         } else {
             Text::DoctorWithinThresholds
         };
-        crate::ui_key::tag(ui.label(i18n::format(
-            locale,
-            Text::DoctorBodyStatus,
-            &[("body", &body), ("status", i18n::text(locale, status))],
-        )), "doctor.body_status");
+        crate::ui_key::tag(
+            ui.label(i18n::format(
+                locale,
+                Text::DoctorBodyStatus,
+                &[("body", &body), ("status", i18n::text(locale, status))],
+            )),
+            "doctor.body_status",
+        );
         let volume = row
             .pointer("/differences/volume_relative")
             .and_then(Value::as_f64);
@@ -474,14 +513,17 @@ fn comparison_ui(ui: &mut egui::Ui, locale: Locale, title: &str, comparison: Opt
             .pointer("/differences/placement_mm")
             .and_then(Value::as_f64);
         if let (Some(volume), Some(placement)) = (volume, placement) {
-            crate::ui_key::tag(ui.label(i18n::format(
-                locale,
-                Text::DoctorDifferences,
-                &[
-                    ("volume", &format!("{:.2}", volume * 100.0)),
-                    ("placement", &format!("{placement:.3}")),
-                ],
-            )), "doctor.differences");
+            crate::ui_key::tag(
+                ui.label(i18n::format(
+                    locale,
+                    Text::DoctorDifferences,
+                    &[
+                        ("volume", &format!("{:.2}", volume * 100.0)),
+                        ("placement", &format!("{placement:.3}")),
+                    ],
+                )),
+                "doctor.differences",
+            );
         }
     }
 }

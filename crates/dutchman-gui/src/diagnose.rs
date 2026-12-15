@@ -211,8 +211,14 @@ impl Wizard {
             .default_width(660.0)
             .default_pos(egui::pos2(24.0, self.top))
             .show(ctx, |ui| {
-                crate::ui_key::tag(ui.label(t(Text::DiagnoseWorksLocally)), "diagnose.works_locally");
-                crate::ui_key::tag(ui.label(t(Text::DiagnoseResumesFromCheckpoint)), "diagnose.resumes_from_checkpoint");
+                crate::ui_key::tag(
+                    ui.label(t(Text::DiagnoseWorksLocally)),
+                    "diagnose.works_locally",
+                );
+                crate::ui_key::tag(
+                    ui.label(t(Text::DiagnoseResumesFromCheckpoint)),
+                    "diagnose.resumes_from_checkpoint",
+                );
                 if busy {
                     ui.spinner();
                     ui.label(&self.progress);
@@ -233,33 +239,52 @@ impl Wizard {
                         }
                     });
                 ui.add_enabled_ui(!busy, |ui| {
-                    if crate::ui_key::tag(ui.button(t(Text::DiagnoseResume)), "diagnose.resume").clicked() {
+                    if crate::ui_key::tag(ui.button(t(Text::DiagnoseResume)), "diagnose.resume")
+                        .clicked()
+                    {
                         self.start(ctx);
                     }
-                    if crate::ui_key::tag(ui
-                        .add_enabled(
+                    if crate::ui_key::tag(
+                        ui.add_enabled(
                             !self.recipe.is_empty(),
                             egui::Button::new(t(Text::DiagnoseCheckSmallFile)),
-                        ), "diagnose.check_small_file")
-                        .clicked()
+                        ),
+                        "diagnose.check_small_file",
+                    )
+                    .clicked()
                     {
                         self.check(ctx);
                     }
-                    if crate::ui_key::tag(ui
-                        .add_enabled(self.checked, egui::Button::new(t(Text::DiagnoseMakeReport))), "diagnose.make_report")
-                        .clicked()
+                    if crate::ui_key::tag(
+                        ui.add_enabled(
+                            self.checked,
+                            egui::Button::new(t(Text::DiagnoseMakeReport)),
+                        ),
+                        "diagnose.make_report",
+                    )
+                    .clicked()
                     {
                         self.report(ctx);
                     }
                     if self.report_ready {
-                        crate::ui_key::tag(ui.label(t(Text::DiagnoseReportReady)), "diagnose.report_ready");
+                        crate::ui_key::tag(
+                            ui.label(t(Text::DiagnoseReportReady)),
+                            "diagnose.report_ready",
+                        );
                     }
-                    if crate::ui_key::tag(ui.button(t(Text::DiagnoseOpenFolder)), "diagnose.open_folder").clicked() {
+                    if crate::ui_key::tag(
+                        ui.button(t(Text::DiagnoseOpenFolder)),
+                        "diagnose.open_folder",
+                    )
+                    .clicked()
+                    {
                         if let Err(message) = crate::platform::reveal(&self.out) {
                             self.summary = message;
                         }
                     }
-                    if crate::ui_key::tag(ui.button(t(Text::DiagnoseClose)), "diagnose.close").clicked() {
+                    if crate::ui_key::tag(ui.button(t(Text::DiagnoseClose)), "diagnose.close")
+                        .clicked()
+                    {
                         close = true;
                     }
                 });

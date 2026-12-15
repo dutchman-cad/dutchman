@@ -125,7 +125,10 @@ impl Prompt {
             .show(ctx, |ui| {
                 ui.set_width(520.0_f32.min(ctx.content_rect().width() - 48.0).max(200.0));
                 ui.horizontal(|ui| {
-                    crate::ui_key::tag(ui.heading(i18n::text(locale, Text::UpdatesTitle)), "updates.title");
+                    crate::ui_key::tag(
+                        ui.heading(i18n::text(locale, Text::UpdatesTitle)),
+                        "updates.title",
+                    );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let (rect, response) = ui.allocate_exact_size(
                             egui::Vec2::splat(ui.spacing().icon_width),
@@ -205,11 +208,17 @@ impl Prompt {
                             note_label(ui, id, locale, indent);
                             ui.horizontal(|ui| {
                                 ui.add_space(indent);
-                                crate::ui_key::tag(ui.label(i18n::format(
-                                    locale,
-                                    Text::UpdatesPromptVersions,
-                                    &[("installed", &offer.installed), ("version", &offer.version)],
-                                )), "updates.prompt_versions");
+                                crate::ui_key::tag(
+                                    ui.label(i18n::format(
+                                        locale,
+                                        Text::UpdatesPromptVersions,
+                                        &[
+                                            ("installed", &offer.installed),
+                                            ("version", &offer.version),
+                                        ],
+                                    )),
+                                    "updates.prompt_versions",
+                                );
                             });
                         },
                         |ui| summary_label(ui, &summary, notes),
@@ -218,25 +227,43 @@ impl Prompt {
                     ui.separator();
                 }
                 if self.selected.contains("app") {
-                    crate::ui_key::tag(ui.label(i18n::text(locale, Text::UpdatesRestart)), "updates.restart");
+                    crate::ui_key::tag(
+                        ui.label(i18n::text(locale, Text::UpdatesRestart)),
+                        "updates.restart",
+                    );
                 }
                 if self.offers.contains_key("solidcraft") {
-                    crate::ui_key::tag(ui.label(i18n::text(locale, Text::UpdatesSolidCraftHint)), "updates.solidcrafthint");
+                    crate::ui_key::tag(
+                        ui.label(i18n::text(locale, Text::UpdatesSolidCraftHint)),
+                        "updates.solidcrafthint",
+                    );
                 }
                 ui.horizontal(|ui| {
-                    if crate::ui_key::tag(ui
-                        .add_enabled(
+                    if crate::ui_key::tag(
+                        ui.add_enabled(
                             !self.selected.is_empty(),
                             egui::Button::new(i18n::text(locale, Text::UpdatesUpdate)),
-                        ), "updates.update")
-                        .clicked()
+                        ),
+                        "updates.update",
+                    )
+                    .clicked()
                     {
                         decision = Some(Decision::Update);
                     }
-                    if crate::ui_key::tag(ui.button(i18n::text(locale, Text::UpdatesRemind)), "updates.remind").clicked() {
+                    if crate::ui_key::tag(
+                        ui.button(i18n::text(locale, Text::UpdatesRemind)),
+                        "updates.remind",
+                    )
+                    .clicked()
+                    {
                         decision = Some(Decision::Remind);
                     }
-                    if crate::ui_key::tag(ui.button(i18n::text(locale, Text::UpdatesSkip)), "updates.skip").clicked() {
+                    if crate::ui_key::tag(
+                        ui.button(i18n::text(locale, Text::UpdatesSkip)),
+                        "updates.skip",
+                    )
+                    .clicked()
+                    {
                         decision = Some(Decision::Skip);
                     }
                 });

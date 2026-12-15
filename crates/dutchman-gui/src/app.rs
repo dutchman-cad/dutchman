@@ -1419,21 +1419,25 @@ impl App {
                     } else {
                         calls_text
                     };
-                    crate::ui_key::tag(ui.label(i18n::format(
-                        locale,
-                        Text::OnshapeBatchQuestion,
-                        &[
-                            ("links", &links.to_string()),
-                            ("calls", &calls_text),
-                            (
-                                "time",
-                                &i18n::pacing_time(
-                                    locale,
-                                    f64::from(calls.saturating_sub(1)) * self.intake.min_interval,
+                    crate::ui_key::tag(
+                        ui.label(i18n::format(
+                            locale,
+                            Text::OnshapeBatchQuestion,
+                            &[
+                                ("links", &links.to_string()),
+                                ("calls", &calls_text),
+                                (
+                                    "time",
+                                    &i18n::pacing_time(
+                                        locale,
+                                        f64::from(calls.saturating_sub(1))
+                                            * self.intake.min_interval,
+                                    ),
                                 ),
-                            ),
-                        ],
-                    )), "onshape.batch_question");
+                            ],
+                        )),
+                        "onshape.batch_question",
+                    );
                 } else {
                     let (before, number, after) =
                         crate::onshape::approval_parts(approval.estimate, approval.resume);
@@ -1450,12 +1454,16 @@ impl App {
                     ui.label(text);
                 }
                 ui.horizontal(|ui| {
-                    go = crate::ui_key::tag(ui
-                        .button(i18n::text(locale, Text::OnshapeBatchContinue)), "replace_window.continue")
-                        .clicked();
-                    cancel = crate::ui_key::tag(ui
-                        .button(i18n::text(locale, Text::OnshapeBatchCancel)), "replace_window.cancel")
-                        .clicked();
+                    go = crate::ui_key::tag(
+                        ui.button(i18n::text(locale, Text::OnshapeBatchContinue)),
+                        "replace_window.continue",
+                    )
+                    .clicked();
+                    cancel = crate::ui_key::tag(
+                        ui.button(i18n::text(locale, Text::OnshapeBatchCancel)),
+                        "replace_window.cancel",
+                    )
+                    .clicked();
                 });
             });
         if cancel {
@@ -1493,20 +1501,27 @@ impl App {
                     || crate::i18n::current_text(crate::i18n::Text::SizeUnknown).to_owned(),
                     |size| format!("{:.1} MB", size as f64 / 1_000_000.0),
                 );
-                crate::ui_key::tag(ui.label(crate::i18n::format(
-                    crate::i18n::current_locale(),
-                    crate::i18n::Text::DownloadFrom,
-                    &[("a0", &link.name), ("size", &size), ("a1", &link.host)],
-                )), "ui.formatted_0");
+                crate::ui_key::tag(
+                    ui.label(crate::i18n::format(
+                        crate::i18n::current_locale(),
+                        crate::i18n::Text::DownloadFrom,
+                        &[("a0", &link.name), ("size", &size), ("a1", &link.host)],
+                    )),
+                    "ui.formatted_0",
+                );
                 ui.horizontal(|ui| {
-                    download = crate::ui_key::tag(ui
-                        .button(crate::i18n::current_text(
+                    download = crate::ui_key::tag(
+                        ui.button(crate::i18n::current_text(
                             crate::i18n::Text::UpdateWindowDownload,
-                        )), "update_window.download")
-                        .clicked();
-                    cancel = crate::ui_key::tag(ui
-                        .button(crate::i18n::current_text(crate::i18n::Text::BatchCancel)), "replace_window.cancel")
-                        .clicked();
+                        )),
+                        "update_window.download",
+                    )
+                    .clicked();
+                    cancel = crate::ui_key::tag(
+                        ui.button(crate::i18n::current_text(crate::i18n::Text::BatchCancel)),
+                        "replace_window.cancel",
+                    )
+                    .clicked();
                 });
             });
         if !open || cancel || download {
@@ -3016,24 +3031,31 @@ impl App {
     fn unfinished_notice(&mut self, ui: &mut egui::Ui) {
         if let Some(path) = self.unfinished_diagnostic.clone() {
             ui.horizontal_wrapped(|ui| {
-                crate::ui_key::tag(ui.label(crate::i18n::current_text(
-                    crate::i18n::Text::TheLastRunDidnTFinish,
-                )), "ui.audit_3")
+                crate::ui_key::tag(
+                    ui.label(crate::i18n::current_text(
+                        crate::i18n::Text::TheLastRunDidnTFinish,
+                    )),
+                    "ui.audit_3",
+                )
                 .on_hover_text(platform::display_path(&path));
-                if crate::ui_key::tag(ui
-                    .button(crate::i18n::current_text(
+                if crate::ui_key::tag(
+                    ui.button(crate::i18n::current_text(
                         crate::i18n::Text::OpenItsLogFolder,
-                    )), "ui.audit_4")
-                    .on_hover_text(platform::display_path(&path))
-                    .clicked()
+                    )),
+                    "ui.audit_4",
+                )
+                .on_hover_text(platform::display_path(&path))
+                .clicked()
                 {
                     if let Err(message) = platform::reveal(&path) {
                         self.notice = Some(message);
                     }
                 }
-                if crate::ui_key::tag(ui
-                    .button(crate::i18n::current_text(crate::i18n::Text::Dismiss)), "ui.audit_5")
-                    .clicked()
+                if crate::ui_key::tag(
+                    ui.button(crate::i18n::current_text(crate::i18n::Text::Dismiss)),
+                    "ui.audit_5",
+                )
+                .clicked()
                 {
                     self.dismissed_unfinished = self.unfinished_diagnostic.take();
                 }
@@ -3211,7 +3233,10 @@ impl App {
                     {
                         subtitle = text;
                     }
-                    crate::ui_key::tag(ui.label(RichText::new(subtitle).small().color(p.tide)), "desktop.subtitle");
+                    crate::ui_key::tag(
+                        ui.label(RichText::new(subtitle).small().color(p.tide)),
+                        "desktop.subtitle",
+                    );
                 }
             });
         });
@@ -3252,11 +3277,14 @@ impl App {
         let p = *theme::palette(ui);
         // Every control in the row is as tall as a header button, so none sits off the line.
         ui.spacing_mut().interact_size.y = theme::HEADER_HEIGHT;
-        if crate::ui_key::tag(report_panel::link(
-            ui,
-            &p,
-            crate::i18n::current_text(crate::i18n::Text::DesktopReport),
-        ), "send_to_app.report")
+        if crate::ui_key::tag(
+            report_panel::link(
+                ui,
+                &p,
+                crate::i18n::current_text(crate::i18n::Text::DesktopReport),
+            ),
+            "send_to_app.report",
+        )
         .on_hover_text(report_panel::QUESTION)
         .clicked()
         {
@@ -3286,15 +3314,24 @@ impl App {
                     crate::i18n::current_text(crate::i18n::Text::DesktopSystem)
                 }
             };
-            crate::ui_key::tag(ui.menu_button(label, |ui| {
-                for (preference, name) in themes {
-                    if crate::ui_key::tag(ui.selectable_label(current == preference, name), theme_key(preference)).clicked() {
-                        ui.ctx().set_theme(preference);
-                        theme::save_shared(preference);
-                        ui.close();
+            crate::ui_key::tag(
+                ui.menu_button(label, |ui| {
+                    for (preference, name) in themes {
+                        if crate::ui_key::tag(
+                            ui.selectable_label(current == preference, name),
+                            theme_key(preference),
+                        )
+                        .clicked()
+                        {
+                            ui.ctx().set_theme(preference);
+                            theme::save_shared(preference);
+                            ui.close();
+                        }
                     }
-                }
-            }).response, "header.theme");
+                })
+                .response,
+                "header.theme",
+            );
         } else {
             for (preference, name) in themes {
                 let choice = egui::Button::selectable(current == preference, name)
@@ -3315,10 +3352,13 @@ impl App {
     /// Just left of Settings, each hidable there. They only open a page in the browser.
     fn title_links(&mut self, ui: &mut egui::Ui) {
         if self.updater.show_discord
-            && crate::ui_key::tag(theme::header_button(
-                ui,
-                crate::i18n::current_text(crate::i18n::Text::SettingsDiscord),
-            ), "settings.discord")
+            && crate::ui_key::tag(
+                theme::header_button(
+                    ui,
+                    crate::i18n::current_text(crate::i18n::Text::SettingsDiscord),
+                ),
+                "settings.discord",
+            )
             .on_hover_text(crate::i18n::current_text(
                 crate::i18n::Text::JoinTheDutchmanDiscord,
             ))
@@ -3329,10 +3369,13 @@ impl App {
         }
         // Right to left: adding Discord first puts Donate on its left.
         if self.updater.show_donate
-            && crate::ui_key::tag(theme::header_button(
-                ui,
-                crate::i18n::current_text(crate::i18n::Text::SettingsDonate),
-            ), "settings.donate")
+            && crate::ui_key::tag(
+                theme::header_button(
+                    ui,
+                    crate::i18n::current_text(crate::i18n::Text::SettingsDonate),
+                ),
+                "settings.donate",
+            )
             .on_hover_text(crate::i18n::current_text(
                 crate::i18n::Text::SupportDutchmanOpensDutchmancadXyz,
             ))
@@ -3372,12 +3415,14 @@ impl App {
             (None, false) => "SolidCraft not found".into(),
         };
         let notice = dutchman::json::solidcraft_notice(&report);
-        if crate::ui_key::tag(theme::header_button_with(ui, egui::Button::new(RichText::new(label).color(color))), "header.solidcraft")
-            .on_hover_text(notice.unwrap_or_else(|| {
-                crate::i18n::current_text(crate::i18n::Text::SolidCraftTargetAndInstalledVersion)
-                    .into()
-            }))
-            .clicked()
+        if crate::ui_key::tag(
+            theme::header_button_with(ui, egui::Button::new(RichText::new(label).color(color))),
+            "header.solidcraft",
+        )
+        .on_hover_text(notice.unwrap_or_else(|| {
+            crate::i18n::current_text(crate::i18n::Text::SolidCraftTargetAndInstalledVersion).into()
+        }))
+        .clicked()
         {
             self.solidcraft_open = !self.solidcraft_open;
             if self.solidcraft_open && self.found_version.is_none() && !self.solidcraft_preview {
@@ -3414,27 +3459,37 @@ impl App {
         let mut answer = None;
         egui::Modal::new(egui::Id::new("existing-outputs")).show(ctx, |ui| {
             ui.set_width(560.0_f32.min(ctx.content_rect().width() - 48.0));
-            crate::ui_key::tag(ui.heading(t(crate::i18n::Text::ReplaceWindowHeading)), "replace_window.heading");
-            crate::ui_key::tag(ui.label(t(if self.collision_rows.is_empty() {
-                crate::i18n::Text::ReplaceWindowExplain
-            } else if files.len() == 1 {
-                crate::i18n::Text::ReplaceWindowLateExplain
-            } else {
-                crate::i18n::Text::ReplaceWindowLateExplainMany
-            })), "replace_window.explain");
+            crate::ui_key::tag(
+                ui.heading(t(crate::i18n::Text::ReplaceWindowHeading)),
+                "replace_window.heading",
+            );
+            crate::ui_key::tag(
+                ui.label(t(if self.collision_rows.is_empty() {
+                    crate::i18n::Text::ReplaceWindowExplain
+                } else if files.len() == 1 {
+                    crate::i18n::Text::ReplaceWindowLateExplain
+                } else {
+                    crate::i18n::Text::ReplaceWindowLateExplainMany
+                })),
+                "replace_window.explain",
+            );
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if crate::ui_key::tag(ui
-                    .button(t(crate::i18n::Text::ReplaceWindowReplaceAll)), "replace_window.replace_all")
-                    .clicked()
+                if crate::ui_key::tag(
+                    ui.button(t(crate::i18n::Text::ReplaceWindowReplaceAll)),
+                    "replace_window.replace_all",
+                )
+                .clicked()
                 {
                     for file in files.iter_mut() {
                         file.replace = true;
                     }
                 }
-                if crate::ui_key::tag(ui
-                    .button(t(crate::i18n::Text::ReplaceWindowKeepAll)), "replace_window.keep_all")
-                    .clicked()
+                if crate::ui_key::tag(
+                    ui.button(t(crate::i18n::Text::ReplaceWindowKeepAll)),
+                    "replace_window.keep_all",
+                )
+                .clicked()
                 {
                     for file in files.iter_mut() {
                         file.replace = false;
@@ -3460,37 +3515,47 @@ impl App {
                                 egui::Label::new(egui::RichText::new(file.reason).weak())
                                     .truncate(),
                             );
-                            crate::ui_key::tag(ui.radio_value(
-                                &mut file.replace,
-                                true,
-                                t(crate::i18n::Text::ReplaceWindowReplace),
-                            ), "replace_window.replace");
-                            crate::ui_key::tag(ui.radio_value(
-                                &mut file.replace,
-                                false,
-                                t(crate::i18n::Text::ReplaceWindowKeepBoth),
-                            ), "replace_window.keep_both");
+                            crate::ui_key::tag(
+                                ui.radio_value(
+                                    &mut file.replace,
+                                    true,
+                                    t(crate::i18n::Text::ReplaceWindowReplace),
+                                ),
+                                "replace_window.replace",
+                            );
+                            crate::ui_key::tag(
+                                ui.radio_value(
+                                    &mut file.replace,
+                                    false,
+                                    t(crate::i18n::Text::ReplaceWindowKeepBoth),
+                                ),
+                                "replace_window.keep_both",
+                            );
                         });
                     }
                 });
             ui.separator();
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if crate::ui_key::tag(ui
-                    .add(
+                if crate::ui_key::tag(
+                    ui.add(
                         egui::Button::new(t(if self.collision_rows.is_empty() {
                             crate::i18n::Text::ReplaceWindowStart
                         } else {
                             crate::i18n::Text::ReplaceWindowContinue
                         }))
                         .fill(ui.visuals().selection.bg_fill),
-                    ), "replace_window.start")
-                    .clicked()
+                    ),
+                    "replace_window.start",
+                )
+                .clicked()
                 {
                     answer = Some(true);
                 }
-                if crate::ui_key::tag(ui
-                    .button(t(crate::i18n::Text::ReplaceWindowCancel)), "replace_window.cancel")
-                    .clicked()
+                if crate::ui_key::tag(
+                    ui.button(t(crate::i18n::Text::ReplaceWindowCancel)),
+                    "replace_window.cancel",
+                )
+                .clicked()
                 {
                     answer = Some(false);
                 }
@@ -3589,16 +3654,25 @@ impl App {
                 } else if self.found_version.is_none() && self.solidcraft_cli_error.is_some() {
                     // The error below says what is missing and which downloads have it.
                 } else if self.found_version.is_none() && self.has_app {
-                    crate::ui_key::tag(ui.label(i18n::text(locale, Text::SolidCraftAppOnly)), "solidcraft_panel.app_only");
+                    crate::ui_key::tag(
+                        ui.label(i18n::text(locale, Text::SolidCraftAppOnly)),
+                        "solidcraft_panel.app_only",
+                    );
                 } else if self.found_version.is_none() {
-                    crate::ui_key::tag(ui.label(i18n::text(locale, Text::SolidCraftMissing)), "solidcraft_panel.missing");
+                    crate::ui_key::tag(
+                        ui.label(i18n::text(locale, Text::SolidCraftMissing)),
+                        "solidcraft_panel.missing",
+                    );
                 } else if let Some(found) = &self.found_version {
                     if let Some(minor) = dutchman_solidcraft::solidcraft_minor(found) {
-                        crate::ui_key::tag(ui.label(i18n::format(
-                            locale,
-                            Text::SolidCraftInstalled,
-                            &[("version", &minor.to_string())],
-                        )), "solidcraft_panel.installed");
+                        crate::ui_key::tag(
+                            ui.label(i18n::format(
+                                locale,
+                                Text::SolidCraftInstalled,
+                                &[("version", &minor.to_string())],
+                            )),
+                            "solidcraft_panel.installed",
+                        );
                     }
                 }
                 if !self.search_note.is_empty() {
@@ -3608,9 +3682,11 @@ impl App {
                 self.solidcraft_cli_chooser(ui, ctx);
                 if report.pointer("/solidcraft/status").and_then(Value::as_str) == Some("newer")
                     && self.updater.newer_known()
-                    && crate::ui_key::tag(ui
-                        .button(i18n::text(locale, Text::SolidCraftUpdate)), "solidcraft_panel.update")
-                        .clicked()
+                    && crate::ui_key::tag(
+                        ui.button(i18n::text(locale, Text::SolidCraftUpdate)),
+                        "solidcraft_panel.update",
+                    )
+                    .clicked()
                 {
                     self.updater.show_offers();
                 }
@@ -3618,10 +3694,13 @@ impl App {
                     report.pointer("/solidcraft/status").and_then(Value::as_str),
                     Some("too_old" | "older_than_target" | "none_found")
                 ) {
-                    crate::ui_key::tag(ui.hyperlink_to(
-                        i18n::text(locale, Text::SolidCraftDownload),
-                        dutchman::json::SOLIDCRAFT_DOWNLOAD,
-                    ), "solidcraft_panel.download");
+                    crate::ui_key::tag(
+                        ui.hyperlink_to(
+                            i18n::text(locale, Text::SolidCraftDownload),
+                            dutchman::json::SOLIDCRAFT_DOWNLOAD,
+                        ),
+                        "solidcraft_panel.download",
+                    );
                 }
             });
         self.solidcraft_open = open;
@@ -3631,16 +3710,20 @@ impl App {
         use crate::i18n::{self, Text};
         let locale = i18n::current_locale();
         ui.horizontal(|ui| {
-            if crate::ui_key::tag(ui
-                .button(i18n::text(locale, Text::SolidCraftChoose)), "solidcraft_panel.choose")
-                .clicked()
+            if crate::ui_key::tag(
+                ui.button(i18n::text(locale, Text::SolidCraftChoose)),
+                "solidcraft_panel.choose",
+            )
+            .clicked()
             {
                 worker::pick(Pick::SolidCraftCli, self.sender.clone(), ctx.clone());
             }
             if self.options.solidcraft.is_some()
-                && crate::ui_key::tag(ui
-                    .button(i18n::text(locale, Text::SolidCraftFind)), "solidcraft_panel.find")
-                    .clicked()
+                && crate::ui_key::tag(
+                    ui.button(i18n::text(locale, Text::SolidCraftFind)),
+                    "solidcraft_panel.find",
+                )
+                .clicked()
             {
                 self.set_solidcraft_cli(None);
             }
@@ -3711,11 +3794,14 @@ impl App {
     fn inputs_panel(&mut self, ui: &mut egui::Ui) {
         let p = *theme::palette(ui);
         let hovering = ui.ctx().input(|i| !i.raw.hovered_files.is_empty());
-        crate::ui_key::tag(section_label(
-            ui,
-            &p,
-            crate::i18n::current_text(crate::i18n::Text::Section1AddYourDesigns),
-        ), "ui.helper_8");
+        crate::ui_key::tag(
+            section_label(
+                ui,
+                &p,
+                crate::i18n::current_text(crate::i18n::Text::Section1AddYourDesigns),
+            ),
+            "ui.helper_8",
+        );
         let padding = Margin::symmetric(
             theme::CARD_PADDING as i8,
             if self.inputs.is_empty() {
@@ -3731,12 +3817,15 @@ impl App {
             if self.inputs.is_empty() {
                 ui.vertical_centered(|ui| {
                     ui.add_space(theme::SPACE_4);
-                    crate::ui_key::tag(ui.label(
-                        RichText::new(crate::i18n::current_text(
-                            crate::i18n::Text::DropDesignFilesFoldersZIPsOrLink,
-                        ))
-                        .heading(),
-                    ), "ui.audit_9");
+                    crate::ui_key::tag(
+                        ui.label(
+                            RichText::new(crate::i18n::current_text(
+                                crate::i18n::Text::DropDesignFilesFoldersZIPsOrLink,
+                            ))
+                            .heading(),
+                        ),
+                        "ui.audit_9",
+                    );
                     ui.label(
                         RichText::new(crate::file_filters::drop_zone_formats())
                             .small()
@@ -3824,7 +3913,12 @@ impl App {
                                         ))
                                         .small(),
                                     );
-                                    if crate::ui_key::tag(ui.add_enabled(!running, button), "ui.audit_10").clicked() {
+                                    if crate::ui_key::tag(
+                                        ui.add_enabled(!running, button),
+                                        "ui.audit_10",
+                                    )
+                                    .clicked()
+                                    {
                                         remove = Some(index);
                                     }
                                 },
@@ -3841,22 +3935,25 @@ impl App {
                     ui.label(RichText::new(&self.project_summary).small().color(p.tide));
                 }
                 if let Some(available) = self.estimate_available().filter(|bytes| *bytes > 0) {
-                    crate::ui_key::tag(ui.label(
-                        RichText::new(crate::i18n::format(
-                            crate::i18n::current_locale(),
-                            crate::i18n::Text::GBOfMemoryFree,
-                            &[(
-                                "a0",
-                                &crate::i18n::decimal(
-                                    crate::i18n::current_locale(),
-                                    gigabytes(available),
-                                    1..=1,
-                                ),
-                            )],
-                        ))
-                        .small()
-                        .color(p.tide),
-                    ), "ui.formatted_1");
+                    crate::ui_key::tag(
+                        ui.label(
+                            RichText::new(crate::i18n::format(
+                                crate::i18n::current_locale(),
+                                crate::i18n::Text::GBOfMemoryFree,
+                                &[(
+                                    "a0",
+                                    &crate::i18n::decimal(
+                                        crate::i18n::current_locale(),
+                                        gigabytes(available),
+                                        1..=1,
+                                    ),
+                                )],
+                            ))
+                            .small()
+                            .color(p.tide),
+                        ),
+                        "ui.formatted_1",
+                    );
                 }
             };
             // One fixed scope, whatever it holds: the free-memory line arrives from a background
@@ -3881,7 +3978,11 @@ impl App {
                                 .small(),
                             )
                             .frame(false);
-                            clear = crate::ui_key::tag(ui.add_enabled(!self.running(), button), "fusion_window.clear").clicked();
+                            clear = crate::ui_key::tag(
+                                ui.add_enabled(!self.running(), button),
+                                "fusion_window.clear",
+                            )
+                            .clicked();
                         },
                     );
                 }
@@ -3908,38 +4009,45 @@ impl App {
                 ui,
                 &p,
                 crate::i18n::current_text(crate::i18n::Text::DesktopComputer),
-                "desktop.computer", |ui| {
+                "desktop.computer",
+                |ui| {
                     let enabled = !self.running() && !self.updater.blocks_conversions();
-                    if crate::ui_key::tag(ui
-                        .add_enabled(
+                    if crate::ui_key::tag(
+                        ui.add_enabled(
                             enabled,
                             egui::Button::new(crate::i18n::current_text(
                                 crate::i18n::Text::AddFiles,
                             )),
-                        ), "ui.audit_12")
-                        .clicked()
+                        ),
+                        "ui.audit_12",
+                    )
+                    .clicked()
                     {
                         worker::pick(Pick::Files, self.sender.clone(), ui.ctx().clone());
                     }
-                    if crate::ui_key::tag(ui
-                        .add_enabled(
+                    if crate::ui_key::tag(
+                        ui.add_enabled(
                             enabled,
                             egui::Button::new(crate::i18n::current_text(
                                 crate::i18n::Text::SyncTrayAddFolder,
                             )),
-                        ), "sync_tray.add_folder")
-                        .clicked()
+                        ),
+                        "sync_tray.add_folder",
+                    )
+                    .clicked()
                     {
                         worker::pick(Pick::Folder, self.sender.clone(), ui.ctx().clone());
                     }
-                    if crate::ui_key::tag(ui
-                        .add_enabled(
+                    if crate::ui_key::tag(
+                        ui.add_enabled(
                             enabled,
                             egui::Button::new(crate::i18n::current_text(
                                 crate::i18n::Text::DoctorTitle,
                             )),
-                        ), "doctor.title")
-                        .clicked()
+                        ),
+                        "doctor.title",
+                    )
+                    .clicked()
                     {
                         self.notice = None;
                         self.doctor = Some(crate::doctor::Page::new(None));
@@ -3950,13 +4058,14 @@ impl App {
                 ui,
                 &p,
                 crate::i18n::current_text(crate::i18n::Text::DesktopLink),
-                "desktop.link", |ui, label_id| {
+                "desktop.link",
+                |ui, label_id| {
                     let enabled = !self.running();
                     let height = theme::control_height(ui);
                     // The field takes what the button leaves, so field and button share one row.
                     let button_room = 80.0;
-                    let field = crate::ui_key::tag(ui
-                        .add_enabled(
+                    let field = crate::ui_key::tag(
+                        ui.add_enabled(
                             enabled,
                             egui::TextEdit::singleline(&mut self.share_link)
                                 .hint_text(crate::i18n::current_text(
@@ -3968,16 +4077,20 @@ impl App {
                                 )
                                 .min_size(egui::vec2(0.0, height))
                                 .vertical_align(Align::Center),
-                        ), "ui.audit_15")
-                        .labelled_by(label_id);
-                    if crate::ui_key::tag(ui
-                        .add_enabled(
+                        ),
+                        "ui.audit_15",
+                    )
+                    .labelled_by(label_id);
+                    if crate::ui_key::tag(
+                        ui.add_enabled(
                             enabled,
                             egui::Button::new(crate::i18n::current_text(
                                 crate::i18n::Text::AddLink,
                             )),
-                        ), "ui.audit_16")
-                        .clicked()
+                        ),
+                        "ui.audit_16",
+                    )
+                    .clicked()
                         || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     {
                         let link = std::mem::take(&mut self.share_link);
@@ -3988,26 +4101,32 @@ impl App {
             if self.downloading {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    crate::ui_key::tag(ui.label(crate::i18n::current_text(
-                        crate::i18n::Text::DownloadingSharedFiles,
-                    )), "ui.audit_17");
+                    crate::ui_key::tag(
+                        ui.label(crate::i18n::current_text(
+                            crate::i18n::Text::DownloadingSharedFiles,
+                        )),
+                        "ui.audit_17",
+                    );
                 });
             }
             group_row(
                 ui,
                 &p,
                 crate::i18n::current_text(crate::i18n::Text::DesktopOnshape),
-                "desktop.onshape", |ui| {
-                    if crate::ui_key::tag(ui
-                        .button(if self.onshape.connected() {
+                "desktop.onshape",
+                |ui| {
+                    if crate::ui_key::tag(
+                        ui.button(if self.onshape.connected() {
                             crate::i18n::current_text(crate::i18n::Text::ConversionOnshapeConnected)
                         } else {
                             crate::i18n::current_text(crate::i18n::Text::OnshapeWindowTitle)
-                        }), "ui.audit_18")
-                        .on_hover_text(crate::i18n::current_text(
-                            crate::i18n::Text::SaveYourOnshapeAPIKeysOrOpen,
-                        ))
-                        .clicked()
+                        }),
+                        "ui.audit_18",
+                    )
+                    .on_hover_text(crate::i18n::current_text(
+                        crate::i18n::Text::SaveYourOnshapeAPIKeysOrOpen,
+                    ))
+                    .clicked()
                     {
                         let (_, clipboard) = (self.clipboard)();
                         self.onshape.toggle(ui.ctx(), &clipboard);
@@ -4016,15 +4135,18 @@ impl App {
             );
             // Match the control-row gap before the drop hint, even with compact card spacing.
             ui.add_space(theme::SPACE_2 - theme::SPACE_1);
-            crate::ui_key::tag(ui.label(
-                RichText::new(if cfg!(target_os = "macos") {
-                    crate::i18n::current_text(crate::i18n::Text::DropOrPasteFilesOrLinksV)
-                } else {
-                    crate::i18n::current_text(crate::i18n::Text::DropOrPasteFilesOrLinksCtrl)
-                })
-                .small()
-                .color(p.tide),
-            ), "ui.audit_21");
+            crate::ui_key::tag(
+                ui.label(
+                    RichText::new(if cfg!(target_os = "macos") {
+                        crate::i18n::current_text(crate::i18n::Text::DropOrPasteFilesOrLinksV)
+                    } else {
+                        crate::i18n::current_text(crate::i18n::Text::DropOrPasteFilesOrLinksCtrl)
+                    })
+                    .small()
+                    .color(p.tide),
+                ),
+                "ui.audit_21",
+            );
         });
     }
 
@@ -4035,7 +4157,10 @@ impl App {
         } else {
             preset_label(self.options.preset).to_owned()
         };
-        let name = crate::ui_key::tag(ui.label(crate::i18n::current_text(crate::i18n::Text::Preset)), "ui.audit_23");
+        let name = crate::ui_key::tag(
+            ui.label(crate::i18n::current_text(crate::i18n::Text::Preset)),
+            "ui.audit_23",
+        );
         let response = egui::ComboBox::from_id_salt("preset")
             .selected_text(label)
             .show_ui(ui, |ui| {
@@ -4106,18 +4231,20 @@ impl App {
             .num_columns(2)
             .min_col_width(LABEL_COLUMN)
             .show(ui, |ui| self.preset_ui(ui));
-        crate::ui_key::tag(egui::CollapsingHeader::new(crate::i18n::current_text(crate::i18n::Text::Advanced)).show(
-            ui,
-            |ui| {
-                // Indented one step under Advanced; the label column keeps its right edge.
-                let indent = ui.spacing().indent;
-                egui::Grid::new("options-advanced")
-                    .spacing([theme::SPACE_2, theme::SPACE_1])
-                    .num_columns(2)
-                    .min_col_width(LABEL_COLUMN - indent)
-                    .show(ui, |ui| self.advanced_rows(ui, p));
-            },
-        ).header_response, "ui.audit_24");
+        crate::ui_key::tag(
+            egui::CollapsingHeader::new(crate::i18n::current_text(crate::i18n::Text::Advanced))
+                .show(ui, |ui| {
+                    // Indented one step under Advanced; the label column keeps its right edge.
+                    let indent = ui.spacing().indent;
+                    egui::Grid::new("options-advanced")
+                        .spacing([theme::SPACE_2, theme::SPACE_1])
+                        .num_columns(2)
+                        .min_col_width(LABEL_COLUMN - indent)
+                        .show(ui, |ui| self.advanced_rows(ui, p));
+                })
+                .header_response,
+            "ui.audit_24",
+        );
         egui::Grid::new("options-output")
             .spacing([theme::SPACE_2, theme::SPACE_1])
             .num_columns(2)
@@ -4132,7 +4259,10 @@ impl App {
             dutchman_core::PartPositions::LastShown => last_shown.clone(),
             dutchman_core::PartPositions::FirstPlaced => "As first placed".to_owned(),
         };
-        let name = crate::ui_key::tag(ui.label(crate::i18n::current_text(crate::i18n::Text::PartPositions)), "ui.audit_25");
+        let name = crate::ui_key::tag(
+            ui.label(crate::i18n::current_text(crate::i18n::Text::PartPositions)),
+            "ui.audit_25",
+        );
         egui::ComboBox::from_id_salt("part-positions")
             .selected_text(label(self.options.part_positions))
             .show_ui(ui, |ui| {
@@ -4148,7 +4278,10 @@ impl App {
             .labelled_by(name.id);
         ui.end_row();
         let current = orientation_of(&self.options);
-        let name = crate::ui_key::tag(ui.label(crate::i18n::current_text(crate::i18n::Text::UpAxis)), "ui.audit_26");
+        let name = crate::ui_key::tag(
+            ui.label(crate::i18n::current_text(crate::i18n::Text::UpAxis)),
+            "ui.audit_26",
+        );
         let response = egui::ComboBox::from_id_salt("up-axis")
             .selected_text(orientation_label(current))
             .show_ui(ui, |ui| {
@@ -4176,34 +4309,46 @@ impl App {
         // Switches narrow the selected base; Fast has nothing further to leave out.
         let narrowing = self.options.preset != Preset::Fast;
         let hint = "Choose Standard or Full to keep history, sketches, or joints.";
-        crate::ui_key::tag(ui.label(crate::i18n::current_text(crate::i18n::Text::Keep)), "ui.audit_27");
+        crate::ui_key::tag(
+            ui.label(crate::i18n::current_text(crate::i18n::Text::Keep)),
+            "ui.audit_27",
+        );
         let changed = ui
             .horizontal_wrapped(|ui| {
-                crate::ui_key::tag(ui.add_enabled(
-                    narrowing,
-                    egui::Checkbox::new(
-                        &mut history,
-                        crate::i18n::current_text(crate::i18n::Text::FeatureHistory),
+                crate::ui_key::tag(
+                    ui.add_enabled(
+                        narrowing,
+                        egui::Checkbox::new(
+                            &mut history,
+                            crate::i18n::current_text(crate::i18n::Text::FeatureHistory),
+                        ),
                     ),
-                ), "ui.audit_28")
+                    "ui.audit_28",
+                )
                 .on_disabled_hover_text(hint)
                 .changed()
-                    | crate::ui_key::tag(ui.add_enabled(
-                        narrowing,
-                        egui::Checkbox::new(
-                            &mut sketches,
-                            crate::i18n::current_text(crate::i18n::Text::Sketches),
+                    | crate::ui_key::tag(
+                        ui.add_enabled(
+                            narrowing,
+                            egui::Checkbox::new(
+                                &mut sketches,
+                                crate::i18n::current_text(crate::i18n::Text::Sketches),
+                            ),
                         ),
-                    ), "ui.audit_29")
+                        "ui.audit_29",
+                    )
                     .on_disabled_hover_text(hint)
                     .changed()
-                    | crate::ui_key::tag(ui.add_enabled(
-                        narrowing,
-                        egui::Checkbox::new(
-                            &mut joints,
-                            crate::i18n::current_text(crate::i18n::Text::Joints),
+                    | crate::ui_key::tag(
+                        ui.add_enabled(
+                            narrowing,
+                            egui::Checkbox::new(
+                                &mut joints,
+                                crate::i18n::current_text(crate::i18n::Text::Joints),
+                            ),
                         ),
-                    ), "ui.audit_30")
+                        "ui.audit_30",
+                    )
                     .on_disabled_hover_text(hint)
                     .changed()
             })
@@ -4234,27 +4379,35 @@ impl App {
             }
         });
         ui.end_row();
-        crate::ui_key::tag(ui.label(crate::i18n::current_text(crate::i18n::Text::CopperLayers)), "ui.audit_31");
+        crate::ui_key::tag(
+            ui.label(crate::i18n::current_text(crate::i18n::Text::CopperLayers)),
+            "ui.audit_31",
+        );
         ui.horizontal_wrapped(|ui| {
-            let response = crate::ui_key::tag(ui
-                .add_enabled(
+            let response = crate::ui_key::tag(
+                ui.add_enabled(
                     board,
                     egui::Checkbox::new(
                         &mut inner,
                         crate::i18n::current_text(crate::i18n::Text::InnerCopperLayers),
                     ),
-                ), "ui.audit_32")
-                .on_hover_text(crate::i18n::current_text(
-                    crate::i18n::Text::CircuitBoardsAlsoReadEachInnerCopper,
-                ));
+                ),
+                "ui.audit_32",
+            )
+            .on_hover_text(crate::i18n::current_text(
+                crate::i18n::Text::CircuitBoardsAlsoReadEachInnerCopper,
+            ));
             if !board {
-                crate::ui_key::tag(ui.label(
-                    RichText::new(crate::i18n::current_text(
-                        crate::i18n::Text::AddACircuitBoardToUseThis,
-                    ))
-                    .small()
-                    .color(p.tide),
-                ), "ui.audit_34");
+                crate::ui_key::tag(
+                    ui.label(
+                        RichText::new(crate::i18n::current_text(
+                            crate::i18n::Text::AddACircuitBoardToUseThis,
+                        ))
+                        .small()
+                        .color(p.tide),
+                    ),
+                    "ui.audit_34",
+                );
             }
             if response.changed() {
                 self.options.copper = if inner {
@@ -4269,7 +4422,10 @@ impl App {
             .board_mask_capability
             .unwrap_or_else(board_mask_supported)
         {
-            let label = crate::ui_key::tag(ui.label(crate::i18n::current_text(crate::i18n::Text::SolderMask)), "ui.audit_35");
+            let label = crate::ui_key::tag(
+                ui.label(crate::i18n::current_text(crate::i18n::Text::SolderMask)),
+                "ui.audit_35",
+            );
             ui.add_enabled_ui(board, |ui| {
                 egui::ComboBox::from_id_salt("board_mask")
                     .selected_text(match self.options.board_mask {
@@ -4281,27 +4437,41 @@ impl App {
                         }
                     })
                     .show_ui(ui, |ui| {
-                        crate::ui_key::tag(ui.selectable_value(
-                            &mut self.options.board_mask,
-                            dutchman_core::BoardMask::Conformal,
-                            crate::i18n::current_text(crate::i18n::Text::ConformalFollowsTheCopper),
-                        ), "ui.audit_36");
-                        crate::ui_key::tag(ui.selectable_value(
-                            &mut self.options.board_mask,
-                            dutchman_core::BoardMask::Flat,
-                            crate::i18n::current_text(crate::i18n::Text::FlatSheet),
-                        ), "ui.audit_37");
+                        crate::ui_key::tag(
+                            ui.selectable_value(
+                                &mut self.options.board_mask,
+                                dutchman_core::BoardMask::Conformal,
+                                crate::i18n::current_text(
+                                    crate::i18n::Text::ConformalFollowsTheCopper,
+                                ),
+                            ),
+                            "ui.audit_36",
+                        );
+                        crate::ui_key::tag(
+                            ui.selectable_value(
+                                &mut self.options.board_mask,
+                                dutchman_core::BoardMask::Flat,
+                                crate::i18n::current_text(crate::i18n::Text::FlatSheet),
+                            ),
+                            "ui.audit_37",
+                        );
                     })
                     .response
                     .labelled_by(label.id);
             });
             ui.end_row();
         }
-        crate::ui_key::tag(ui.label(crate::i18n::current_text(crate::i18n::Text::ArtworkLayers)), "ui.audit_38");
-        let layers_button = crate::ui_key::tag(ui.add_enabled(
-            board,
-            egui::Button::new(crate::i18n::current_text(crate::i18n::Text::Layers)),
-        ), "ui.audit_39");
+        crate::ui_key::tag(
+            ui.label(crate::i18n::current_text(crate::i18n::Text::ArtworkLayers)),
+            "ui.audit_38",
+        );
+        let layers_button = crate::ui_key::tag(
+            ui.add_enabled(
+                board,
+                egui::Button::new(crate::i18n::current_text(crate::i18n::Text::Layers)),
+            ),
+            "ui.audit_39",
+        );
         self.layer_button = Some(layers_button.rect);
         if layers_button.clicked() {
             self.layer_dialog = true;
@@ -4461,18 +4631,21 @@ impl App {
                                                     ]
                                                 };
                                                 for &choice in choices {
-                                                    crate::ui_key::tag(ui.selectable_value(
-                                                        &mut role,
-                                                        choice.to_owned(),
-                                                        if choice.is_empty() {
-                                                            crate::i18n::current_text(
-                                                                crate::i18n::Text::Default,
-                                                            )
-                                                            .to_owned()
-                                                        } else {
-                                                            layer_role_label(choice)
-                                                        },
-                                                    ), "ui.audit_41");
+                                                    crate::ui_key::tag(
+                                                        ui.selectable_value(
+                                                            &mut role,
+                                                            choice.to_owned(),
+                                                            if choice.is_empty() {
+                                                                crate::i18n::current_text(
+                                                                    crate::i18n::Text::Default,
+                                                                )
+                                                                .to_owned()
+                                                            } else {
+                                                                layer_role_label(choice)
+                                                            },
+                                                        ),
+                                                        "ui.audit_41",
+                                                    );
                                                 }
                                                 for copper in rows
                                                     .iter()
@@ -4523,11 +4696,16 @@ impl App {
                         ui.label(message);
                     }
                     None => {
-                        crate::ui_key::tag(ui.label(if self.layer_query.is_some() {
-                            crate::i18n::current_text(crate::i18n::Text::ReadingBoardLayers)
-                        } else {
-                            crate::i18n::current_text(crate::i18n::Text::ChooseABoardFileToListIts)
-                        }), "ui.audit_42");
+                        crate::ui_key::tag(
+                            ui.label(if self.layer_query.is_some() {
+                                crate::i18n::current_text(crate::i18n::Text::ReadingBoardLayers)
+                            } else {
+                                crate::i18n::current_text(
+                                    crate::i18n::Text::ChooseABoardFileToListIts,
+                                )
+                            }),
+                            "ui.audit_42",
+                        );
                     }
                 });
             });
@@ -4605,9 +4783,12 @@ impl App {
         ui.end_row();
         // Where an assembly's part files are searched for: an input setting, so it is here.
         if !self.inputs.is_empty() && self.has_inventor {
-            crate::ui_key::tag(ui.label(crate::i18n::current_text(
-                crate::i18n::Text::InventorProject,
-            )), "ui.audit_48");
+            crate::ui_key::tag(
+                ui.label(crate::i18n::current_text(
+                    crate::i18n::Text::InventorProject,
+                )),
+                "ui.audit_48",
+            );
             let chosen = self.options.project.clone();
             let mut find = false;
             ui.horizontal(|ui| {
@@ -4626,9 +4807,11 @@ impl App {
                     ));
                 });
                 if chosen.is_some()
-                    && crate::ui_key::tag(ui
-                        .small_button(crate::i18n::current_text(crate::i18n::Text::Automatic)), "ui.audit_50")
-                        .clicked()
+                    && crate::ui_key::tag(
+                        ui.small_button(crate::i18n::current_text(crate::i18n::Text::Automatic)),
+                        "ui.audit_50",
+                    )
+                    .clicked()
                 {
                     find = true;
                 }
@@ -4663,7 +4846,10 @@ impl App {
     }
 
     fn output_rows(&mut self, ui: &mut egui::Ui, p: &Palette) {
-        let name = crate::ui_key::tag(ui.label(crate::i18n::current_text(crate::i18n::Text::OutputFormat)), "ui.audit_51");
+        let name = crate::ui_key::tag(
+            ui.label(crate::i18n::current_text(crate::i18n::Text::OutputFormat)),
+            "ui.audit_51",
+        );
         egui::ComboBox::from_id_salt("output-format")
             .selected_text(match self.options.to {
                 dutchman::OutputFormat::Solidcraft => {
@@ -4683,46 +4869,66 @@ impl App {
                 }
             })
             .show_ui(ui, |ui| {
-                crate::ui_key::tag(ui.selectable_value(
-                    &mut self.options.to,
-                    dutchman::OutputFormat::Solidcraft,
-                    crate::i18n::current_text(crate::i18n::Text::UpdatesPromptSolidCraftName),
-                ), "updates.prompt_solidcraft_name");
-                crate::ui_key::tag(ui.selectable_value(
-                    &mut self.options.to,
-                    dutchman::OutputFormat::Freecad,
-                    crate::i18n::current_text(crate::i18n::Text::FreeCADMacroExperimental),
-                ), "ui.audit_53");
-                crate::ui_key::tag(ui.selectable_value(
-                    &mut self.options.to,
-                    dutchman::OutputFormat::Fcstd,
-                    crate::i18n::current_text(crate::i18n::Text::FreeCADDocumentExperimental),
-                ), "ui.audit_54");
+                crate::ui_key::tag(
+                    ui.selectable_value(
+                        &mut self.options.to,
+                        dutchman::OutputFormat::Solidcraft,
+                        crate::i18n::current_text(crate::i18n::Text::UpdatesPromptSolidCraftName),
+                    ),
+                    "updates.prompt_solidcraft_name",
+                );
+                crate::ui_key::tag(
+                    ui.selectable_value(
+                        &mut self.options.to,
+                        dutchman::OutputFormat::Freecad,
+                        crate::i18n::current_text(crate::i18n::Text::FreeCADMacroExperimental),
+                    ),
+                    "ui.audit_53",
+                );
+                crate::ui_key::tag(
+                    ui.selectable_value(
+                        &mut self.options.to,
+                        dutchman::OutputFormat::Fcstd,
+                        crate::i18n::current_text(crate::i18n::Text::FreeCADDocumentExperimental),
+                    ),
+                    "ui.audit_54",
+                );
             })
             .response
             .labelled_by(name.id);
         ui.end_row();
-        crate::ui_key::tag(ui.label(crate::i18n::current_text(crate::i18n::Text::ExistingFiles)), "ui.audit_57");
-        crate::ui_key::tag(ui.checkbox(
-            &mut self.options.replace,
-            crate::i18n::current_text(crate::i18n::Text::ReplaceExistingFiles),
-        ), "ui.audit_58")
+        crate::ui_key::tag(
+            ui.label(crate::i18n::current_text(crate::i18n::Text::ExistingFiles)),
+            "ui.audit_57",
+        );
+        crate::ui_key::tag(
+            ui.checkbox(
+                &mut self.options.replace,
+                crate::i18n::current_text(crate::i18n::Text::ReplaceExistingFiles),
+            ),
+            "ui.audit_58",
+        )
         .on_hover_text(crate::i18n::current_text(
             crate::i18n::Text::YouChoosePerFileBeforeItStarts,
         ));
         ui.end_row();
-        crate::ui_key::tag(ui.label(crate::i18n::current_text(crate::i18n::Text::Checks)), "ui.audit_60");
+        crate::ui_key::tag(
+            ui.label(crate::i18n::current_text(crate::i18n::Text::Checks)),
+            "ui.audit_60",
+        );
         {
             let mut verify = !self.options.no_verify;
             ui.horizontal_wrapped(|ui| {
-                if crate::ui_key::tag(ui
-                    .checkbox(
+                if crate::ui_key::tag(
+                    ui.checkbox(
                         &mut verify,
                         crate::i18n::current_text(
                             crate::i18n::Text::CheckFeatureHistoryInSolidCraft,
                         ),
-                    ), "ui.audit_61")
-                    .changed()
+                    ),
+                    "ui.audit_61",
+                )
+                .changed()
                 {
                     self.options.no_verify = !verify;
                 }
@@ -4730,12 +4936,15 @@ impl App {
             ui.end_row();
             ui.label("");
             ui.horizontal_wrapped(|ui| {
-                crate::ui_key::tag(ui.checkbox(
-                    &mut self.options.no_memory_check,
-                    crate::i18n::current_text(
-                        crate::i18n::Text::ConvertAndCheckHistoryEvenIfMemory,
+                crate::ui_key::tag(
+                    ui.checkbox(
+                        &mut self.options.no_memory_check,
+                        crate::i18n::current_text(
+                            crate::i18n::Text::ConvertAndCheckHistoryEvenIfMemory,
+                        ),
                     ),
-                ), "ui.audit_62")
+                    "ui.audit_62",
+                )
                 .on_hover_text(crate::i18n::current_text(
                     crate::i18n::Text::ForceTheConversionAndHistoryCheckDespite,
                 ));
@@ -4765,19 +4974,23 @@ impl App {
             ui.label("");
             // Quiet buttons at the foot of the checks: the checker, and where the run logs are.
             ui.horizontal_wrapped(|ui| {
-                if crate::ui_key::tag(ui
-                    .small_button(crate::i18n::current_text(
+                if crate::ui_key::tag(
+                    ui.small_button(crate::i18n::current_text(
                         crate::i18n::Text::SolidCraftVersion,
-                    )), "ui.audit_64")
-                    .clicked()
+                    )),
+                    "ui.audit_64",
+                )
+                .clicked()
                 {
                     self.solidcraft_open = true;
                 }
-                if crate::ui_key::tag(ui
-                    .small_button(crate::i18n::current_text(
+                if crate::ui_key::tag(
+                    ui.small_button(crate::i18n::current_text(
                         crate::i18n::Text::OpenDiagnosticsFolder,
-                    )), "ui.audit_65")
-                    .clicked()
+                    )),
+                    "ui.audit_65",
+                )
+                .clicked()
                 {
                     let result = dutchman::diagnostics::default_folder().and_then(|folder| {
                         std::fs::create_dir_all(&folder).map_err(|err| err.to_string())?;
@@ -4821,9 +5034,11 @@ impl App {
         }
         if self.batch_report_ready
             && !running
-            && crate::ui_key::tag(ui
-                .button(crate::i18n::current_text(crate::i18n::Text::BatchReport)), "ui.audit_66")
-                .clicked()
+            && crate::ui_key::tag(
+                ui.button(crate::i18n::current_text(crate::i18n::Text::BatchReport)),
+                "ui.audit_66",
+            )
+            .clicked()
         {
             self.batch_report_ready = false;
             let folder = self.out_dir.clone().unwrap_or_default();
@@ -4857,7 +5072,10 @@ impl App {
                         egui::vec2(LABEL_COLUMN, height),
                         Layout::left_to_right(Align::Center),
                         |ui| {
-                            crate::ui_key::tag(ui.label(crate::i18n::current_text(crate::i18n::Text::SaveTo)), "ui.audit_67");
+                            crate::ui_key::tag(
+                                ui.label(crate::i18n::current_text(crate::i18n::Text::SaveTo)),
+                                "ui.audit_67",
+                            );
                         },
                     );
                     match self.out_dir.as_deref().map(display_home) {
@@ -4886,20 +5104,25 @@ impl App {
                             }
                         }
                         None => {
-                            crate::ui_key::tag(ui.label(
-                                RichText::new(crate::i18n::current_text(
-                                    crate::i18n::Text::NotChosenYet,
-                                ))
-                                .color(p.tide),
-                            ), "ui.audit_68");
+                            crate::ui_key::tag(
+                                ui.label(
+                                    RichText::new(crate::i18n::current_text(
+                                        crate::i18n::Text::NotChosenYet,
+                                    ))
+                                    .color(p.tide),
+                                ),
+                                "ui.audit_68",
+                            );
                         }
                     }
                 },
                 |ui| {
                     if collapsed {
-                        if crate::ui_key::tag(ui
-                            .button(crate::i18n::current_text(crate::i18n::Text::Change)), "ui.audit_69")
-                            .clicked()
+                        if crate::ui_key::tag(
+                            ui.button(crate::i18n::current_text(crate::i18n::Text::Change)),
+                            "ui.audit_69",
+                        )
+                        .clicked()
                         {
                             clicked.set(true);
                         }
@@ -4920,11 +5143,14 @@ impl App {
 
     fn output_panel(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let p = *theme::palette(ui);
-        crate::ui_key::tag(section_label(
-            ui,
-            &p,
-            crate::i18n::current_text(crate::i18n::Text::Section2ChooseWhereToSaveThem),
-        ), "ui.helper_9");
+        crate::ui_key::tag(
+            section_label(
+                ui,
+                &p,
+                crate::i18n::current_text(crate::i18n::Text::Section2ChooseWhereToSaveThem),
+            ),
+            "ui.helper_9",
+        );
         let has_results = self.rows.iter().any(|row| row.report.is_some());
         if !has_results {
             self.output_expanded = false;
@@ -4941,11 +5167,14 @@ impl App {
             self.save_to_row(ui, ctx, &p, false);
         });
         ui.add_space(theme::SPACE_2);
-        crate::ui_key::tag(section_label(
-            ui,
-            &p,
-            crate::i18n::current_text(crate::i18n::Text::Section3PickHowToConvertThem),
-        ), "ui.helper_10");
+        crate::ui_key::tag(
+            section_label(
+                ui,
+                &p,
+                crate::i18n::current_text(crate::i18n::Text::Section3PickHowToConvertThem),
+            ),
+            "ui.helper_10",
+        );
         panel(ui, &p, false, |ui| {
             ui.add_enabled_ui(!self.running(), |ui| self.options_ui(ui, &p));
         });
@@ -5037,11 +5266,14 @@ impl App {
         }
         let p = *theme::palette(ui);
         ui.add_space(theme::SPACE_2);
-        crate::ui_key::tag(section_label(
-            ui,
-            &p,
-            crate::i18n::current_text(crate::i18n::Text::ChangedSinceLastConvert),
-        ), "ui.helper_11");
+        crate::ui_key::tag(
+            section_label(
+                ui,
+                &p,
+                crate::i18n::current_text(crate::i18n::Text::ChangedSinceLastConvert),
+            ),
+            "ui.helper_11",
+        );
         let changed = self
             .sync
             .entries
@@ -5074,31 +5306,35 @@ impl App {
                         ui.add(egui::Label::new(RichText::new(&summary).color(p.ink)).truncate());
                     },
                     |ui| {
-                        if crate::ui_key::tag(ui
-                            .add_enabled(
+                        if crate::ui_key::tag(
+                            ui.add_enabled(
                                 !running && !self.sync.checking,
                                 egui::Button::new(crate::i18n::current_text(
                                     crate::i18n::Text::Refresh,
                                 )),
-                            ), "ui.audit_70")
-                            .on_hover_text(crate::i18n::current_text(
-                                crate::i18n::Text::LookAtTheSourcesAgain,
-                            ))
-                            .clicked()
+                            ),
+                            "ui.audit_70",
+                        )
+                        .on_hover_text(crate::i18n::current_text(
+                            crate::i18n::Text::LookAtTheSourcesAgain,
+                        ))
+                        .clicked()
                         {
                             refresh = true;
                         }
-                        if crate::ui_key::tag(ui
-                            .add_enabled(
+                        if crate::ui_key::tag(
+                            ui.add_enabled(
                                 !running && !self.sync.checking && changed > 0,
                                 egui::Button::new(crate::i18n::current_text(
                                     crate::i18n::Text::ReConvertChanged,
                                 )),
-                            ), "ui.audit_72")
-                            .on_hover_text(crate::i18n::current_text(
-                                crate::i18n::Text::ConvertEachChangedSourceAgainADesign,
-                            ))
-                            .clicked()
+                            ),
+                            "ui.audit_72",
+                        )
+                        .on_hover_text(crate::i18n::current_text(
+                            crate::i18n::Text::ConvertEachChangedSourceAgainADesign,
+                        ))
+                        .clicked()
                         {
                             reconvert = true;
                         }
@@ -5159,14 +5395,16 @@ impl App {
                                 },
                                 |ui| {
                                     if entry.status == Standing::Onshape
-                                        && crate::ui_key::tag(ui
-                                            .add_enabled(
+                                        && crate::ui_key::tag(
+                                            ui.add_enabled(
                                                 !running,
                                                 egui::Button::new(crate::i18n::current_text(
                                                     crate::i18n::Text::SyncWindowFetchAgain,
                                                 )),
-                                            ), "sync_window.fetch_again")
-                                            .clicked()
+                                            ),
+                                            "sync_window.fetch_again",
+                                        )
+                                        .clicked()
                                     {
                                         fetch = Some(entry.record.clone());
                                     }
@@ -5181,21 +5419,26 @@ impl App {
                 ui.add_space(theme::SPACE_2);
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
-                    crate::ui_key::tag(ui.checkbox(
-                        &mut keep,
-                        crate::i18n::current_text(crate::i18n::Text::KeepThisFolderUpToDate),
-                    ), "ui.audit_75")
+                    crate::ui_key::tag(
+                        ui.checkbox(
+                            &mut keep,
+                            crate::i18n::current_text(crate::i18n::Text::KeepThisFolderUpToDate),
+                        ),
+                        "ui.audit_75",
+                    )
                     .on_hover_text(crate::i18n::current_text(
                         crate::i18n::Text::DutchmanSyncConvertsADesignAgainWhen,
                     ));
                     let locale = self.onshape_locale;
-                    if crate::ui_key::tag(ui
-                        .link(crate::i18n::text(
+                    if crate::ui_key::tag(
+                        ui.link(crate::i18n::text(
                             locale,
                             crate::i18n::Text::HelpMenuAboutSync,
-                        )), "help_menu.about_sync")
-                        .on_hover_text(SYNC_GUIDE_URL)
-                        .clicked()
+                        )),
+                        "help_menu.about_sync",
+                    )
+                    .on_hover_text(SYNC_GUIDE_URL)
+                    .clicked()
                     {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(SYNC_GUIDE_URL));
                     }
@@ -5248,12 +5491,14 @@ impl App {
                 } else {
                     "Stop"
                 };
-                if crate::ui_key::tag(ui
-                    .add_enabled(
+                if crate::ui_key::tag(
+                    ui.add_enabled(
                         (self.run.is_some() || fetching) && !stopping,
                         egui::Button::new(label),
-                    ), "onshape_lifeboat.stop")
-                    .clicked()
+                    ),
+                    "onshape_lifeboat.stop",
+                )
+                .clicked()
                 {
                     if let Some(run) = &self.run {
                         run.stop();
@@ -5307,41 +5552,53 @@ impl App {
                 ui.label(RichText::new(summary).color(p.tide));
             }
             self.batch_report_button(ui);
-            crate::ui_key::tag(ui.menu_button(
-                crate::i18n::current_text(crate::i18n::Text::Formats),
-                |ui| {
-                    crate::ui_key::tag(ui.label(crate::i18n::current_text(
-                        crate::i18n::Text::L0L9CadmpegSPublishedFormatSupport,
-                    )), "ui.audit_79");
-                    for format in dutchman_core::Format::ALL {
+            crate::ui_key::tag(
+                ui.menu_button(
+                    crate::i18n::current_text(crate::i18n::Text::Formats),
+                    |ui| {
+                        crate::ui_key::tag(
+                            ui.label(crate::i18n::current_text(
+                                crate::i18n::Text::L0L9CadmpegSPublishedFormatSupport,
+                            )),
+                            "ui.audit_79",
+                        );
+                        for format in dutchman_core::Format::ALL {
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(format.name());
+                                ui.label(crate::i18n::capability(format));
+                                if let Some(level) = format.headline_level() {
+                                    ui.label(level);
+                                }
+                            });
+                        }
                         ui.horizontal_wrapped(|ui| {
-                            ui.label(format.name());
-                            ui.label(crate::i18n::capability(format));
-                            if let Some(level) = format.headline_level() {
-                                ui.label(level);
-                            }
+                            crate::ui_key::tag(
+                                ui.label(crate::i18n::current_text(
+                                    crate::i18n::Text::FusionToolLibraryToolsJson,
+                                )),
+                                "ui.audit_80",
+                            );
+                            ui.label(dutchman::tool_library::WORDS);
                         });
-                    }
-                    ui.horizontal_wrapped(|ui| {
-                        crate::ui_key::tag(ui.label(crate::i18n::current_text(
-                            crate::i18n::Text::FusionToolLibraryToolsJson,
-                        )), "ui.audit_80");
-                        ui.label(dutchman::tool_library::WORDS);
-                    });
-                },
-            ).response, "ui.audit_78");
+                    },
+                )
+                .response,
+                "ui.audit_78",
+            );
             if self.fusion_export.offered()
-                && crate::ui_key::tag(ui
-                    .add_enabled(
+                && crate::ui_key::tag(
+                    ui.add_enabled(
                         !self.running() && !self.updater.blocks_conversions(),
                         egui::Button::new(crate::i18n::current_text(
                             crate::i18n::Text::ExportFromFusion,
                         )),
-                    ), "ui.audit_81")
-                    .on_hover_text(crate::i18n::current_text(
-                        crate::i18n::Text::AskTheFusionExporterInYourFusion,
-                    ))
-                    .clicked()
+                    ),
+                    "ui.audit_81",
+                )
+                .on_hover_text(crate::i18n::current_text(
+                    crate::i18n::Text::AskTheFusionExporterInYourFusion,
+                ))
+                .clicked()
             {
                 self.fusion_export.toggle();
             }
@@ -5402,18 +5659,26 @@ impl App {
                     })
             })
             .collect();
-        crate::ui_key::tag(ui.heading(format(
-            locale,
-            Text::BatchPerfect,
-            &[("count", &perfect.len().to_string())],
-        )), "batch.perfect");
+        crate::ui_key::tag(
+            ui.heading(format(
+                locale,
+                Text::BatchPerfect,
+                &[("count", &perfect.len().to_string())],
+            )),
+            "batch.perfect",
+        );
         ui.label(crate::batch_summary::action(locale, perfect.len(), false));
         let mut open = None;
         for row in perfect {
             ui.horizontal(|ui| {
                 ui.label(file_name(&row.input));
                 if let Some(output) = &row.output {
-                    if crate::ui_key::tag(ui.button(text(locale, Text::BatchOpen)), "onshape.open_link").clicked() {
+                    if crate::ui_key::tag(
+                        ui.button(text(locale, Text::BatchOpen)),
+                        "onshape.open_link",
+                    )
+                    .clicked()
+                    {
                         open = Some(output.clone());
                     }
                 }
@@ -5426,7 +5691,10 @@ impl App {
         }
         let problems = self.batch_problem_indices();
         let count = problems.len().to_string();
-        crate::ui_key::tag(ui.heading(format(locale, Text::BatchProblems, &[("count", &count)])), "batch.problems");
+        crate::ui_key::tag(
+            ui.heading(format(locale, Text::BatchProblems, &[("count", &count)])),
+            "batch.problems",
+        );
         ui.label(crate::batch_summary::action(locale, problems.len(), true));
         for index in &problems {
             if let Some(row) = self.rows.get(*index) {
@@ -5434,12 +5702,14 @@ impl App {
             }
         }
         if !problems.is_empty()
-            && crate::ui_key::tag(ui
-                .add_enabled(
+            && crate::ui_key::tag(
+                ui.add_enabled(
                     !self.batch_confirm,
                     egui::Button::new(format(locale, Text::BatchSend, &[("count", &count)])),
-                ), "batch.send")
-                .clicked()
+                ),
+                "batch.send",
+            )
+            .clicked()
         {
             self.batch_private_results = Default::default();
             for index in problems {
@@ -5494,7 +5764,10 @@ impl App {
             ))
             .default_open(false)
             .show(ui, |ui| {
-                crate::ui_key::tag(ui.label(text(locale, Text::BatchNotesShape)), "batch.notes_shape");
+                crate::ui_key::tag(
+                    ui.label(text(locale, Text::BatchNotesShape)),
+                    "batch.notes_shape",
+                );
                 for row in notes {
                     ui.label(file_name(&row.input));
                 }
@@ -5521,11 +5794,14 @@ impl App {
 
     fn results_content(&mut self, ui: &mut egui::Ui, view: &present::RunView, own_scroll: bool) {
         let p = *theme::palette(ui);
-        let heading = crate::ui_key::tag(section_label(
-            ui,
-            &p,
-            crate::i18n::current_text(crate::i18n::Text::Results),
-        ), "ui.helper_12");
+        let heading = crate::ui_key::tag(
+            section_label(
+                ui,
+                &p,
+                crate::i18n::current_text(crate::i18n::Text::Results),
+            ),
+            "ui.helper_12",
+        );
         let reveal = self.reveal.take();
         if reveal == Some(Reveal::Results) {
             heading.scroll_to_me(Some(Align::Min));
@@ -5540,12 +5816,15 @@ impl App {
         if own_scroll && self.rows.is_empty() {
             panel(ui, &p, false, |ui| {
                 ui.set_min_height(theme::SPACE_8 * 3.0);
-                crate::ui_key::tag(ui.label(
-                    RichText::new(crate::i18n::current_text(
-                        crate::i18n::Text::ConvertedDesignsAppearHere,
-                    ))
-                    .color(p.tide),
-                ), "ui.audit_83");
+                crate::ui_key::tag(
+                    ui.label(
+                        RichText::new(crate::i18n::current_text(
+                            crate::i18n::Text::ConvertedDesignsAppearHere,
+                        ))
+                        .color(p.tide),
+                    ),
+                    "ui.audit_83",
+                );
             });
         }
         let mut cards = |ui: &mut egui::Ui| {
@@ -5579,23 +5858,34 @@ impl App {
                         {
                             let names: Vec<_> = variants.iter().filter_map(Value::as_str).collect();
                             if !names.is_empty() && !running {
-                                crate::ui_key::tag(ui.label(crate::i18n::format(
-                                    crate::i18n::current_locale(),
-                                    crate::i18n::Text::ThisBoardHasVariants,
-                                    &[("a0", &names.join(", "))],
-                                )), "ui.formatted_2");
-                                crate::ui_key::tag(ui.menu_button(
-                                    crate::i18n::current_text(crate::i18n::Text::ConvertAVariant),
-                                    |ui| {
-                                        for name in names {
-                                            if ui.button(name).clicked() {
-                                                action =
-                                                    Some(Action::Variant(index, name.to_owned()));
-                                                ui.close();
+                                crate::ui_key::tag(
+                                    ui.label(crate::i18n::format(
+                                        crate::i18n::current_locale(),
+                                        crate::i18n::Text::ThisBoardHasVariants,
+                                        &[("a0", &names.join(", "))],
+                                    )),
+                                    "ui.formatted_2",
+                                );
+                                crate::ui_key::tag(
+                                    ui.menu_button(
+                                        crate::i18n::current_text(
+                                            crate::i18n::Text::ConvertAVariant,
+                                        ),
+                                        |ui| {
+                                            for name in names {
+                                                if ui.button(name).clicked() {
+                                                    action = Some(Action::Variant(
+                                                        index,
+                                                        name.to_owned(),
+                                                    ));
+                                                    ui.close();
+                                                }
                                             }
-                                        }
-                                    },
-                                ).response, "ui.audit_84");
+                                        },
+                                    )
+                                    .response,
+                                    "ui.audit_84",
+                                );
                             }
                         }
                     }
@@ -5621,16 +5911,21 @@ impl App {
                         if let Some((source, folder)) = self.sync_offer(row) {
                             let locale = self.onshape_locale;
                             ui.horizontal_wrapped(|ui| {
-                                crate::ui_key::tag(ui.label(crate::i18n::text(
-                                    locale,
-                                    crate::i18n::Text::SyncOfferNote,
-                                )), "sync_offer.note");
-                                if crate::ui_key::tag(ui
-                                    .button(crate::i18n::text(
+                                crate::ui_key::tag(
+                                    ui.label(crate::i18n::text(
+                                        locale,
+                                        crate::i18n::Text::SyncOfferNote,
+                                    )),
+                                    "sync_offer.note",
+                                );
+                                if crate::ui_key::tag(
+                                    ui.button(crate::i18n::text(
                                         locale,
                                         crate::i18n::Text::SyncOfferButton,
-                                    )), "sync_offer.button")
-                                    .clicked()
+                                    )),
+                                    "sync_offer.button",
+                                )
+                                .clicked()
                                 {
                                     action = Some(Action::KeepUpToDate(source, folder));
                                 }
@@ -5641,11 +5936,13 @@ impl App {
                         && !running
                         && self.intake.resumable.is_some()
                         && self.intake.approval.is_none()
-                        && crate::ui_key::tag(ui
-                            .button(crate::i18n::current_text(
+                        && crate::ui_key::tag(
+                            ui.button(crate::i18n::current_text(
                                 crate::i18n::Text::ContinueFetching,
-                            )), "ui.audit_85")
-                            .clicked()
+                            )),
+                            "ui.audit_85",
+                        )
+                        .clicked()
                     {
                         action = Some(Action::ContinueFetch);
                     }
@@ -5996,34 +6293,43 @@ impl App {
                     }
                 }
                 Some((_, row)) => {
-                    crate::ui_key::tag(ui.label(
-                        RichText::new(crate::i18n::format(
-                            locale,
-                            Text::ReportPanelAbout,
-                            &[("name", &file_name(&row.input))],
-                        ))
-                        .small()
-                        .color(p.tide),
-                    ), "report_panel.about");
-                }
-                None => {
-                    crate::ui_key::tag(ui.label(
-                        RichText::new(t(Text::ReportPanelNoFileIntro))
+                    crate::ui_key::tag(
+                        ui.label(
+                            RichText::new(crate::i18n::format(
+                                locale,
+                                Text::ReportPanelAbout,
+                                &[("name", &file_name(&row.input))],
+                            ))
                             .small()
                             .color(p.tide),
-                    ), "report_panel.no_file_intro");
+                        ),
+                        "report_panel.about",
+                    );
+                }
+                None => {
+                    crate::ui_key::tag(
+                        ui.label(
+                            RichText::new(t(Text::ReportPanelNoFileIntro))
+                                .small()
+                                .color(p.tide),
+                        ),
+                        "report_panel.no_file_intro",
+                    );
                 }
             }
             if let Some(attachment) = attachment.as_ref().filter(|file| file.bundle) {
-                crate::ui_key::tag(ui.label(
-                    RichText::new(crate::i18n::format(
-                        locale,
-                        Text::ReportPanelPrivateAttachment,
-                        &[("name", &file_name(&attachment.path))],
-                    ))
-                    .small()
-                    .color(p.tide),
-                ), "report_panel.private_attachment");
+                crate::ui_key::tag(
+                    ui.label(
+                        RichText::new(crate::i18n::format(
+                            locale,
+                            Text::ReportPanelPrivateAttachment,
+                            &[("name", &file_name(&attachment.path))],
+                        ))
+                        .small()
+                        .color(p.tide),
+                    ),
+                    "report_panel.private_attachment",
+                );
             }
             let policy = self.report_policy.policy();
             let report = row.and_then(|(_, row)| row.report.as_ref());
@@ -6095,11 +6401,14 @@ impl App {
             }
             let mut show_wait_hint = false;
             ui.horizontal_wrapped(|ui| {
-                crate::ui_key::tag(ui.label(
-                    RichText::new(t(Text::ReportPanelNotOnDiscord))
-                        .small()
-                        .color(p.tide),
-                ), "report_panel.not_on_discord");
+                crate::ui_key::tag(
+                    ui.label(
+                        RichText::new(t(Text::ReportPanelNotOnDiscord))
+                            .small()
+                            .color(p.tide),
+                    ),
+                    "report_panel.not_on_discord",
+                );
                 if ui
                     .button(present::REPORT_BUTTON)
                     .on_hover_text(present::REPORT_HELP)
@@ -6109,10 +6418,13 @@ impl App {
                 }
                 if let Some((index, _)) = row {
                     let ready = report.is_some() && file.is_some_and(|file| file.can_report);
-                    let button = crate::ui_key::tag(ui.add_enabled(
-                        ready && !busy,
-                        egui::Button::new(t(Text::ReportPanelCloudReport)),
-                    ), "report_panel.cloud_report");
+                    let button = crate::ui_key::tag(
+                        ui.add_enabled(
+                            ready && !busy,
+                            egui::Button::new(t(Text::ReportPanelCloudReport)),
+                        ),
+                        "report_panel.cloud_report",
+                    );
                     if !ready || busy {
                         button.on_disabled_hover_text(t(Text::ReportPanelCloudReportWait));
                         show_wait_hint = !ready;
@@ -6123,43 +6435,52 @@ impl App {
             });
             if show_wait_hint {
                 // Its own line under the buttons, so it never wraps beside them.
-                crate::ui_key::tag(ui.add(
-                    egui::Label::new(
-                        RichText::new(t(Text::ReportPanelCloudReportWait))
-                            .small()
-                            .color(p.tide),
-                    )
-                    .wrap_mode(egui::TextWrapMode::Extend),
-                ), "report_panel.cloud_report_wait");
+                crate::ui_key::tag(
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(t(Text::ReportPanelCloudReportWait))
+                                .small()
+                                .color(p.tide),
+                        )
+                        .wrap_mode(egui::TextWrapMode::Extend),
+                    ),
+                    "report_panel.cloud_report_wait",
+                );
             }
             if let Some(text) = done(Step::Github) {
                 ui.label(RichText::new(text).small().strong().color(p.ink));
             }
             if let (Some((index, row)), Some(file)) = (row, file) {
                 if row.report.is_some() {
-                    crate::ui_key::tag(egui::CollapsingHeader::new(t(Text::ReportPanelMore))
-                        .id_salt(("report-more", index, &row.input))
-                        .show(ui, |ui| {
-                            if row.output.is_some() {
-                                if let Some(chosen) =
-                                    ask_ai_ui(ui, index, self.ai_prompts.get(&index), reveal_ai)
-                                {
-                                    action = Some(chosen);
+                    crate::ui_key::tag(
+                        egui::CollapsingHeader::new(t(Text::ReportPanelMore))
+                            .id_salt(("report-more", index, &row.input))
+                            .show(ui, |ui| {
+                                if row.output.is_some() {
+                                    if let Some(chosen) =
+                                        ask_ai_ui(ui, index, self.ai_prompts.get(&index), reveal_ai)
+                                    {
+                                        action = Some(chosen);
+                                    }
                                 }
-                            }
-                            if file.error.is_some()
-                                && crate::ui_key::tag(ui
-                                    .add_enabled(
-                                        !busy,
-                                        egui::Button::new(crate::i18n::current_text(
-                                            crate::i18n::Text::DiagnoseTitle,
-                                        )),
-                                    ), "diagnose.title")
+                                if file.error.is_some()
+                                    && crate::ui_key::tag(
+                                        ui.add_enabled(
+                                            !busy,
+                                            egui::Button::new(crate::i18n::current_text(
+                                                crate::i18n::Text::DiagnoseTitle,
+                                            )),
+                                        ),
+                                        "diagnose.title",
+                                    )
                                     .clicked()
-                            {
-                                action = Some(Action::Diagnose(index));
-                            }
-                        }).header_response, "report_panel.more");
+                                {
+                                    action = Some(Action::Diagnose(index));
+                                }
+                            })
+                            .header_response,
+                        "report_panel.more",
+                    );
                 }
             }
         }
@@ -6449,24 +6770,32 @@ fn row_ui(
         theme::control_row(ui, |ui| {
             if let Some(output) = output {
                 if is_macro || tool_library {
-                    if crate::ui_key::tag(ui
-                        .button(crate::i18n::current_text(crate::i18n::Text::ShowInFolder)), "ui.audit_89")
-                        .clicked()
+                    if crate::ui_key::tag(
+                        ui.button(crate::i18n::current_text(crate::i18n::Text::ShowInFolder)),
+                        "ui.audit_89",
+                    )
+                    .clicked()
                     {
                         action = Some(Action::Reveal(output.clone()));
                     }
                     if is_macro {
-                        crate::ui_key::tag(ui.label(crate::i18n::current_text(
-                            crate::i18n::Text::RunMacroInFreeCAD,
-                        )), "ui.audit_90")
+                        crate::ui_key::tag(
+                            ui.label(crate::i18n::current_text(
+                                crate::i18n::Text::RunMacroInFreeCAD,
+                            )),
+                            "ui.audit_90",
+                        )
                         .on_hover_text(crate::i18n::current_text(
                             crate::i18n::Text::InFreeCADChooseMacroMacrosExecute,
                         ));
                     }
                 } else {
-                    let open = crate::ui_key::tag(ui.button(crate::i18n::current_text(
-                        crate::i18n::Text::OpenInSolidCraft,
-                    )), "ui.audit_92");
+                    let open = crate::ui_key::tag(
+                        ui.button(crate::i18n::current_text(
+                            crate::i18n::Text::OpenInSolidCraft,
+                        )),
+                        "ui.audit_92",
+                    );
                     let open = if has_app {
                         open
                     } else {
@@ -6479,9 +6808,11 @@ fn row_ui(
                     if open.clicked() {
                         action = Some(Action::Open(output.clone()));
                     }
-                    if crate::ui_key::tag(ui
-                        .button(crate::i18n::current_text(crate::i18n::Text::ShowInFolder)), "ui.audit_89")
-                        .clicked()
+                    if crate::ui_key::tag(
+                        ui.button(crate::i18n::current_text(crate::i18n::Text::ShowInFolder)),
+                        "ui.audit_89",
+                    )
+                    .clicked()
                     {
                         action = Some(Action::Reveal(output.clone()));
                     }
@@ -6489,26 +6820,32 @@ fn row_ui(
             }
             if !running {
                 if let Some(original) = row.job.as_ref().and_then(|job| job.requested.as_ref()) {
-                    if crate::ui_key::tag(ui
-                        .button(crate::i18n::current_text(
+                    if crate::ui_key::tag(
+                        ui.button(crate::i18n::current_text(
                             crate::i18n::Text::ReplaceTheOriginal,
-                        )), "ui.audit_86")
-                        .clicked()
+                        )),
+                        "ui.audit_86",
+                    )
+                    .clicked()
                     {
                         action = Some(Action::ReplaceResult(index, original.clone()));
                     }
-                    if crate::ui_key::tag(ui
-                        .button(crate::i18n::current_text(crate::i18n::Text::Rename)), "ui.audit_93")
-                        .clicked()
+                    if crate::ui_key::tag(
+                        ui.button(crate::i18n::current_text(crate::i18n::Text::Rename)),
+                        "ui.audit_93",
+                    )
+                    .clicked()
                     {
                         action = Some(Action::RenameResult(index));
                     }
                 }
             }
             if bundle {
-                if crate::ui_key::tag(ui
-                    .button(crate::i18n::current_text(crate::i18n::Text::ShowBundle)), "ui.audit_94")
-                    .clicked()
+                if crate::ui_key::tag(
+                    ui.button(crate::i18n::current_text(crate::i18n::Text::ShowBundle)),
+                    "ui.audit_94",
+                )
+                .clicked()
                 {
                     action = Some(Action::Reveal(row.input.clone()));
                 }
@@ -6530,61 +6867,73 @@ fn row_ui(
                 });
                 match available {
                     Ok(true) => {
-                        if crate::ui_key::tag(ui
-                            .add_enabled(
+                        if crate::ui_key::tag(
+                            ui.add_enabled(
                                 !running,
                                 egui::Button::new(crate::i18n::text(
                                     locale,
                                     crate::i18n::Text::OnshapeSaveStep,
                                 )),
-                            ), "onshape.save_step")
-                            .clicked()
+                            ),
+                            "onshape.save_step",
+                        )
+                        .clicked()
                         {
                             action = Some(Action::SaveStep(row.input.clone()));
                         }
                     }
                     Ok(false) => {
-                        crate::ui_key::tag(ui.add_enabled(
-                            false,
-                            egui::Button::new(crate::i18n::text(
-                                locale,
-                                crate::i18n::Text::OnshapeSaveStep,
-                            )),
-                        ), "onshape.save_step")
+                        crate::ui_key::tag(
+                            ui.add_enabled(
+                                false,
+                                egui::Button::new(crate::i18n::text(
+                                    locale,
+                                    crate::i18n::Text::OnshapeSaveStep,
+                                )),
+                            ),
+                            "onshape.save_step",
+                        )
                         .on_disabled_hover_text(crate::i18n::text(
                             locale,
                             crate::i18n::Text::OnshapeNoStep,
                         ));
                     }
                     Err(reason) => {
-                        crate::ui_key::tag(ui.add_enabled(
-                            false,
-                            egui::Button::new(crate::i18n::text(
-                                locale,
-                                crate::i18n::Text::OnshapeSaveStep,
-                            )),
-                        ), "onshape.save_step")
+                        crate::ui_key::tag(
+                            ui.add_enabled(
+                                false,
+                                egui::Button::new(crate::i18n::text(
+                                    locale,
+                                    crate::i18n::Text::OnshapeSaveStep,
+                                )),
+                            ),
+                            "onshape.save_step",
+                        )
                         .on_disabled_hover_text(reason);
                     }
                 }
-                if crate::ui_key::tag(ui
-                    .add_enabled(
+                if crate::ui_key::tag(
+                    ui.add_enabled(
                         !running,
                         egui::Button::new(crate::i18n::current_text(
                             crate::i18n::Text::SendToDutchman,
                         )),
-                    ), "ui.audit_95")
-                    .clicked()
+                    ),
+                    "ui.audit_95",
+                )
+                .clicked()
                 {
                     action = Some(Action::Consent(index));
                 }
             }
             if step_button
-                && crate::ui_key::tag(ui
-                    .button(crate::i18n::current_text(
+                && crate::ui_key::tag(
+                    ui.button(crate::i18n::current_text(
                         crate::i18n::Text::DoctorAddMatchingStep,
-                    )), "doctor.add_matching_step")
-                    .clicked()
+                    )),
+                    "doctor.add_matching_step",
+                )
+                .clicked()
             {
                 action = Some(Action::Check(index));
             }
@@ -6610,16 +6959,19 @@ fn row_ui(
             ui.scope(|ui| {
                 ui.visuals_mut().extreme_bg_color = p.surface_2;
                 if let Some(job) = event.job.as_ref().filter(|_| event.assembly.is_some()) {
-                    crate::ui_key::tag(ui.label(crate::i18n::format(
-                        crate::i18n::current_locale(),
-                        crate::i18n::Text::JobFileOfDesignOf,
-                        &[
-                            ("a0", &(index.saturating_add(1)).to_string()),
-                            ("a1", &(files_total).to_string()),
-                            ("a2", &(job.done).to_string()),
-                            ("a3", &(job.total).to_string()),
-                        ],
-                    )), "ui.formatted_4");
+                    crate::ui_key::tag(
+                        ui.label(crate::i18n::format(
+                            crate::i18n::current_locale(),
+                            crate::i18n::Text::JobFileOfDesignOf,
+                            &[
+                                ("a0", &(index.saturating_add(1)).to_string()),
+                                ("a1", &(files_total).to_string()),
+                                ("a2", &(job.done).to_string()),
+                                ("a3", &(job.total).to_string()),
+                            ],
+                        )),
+                        "ui.formatted_4",
+                    );
                     ui.add(
                         egui::ProgressBar::new(if job.work_total == 0 {
                             1.0
@@ -6630,15 +6982,18 @@ fn row_ui(
                     );
                 }
                 if let Some(a) = &event.assembly {
-                    crate::ui_key::tag(ui.label(crate::i18n::format(
-                        crate::i18n::current_locale(),
-                        crate::i18n::Text::AssemblyOfParts,
-                        &[
-                            ("a0", &a.name),
-                            ("a1", &(a.done).to_string()),
-                            ("a2", &(a.total).to_string()),
-                        ],
-                    )), "ui.formatted_5");
+                    crate::ui_key::tag(
+                        ui.label(crate::i18n::format(
+                            crate::i18n::current_locale(),
+                            crate::i18n::Text::AssemblyOfParts,
+                            &[
+                                ("a0", &a.name),
+                                ("a1", &(a.done).to_string()),
+                                ("a2", &(a.total).to_string()),
+                            ],
+                        )),
+                        "ui.formatted_5",
+                    );
                     ui.add(
                         egui::ProgressBar::new(if a.total == 0 {
                             1.0
@@ -6656,11 +7011,14 @@ fn row_ui(
                         .as_ref()
                         .and_then(|s| s.name.as_deref())
                         .unwrap_or("Part");
-                    crate::ui_key::tag(ui.label(crate::i18n::format(
-                        crate::i18n::current_locale(),
-                        crate::i18n::Text::Part,
-                        &[("name", name), ("feature", &(feature).to_string())],
-                    )), "ui.formatted_6");
+                    crate::ui_key::tag(
+                        ui.label(crate::i18n::format(
+                            crate::i18n::current_locale(),
+                            crate::i18n::Text::Part,
+                            &[("name", name), ("feature", &(feature).to_string())],
+                        )),
+                        "ui.formatted_6",
+                    );
                 } else {
                     ui.label(feature);
                 }
@@ -6713,15 +7071,19 @@ fn row_ui(
         missing_ui(ui, p, text);
         ui.horizontal(|ui| {
             ui.add_enabled_ui(!running && row.job.is_some(), |ui| {
-                if crate::ui_key::tag(ui
-                    .button(crate::i18n::current_text(crate::i18n::Text::SearchAFolder)), "ui.audit_97")
-                    .clicked()
+                if crate::ui_key::tag(
+                    ui.button(crate::i18n::current_text(crate::i18n::Text::SearchAFolder)),
+                    "ui.audit_97",
+                )
+                .clicked()
                 {
                     action = Some(Action::Pick(Pick::SearchFolder(index)));
                 }
-                if crate::ui_key::tag(ui
-                    .button(crate::i18n::current_text(crate::i18n::Text::FindAFile)), "ui.audit_98")
-                    .clicked()
+                if crate::ui_key::tag(
+                    ui.button(crate::i18n::current_text(crate::i18n::Text::FindAFile)),
+                    "ui.audit_98",
+                )
+                .clicked()
                 {
                     action = Some(Action::Pick(Pick::SearchFile(index)));
                 }
@@ -6821,34 +7183,42 @@ fn row_ui(
         }
         if !view.components.is_empty() {
             let components = &view.components;
-            crate::ui_key::tag(egui::CollapsingHeader::new(
-                RichText::new(crate::i18n::result_summary(&view.loss_summary)).color(p.tide),
-            )
-            .id_salt(("losses", index))
-            .show(ui, |ui| {
-                // One component: its losses. Several: each in its own section, most that
-                // matters first.
-                if let [only] = components.as_slice() {
-                    for loss in &only.lines {
-                        loss_line(ui, p, loss);
+            crate::ui_key::tag(
+                egui::CollapsingHeader::new(
+                    RichText::new(crate::i18n::result_summary(&view.loss_summary)).color(p.tide),
+                )
+                .id_salt(("losses", index))
+                .show(ui, |ui| {
+                    // One component: its losses. Several: each in its own section, most that
+                    // matters first.
+                    if let [only] = components.as_slice() {
+                        for loss in &only.lines {
+                            loss_line(ui, p, loss);
+                        }
+                        return;
                     }
-                    return;
-                }
-                for (n, component) in components.iter().enumerate() {
-                    let colour = match component.severity_rank {
-                        0 => p.danger,
-                        1 => p.lantern_text,
-                        _ => p.tide,
-                    };
-                    egui::CollapsingHeader::new(wrapped_heading(ui, &component.heading, colour))
+                    for (n, component) in components.iter().enumerate() {
+                        let colour = match component.severity_rank {
+                            0 => p.danger,
+                            1 => p.lantern_text,
+                            _ => p.tide,
+                        };
+                        egui::CollapsingHeader::new(wrapped_heading(
+                            ui,
+                            &component.heading,
+                            colour,
+                        ))
                         .id_salt(("component", index, n))
                         .show(ui, |ui| {
                             for loss in &component.lines {
                                 loss_line(ui, p, loss);
                             }
                         });
-                }
-            }).header_response, "result.losses");
+                    }
+                })
+                .header_response,
+                "result.losses",
+            );
         }
         if !view.details.is_empty() {
             // The raw subject, code and message of the notes above that lead with a plain
@@ -6879,9 +7249,11 @@ fn row_ui(
         }
         theme::control_row(ui, |ui| {
             if view.has_log
-                && crate::ui_key::tag(ui
-                    .button(crate::i18n::current_text(crate::i18n::Text::SaveTheFullLog)), "ui.audit_99")
-                    .clicked()
+                && crate::ui_key::tag(
+                    ui.button(crate::i18n::current_text(crate::i18n::Text::SaveTheFullLog)),
+                    "ui.audit_99",
+                )
+                .clicked()
             {
                 action = Some(Action::Pick(Pick::SaveLog(index)));
             }
@@ -6991,11 +7363,13 @@ fn ask_ai_ui(
     // being queued and delivered. Keep these targets independent of those automatic IDs.
     ui.scope_builder(egui::UiBuilder::new().id(("ask-ai-actions", index)), |ui| {
         let mut action = None;
-        if crate::ui_key::tag(ui
-            .button(crate::i18n::current_text(
+        if crate::ui_key::tag(
+            ui.button(crate::i18n::current_text(
                 crate::i18n::Text::AskYourAIAboutThisFile,
-            )), "ui.audit_100")
-            .clicked()
+            )),
+            "ui.audit_100",
+        )
+        .clicked()
         {
             action = Some(Action::AskAi(index));
         }
@@ -7020,9 +7394,12 @@ fn ai_prompt_ui(
     };
     let elapsed = ui.input(|input| input.time) - ai.copied;
     if let Ok(left) = std::time::Duration::try_from_secs_f64(COPIED_FOR.as_secs_f64() - elapsed) {
-        crate::ui_key::tag(ui.label(crate::i18n::current_text(
-            crate::i18n::Text::CopiedPasteItIntoYourAIAssistant,
-        )), "ui.audit_101");
+        crate::ui_key::tag(
+            ui.label(crate::i18n::current_text(
+                crate::i18n::Text::CopiedPasteItIntoYourAIAssistant,
+            )),
+            "ui.audit_101",
+        );
         ui.ctx().request_repaint_after(left);
     }
     let mut text = ai.text.as_str();
@@ -7045,15 +7422,19 @@ fn ai_prompt_ui(
         egui::UiBuilder::new().id(("ask-ai-prompt-actions", index)),
         |ui| {
             ui.horizontal(|ui| {
-                if crate::ui_key::tag(ui
-                    .button(crate::i18n::current_text(crate::i18n::Text::Copy)), "ui.audit_102")
-                    .clicked()
+                if crate::ui_key::tag(
+                    ui.button(crate::i18n::current_text(crate::i18n::Text::Copy)),
+                    "ui.audit_102",
+                )
+                .clicked()
                 {
                     action = Some(Action::AskAi(index));
                 }
-                if crate::ui_key::tag(ui
-                    .button(crate::i18n::current_text(crate::i18n::Text::UpdatesClose)), "diagnose.close")
-                    .clicked()
+                if crate::ui_key::tag(
+                    ui.button(crate::i18n::current_text(crate::i18n::Text::UpdatesClose)),
+                    "diagnose.close",
+                )
+                .clicked()
                 {
                     action = Some(Action::CloseAi(index));
                 }
@@ -7125,12 +7506,15 @@ fn test_diagnostics_folder() -> Option<PathBuf> {
 /// The card's way into the "Is there a problem?" panel for its file.
 fn report_this_file(ui: &mut egui::Ui) -> bool {
     let p = *theme::palette(ui);
-    crate::ui_key::tag(ui.add(
-        egui::Button::new(RichText::new(REPORT_THIS_FILE).strong().color(p.spectre))
-            .fill(p.surface_2)
-            .stroke(Stroke::new(1.0_f32, p.spectre))
-            .min_size(egui::vec2(0.0, theme::control_height(ui))),
-    ), "result.report_this_file")
+    crate::ui_key::tag(
+        ui.add(
+            egui::Button::new(RichText::new(REPORT_THIS_FILE).strong().color(p.spectre))
+                .fill(p.surface_2)
+                .stroke(Stroke::new(1.0_f32, p.spectre))
+                .min_size(egui::vec2(0.0, theme::control_height(ui))),
+        ),
+        "result.report_this_file",
+    )
     .on_hover_text(crate::i18n::current_text(
         crate::i18n::Text::ChooseThisFileInIsThereA,
     ))
@@ -7295,7 +7679,13 @@ fn middle_ellipsis(ui: &egui::Ui, text: &str, max_width: f32) -> String {
 
 /// One group of controls inside a panel, under a small heading. Where the window is wide the
 /// heading stands in the label column, left of its controls, to save a line.
-fn group_row(ui: &mut egui::Ui, p: &Palette, heading: &str, key: &str, body: impl FnOnce(&mut egui::Ui)) {
+fn group_row(
+    ui: &mut egui::Ui,
+    p: &Palette,
+    heading: &str,
+    key: &str,
+    body: impl FnOnce(&mut egui::Ui),
+) {
     group_row_labelled(ui, p, heading, key, |ui, _| body(ui));
 }
 

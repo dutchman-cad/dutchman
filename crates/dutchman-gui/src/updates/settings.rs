@@ -13,10 +13,13 @@ pub(crate) enum Action {
 }
 
 pub(crate) fn check(ui: &mut egui::Ui, allowed: bool, automatic: bool, locale: Locale) -> bool {
-    crate::ui_key::tag(ui.add_enabled(
-        allowed && automatic,
-        egui::Button::new(i18n::text(locale, Text::UpdatesCheck)),
-    ), "updates.check")
+    crate::ui_key::tag(
+        ui.add_enabled(
+            allowed && automatic,
+            egui::Button::new(i18n::text(locale, Text::UpdatesCheck)),
+        ),
+        "updates.check",
+    )
     .clicked()
 }
 
@@ -126,13 +129,16 @@ pub(crate) fn show(
                     },
                     |ui| {
                         if let Some(error) = snapshot.errors.get(id) {
-                            crate::ui_key::tag(ui.label(if id == "electronics" && error.trim().is_empty() {
-                                i18n::text(locale, Text::ModuleUpdateFailed)
-                            } else if id == "app" {
-                                crate::update::package::failure_headline(error)
-                            } else {
-                                error
-                            }), "module_update.failed");
+                            crate::ui_key::tag(
+                                ui.label(if id == "electronics" && error.trim().is_empty() {
+                                    i18n::text(locale, Text::ModuleUpdateFailed)
+                                } else if id == "app" {
+                                    crate::update::package::failure_headline(error)
+                                } else {
+                                    error
+                                }),
+                                "module_update.failed",
+                            );
                         } else if let Some(offer) = offer {
                             let notes = offer.summary.trim();
                             let summary = super::model::summary(notes);
@@ -143,7 +149,10 @@ pub(crate) fn show(
                             };
                             super::prompt::summary_label(ui, &summary, notes);
                         } else if id == "lifeboat" && snapshot.installed(id) == "—" {
-                            crate::ui_key::tag(ui.label(i18n::text(locale, Text::UpdatesLifeboatUnknown)), "updates.lifeboat_unknown");
+                            crate::ui_key::tag(
+                                ui.label(i18n::text(locale, Text::UpdatesLifeboatUnknown)),
+                                "updates.lifeboat_unknown",
+                            );
                         } else if snapshot.generation > 0 && (id != "app" || allowed) {
                             let recommended = (id == "solidcraft")
                                 .then(|| {
@@ -152,16 +161,22 @@ pub(crate) fn show(
                                     )
                                 })
                                 .flatten();
-                            crate::ui_key::tag(ui.label(match recommended {
-                                Some([major, minor]) => i18n::format(
-                                    locale,
-                                    Text::UpdatesCurrentRecommended,
-                                    &[("version", &format!("{major}.{minor}"))],
-                                ),
-                                None => i18n::text(locale, Text::UpdatesCurrent).to_owned(),
-                            }), "updates.current_recommended");
+                            crate::ui_key::tag(
+                                ui.label(match recommended {
+                                    Some([major, minor]) => i18n::format(
+                                        locale,
+                                        Text::UpdatesCurrentRecommended,
+                                        &[("version", &format!("{major}.{minor}"))],
+                                    ),
+                                    None => i18n::text(locale, Text::UpdatesCurrent).to_owned(),
+                                }),
+                                "updates.current_recommended",
+                            );
                         } else {
-                            crate::ui_key::tag(ui.label(i18n::text(locale, Text::UpdatesUnchecked)), "sync_window.status_unchecked");
+                            crate::ui_key::tag(
+                                ui.label(i18n::text(locale, Text::UpdatesUnchecked)),
+                                "sync_window.status_unchecked",
+                            );
                         }
                     },
                     |ui| {
@@ -230,7 +245,10 @@ fn action_button(
         accessible,
         &[("name", name(id, locale, NamePlace::Settings))],
     );
-    let response = crate::ui_key::tag(ui.add_enabled(enabled, egui::Button::new(i18n::text(locale, text))), &format!("settings.action.{}.{id}", text.id()));
+    let response = crate::ui_key::tag(
+        ui.add_enabled(enabled, egui::Button::new(i18n::text(locale, text))),
+        &format!("settings.action.{}.{id}", text.id()),
+    );
     response
         .ctx
         .accesskit_node_builder(response.id, |node| node.set_label(label.clone()));

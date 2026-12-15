@@ -725,7 +725,8 @@ impl Updater {
                         .unwrap_or("")
                 )
             };
-            if crate::ui_key::tag(crate::theme::header_button(ui, label), "header.update").clicked() {
+            if crate::ui_key::tag(crate::theme::header_button(ui, label), "header.update").clicked()
+            {
                 self.press(ui.ctx());
             }
         }
@@ -735,10 +736,13 @@ impl Updater {
             .snapshot
             .offers
             .contains_key("electronics");
-        let settings = crate::ui_key::tag(crate::theme::header_button(
-            ui,
-            crate::i18n::current_text(crate::i18n::Text::SettingsTitle),
-        ), "privacy.notice_settings");
+        let settings = crate::ui_key::tag(
+            crate::theme::header_button(
+                ui,
+                crate::i18n::current_text(crate::i18n::Text::SettingsTitle),
+            ),
+            "privacy.notice_settings",
+        );
         if waiting {
             // A small dot on the pill's corner says a module update is waiting.
             let r = settings.rect;
@@ -747,7 +751,9 @@ impl Updater {
             painter.circle_filled(center, 6.5, ui.visuals().panel_fill);
             painter.circle_filled(center, 5.0, ui.visuals().hyperlink_color);
             settings.ctx.accesskit_node_builder(settings.id, |node| {
-                node.set_label(crate::i18n::current_text(crate::i18n::Text::SettingsUpdateAvailable));
+                node.set_label(crate::i18n::current_text(
+                    crate::i18n::Text::SettingsUpdateAvailable,
+                ));
             });
         }
         if settings.clicked() {
@@ -871,9 +877,12 @@ impl Updater {
             .open(&mut settings)
             .collapsible(false)
             .show(ctx, |ui| {
-                let heading = crate::ui_key::tag(ui.heading(crate::i18n::current_text(
-                    crate::i18n::Text::SettingsUpdates,
-                )), "ui.SettingsUpdates");
+                let heading = crate::ui_key::tag(
+                    ui.heading(crate::i18n::current_text(
+                        crate::i18n::Text::SettingsUpdates,
+                    )),
+                    "ui.SettingsUpdates",
+                );
                 heading.ctx.accesskit_node_builder(heading.id, |node| {
                     node.set_role(egui::accesskit::Role::Heading);
                     node.set_label(crate::i18n::current_text(
@@ -882,15 +891,17 @@ impl Updater {
                 });
                 let locale = self.combined.locale;
                 crate::theme::control_row(ui, |ui| {
-                    let changed = crate::ui_key::tag(ui
-                        .add_enabled(
+                    let changed = crate::ui_key::tag(
+                        ui.add_enabled(
                             self.allowed,
                             egui::Checkbox::new(
                                 &mut self.automatic,
                                 crate::i18n::text(locale, crate::i18n::Text::UpdatesAutomatic),
                             ),
-                        ), "updates.automatic")
-                        .changed();
+                        ),
+                        "updates.automatic",
+                    )
+                    .changed();
                     self.combined.scheduler.preferences.automatic = self.automatic;
                     if changed {
                         self.combined.persist();
@@ -932,24 +943,41 @@ impl Updater {
                     }
                 });
                 if !self.allowed {
-                    crate::ui_key::tag(ui.label(crate::i18n::format(
-                        crate::i18n::current_locale(),
-                        crate::i18n::Text::UpdatesDisabled,
-                        &[
-                            ("version", dutchman::BUILD_VERSION),
-                            ("reason", if self.off_reason == "source build" { crate::i18n::current_text(crate::i18n::Text::UpdatesSourceBuildReason) } else { self.off_reason }),
-                        ],
-                    )), "ui.updates_disabled");
+                    crate::ui_key::tag(
+                        ui.label(crate::i18n::format(
+                            crate::i18n::current_locale(),
+                            crate::i18n::Text::UpdatesDisabled,
+                            &[
+                                ("version", dutchman::BUILD_VERSION),
+                                (
+                                    "reason",
+                                    if self.off_reason == "source build" {
+                                        crate::i18n::current_text(
+                                            crate::i18n::Text::UpdatesSourceBuildReason,
+                                        )
+                                    } else {
+                                        self.off_reason
+                                    },
+                                ),
+                            ],
+                        )),
+                        "ui.updates_disabled",
+                    );
                 }
-                let heading =
-                    crate::ui_key::tag(ui.heading(crate::i18n::current_text(crate::i18n::Text::SettingsHeader)), "ui.SettingsHeader");
+                let heading = crate::ui_key::tag(
+                    ui.heading(crate::i18n::current_text(crate::i18n::Text::SettingsHeader)),
+                    "ui.SettingsHeader",
+                );
                 heading.ctx.accesskit_node_builder(heading.id, |node| {
                     node.set_role(egui::accesskit::Role::Heading);
                     node.set_label(crate::i18n::current_text(crate::i18n::Text::SettingsHeader));
                 });
                 crate::theme::control_row(ui, |ui| {
                     use crate::i18n::{self, Text};
-                    crate::ui_key::tag(ui.label(i18n::text(locale, Text::SettingsShowButtons)), "settings.show_buttons");
+                    crate::ui_key::tag(
+                        ui.label(i18n::text(locale, Text::SettingsShowButtons)),
+                        "settings.show_buttons",
+                    );
                     for (value, label, accessible) in [
                         (
                             &mut self.show_donate,
@@ -962,7 +990,10 @@ impl Updater {
                             Text::SettingsDiscordAccessibility,
                         ),
                     ] {
-                        let response = crate::ui_key::tag(ui.checkbox(value, i18n::text(locale, label)), accessible.id());
+                        let response = crate::ui_key::tag(
+                            ui.checkbox(value, i18n::text(locale, label)),
+                            accessible.id(),
+                        );
                         response.ctx.accesskit_node_builder(response.id, |node| {
                             node.set_label(i18n::text(locale, accessible))
                         });
@@ -992,20 +1023,31 @@ impl Updater {
                     Click::Checking => {
                         ui.horizontal(|ui| {
                             ui.spinner();
-                            crate::ui_key::tag(ui.label(t(Text::UpdateWindowChecking)), "update_window.checking");
+                            crate::ui_key::tag(
+                                ui.label(t(Text::UpdateWindowChecking)),
+                                "update_window.checking",
+                            );
                         });
                     }
                     Click::Failed(text) => {
-                        crate::ui_key::tag(ui.heading(t(Text::UpdateWindowCheckFailed)), "update_window.check_failed");
+                        crate::ui_key::tag(
+                            ui.heading(t(Text::UpdateWindowCheckFailed)),
+                            "update_window.check_failed",
+                        );
                         ui.label(text);
                         ui.horizontal(|ui| {
-                            retry = crate::ui_key::tag(ui
-                                .add(
+                            retry = crate::ui_key::tag(
+                                ui.add(
                                     egui::Button::new(t(Text::UpdateWindowRetry))
                                         .fill(ui.visuals().selection.bg_fill),
-                                ), "report_consent.retry")
-                                .clicked();
-                            crate::ui_key::tag(ui.hyperlink_to(t(Text::UpdateWindowDownloadPage), DOWNLOAD_PAGE), "update_window.download_page");
+                                ),
+                                "report_consent.retry",
+                            )
+                            .clicked();
+                            crate::ui_key::tag(
+                                ui.hyperlink_to(t(Text::UpdateWindowDownloadPage), DOWNLOAD_PAGE),
+                                "update_window.download_page",
+                            );
                         });
                     }
                     Click::None => {}
@@ -1028,19 +1070,25 @@ impl Updater {
                         || (self.job.snapshot().phase == Phase::Restarted
                             && self.install.action() != Action::Msi);
                     if installed {
-                        crate::ui_key::tag(ui.heading(i18n::format(
-                            locale,
-                            Text::UpdateWindowInstalled,
-                            &[("version", self.job.tag.trim_start_matches('v'))],
-                        )), "update_window.installed");
+                        crate::ui_key::tag(
+                            ui.heading(i18n::format(
+                                locale,
+                                Text::UpdateWindowInstalled,
+                                &[("version", self.job.tag.trim_start_matches('v'))],
+                            )),
+                            "update_window.installed",
+                        );
                         self.package_ui(ui, &release, can_restart);
                         return;
                     }
-                    crate::ui_key::tag(ui.heading(i18n::format(
-                        locale,
-                        Text::UpdateWindowAvailable,
-                        &[("version", release.tag.trim_start_matches('v'))],
-                    )), "update_window.available");
+                    crate::ui_key::tag(
+                        ui.heading(i18n::format(
+                            locale,
+                            Text::UpdateWindowAvailable,
+                            &[("version", release.tag.trim_start_matches('v'))],
+                        )),
+                        "update_window.available",
+                    );
                     if let Some(notice) = dutchman::report_send::fixed_notice(
                         &self.report_ids,
                         &release.fixes_reports,
@@ -1052,11 +1100,17 @@ impl Updater {
                         .max_height(320.0)
                         .show(ui, |ui| {
                             if release.notes.is_empty() {
-                                crate::ui_key::tag(ui.label(t(Text::UpdateWindowNotesUnread)), "update_window.notes_unread");
-                                crate::ui_key::tag(ui.hyperlink_to(
-                                    t(Text::UpdateWindowReleasePage),
-                                    format!("{RELEASES}/tag/{}", release.tag),
-                                ), "update_window.release_page");
+                                crate::ui_key::tag(
+                                    ui.label(t(Text::UpdateWindowNotesUnread)),
+                                    "update_window.notes_unread",
+                                );
+                                crate::ui_key::tag(
+                                    ui.hyperlink_to(
+                                        t(Text::UpdateWindowReleasePage),
+                                        format!("{RELEASES}/tag/{}", release.tag),
+                                    ),
+                                    "update_window.release_page",
+                                );
                             } else {
                                 notes::show(ui, notes_body(&release.notes, &release.tag));
                             }
@@ -1064,12 +1118,14 @@ impl Updater {
                     self.package_ui(ui, &release, can_restart);
                     ui.horizontal(|ui| {
                         if self.install.action() == Action::Download
-                            && crate::ui_key::tag(ui
-                                .add(
+                            && crate::ui_key::tag(
+                                ui.add(
                                     egui::Button::new(t(Text::UpdateWindowDownload))
                                         .fill(ui.visuals().selection.bg_fill),
-                                ), "update_window.download")
-                                .clicked()
+                                ),
+                                "update_window.download",
+                            )
+                            .clicked()
                         {
                             let url = if cfg!(windows) {
                                 format!("{RELEASES}/tag/{}", release.tag)
@@ -1078,12 +1134,14 @@ impl Updater {
                             };
                             ctx.open_url(egui::OpenUrl::new_tab(url));
                         }
-                        if crate::ui_key::tag(ui
-                            .add_enabled(
+                        if crate::ui_key::tag(
+                            ui.add_enabled(
                                 !self.job.busy(),
                                 egui::Button::new(t(Text::UpdateWindowSkipVersion)),
-                            ), "update_window.skip_version")
-                            .clicked()
+                            ),
+                            "update_window.skip_version",
+                        )
+                        .clicked()
                         {
                             self.skipped = release.tag.clone();
                             self.combined
@@ -1093,13 +1151,15 @@ impl Updater {
                             self.combined.persist();
                             self.open = false;
                         }
-                        if crate::ui_key::tag(ui
-                            .add_enabled(
+                        if crate::ui_key::tag(
+                            ui.add_enabled(
                                 !self.job.busy(),
                                 egui::Button::new(t(Text::UpdateWindowRemindLater)),
-                            ), "updates.remind")
-                            .on_hover_text(t(Text::UpdateWindowRemindLaterHint))
-                            .clicked()
+                            ),
+                            "updates.remind",
+                        )
+                        .on_hover_text(t(Text::UpdateWindowRemindLaterHint))
+                        .clicked()
                         {
                             self.remind_at = now().saturating_add(THREE_DAYS);
                             self.combined
@@ -1137,14 +1197,19 @@ impl Updater {
             Phase::Idle => {
                 if self.install.action() == Action::Scoop {
                     if self.scoop_confirm {
-                        crate::ui_key::tag(ui.label(t(Text::UpdateWindowScoopConfirm)), "update_window.scoop_confirm");
+                        crate::ui_key::tag(
+                            ui.label(t(Text::UpdateWindowScoopConfirm)),
+                            "update_window.scoop_confirm",
+                        );
                         ui.horizontal(|ui| {
-                            if crate::ui_key::tag(ui
-                                .add_enabled(
+                            if crate::ui_key::tag(
+                                ui.add_enabled(
                                     can_restart,
                                     egui::Button::new(t(Text::UpdateWindowUpdateAndRestart)),
-                                ), "update_window.update_and_restart")
-                                .clicked()
+                                ),
+                                "update_window.update_and_restart",
+                            )
+                            .clicked()
                             {
                                 self.skipped.clear();
                                 self.remind_at = 0;
@@ -1155,12 +1220,20 @@ impl Updater {
                                     ui.ctx(),
                                 );
                             }
-                            if crate::ui_key::tag(ui.button(t(Text::UpdateWindowCancel)), "replace_window.cancel").clicked() {
+                            if crate::ui_key::tag(
+                                ui.button(t(Text::UpdateWindowCancel)),
+                                "replace_window.cancel",
+                            )
+                            .clicked()
+                            {
                                 self.scoop_confirm = false;
                             }
                         });
                         if !can_restart {
-                            crate::ui_key::tag(ui.label(t(Text::UpdateWindowFinishBeforeUpdating)), "update_window.finish_before_updating");
+                            crate::ui_key::tag(
+                                ui.label(t(Text::UpdateWindowFinishBeforeUpdating)),
+                                "update_window.finish_before_updating",
+                            );
                         }
                     } else if ui
                         .add_enabled(can_restart, egui::Button::new(self.install.label()))
@@ -1181,19 +1254,31 @@ impl Updater {
             Phase::Running | Phase::Ready | Phase::Restarting => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    crate::ui_key::tag(ui.label(t(if progress.phase == Phase::Restarting {
-                        Text::UpdateWindowRestarting
-                    } else {
-                        Text::UpdateWindowUpdating
-                    })), "update_window.restarting");
+                    crate::ui_key::tag(
+                        ui.label(t(if progress.phase == Phase::Restarting {
+                            Text::UpdateWindowRestarting
+                        } else {
+                            Text::UpdateWindowUpdating
+                        })),
+                        "update_window.restarting",
+                    );
                 });
-                crate::ui_key::tag(ui.label(t(Text::UpdateWindowCloseWindowHint)), "update_window.close_window_hint");
+                crate::ui_key::tag(
+                    ui.label(t(Text::UpdateWindowCloseWindowHint)),
+                    "update_window.close_window_hint",
+                );
                 if self.closing {
-                    crate::ui_key::tag(ui.label(t(Text::UpdateWindowFinishBeforeClosing)), "update_window.finish_before_closing");
+                    crate::ui_key::tag(
+                        ui.label(t(Text::UpdateWindowFinishBeforeClosing)),
+                        "update_window.finish_before_closing",
+                    );
                 }
             }
             Phase::Installed | Phase::Restarted => {
-                crate::ui_key::tag(ui.label(t(Text::UpdateWindowFinished)), "update_window.finished");
+                crate::ui_key::tag(
+                    ui.label(t(Text::UpdateWindowFinished)),
+                    "update_window.finished",
+                );
                 if !progress.tail.is_empty() {
                     egui::CollapsingHeader::new(t(Text::UpdateWindowOutput))
                         .id_salt("package-output-done")
@@ -1204,18 +1289,23 @@ impl Updater {
                             );
                         });
                 }
-                if crate::ui_key::tag(ui
-                    .add_enabled(
+                if crate::ui_key::tag(
+                    ui.add_enabled(
                         can_restart,
                         egui::Button::new(t(Text::UpdateWindowRestartDutchman))
                             .fill(ui.visuals().selection.bg_fill),
-                    ), "update_window.restart_dutchman")
-                    .clicked()
+                    ),
+                    "update_window.restart_dutchman",
+                )
+                .clicked()
                 {
                     self.job.restart(self.install.clone(), ui.ctx());
                 }
                 if !can_restart {
-                    crate::ui_key::tag(ui.label(t(Text::UpdateWindowFinishBeforeRestarting)), "update_window.finish_before_restarting");
+                    crate::ui_key::tag(
+                        ui.label(t(Text::UpdateWindowFinishBeforeRestarting)),
+                        "update_window.finish_before_restarting",
+                    );
                 }
                 return;
             }
@@ -1237,12 +1327,23 @@ impl Updater {
             return;
         }
         ui.separator();
-        crate::ui_key::tag(ui.label(t(Text::UpdateWindowRunYourself)), "update_window.run_yourself");
+        crate::ui_key::tag(
+            ui.label(t(Text::UpdateWindowRunYourself)),
+            "update_window.run_yourself",
+        );
         if matches!(self.install, Install::Scoop(_)) {
-            crate::ui_key::tag(ui.label(t(Text::UpdateWindowPowerShell)), "update_window.powershell");
+            crate::ui_key::tag(
+                ui.label(t(Text::UpdateWindowPowerShell)),
+                "update_window.powershell",
+            );
         }
         ui.code(command);
-        if crate::ui_key::tag(ui.button(t(Text::UpdateWindowCopyCommand)), "update_window.copy_command").clicked() {
+        if crate::ui_key::tag(
+            ui.button(t(Text::UpdateWindowCopyCommand)),
+            "update_window.copy_command",
+        )
+        .clicked()
+        {
             ui.ctx().copy_text(command.into());
         }
     }
@@ -1253,11 +1354,20 @@ impl Updater {
         match self.job.snapshot().phase {
             Phase::Idle => {
                 if self.install.action() == Action::Msi {
-                    crate::ui_key::tag(ui.label(t(Text::UpdateWindowInstallerSteps)), "update_window.installer_steps");
+                    crate::ui_key::tag(
+                        ui.label(t(Text::UpdateWindowInstallerSteps)),
+                        "update_window.installer_steps",
+                    );
                 } else if self.install.action() == Action::AppImage {
-                    crate::ui_key::tag(ui.label(t(Text::UpdateWindowAppImageSteps)), "update_window.appimage_steps");
+                    crate::ui_key::tag(
+                        ui.label(t(Text::UpdateWindowAppImageSteps)),
+                        "update_window.appimage_steps",
+                    );
                 } else {
-                    crate::ui_key::tag(ui.label(t(Text::UpdateWindowZipSteps)), "update_window.zip_steps");
+                    crate::ui_key::tag(
+                        ui.label(t(Text::UpdateWindowZipSteps)),
+                        "update_window.zip_steps",
+                    );
                 }
                 if ui
                     .add_enabled(can_restart, egui::Button::new(self.install.label()))
@@ -1274,7 +1384,10 @@ impl Updater {
             Phase::Running | Phase::Restarting => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    crate::ui_key::tag(ui.label(t(Text::UpdateWindowPreparing)), "update_window.preparing");
+                    crate::ui_key::tag(
+                        ui.label(t(Text::UpdateWindowPreparing)),
+                        "update_window.preparing",
+                    );
                 });
             }
             Phase::Ready => {
@@ -1283,21 +1396,34 @@ impl Updater {
                         .handoff_windows(self.install.clone(), release.tag.clone(), ui.ctx());
                 } else {
                     if self.msi_finish_confirmed {
-                        crate::ui_key::tag(ui.label(t(Text::UpdateWindowFinishingFiles)), "update_window.finishing_files");
+                        crate::ui_key::tag(
+                            ui.label(t(Text::UpdateWindowFinishingFiles)),
+                            "update_window.finishing_files",
+                        );
                     } else {
-                        crate::ui_key::tag(ui.label(t(Text::UpdateWindowInstallerVerified)), "update_window.installer_verified");
-                        if crate::ui_key::tag(ui
-                            .button(t(if can_restart {
+                        crate::ui_key::tag(
+                            ui.label(t(Text::UpdateWindowInstallerVerified)),
+                            "update_window.installer_verified",
+                        );
+                        if crate::ui_key::tag(
+                            ui.button(t(if can_restart {
                                 Text::UpdateWindowCloseAndInstall
                             } else {
                                 Text::UpdateWindowFinishFilesAndInstall
-                            })), "update_window.close_and_install")
-                            .clicked()
+                            })),
+                            "update_window.close_and_install",
+                        )
+                        .clicked()
                         {
                             self.msi_finish_confirmed = true;
                         }
                     }
-                    if crate::ui_key::tag(ui.button(t(Text::UpdateWindowCancelInstall)), "update_window.cancel_install").clicked() {
+                    if crate::ui_key::tag(
+                        ui.button(t(Text::UpdateWindowCancelInstall)),
+                        "update_window.cancel_install",
+                    )
+                    .clicked()
+                    {
                         self.msi_needs_confirm = false;
                         self.msi_finish_confirmed = false;
                         self.job = Job::new();
@@ -1305,41 +1431,63 @@ impl Updater {
                 }
             }
             Phase::Installed => {
-                crate::ui_key::tag(ui.label(t(Text::UpdateWindowProgramsReady)), "update_window.programs_ready");
-                if crate::ui_key::tag(ui
-                    .add_enabled(
+                crate::ui_key::tag(
+                    ui.label(t(Text::UpdateWindowProgramsReady)),
+                    "update_window.programs_ready",
+                );
+                if crate::ui_key::tag(
+                    ui.add_enabled(
                         can_restart,
                         egui::Button::new(t(Text::UpdateWindowRestartNow)),
-                    ), "update_window.restart_now")
-                    .clicked()
+                    ),
+                    "update_window.restart_now",
+                )
+                .clicked()
                 {
                     self.job.restart(self.install.clone(), ui.ctx());
                 }
                 if !can_restart {
-                    crate::ui_key::tag(ui.label(t(Text::UpdateWindowProgramsRestartWait)), "update_window.finish_before_restarting");
+                    crate::ui_key::tag(
+                        ui.label(t(Text::UpdateWindowProgramsRestartWait)),
+                        "update_window.finish_before_restarting",
+                    );
                 }
             }
             Phase::Restarted => {
-                crate::ui_key::tag(ui.label(t(Text::UpdateWindowProgramsRestarting)), "update_window.restarting");
+                crate::ui_key::tag(
+                    ui.label(t(Text::UpdateWindowProgramsRestarting)),
+                    "update_window.restarting",
+                );
             }
             Phase::Failed(error) => {
                 ui.label(package::failure_headline(&error));
                 ui.horizontal(|ui| {
-                    if crate::ui_key::tag(ui.button(t(Text::UpdateWindowTryAgain)), "fusion_window.try_again").clicked() {
+                    if crate::ui_key::tag(
+                        ui.button(t(Text::UpdateWindowTryAgain)),
+                        "fusion_window.try_again",
+                    )
+                    .clicked()
+                    {
                         self.job = Job::new();
                     }
-                    crate::ui_key::tag(ui.hyperlink_to(
-                        t(Text::UpdateWindowDownloadManually),
-                        format!("{RELEASES}/tag/{}", release.tag),
-                    ), "update_window.download_manually");
+                    crate::ui_key::tag(
+                        ui.hyperlink_to(
+                            t(Text::UpdateWindowDownloadManually),
+                            format!("{RELEASES}/tag/{}", release.tag),
+                        ),
+                        "update_window.download_manually",
+                    );
                 });
                 return;
             }
         }
-        crate::ui_key::tag(ui.hyperlink_to(
-            t(Text::UpdateWindowDownloadLink),
-            format!("{RELEASES}/tag/{}", release.tag),
-        ), "update_window.download");
+        crate::ui_key::tag(
+            ui.hyperlink_to(
+                t(Text::UpdateWindowDownloadLink),
+                format!("{RELEASES}/tag/{}", release.tag),
+            ),
+            "update_window.download",
+        );
     }
 
     /// Supplies a Homebrew job without starting any processes, for GPU screenshots.

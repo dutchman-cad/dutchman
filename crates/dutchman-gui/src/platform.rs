@@ -370,17 +370,21 @@ fn log_controls_in(
     }
     let mut result = Ok(());
     ui.horizontal_wrapped(|ui| {
-        if crate::ui_key::tag(ui
-            .add_enabled(ready, eframe::egui::Button::new(t(Text::RunLogShow))), "run_log.show")
-            .on_disabled_hover_text(t(Text::RunLogShowWaiting))
-            .clicked()
+        if crate::ui_key::tag(
+            ui.add_enabled(ready, eframe::egui::Button::new(t(Text::RunLogShow))),
+            "run_log.show",
+        )
+        .on_disabled_hover_text(t(Text::RunLogShowWaiting))
+        .clicked()
         {
             result = reveal(path);
         }
-        if crate::ui_key::tag(ui
-            .add_enabled(ready, eframe::egui::Button::new(t(Text::RunLogCopy))), "run_log.copy")
-            .on_disabled_hover_text(t(Text::RunLogCopyWaiting))
-            .clicked()
+        if crate::ui_key::tag(
+            ui.add_enabled(ready, eframe::egui::Button::new(t(Text::RunLogCopy))),
+            "run_log.copy",
+        )
+        .on_disabled_hover_text(t(Text::RunLogCopyWaiting))
+        .clicked()
         {
             save_log(path.into());
         }

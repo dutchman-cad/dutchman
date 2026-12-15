@@ -52,7 +52,8 @@ trait KeyedQuery {
         self.query_all_by_key(key).next()
     }
     fn get_by_key(&self, key: &str) -> egui_kittest::Node<'_> {
-        self.query_by_key(key).unwrap_or_else(|| panic!("control key not found: {key}"))
+        self.query_by_key(key)
+            .unwrap_or_else(|| panic!("control key not found: {key}"))
     }
 }
 
@@ -60,12 +61,27 @@ impl KeyedQuery for Harness<'_, App> {
     fn query_all_by_key(&self, key: &str) -> impl Iterator<Item = egui_kittest::Node<'_>> {
         use egui::accesskit::Role;
         let description = format!("[dutchman-control:{key}]");
-        [Role::Button, Role::Label, Role::Link, Role::CheckBox,
-         Role::RadioButton, Role::ComboBox, Role::TextInput, Role::Heading,
-         Role::DisclosureTriangle, Role::ListBoxOption, Role::MenuItem, Role::Switch]
-            .into_iter()
-            .flat_map(move |role| self.query_all_by_role(role))
-            .filter(move |node| node.accesskit_node().description().is_some_and(|text| text.lines().any(|line| line == description)))
+        [
+            Role::Button,
+            Role::Label,
+            Role::Link,
+            Role::CheckBox,
+            Role::RadioButton,
+            Role::ComboBox,
+            Role::TextInput,
+            Role::Heading,
+            Role::DisclosureTriangle,
+            Role::ListBoxOption,
+            Role::MenuItem,
+            Role::Switch,
+        ]
+        .into_iter()
+        .flat_map(move |role| self.query_all_by_role(role))
+        .filter(move |node| {
+            node.accesskit_node()
+                .description()
+                .is_some_and(|text| text.lines().any(|line| line == description))
+        })
     }
 }
 
@@ -92,17 +108,12 @@ fn convert(harness: &mut Harness<'static, App>) {
     harness.run_steps(8);
     harness.get_by_key("ui.audit_77").click_accesskit();
     harness.run_steps(8);
-    if harness
-        .query_by_key("replace_window.heading")
-        .is_some()
-    {
+    if harness.query_by_key("replace_window.heading").is_some() {
         harness.get_by_key("replace_window.start").click_accesskit();
         harness.step();
     }
     wait_for_conversion(harness);
-    assert!(harness
-        .query_by_key("replace_window.heading")
-        .is_none());
+    assert!(harness.query_by_key("replace_window.heading").is_none());
 }
 
 #[test]
@@ -156,20 +167,27 @@ fn assert_header_fits(h: &Harness<'_, App>, width: f32, update: bool, theme: &st
         .rect();
     assert!(version.left() >= name.right());
     let mut title = name.union(version);
-    if let Some(subtitle) = h.query_by_key("desktop.subtitle")
-    {
+    if let Some(subtitle) = h.query_by_key("desktop.subtitle") {
         title = title.union(subtitle.rect());
     }
     let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 680.0));
     assert!(window.contains_rect(title));
     let narrow = width - 64.0 < 850.0;
-    let mut labels = vec!["privacy.notice_settings", "settings.donate", "settings.discord", "send_to_app.report", "header.solidcraft"];
+    let mut labels = vec![
+        "privacy.notice_settings",
+        "settings.donate",
+        "settings.discord",
+        "send_to_app.report",
+        "header.solidcraft",
+    ];
     if narrow {
         labels.push("header.theme");
     } else {
         labels.extend(["desktop.night", "desktop.day", "desktop.system"]);
     }
-    if update { labels.push("header.update"); }
+    if update {
+        labels.push("header.update");
+    }
     let _ = theme;
     let mut rects = Vec::new();
     for label in labels {
@@ -214,15 +232,18 @@ fn the_header_has_donate_and_discord_buttons_that_settings_can_hide() {
     }
     h.get_by_key("privacy.notice_settings").click_accesskit();
     h.run_steps(4);
-    h.get_by_key("settings.donate_accessibility").click_accesskit();
+    h.get_by_key("settings.donate_accessibility")
+        .click_accesskit();
     h.run_steps(4);
     assert!(h.query_by_key("settings.donate").is_none());
     assert!(h.query_by_key("settings.discord").is_some());
-    h.get_by_key("settings.discord_accessibility").click_accesskit();
+    h.get_by_key("settings.discord_accessibility")
+        .click_accesskit();
     h.run_steps(4);
     assert!(h.query_by_key("settings.discord").is_none());
     // The choice is saved with the other settings and shown again when turned back on.
-    h.get_by_key("settings.donate_accessibility").click_accesskit();
+    h.get_by_key("settings.donate_accessibility")
+        .click_accesskit();
     h.run_steps(4);
     assert!(h.query_by_key("settings.donate").is_some());
 }
@@ -234,14 +255,16 @@ fn header_checkbox_clicks_survive_module_controls_changing() {
     let mut h = harness();
     h.state_mut().updater.preview_module(0);
     h.run();
-    h.get_by_key("settings.donate_accessibility").click_accesskit();
+    h.get_by_key("settings.donate_accessibility")
+        .click_accesskit();
     // Adds the update status and install button before the queued click is processed.
     h.state_mut().updater.preview_module(1);
     h.run();
     assert!(!h.state().updater.show_donate);
     assert!(h.query_by_key("settings.donate").is_none());
     assert!(h.state().updater.show_discord);
-    h.get_by_key("settings.discord_accessibility").click_accesskit();
+    h.get_by_key("settings.discord_accessibility")
+        .click_accesskit();
     // Removes the install button before processing this click.
     h.state_mut().updater.preview_module(2);
     h.run();
@@ -262,16 +285,20 @@ fn app_layout_screenshots() {
         let screenshot_state = screenshot_state::State::new();
         let original = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
         for language in ["en", "de"] {
-            let output = if language == "en" { original.clone() } else { original.join("de") };
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "app_layout_screenshots"])
-            .env("DUTCHMAN_LAYOUT_SHOTS_CHILD", "1")
-            .env("DUTCHMAN_LANGUAGE", language)
-            .env("DUTCHMAN_GUI_SCREENSHOTS", &output)
-            .envs(screenshot_state.env())
-            .status()
-            .unwrap();
-        assert!(status.success());
+            let output = if language == "en" {
+                original.clone()
+            } else {
+                original.join("de")
+            };
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "app_layout_screenshots"])
+                .env("DUTCHMAN_LAYOUT_SHOTS_CHILD", "1")
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &output)
+                .envs(screenshot_state.env())
+                .status()
+                .unwrap();
+            assert!(status.success());
         }
         return;
     }
@@ -325,9 +352,7 @@ fn app_layout_screenshots() {
                     &format!("Three-step layout, {kind} design, Advanced open."),
                 );
                 if kind != "narrow" {
-                    harness
-                        .get_by_key("ui.audit_61")
-                        .scroll_to_me();
+                    harness.get_by_key("ui.audit_61").scroll_to_me();
                     harness.run_steps(8);
                     shot(
                         &mut harness,
@@ -339,7 +364,9 @@ fn app_layout_screenshots() {
                     );
                 }
                 if kind == "mechanical" {
-                    harness.get_by_key("privacy.notice_settings").click_accesskit();
+                    harness
+                        .get_by_key("privacy.notice_settings")
+                        .click_accesskit();
                     harness.run_steps(8);
                     shot(
                         &mut harness,
@@ -488,8 +515,7 @@ fn the_main_screen_has_three_numbered_steps_with_labels_before_controls() {
         }
         // Diagnostics is a quiet button at the foot of the checks, not beside Replace.
         assert!(
-            h.get_by_key("ui.audit_65").rect().top()
-                >= h.get_by_key("ui.audit_60").rect().bottom()
+            h.get_by_key("ui.audit_65").rect().top() >= h.get_by_key("ui.audit_60").rect().bottom()
         );
         // Advanced's rows are indented one step, and their controls stay in the same column
         // as the other rows'.
@@ -522,20 +548,16 @@ fn inner_copper_waits_for_a_circuit_board_in_the_same_place() {
     assert!(h.get_by_label("Circuit boards").rect().right() <= spot.left());
     h.get_by_key("ui.audit_34");
     assert!(
-        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_key("ui.audit_32"))
-            .is_disabled()
+        egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_key("ui.audit_32")).is_disabled()
     );
     let work = tempfile::tempdir().unwrap();
     let board = work.path().join("controller-board.PcbDoc");
     std::fs::copy(fixture("synthetic_cube.ipt"), &board).unwrap();
     h.state_mut().add_inputs([board]);
     h.run_steps(12);
-    assert!(h
-        .query_by_key("ui.audit_34")
-        .is_none());
+    assert!(h.query_by_key("ui.audit_34").is_none());
     assert!(
-        !egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_key("ui.audit_32"))
-            .is_disabled()
+        !egui_kittest::kittest::NodeT::accesskit_node(&h.get_by_key("ui.audit_32")).is_disabled()
     );
     assert!((h.get_by_key("ui.audit_32").rect().left() - spot.left()).abs() < 1.0);
 }
@@ -825,19 +847,17 @@ fn an_existing_file_in_the_output_folder_is_kept_and_the_new_design_is_numbered(
     harness.run_steps(8);
     harness.get_by_key("ui.audit_77").click_accesskit();
     harness.run_steps(8);
-    assert!(harness
-        .query_by_key("replace_window.heading")
-        .is_some());
+    assert!(harness.query_by_key("replace_window.heading").is_some());
     assert!(harness.query_by_label("synthetic_cube.sc").is_some());
     assert!(!out.path().join("synthetic_cube (2).sc").exists());
-    harness.get_by_key("replace_window.keep_all").click_accesskit();
+    harness
+        .get_by_key("replace_window.keep_all")
+        .click_accesskit();
     harness.run_steps(8);
     harness.get_by_key("replace_window.start").click_accesskit();
     harness.step();
     wait_for_conversion(&mut harness);
-    assert!(harness
-        .query_by_key("replace_window.heading")
-        .is_none());
+    assert!(harness.query_by_key("replace_window.heading").is_none());
     assert_eq!(harness.state().rows()[0].status, Status::Converted);
     assert_eq!(
         std::fs::read(out.path().join("synthetic_cube.sc")).unwrap(),
@@ -876,28 +896,24 @@ fn replacing_asks_only_for_outputs_the_user_changed() {
         harness.run_steps(8);
         harness.get_by_key("ui.audit_24").click_accesskit();
         harness.run_steps(8);
-        harness
-            .get_by_key("ui.audit_58")
-            .click_accesskit();
+        harness.get_by_key("ui.audit_58").click_accesskit();
         harness.run_steps(8);
         harness.get_by_key("ui.audit_77").click_accesskit();
         harness.run_steps(8);
-        assert!(harness
-            .query_by_key("replace_window.heading")
-            .is_some());
+        assert!(harness.query_by_key("replace_window.heading").is_some());
         assert!(harness.query_by_label("synthetic_cube.sc").is_some());
         assert!(harness.query_by_label("generated_unit_cube.sc").is_none());
         if !replace {
             // The unchanged same-source design is reused without asking.
-            harness.get_by_key("replace_window.keep_both").click_accesskit();
+            harness
+                .get_by_key("replace_window.keep_both")
+                .click_accesskit();
             harness.run_steps(8);
         }
         harness.get_by_key("replace_window.start").click_accesskit();
         harness.step();
         wait_for_conversion(&mut harness);
-        assert!(harness
-            .query_by_key("replace_window.heading")
-            .is_none());
+        assert!(harness.query_by_key("replace_window.heading").is_none());
         let mine = std::fs::read(out.path().join("synthetic_cube.sc")).unwrap();
         if replace {
             assert_ne!(mine, b"MY OWN DESIGN");
@@ -1221,9 +1237,7 @@ fn replace_existing_files_screenshots() {
             harness.run_steps(8);
             harness.get_by_key("ui.audit_24").click_accesskit();
             harness.run_steps(8);
-            harness
-                .get_by_key("ui.audit_58")
-                .scroll_to_me();
+            harness.get_by_key("ui.audit_58").scroll_to_me();
             harness.run_steps(8);
             shot(
                 &mut harness,
@@ -1233,9 +1247,7 @@ fn replace_existing_files_screenshots() {
                 name,
                 "Advanced: Replace existing files, off by default",
             );
-            harness
-                .get_by_key("ui.audit_58")
-                .click_accesskit();
+            harness.get_by_key("ui.audit_58").click_accesskit();
             harness.run_steps(8);
             harness.get_by_key("ui.audit_77").click_accesskit();
             harness.run_steps(8);
@@ -1338,17 +1350,21 @@ fn screenshots() {
         }
         let original = PathBuf::from(std::env::var_os("DUTCHMAN_GUI_SCREENSHOTS").unwrap());
         for language in ["en", "de"] {
-            let output = if language == "en" { original.clone() } else { original.join("de") };
-        let status = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--ignored", "--exact", "screenshots", "--nocapture"])
-            .env("DUTCHMAN_GUI_SCREENSHOT_CHILD", "1")
-            .env("DUTCHMAN_LANGUAGE", language)
-            .env("DUTCHMAN_GUI_SCREENSHOTS", &output)
-            .env_remove("DUTCHMAN_USER_DIR")
-            .env("XDG_STATE_HOME", state.path())
-            .status()
-            .unwrap();
-        assert!(status.success(), "screenshot child failed: {status}");
+            let output = if language == "en" {
+                original.clone()
+            } else {
+                original.join("de")
+            };
+            let status = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--ignored", "--exact", "screenshots", "--nocapture"])
+                .env("DUTCHMAN_GUI_SCREENSHOT_CHILD", "1")
+                .env("DUTCHMAN_LANGUAGE", language)
+                .env("DUTCHMAN_GUI_SCREENSHOTS", &output)
+                .env_remove("DUTCHMAN_USER_DIR")
+                .env("XDG_STATE_HOME", state.path())
+                .status()
+                .unwrap();
+            assert!(status.success(), "screenshot child failed: {status}");
         }
         return;
     }
@@ -1568,7 +1584,13 @@ fn screenshots() {
             let _ = previous;
             harness.get_by_key("conversion.preset").click_accesskit();
             harness.run_steps(8);
-            harness.get_by_key(match preset { "Fast" => "conversion.preset.fast", "Standard" => "conversion.preset.standard", _ => "conversion.preset.full" }).click_accesskit();
+            harness
+                .get_by_key(match preset {
+                    "Fast" => "conversion.preset.fast",
+                    "Standard" => "conversion.preset.standard",
+                    _ => "conversion.preset.full",
+                })
+                .click_accesskit();
             wait_for_estimate(&mut harness);
             shot(
                 &mut harness,
@@ -1658,9 +1680,7 @@ fn screenshots() {
             name,
             "Unfinished-run banner detected from an isolated temporary default diagnostic log.",
         );
-        harness
-            .get_by_key("ui.audit_65")
-            .scroll_to_me();
+        harness.get_by_key("ui.audit_65").scroll_to_me();
         harness.run_steps(8);
         shot(
             &mut harness,
@@ -1670,16 +1690,12 @@ fn screenshots() {
             name,
             "Open diagnostics folder button; scrolled to show the controls.",
         );
-        harness
-            .get_by_key("ui.audit_3")
-            .scroll_to_me();
+        harness.get_by_key("ui.audit_3").scroll_to_me();
         harness.run_steps(8);
         harness.get_by_key("ui.audit_5").click_accesskit();
         harness.run_steps(8);
         std::fs::remove_file(unfinished).unwrap();
-        harness
-            .get_by_key("ui.helper_9")
-            .scroll_to_me();
+        harness.get_by_key("ui.helper_9").scroll_to_me();
         harness.run_steps(8);
         shot(
             &mut harness,
@@ -1869,9 +1885,7 @@ fn solidcraft_and_onshape_panels_keep_their_own_state() {
             h.get_by_label(status).click_accesskit();
             h.run_steps(8);
             h.get_by_label_contains("SolidCraft not found. Install SolidCraft");
-            assert!(h
-                .query_by_key("onshape.company")
-                .is_none());
+            assert!(h.query_by_key("onshape.company").is_none());
             h.get_by_label(status).click_accesskit();
             h.run_steps(8);
             assert!(h.query_by_label("SolidCraft version").is_none());
@@ -2042,7 +2056,9 @@ fn update_pill_adapts_to_width_and_waits_for_a_click() {
         assert!(harness
             .query_by_label("Dutchman 0.2.6 is available")
             .is_some());
-        harness.get_by_key("update_window.skip_version").click_accesskit();
+        harness
+            .get_by_key("update_window.skip_version")
+            .click_accesskit();
         harness.run_steps(8);
         assert!(harness.query_by_label(label).is_none());
         assert!(harness
@@ -2172,7 +2188,9 @@ fn homebrew_job_survives_window_close_and_offers_restart_on_success() {
     harness.get_by_key("sync_window.update").click_accesskit();
     harness.run_steps(3);
     assert!(harness.query_by_label("Updating Dutchman…").is_some());
-    assert!(harness.query_by_key("update_window.restart_dutchman").is_none());
+    assert!(harness
+        .query_by_key("update_window.restart_dutchman")
+        .is_none());
     // While the update runs, offering the same command again would only invite running it twice.
     assert!(harness.query_by_key("update_window.copy_command").is_none());
     harness.state_mut().updater.preview_homebrew(true);
@@ -2180,7 +2198,9 @@ fn homebrew_job_survives_window_close_and_offers_restart_on_success() {
     assert!(harness
         .query_by_label("Dutchman 0.2.6 is installed")
         .is_some());
-    assert!(harness.query_by_key("update_window.restart_dutchman").is_some());
+    assert!(harness
+        .query_by_key("update_window.restart_dutchman")
+        .is_some());
     assert!(harness.query_by_label("Update output").is_some());
     // After success only the result and Restart apply.
     for gone in ["Copy command", "Skip this version", "Remind me later"] {
@@ -2208,13 +2228,21 @@ fn scoop_confirmation_can_be_cancelled_without_starting_a_process() {
     assert!(harness
         .query_by_key("update_window.scoop_confirm")
         .is_some());
-    assert!(harness.query_by_key("update_window.update_and_restart").is_some());
-    harness.get_by_key("replace_window.cancel").click_accesskit();
+    assert!(harness
+        .query_by_key("update_window.update_and_restart")
+        .is_some());
+    harness
+        .get_by_key("replace_window.cancel")
+        .click_accesskit();
     harness.run_steps(8);
-    assert!(harness.query_by_key("update_window.update_and_restart").is_none());
+    assert!(harness
+        .query_by_key("update_window.update_and_restart")
+        .is_none());
     harness.get_by_label("Update with Scoop").click_accesskit();
     harness.run_steps(8);
-    assert!(harness.query_by_key("update_window.update_and_restart").is_some());
+    assert!(harness
+        .query_by_key("update_window.update_and_restart")
+        .is_some());
 }
 
 /// Public documentation images: real CC0 conversion, isolated paths, and both themes.
@@ -2625,7 +2653,10 @@ mod consent_e2e {
                 .toggled(),
             Some(egui::accesskit::Toggled::False)
         );
-        assert!(!harness.get_by_key("report_consent.send").accesskit_node().is_disabled());
+        assert!(!harness
+            .get_by_key("report_consent.send")
+            .accesskit_node()
+            .is_disabled());
         let folder = std::fs::read_dir(out.path().join("reports"))
             .unwrap()
             .next()
@@ -2638,7 +2669,10 @@ mod consent_e2e {
             .get_by_key("report_consent.summary_only")
             .click_accesskit();
         harness.run_steps(3);
-        assert!(!harness.get_by_key("report_consent.send").accesskit_node().is_disabled());
+        assert!(!harness
+            .get_by_key("report_consent.send")
+            .accesskit_node()
+            .is_disabled());
         if capture_walkthrough {
             walkthrough(&mut harness, "03-consent-screen");
         }
@@ -2782,7 +2816,10 @@ mod consent_e2e {
         assert!(harness.query_by_label("Sending…").is_some());
         assert!(harness.query_by_label(SENT).is_none());
         assert!(!folder.join("receipt.json").exists());
-        assert!(harness.get_by_key("report_consent.send").accesskit_node().is_disabled());
+        assert!(harness
+            .get_by_key("report_consent.send")
+            .accesskit_node()
+            .is_disabled());
         if status == 201 {
             walkthrough(&mut harness, "04-sending");
         }
@@ -2807,7 +2844,10 @@ mod consent_e2e {
                 json!({"report_id": report["report_id"], "received": 1793534400u64})
             );
             harness.run_steps(8);
-            assert!(harness.get_by_key("report_consent.send").accesskit_node().is_disabled());
+            assert!(harness
+                .get_by_key("report_consent.send")
+                .accesskit_node()
+                .is_disabled());
             assert!(harness.query_by_key("report_consent.retry").is_none());
         } else {
             wait_for(&mut harness, "It did not go through.");
@@ -2820,7 +2860,10 @@ mod consent_e2e {
             assert!(folder.join("prepared.json").is_file());
             assert!(folder.join("submission.json").is_file());
             assert!(harness.query_by_label(SENT).is_none());
-            assert!(!harness.get_by_key("report_consent.retry").accesskit_node().is_disabled());
+            assert!(!harness
+                .get_by_key("report_consent.retry")
+                .accesskit_node()
+                .is_disabled());
             assert!(harness
                 .query_by_key("report_consent.send_file_privately")
                 .is_some());
@@ -2868,22 +2911,26 @@ mod consent_e2e {
         walkthrough(harness, "07-github-short-link");
         harness.get_by_key("diagnose.title").click_accesskit();
         harness.run_steps(8);
-        assert!(harness
-            .query_by_key("diagnose.works_locally")
-            .is_some());
+        assert!(harness.query_by_key("diagnose.works_locally").is_some());
         assert!(harness
             .query_by_label(dutchman::present::REPORT_COPIED)
             .is_none());
         walkthrough(harness, "08-diagnose-wizard");
         let started = Instant::now();
-        while harness.get_by_key("diagnose.close").accesskit_node().is_disabled() {
+        while harness
+            .get_by_key("diagnose.close")
+            .accesskit_node()
+            .is_disabled()
+        {
             assert!(started.elapsed() < Duration::from_secs(30));
             std::thread::sleep(Duration::from_millis(20));
             harness.run_steps(2);
         }
         harness.get_by_key("diagnose.close").click_accesskit();
         harness.run_steps(8);
-        harness.get_by_key("doctor.add_matching_step").click_accesskit();
+        harness
+            .get_by_key("doctor.add_matching_step")
+            .click_accesskit();
         harness.run_steps(8);
         assert!(harness.query_by_key("doctor.part_to_check").is_some());
         walkthrough(harness, "09-add-matching-step");
@@ -3196,9 +3243,7 @@ fn ai_result_card_at(
     convert(&mut harness);
     assert_eq!(harness.state().rows()[0].status, Status::Converted);
     open_more(&mut harness);
-    harness
-        .get_by_key("ui.audit_100")
-        .scroll_to_me();
+    harness.get_by_key("ui.audit_100").scroll_to_me();
     harness.run_steps(8);
     (harness, work)
 }
@@ -3353,9 +3398,7 @@ fn ask_ai_copies_every_time_and_after_a_new_conversion() {
     assert!(harness.query_by_label(COPIED).is_none());
     assert_eq!(copy_ai_prompt(&mut harness), first);
     // Straight away again: it copies again, without waiting.
-    harness
-        .get_by_key("ui.audit_100")
-        .click_accesskit();
+    harness.get_by_key("ui.audit_100").click_accesskit();
     harness.step();
     assert_eq!(copied_texts(&harness), std::slice::from_ref(&first));
     harness.run_steps(8);
@@ -3441,9 +3484,7 @@ fn every_result_has_the_report_panel_and_a_button_for_it() {
     harness.get_by_label("About Clean.f3d");
     harness.get_by_label(REPORT_THIS_FILE);
     harness.get_by_label("Copy and open DM");
-    assert!(harness
-        .query_by_key("ui.audit_100")
-        .is_none());
+    assert!(harness.query_by_key("ui.audit_100").is_none());
     open_more(&mut harness);
     harness.get_by_key("ui.audit_100");
 }
@@ -4523,8 +4564,7 @@ fn the_default_size_fits_the_main_screen_without_scrolling() {
         // and the prompt keeps its own text to a few visible lines.
         let mut h = h;
         open_more(&mut h);
-        h.get_by_key("ui.audit_100")
-            .click_accesskit();
+        h.get_by_key("ui.audit_100").click_accesskit();
         h.run_steps(8);
         assert!(
             !h.state().page_scrolls(),
@@ -5387,7 +5427,9 @@ fn update_unreachable_screenshots() {
             .query_by_label_contains(&format!("Dutchman {newer} is available"))
             .is_some());
         assert!(harness.query_by_key("fusion_window.try_again").is_some());
-        assert!(harness.query_by_key("update_window.download_manually").is_some());
+        assert!(harness
+            .query_by_key("update_window.download_manually")
+            .is_some());
         shot(
             &mut harness,
             &dir,
@@ -5654,9 +5696,7 @@ mod paste_inputs {
         assert!(h.query_by_key("onshape.disconnect").is_some());
         h.get_by_key("onshape.change_keys").click_accesskit();
         h.run_steps(4);
-        assert!(h
-            .query_by_key("onshape.company")
-            .is_some());
+        assert!(h.query_by_key("onshape.company").is_some());
     }
 
     /// The startup estimate reports free memory from a background thread. Its line appearing in
@@ -5695,14 +5735,20 @@ mod paste_inputs {
         let mut h = window(true);
         h.get_by_key("ui.audit_18").click_accesskit();
         h.run_steps(4);
-        assert!(h.get_by_key("onshape.open_link").accesskit_node().is_disabled());
+        assert!(h
+            .get_by_key("onshape.open_link")
+            .accesskit_node()
+            .is_disabled());
         let field = h.get_by_label("Paste your Onshape document link (Part Studio or assembly)");
         assert_eq!(field.accesskit_node().value().unwrap_or_default(), "");
         field.focus();
         h.step();
         paste(&mut h, "https://example.test/file.f3d");
         h.run_steps(3);
-        assert!(h.get_by_key("onshape.open_link").accesskit_node().is_disabled());
+        assert!(h
+            .get_by_key("onshape.open_link")
+            .accesskit_node()
+            .is_disabled());
         let error = dutchman::onshape::DocumentUrl::parse("garbage", None).unwrap_err();
         assert!(h.query_by_label(&error.message).is_some());
         assert!(h.query_by_label("Download file").is_none());
@@ -5724,7 +5770,10 @@ mod paste_inputs {
         // The window's saved keys are for cad.onshape.com, so a link on that host enables Open.
         paste(&mut h, LINK);
         h.run_steps(3);
-        assert!(!h.get_by_key("onshape.open_link").accesskit_node().is_disabled());
+        assert!(!h
+            .get_by_key("onshape.open_link")
+            .accesskit_node()
+            .is_disabled());
     }
 
     fn fetch(
@@ -5809,9 +5858,7 @@ mod paste_inputs {
             1,
             "ask for an output folder once"
         );
-        assert!(h
-            .query_by_key("onshape.company")
-            .is_none());
+        assert!(h.query_by_key("onshape.company").is_none());
         assert_eq!(h.state().rows().len(), 1);
         assert!(h.state().rows()[0]
             .output
@@ -6548,9 +6595,7 @@ mod paste_inputs {
         let field = h.get_by_label("Paste your Onshape document link (Part Studio or assembly)");
         assert_eq!(field.accesskit_node().value().as_deref(), Some(LINK));
         assert!(field.accesskit_node().is_focused());
-        assert!(h
-            .query_by_key("onshape.company")
-            .is_none());
+        assert!(h.query_by_key("onshape.company").is_none());
         assert!(h.state().rows().is_empty());
     }
 
@@ -6564,9 +6609,7 @@ mod paste_inputs {
             .set_link_transport_for_test(Arc::new(MockNetwork::default()), fetch);
         paste(&mut h, LINK);
         h.run_steps(3);
-        assert!(h
-            .query_by_key("onshape.company")
-            .is_some());
+        assert!(h.query_by_key("onshape.company").is_some());
         assert!(h.state().rows().is_empty());
         h.state_mut().preview_onshape_saved("Test designer");
         h.step();
@@ -6574,9 +6617,7 @@ mod paste_inputs {
         assert_eq!(h.state().rows().len(), 1);
         assert!(h.state().running());
         h.run_steps(2);
-        assert!(h
-            .query_by_key("onshape.company")
-            .is_none());
+        assert!(h.query_by_key("onshape.company").is_none());
         assert!(h.query_by_key("ui.audit_18").is_some());
         wait_for_conversion(&mut h);
         assert_bundle_survives_exit(h, output.path());
@@ -6630,9 +6671,7 @@ mod paste_inputs {
         });
         h.step();
         h.run_steps(3);
-        assert!(h
-            .query_by_key("onshape.company")
-            .is_none());
+        assert!(h.query_by_key("onshape.company").is_none());
         assert!(h
             .query_by_label_contains("generated_unit_cube.f3d")
             .is_some());
@@ -7978,9 +8017,7 @@ fn the_keep_up_to_date_switch_is_hidden_without_an_installed_helper() {
     let (mut harness, _dir) = converted_pair();
     harness.state_mut().hide_keep_switch_for_test();
     harness.run_steps(2);
-    assert!(harness
-        .query_by_key("ui.audit_75")
-        .is_none());
+    assert!(harness.query_by_key("ui.audit_75").is_none());
 }
 
 #[cfg(feature = "test-support")]
@@ -8009,9 +8046,7 @@ fn the_keep_up_to_date_switch_writes_the_shared_state_file() {
     wait_for_sync_list(&mut harness);
     assert!(!state_file.exists());
 
-    harness
-        .get_by_key("ui.audit_75")
-        .click_accesskit();
+    harness.get_by_key("ui.audit_75").click_accesskit();
     harness.run_steps(4);
     let state = dutchman::sync_state::load(&state_file);
     assert!(state.is_enabled(&out));
@@ -8140,9 +8175,7 @@ fn the_about_dutchman_sync_link_opens_the_guide() {
     harness.state_mut().set_verify(false);
     convert(&mut harness);
     wait_for_sync_list(&mut harness);
-    harness
-        .get_by_key("help_menu.about_sync")
-        .click_accesskit();
+    harness.get_by_key("help_menu.about_sync").click_accesskit();
     harness.step();
     let opened: Vec<_> = harness
         .output()
@@ -8624,9 +8657,7 @@ fn drawing_screenshots() {
             convert(&mut harness);
             assert_eq!(harness.state().rows()[0].status, Status::Failed);
             harness.run_steps(8);
-            assert!(harness
-                .query_by_key("ui.helper_11")
-                .is_none());
+            assert!(harness.query_by_key("ui.helper_11").is_none());
             shot(
                 &mut harness,
                 &dir,
@@ -8765,9 +8796,7 @@ fn inner_copper_screenshots() {
             wait_for_estimate(&mut harness);
             harness.get_by_key("ui.audit_24").click_accesskit();
             harness.run_steps(8);
-            harness
-                .get_by_key("ui.audit_32")
-                .click_accesskit();
+            harness.get_by_key("ui.audit_32").click_accesskit();
             harness.run_steps(8);
             shot(
                 &mut harness,
@@ -9001,7 +9030,11 @@ fn settings_panel_height_is_the_same_before_and_after_a_module_check() {
     for state in [3, 0, 1, 2, 3] {
         h.state_mut().updater.preview_module(state);
         h.run_steps(8);
-        bottoms.push(h.get_by_key("settings.discord_accessibility").rect().bottom());
+        bottoms.push(
+            h.get_by_key("settings.discord_accessibility")
+                .rect()
+                .bottom(),
+        );
     }
     for b in &bottoms {
         assert!(

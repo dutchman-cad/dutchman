@@ -180,27 +180,36 @@ impl Privacy {
             .default_width(440.0)
             .open(&mut open)
             .show(ctx, |ui| {
-                crate::ui_key::tag(ui.label(i18n::text(locale, Text::PrivacyNotice)), "privacy.notice");
+                crate::ui_key::tag(
+                    ui.label(i18n::text(locale, Text::PrivacyNotice)),
+                    "privacy.notice",
+                );
                 ui.add_space(crate::theme::SPACE_2);
                 ui.horizontal_wrapped(|ui| {
                     // No nudge: the two answers are identical plain buttons of the same size,
                     // and "No thanks" comes first, so the sharing answer is not the first,
                     // highlighted or default one.
-                    if crate::ui_key::tag(ui
-                        .button(i18n::text(locale, Text::PrivacyNoticeNo)), "privacy.notice_no")
-                        .clicked()
+                    if crate::ui_key::tag(
+                        ui.button(i18n::text(locale, Text::PrivacyNoticeNo)),
+                        "privacy.notice_no",
+                    )
+                    .clicked()
                     {
                         choice = Some(false);
                     }
-                    if crate::ui_key::tag(ui
-                        .button(i18n::text(locale, Text::PrivacyNoticeYes)), "privacy.notice_yes")
-                        .clicked()
+                    if crate::ui_key::tag(
+                        ui.button(i18n::text(locale, Text::PrivacyNoticeYes)),
+                        "privacy.notice_yes",
+                    )
+                    .clicked()
                     {
                         choice = Some(true);
                     }
-                    if crate::ui_key::tag(ui
-                        .button(i18n::text(locale, Text::PrivacyNoticeSettings)), "privacy.notice_settings")
-                        .clicked()
+                    if crate::ui_key::tag(
+                        ui.button(i18n::text(locale, Text::PrivacyNoticeSettings)),
+                        "privacy.notice_settings",
+                    )
+                    .clicked()
                     {
                         answer = Some(NoticeAnswer::OpenSettings);
                     }
@@ -223,19 +232,24 @@ impl Privacy {
     pub(crate) fn settings_ui(&mut self, ui: &mut egui::Ui, updates_on: bool) {
         self.refresh();
         let locale = self.locale;
-        let heading = crate::ui_key::tag(ui.heading(i18n::text(locale, Text::PrivacyHeading)), "privacy.heading");
+        let heading = crate::ui_key::tag(
+            ui.heading(i18n::text(locale, Text::PrivacyHeading)),
+            "privacy.heading",
+        );
         heading.ctx.accesskit_node_builder(heading.id, |node| {
             node.set_role(egui::accesskit::Role::Heading);
             node.set_label(i18n::text(locale, Text::PrivacyHeading));
         });
         let controlled = self.view.reason.is_some();
         let mut on = self.sharing();
-        let changed = crate::ui_key::tag(ui
-            .add_enabled(
+        let changed = crate::ui_key::tag(
+            ui.add_enabled(
                 !controlled && self.view.error.is_none(),
                 egui::Checkbox::new(&mut on, i18n::text(locale, Text::PrivacyShare)),
-            ), "privacy.notice_yes")
-            .changed();
+            ),
+            "privacy.notice_yes",
+        )
+        .changed();
         if changed {
             if on {
                 self.opt_in();
@@ -253,17 +267,26 @@ impl Privacy {
         if let Some(text) = explanation {
             ui.label(i18n::text(locale, text));
         } else {
-            crate::ui_key::tag(ui.label(i18n::text(locale, Text::PrivacyExplain)), "privacy.explain");
+            crate::ui_key::tag(
+                ui.label(i18n::text(locale, Text::PrivacyExplain)),
+                "privacy.explain",
+            );
             if self.sharing() && !updates_on {
-                crate::ui_key::tag(ui.label(i18n::text(locale, Text::PrivacyUpdatesOff)), "privacy.updates_off");
+                crate::ui_key::tag(
+                    ui.label(i18n::text(locale, Text::PrivacyUpdatesOff)),
+                    "privacy.updates_off",
+                );
             }
         }
         if let Some(error) = &self.view.error {
-            crate::ui_key::tag(ui.label(i18n::format(
-                locale,
-                Text::PrivacyReadError,
-                &[("error", error)],
-            )), "privacy.read_error");
+            crate::ui_key::tag(
+                ui.label(i18n::format(
+                    locale,
+                    Text::PrivacyReadError,
+                    &[("error", error)],
+                )),
+                "privacy.read_error",
+            );
         }
         ui.horizontal(|ui| {
             let label = if self.viewer_open {
@@ -278,13 +301,15 @@ impl Privacy {
                 self.viewer_open = !self.viewer_open;
                 self.reload();
             }
-            if crate::ui_key::tag(ui
-                .add_enabled(
+            if crate::ui_key::tag(
+                ui.add_enabled(
                     self.sharing(),
                     egui::Button::new(i18n::text(locale, Text::PrivacyResetId)),
-                ), "privacy.reset_id")
-                .on_hover_text(i18n::text(locale, Text::PrivacyResetHelp))
-                .clicked()
+                ),
+                "privacy.reset_id",
+            )
+            .on_hover_text(i18n::text(locale, Text::PrivacyResetHelp))
+            .clicked()
             {
                 self.reset_id();
             }
@@ -307,13 +332,19 @@ impl Privacy {
             .collapsible(false)
             .default_width(520.0)
             .show(ctx, |ui| {
-                crate::ui_key::tag(ui.label(i18n::text(locale, Text::PrivacyPendingIntro)), "privacy.pending_intro");
+                crate::ui_key::tag(
+                    ui.label(i18n::text(locale, Text::PrivacyPendingIntro)),
+                    "privacy.pending_intro",
+                );
                 egui::ScrollArea::vertical()
                     .max_height(420.0)
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
                         if self.view.pending.is_empty() {
-                            crate::ui_key::tag(ui.label(i18n::text(locale, Text::PrivacyNothingPending)), "privacy.nothing_pending");
+                            crate::ui_key::tag(
+                                ui.label(i18n::text(locale, Text::PrivacyNothingPending)),
+                                "privacy.nothing_pending",
+                            );
                         }
                         for (day, json) in &self.view.pending {
                             ui.strong(i18n::format(

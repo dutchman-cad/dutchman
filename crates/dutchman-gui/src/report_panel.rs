@@ -120,7 +120,14 @@ pub fn cards(
                             fit_title(ui, p, &title_text, number);
                         });
                         if let Some((label, step)) = card.button {
-                            let response = crate::ui_key::tag(ui.add(filled(p, label)), match step { Step::Join => "report.step.join", Step::Dm => "report.step.dm", Step::Github => "report.step.github" });
+                            let response = crate::ui_key::tag(
+                                ui.add(filled(p, label)),
+                                match step {
+                                    Step::Join => "report.step.join",
+                                    Step::Dm => "report.step.dm",
+                                    Step::Github => "report.step.github",
+                                },
+                            );
                             ui.data_mut(|data| data.insert_temp(button_id, response.rect.height()));
                             if response.clicked() {
                                 pressed = Some(step);
@@ -159,7 +166,10 @@ fn fit_title(ui: &mut egui::Ui, p: &Palette, title: &str, number: usize) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let line = ui.fonts_mut(|fonts| fonts.row_height(&font));
     ui.set_min_height(2.0 * line);
-    crate::ui_key::tag(ui.add(egui::Label::new(egui::RichText::new(title).color(p.ink)).wrap()), &format!("report.card.title.{number}"));
+    crate::ui_key::tag(
+        ui.add(egui::Label::new(egui::RichText::new(title).color(p.ink)).wrap()),
+        &format!("report.card.title.{number}"),
+    );
 }
 
 /// The step's number in a circle: filled for a step with a button, outlined for advice.

@@ -201,7 +201,12 @@ impl Design {
                             .unwrap_or_default()
                             .to_string_lossy(),
                     );
-                    if crate::ui_key::tag(ui.link(t(Text::SendToAppShowSource)), "send_to_app.show_source").clicked() {
+                    if crate::ui_key::tag(
+                        ui.link(t(Text::SendToAppShowSource)),
+                        "send_to_app.show_source",
+                    )
+                    .clicked()
+                    {
                         if let Err(message) = crate::platform::reveal(&entry.source) {
                             self.message = Message::Plain(message);
                         }
@@ -210,8 +215,8 @@ impl Design {
                 ui.add_space(12.0);
                 let current = self.message == Message::UpToDate;
                 let onshape = entry.status == dutchman::sync::ScanStatus::Onshape;
-                if crate::ui_key::tag(ui
-                    .add_enabled(
+                if crate::ui_key::tag(
+                    ui.add_enabled(
                         self.update.is_none() && !current,
                         egui::Button::new(
                             egui::RichText::new(t(if onshape {
@@ -225,8 +230,10 @@ impl Design {
                         )
                         .fill(p.spectre)
                         .min_size(egui::vec2(160.0, 32.0)),
-                    ), "sync_window.fetch_again")
-                    .clicked()
+                    ),
+                    "sync_window.fetch_again",
+                )
+                .clicked()
                 {
                     if onshape {
                         action = Some(Action::FetchAgain);
@@ -264,11 +271,18 @@ impl Design {
                         });
                     }
                 }
-                if crate::ui_key::tag(ui.button(t(Text::SendToAppConvertAgain)), "send_to_app.convert_again").clicked() {
+                if crate::ui_key::tag(
+                    ui.button(t(Text::SendToAppConvertAgain)),
+                    "send_to_app.convert_again",
+                )
+                .clicked()
+                {
                     action = Some(Action::Options);
                 }
             }
-            if crate::ui_key::tag(ui.button(t(Text::SendToAppReport)), "send_to_app.report").clicked() {
+            if crate::ui_key::tag(ui.button(t(Text::SendToAppReport)), "send_to_app.report")
+                .clicked()
+            {
                 action = Some(Action::Report);
             }
             ui.separator();

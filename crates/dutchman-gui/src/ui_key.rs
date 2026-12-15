@@ -31,10 +31,16 @@ mod tests {
             });
             harness.run();
             let node = harness.get_by_role(egui::accesskit::Role::Button);
-            let description = node.accesskit_node().description().unwrap_or_default().to_owned();
+            let description = node
+                .accesskit_node()
+                .description()
+                .unwrap_or_default()
+                .to_owned();
             assert!(description.contains("Existing help"));
             assert!(description.contains("[dutchman-control:settings.title]"));
-            assert!(harness.query_by_label(i18n::text(locale, Text::SettingsTitle)).is_some());
+            assert!(harness
+                .query_by_label(i18n::text(locale, Text::SettingsTitle))
+                .is_some());
         }
     }
 }

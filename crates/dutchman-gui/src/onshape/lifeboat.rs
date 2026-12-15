@@ -474,11 +474,20 @@ impl Request {
         let locale = Locale::default();
         let tr = |text| i18n::text(locale, text);
         if self.id.is_some() && self.status.is_none() && !self.lifeboat_open() && !self.finished {
-            crate::ui_key::tag(ui.label(tr(Text::OnshapeLifeboatWaitingToOpen)), "onshape_lifeboat.waiting_to_open");
+            crate::ui_key::tag(
+                ui.label(tr(Text::OnshapeLifeboatWaitingToOpen)),
+                "onshape_lifeboat.waiting_to_open",
+            );
         }
         if self.launch_failed {
-            crate::ui_key::tag(ui.label(tr(Text::OnshapeLifeboatNotStarted)), "onshape_lifeboat.not_started");
-            crate::ui_key::tag(ui.hyperlink_to(tr(Text::OnshapeLifeboatDownload), LIFEBOAT_DOWNLOAD_URL), "onshape_lifeboat.download");
+            crate::ui_key::tag(
+                ui.label(tr(Text::OnshapeLifeboatNotStarted)),
+                "onshape_lifeboat.not_started",
+            );
+            crate::ui_key::tag(
+                ui.hyperlink_to(tr(Text::OnshapeLifeboatDownload), LIFEBOAT_DOWNLOAD_URL),
+                "onshape_lifeboat.download",
+            );
         }
         if let Some(status) = &self.status {
             ui.label(status.headline());
@@ -486,17 +495,31 @@ impl Request {
                 ui.small(&status.message);
             }
         }
-        if self.stoppable() && crate::ui_key::tag(ui.button(tr(Text::OnshapeLifeboatStop)), "onshape_lifeboat.stop").clicked() {
+        if self.stoppable()
+            && crate::ui_key::tag(
+                ui.button(tr(Text::OnshapeLifeboatStop)),
+                "onshape_lifeboat.stop",
+            )
+            .clicked()
+        {
             self.stop();
         }
         let others: Vec<PathBuf> = self.others().cloned().collect();
         if !others.is_empty() {
-            crate::ui_key::tag(ui.label(tr(Text::OnshapeLifeboatMoreSaved)), "onshape_lifeboat.more_saved");
+            crate::ui_key::tag(
+                ui.label(tr(Text::OnshapeLifeboatMoreSaved)),
+                "onshape_lifeboat.more_saved",
+            );
         }
         for path in others {
             ui.horizontal(|ui| {
                 ui.label(path.file_name().unwrap_or_default().to_string_lossy());
-                if crate::ui_key::tag(ui.button(tr(Text::OnshapeLifeboatOpen)), "onshape.open_link").clicked() {
+                if crate::ui_key::tag(
+                    ui.button(tr(Text::OnshapeLifeboatOpen)),
+                    "onshape.open_link",
+                )
+                .clicked()
+                {
                     self.pending = Some(path.clone());
                 }
             });
