@@ -4707,3 +4707,77 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+/// Exercise the real CLI and its signal handler using only the generated cube fixture.
+#[cfg(all(unix, debug_assertions))]
+#[test]
+fn interrupted_convert_removes_temporary_design() {
+    use std::time::{Duration, Instant};
+
+    for signal in ["-INT", "-TERM"] {
+        for replace in [false, true] {
+            let folder = tempfile::tempdir().unwrap();
+            let output = folder.path().join("cube.sc");
+            if replace {
+                std::fs::write(&output, b"previous design").unwrap();
+            }
+            let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+            command
+                .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+                .env("DUTCHMAN_NO_TRASH", "1")
+                .env("DUTCHMAN_TEST_SLOW_OUTPUT", &output)
+                .arg("convert")
+                .arg(fixture("generated_unit_cube.f3d"))
+                .arg(&output);
+            if replace {
+                command.arg("--replace");
+            }
+            let mut child = command.test_spawn().unwrap();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            loop {
+                let partial = std::fs::read_dir(folder.path()).unwrap().any(|entry| {
+                    let path = entry.unwrap().path();
+                    path != output
+                        && std::fs::read(path).is_ok_and(|bytes| bytes == b"partial test design")
+                });
+                if partial {
+                    break;
+                }
+                if child.try_wait().unwrap().is_some() || Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("conversion did not reach the temporary design write");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(Command::new("kill")
+                .args([signal, &child.id().to_string()])
+                .status()
+                .unwrap()
+                .success());
+            // Bound the exit wait too: a broken cancellation handler must fail, not hang CI.
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let status = loop {
+                if let Some(status) = child.try_wait().unwrap() {
+                    break status;
+                }
+                if Instant::now() >= deadline {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    panic!("interrupted conversion did not exit");
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            };
+            assert_eq!(status.code(), Some(130));
+            if replace {
+                assert_eq!(std::fs::read(&output).unwrap(), b"previous design");
+            } else {
+                assert!(!output.exists());
+            }
+            assert_eq!(
+                std::fs::read_dir(folder.path()).unwrap().count(),
+                usize::from(replace)
+            );
+        }
+    }
+}
