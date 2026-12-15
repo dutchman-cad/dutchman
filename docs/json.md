@@ -332,6 +332,10 @@ report schemas and field names are unchanged.
 | 1 | It could not be: unsupported or unreadable input, no geometry, an output that could not be written, or parts with unreadable positions. Partial outputs use code 3. With `--json`, the report has `"ok": false`. |
 | 3 | Partial conversion with unplaced parts; an output was produced and `verification.status` is `partial`. |
 | 2 | A usage error (unknown option, missing argument), or a memory-budget refusal. Usage errors print clap text on stderr. Memory refusals with `--json` return a failure report with `estimate` and `choices`. |
+| 101 | An unexpected panic stopped the CLI. Report the message and the command you ran. |
+
+External commands launched through Dutchman forward the external tool’s exit code; those codes
+are defined by that tool.
 
 ## MCP conversion pre-read
 

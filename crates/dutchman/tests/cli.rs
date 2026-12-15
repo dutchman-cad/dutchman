@@ -4707,3 +4707,46 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+mod exit_code_docs {
+    include!("support/exit_codes.rs");
+}
+
+#[test]
+fn documented_exit_codes_match_synthetic_cli_cases() {
+    let codes = exit_code_docs::documented_exit_codes();
+    let dir = tempfile::tempdir().unwrap();
+    let unsupported = dir.path().join("unsupported.txt");
+    std::fs::write(&unsupported, "synthetic unsupported input").unwrap();
+    let missing = dir.path().join("missing.f3d");
+    let output = dir.path().join("cube.sc");
+    let cube = fixture("generated_unit_cube.f3d");
+    let output = output.to_str().unwrap();
+    for (name, code, args) in [
+        ("success", 0, vec!["convert", "--no-verify", &cube, output]),
+        (
+            "unsupported input",
+            1,
+            vec!["convert", unsupported.to_str().unwrap(), output],
+        ),
+        (
+            "missing file",
+            1,
+            vec!["convert", missing.to_str().unwrap(), output],
+        ),
+        (
+            "bad option",
+            2,
+            vec!["convert", "--not-a-dutchman-option"],
+        ),
+    ] {
+        assert!(codes.contains_key(&code), "document {name}: exit {code}");
+        let result = dutchman(&args);
+        assert_eq!(
+            result.status.code(),
+            Some(i32::from(code)),
+            "{name}: {}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}

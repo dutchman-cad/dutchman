@@ -2813,20 +2813,50 @@ mod target_alias_tests {
 
 #[cfg(test)]
 mod integration_exit_contract {
+    mod docs {
+        include!("../tests/support/exit_codes.rs");
+    }
+
     #[test]
-    fn partial_output_has_a_distinct_exit() {
-        assert_eq!(
-            super::exit(&serde_json::json!({"ok": false, "verification": {"status": "partial"}})),
-            std::process::ExitCode::from(3)
-        );
-        assert_eq!(
-            super::exit(&serde_json::json!({"ok": true, "losses": [{"level": "Degraded"}]})),
-            std::process::ExitCode::SUCCESS
-        );
-        assert_eq!(
-            super::exit(&serde_json::json!({"ok": false})),
-            std::process::ExitCode::FAILURE
-        );
+    fn documented_exit_codes_match_synthetic_reports() {
+        let codes = docs::documented_exit_codes();
+        for (code, report) in [
+            (
+                0,
+                serde_json::json!({"ok": true, "losses": [{"level": "Degraded"}]}),
+            ),
+            (1, serde_json::json!({"ok": false})),
+            (
+                3,
+                serde_json::json!({"ok": false, "verification": {"status": "partial"}}),
+            ),
+        ] {
+            assert!(codes.contains_key(&code), "document exit {code}");
+            assert_eq!(super::exit(&report), std::process::ExitCode::from(code));
+        }
+    }
+
+    #[test]
+    fn documented_exit_codes_cover_cli_source() {
+        let codes = docs::documented_exit_codes();
+        // Exclude tests, which deliberately mention exit codes as expectations.
+        let source = include_str!("cli.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        for (name, code) in [("ExitCode::SUCCESS", 0), ("ExitCode::FAILURE", 1)] {
+            assert!(source.contains(name));
+            assert!(codes.contains_key(&code), "document {name}");
+        }
+        for expression in source.split("ExitCode::from(").skip(1) {
+            let argument = expression.split(')').next().unwrap().trim();
+            if let Ok(code) = argument.parse::<u8>() {
+                assert!(codes.contains_key(&code), "document exit {code}");
+            } else {
+                // External tools forward their own codes; they have no fixed set.
+                assert_eq!(argument, "u8::try_from(code", "review new exit expression");
+            }
+        }
     }
     #[test]
     fn version_discovery_has_build_and_capabilities() {
