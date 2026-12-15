@@ -4755,6 +4755,7 @@ fn empty_and_truncated_inputs_give_recovery_advice() {
                     "incomplete"
                 };
                 assert!(text.contains(description), "{command} {extension}: {text}");
+                assert_eq!(text.contains("details:"), !bytes.is_empty(), "{text}");
                 assert!(text.contains("export") && text.contains("copy"), "{text}");
                 assert!(!text.contains("corrupt") && !text.contains("panicked"), "{text}");
                 assert!(!output.is_file());

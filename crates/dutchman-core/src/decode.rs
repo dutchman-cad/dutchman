@@ -1920,7 +1920,7 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
         Error::Decode(format!(
             "This file may be incomplete or not a {} file; download or copy it again, \
              or re-export it from {}. If the original opens in {}, report it with the file's \
-             anonymous report: {FILE_DID_NOT_CONVERT}",
+             anonymous report: {FILE_DID_NOT_CONVERT}. Details: {cause}",
             format.name(),
             format.family(),
             format.family()
@@ -1931,9 +1931,9 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
 }
 
 /// Recovery advice when detection cannot identify a readable input.
-fn incomplete_input(format: Format) -> Error {
+fn incomplete_input(format: Format, cause: impl std::fmt::Display) -> Error {
     Error::Decode(format!(
-        "This file may be incomplete or not a {} file. Re-export it from {} or re-copy it, then try again.",
+        "This file may be incomplete or not a {} file. Re-export it from {} or re-copy it, then try again. Details: {cause}",
         format.name(),
         format.family()
     ))
@@ -1970,7 +1970,7 @@ fn select_codec<'a>(
     };
     ctx.finish_session()
         .map_err(|err| Error::Decode(err.to_string()))?;
-    match resolved.map_err(|_| incomplete_input(format))? {
+    match resolved.map_err(|err| incomplete_input(format, err))? {
         ResolvedSource::Native { codec, .. } if codec.id().as_str() == codec_id => Ok(codec),
         ResolvedSource::Native { codec, .. } => {
             let found = Format::from_codec_id(codec.id().as_str()).map_or_else(
@@ -1982,7 +1982,10 @@ fn select_codec<'a>(
                 format.name()
             )))
         }
-        ResolvedSource::Cadir | ResolvedSource::Unrecognized => Err(incomplete_input(format)),
+        ResolvedSource::Cadir | ResolvedSource::Unrecognized => Err(incomplete_input(
+            format,
+            format!("its contents are not {}", format.name()),
+        )),
     }
 }
 
@@ -2116,11 +2119,13 @@ mod tests {
             CodecError::Malformed("ZIP end record is absent".to_owned()),
             CodecError::WrongFormat("not a Fusion archive".to_owned()),
         ] {
+            let details = format!("Details: {cause}");
             let message = decode_failure(Format::FusionArchive, cause.into());
             assert_eq!(message.stage(), Stage::Decode);
             assert_eq!(message.upstream(), Some("cadmpeg"));
             let message = message.to_string();
             assert!(message.contains("download or copy it again"), "{message}");
+            assert!(message.ends_with(&details), "{message}");
             assert!(
                 message.contains("If the original opens in Fusion"),
                 "{message}"
@@ -2134,6 +2139,18 @@ mod tests {
             gap.to_string(),
             "cannot read this design: not implemented yet: a new container version"
         );
+    }
+
+    #[test]
+    fn input_detection_recovery_preserves_the_reason() {
+        for cause in [
+            "permission denied",
+            "a newer format version is not supported yet",
+        ] {
+            let message = incomplete_input(Format::FusionArchive, cause).to_string();
+            assert!(message.contains("Re-export"), "{message}");
+            assert!(message.ends_with(&format!("Details: {cause}")), "{message}");
+        }
     }
 
     fn cube() -> Model {

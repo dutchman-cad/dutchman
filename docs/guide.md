@@ -1711,3 +1711,6 @@ Zero-byte inputs are reported as empty files. Unreadable headers or truncated fi
 may be reported as incomplete. Re-export the design from the original CAD program
 or re-copy the file, then try again. Both `convert` and `convert-all` return exit
 code 1 when conversion fails; no converted design is written for that input.
+
+For unreadable nonempty inputs, `Details:` preserves the underlying failure reason
+after the recovery advice. Zero-byte inputs need no additional decoder details.
