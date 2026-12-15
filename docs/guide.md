@@ -398,6 +398,11 @@ loss report under codes starting `openscad/`. See [OpenSCAD](openscad.md).
 
 ## Reading the loss report
 
+The full saved text report wraps prose at 80 Unicode characters per line, keeping the
+indentation on continuation lines. Unbreakable tokens, including long part names and paths,
+may exceed that width; names, paths, and reasons are kept in full. This width counts Unicode
+scalar values, so terminal display widths can differ for wide or combining characters.
+
 Each note leads with one plain sentence: what is missing or different, and what you can do
 about it. Notes that change nothing you see (records STEP has no place for or keeps as they are,
 an edge tolerance, a timeline folder, a placement statistic of nothing) are left out of the default view. `--verbose` prints every note as

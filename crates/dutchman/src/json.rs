@@ -620,6 +620,41 @@ pub fn full_log(report: &Value, line: &str) -> String {
             out.push_str(&format!("  {line}\n"));
         }
     }
+    wrap_report(&out)
+}
+
+/// Wrap prose at 80 Unicode scalar values, preserving unbreakable tokens in full.
+/// Short lines keep their original spacing; continuations keep the line's indentation.
+fn wrap_report(text: &str) -> String {
+    const WIDTH: usize = 80;
+    let mut out = String::new();
+    for line in text.lines() {
+        if line.chars().count() <= WIDTH {
+            out.push_str(line);
+        } else {
+            let indent: String = line.chars().take_while(|c| c.is_whitespace()).collect();
+            let mut width = indent.chars().count();
+            let mut has_word = false;
+            out.push_str(&indent);
+            for word in line.split_whitespace() {
+                let length = word.chars().count();
+                if has_word && width.saturating_add(1).saturating_add(length) > WIDTH {
+                    out.push('\n');
+                    out.push_str(&indent);
+                    width = indent.chars().count();
+                    has_word = false;
+                }
+                if has_word {
+                    out.push(' ');
+                    width = width.saturating_add(1);
+                }
+                out.push_str(word);
+                width = width.saturating_add(length);
+                has_word = true;
+            }
+        }
+        out.push('\n');
+    }
     out
 }
 
@@ -2404,6 +2439,36 @@ mod tests {
     }
 
     #[test]
+    fn full_log_preserves_long_unicode_names_paths_and_reasons() {
+        // Entirely synthetic strings; no CAD files or filesystem paths are read.
+        let name = format!("{}.ipt", "部品é".repeat(110));
+        let path = format!("/synthetic/{}/{}", "経路ø".repeat(110), name);
+        let token_reason = format!("reason-{}", "未対応ñ".repeat(110));
+        let prose_reason = "The synthetic feature needs another conversion method. ".repeat(12);
+        let report = json!({"losses": [
+            {"level": "Degraded", "subject": name, "message": token_reason},
+            {"level": "Dropped", "subject": "synthetic feature", "message": prose_reason}
+        ]});
+        let log = full_log(&report, &format!("converted  {path} -> {path}.sc"));
+        assert!(log.contains(&name));
+        assert!(log.contains(&path));
+        assert!(log.contains(&token_reason));
+        let normalized = log.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(normalized.contains(prose_reason.trim()));
+        assert!(!log.contains('�'));
+        for line in log.lines() {
+            if line.chars().count() > 80 {
+                assert_eq!(line.split_whitespace().count(), 1, "{line}");
+            }
+        }
+        assert_eq!(wrap_report("  café stays here\n\n"), "  café stays here\n\n");
+        let unicode_prose = "é ".repeat(60);
+        let wrapped = wrap_report(&unicode_prose);
+        assert_eq!(wrapped.lines().next().unwrap().chars().count(), 79);
+        assert_eq!(wrapped.split_whitespace().count(), 60);
+    }
+
+    #[test]
     fn losses_are_grouped_by_the_part_they_belong_to() {
         let report = json!({"losses": [
             {"level": "Info", "subject": "history", "message": "flattened: the design carries no feature history"},
@@ -2443,7 +2508,12 @@ mod tests {
             "{log}"
         );
         assert!(log.contains("\nbase.ipt: history flattened"), "{log}");
-        assert!(log.contains("  Degraded: base.ipt: f3d/material.not-transferred: Materials were not transferred.\n"), "{log}");
+        assert!(
+            log.split_whitespace().collect::<Vec<_>>().join(" ").contains(
+                "Degraded: base.ipt: f3d/material.not-transferred: Materials were not transferred."
+            ),
+            "{log}"
+        );
     }
 
     #[test]
