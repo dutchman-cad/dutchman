@@ -349,6 +349,10 @@ worker cap enabled.
 
 ## Choosing what to keep and estimating cost
 
+Preset names must match exactly, in lowercase, just as with CLI `--preset`.
+Unknown names are refused with a message listing `fast`, `standard`, and `full`.
+See [the preset settings table](presets.md) for what each sets.
+
 Both `convert` and `convert_all` accept `preset` (`fast`, `standard`, or `full`, default
 `standard`), `history`, `sketches`, `joints`, and `no_memory_check`. The three retention
 booleans default to true and only narrow the preset: true cannot enable history in
