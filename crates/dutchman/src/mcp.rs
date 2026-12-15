@@ -246,7 +246,8 @@ fn option_properties() -> Map<String, Value> {
         },
         "overwrite": {
             "type": "boolean",
-            "description": "Replace an existing .sc file at the output (default false). For convert, an existing output is refused; set overwrite to true to replace it atomically. Batch conversion uses the next free name.",
+            "default": true,
+            "description": "Replace an existing .sc file at the output (default true). When false an existing file is never replaced: the design is written to the next free name, `name (2).sc`, and the report says where.",
         },
         "link_record": {
             "type": "boolean",
@@ -373,7 +374,7 @@ fn tools() -> Value {
     convert.insert("dry_run".to_owned(), json!({"type": "boolean", "default": false, "description": "Return estimate, choices, and fits from a quick pre-read, without decoding or writing. Output is optional."}));
     convert.insert(
         "output".to_owned(),
-        json!({"type": "string", "description": "Absolute path of the .sc (legacy .solidcraft or .solvecraft) or .FCMacro file to write, matching to. An existing file there is never replaced unless overwrite is true; otherwise conversion refuses and names the file and overwrite option. If supplied, diagnostics is also written at its specified path."}),
+        json!({"type": "string", "description": "Absolute path of the .sc (legacy .solidcraft or .solvecraft) or .FCMacro file to write, matching to. An existing file there is never replaced unless overwrite is true; the design is written to the next free numbered name instead. If supplied, diagnostics is also written at its specified path."}),
     );
     let mut all = option_properties();
     all.insert(
@@ -858,7 +859,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         no_verify: !flag(arguments, "verify", true)?,
         write_replay: false,
         no_link_record: !flag(arguments, "link_record", true)?,
-        replace: flag(arguments, "overwrite", false)?,
+        replace: flag(arguments, "overwrite", true)?,
         no_clobber: false,
         solidcraft,
         solidcraft_version,
@@ -906,14 +907,15 @@ fn convert(arguments: &Arguments) -> Result<Value, String> {
             "fits": estimate.zip(available).map(|(e, free)| e.peak_bytes <= free),
         }));
     }
-    let output = path(arguments, "output")?;
+    let (output, replaces) =
+        crate::mark::place(&input, &path(arguments, "output")?, options.replace);
     // A unit test's own program is not a converter.
     #[cfg(test)]
     return Ok(crate::convert_options_with_progress(
         &input,
         &output,
         &options,
-        options.replace,
+        options.replace || replaces,
         &options.part_search(),
         &|_| {},
     ));
@@ -928,7 +930,7 @@ fn convert(arguments: &Arguments) -> Result<Value, String> {
             fallback: None,
             input,
             output,
-            replace: options.replace,
+            replace: options.replace || replaces,
             requested: None,
             search: options.part_search(),
         };

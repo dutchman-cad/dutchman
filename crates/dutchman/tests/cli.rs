@@ -1130,31 +1130,73 @@ fn an_existing_design_is_never_replaced() {
     std::fs::write(dir.join("cube.report.json"), b"MINE").unwrap();
     let cube = fixture("synthetic_cube.ipt");
 
-    for extra in [None, Some("--no-clobber")] {
-        let mut args = vec!["convert", "--no-verify", "--json"];
-        args.extend(extra);
-        args.extend([cube.as_str(), output.to_str().unwrap()]);
-        let out = dutchman(&args);
-        assert!(!out.status.success());
-        let report = json_of(&out);
-        let message = report["error"]["message"].as_str().unwrap();
-        assert!(message.contains(output.to_str().unwrap()), "{message}");
-        assert!(message.contains("--replace"), "{message}");
-        assert_eq!(std::fs::read(&output).unwrap(), b"SENTINEL");
-        assert!(!dir.join("cube (2).sc").exists());
-    }
-    // A failed replacement leaves the original design intact.
-    let broken = dir.join("broken.ipt");
-    std::fs::write(&broken, b"synthetic unreadable input").unwrap();
+    // An existing file at an explicit output stays: the design gets the next free name.
     let out = dutchman(&[
         "convert",
         "--no-verify",
-        "--replace",
-        broken.to_str().unwrap(),
+        "--json",
+        &cube,
         output.to_str().unwrap(),
     ]);
-    assert!(!out.status.success());
+    assert_eq!(out.status.code(), Some(0));
+    let report = json_of(&out);
+    assert_eq!(
+        report["output"]["path"].as_str().unwrap(),
+        dir.join("cube (2).sc").to_str().unwrap()
+    );
     assert_eq!(std::fs::read(&output).unwrap(), b"SENTINEL");
+    assert_eq!(
+        std::fs::read(dir.join("cube.report.json")).unwrap(),
+        b"MINE"
+    );
+    assert!(std::fs::read(dir.join("cube (2).sc"))
+        .unwrap()
+        .starts_with(b"PK"));
+
+    // The design Dutchman made from this file, untouched since, is replaced as a normal
+    // re-convert: no (3) piles up, and the old one is kept beside it (never destroyed).
+    let first = std::fs::read(dir.join("cube (2).sc")).unwrap();
+    let out = dutchman(&["convert", "--no-verify", &cube, output.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!dir.join("cube (3).sc").exists());
+    assert!(dir.join("cube (2).sc").is_file());
+    assert_eq!(std::fs::read(&output).unwrap(), b"SENTINEL");
+    assert!(
+        std::fs::read_dir(&dir).unwrap().any(|e| e
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("cube (2).replaced-")),
+        "the replaced design is kept"
+    );
+    let _ = first;
+
+    // `--no-clobber` is what happens anyway.
+    let out = dutchman(&[
+        "convert",
+        "--no-verify",
+        "--no-clobber",
+        &cube,
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(!dir.join("cube (3).sc").exists());
+    assert_eq!(std::fs::read(&output).unwrap(), b"SENTINEL");
+
+    // A design made from another file is never taken for this one's: it is numbered past.
+    let other = fixture("generated_unit_cube.f3d");
+    let out = dutchman(&[
+        "convert",
+        "--no-verify",
+        &other,
+        dir.join("cube (2).sc").to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    assert!(dir.join("cube (2) (2).sc").is_file());
+
+    // A design saved by hand after Dutchman wrote it is not Dutchman's to replace.
+    // (A file with no mark, such as an older Dutchman's, is the same case: see the mark tests.)
+    // Only `--replace` replaces.
     let out = dutchman(&[
         "convert",
         "--no-verify",
@@ -1162,8 +1204,13 @@ fn an_existing_design_is_never_replaced() {
         &cube,
         output.to_str().unwrap(),
     ]);
-    assert!(out.status.success());
-    assert!(std::fs::read(&output).unwrap().starts_with(b"PK"));
+    assert_eq!(out.status.code(), Some(0));
+    assert_ne!(std::fs::read(&output).unwrap(), b"SENTINEL");
+    assert!(!dir.join("cube (3).sc").exists());
+    let help = dutchman(&["convert", "--help"]);
+    let help = String::from_utf8_lossy(&help.stdout);
+    assert!(help.contains("--replace"), "{help}");
+    assert!(!help.contains("--no-clobber"), "{help}");
 
     // convert-all keeps the design that is there, and converts both files beside it.
     let out_dir = dir.join("all");

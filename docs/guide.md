@@ -310,9 +310,11 @@ geometry, as this file has no feature history (else `editable history, verified 
 or `editable history, unverified`). After progress updates, the lines on stderr are the loss report, explained
 [below](#reading-the-loss-report). Long notes are cut to their first sentence, marked `…`;
 `--verbose` prints them whole. An existing file at the output is never
-replaced: `convert` refuses and names the file and `--replace` option.
-`--replace` replaces it atomically, so a failed conversion keeps the old design. Nothing is written when the
+replaced: the design is written to the next free name (`part (2).sc`), and its reports
+beside it carry the same number. `--replace` replaces it. Nothing is written when the
 conversion fails.
+
+Replacing a design is atomic: a failed conversion keeps the old design.
 
 Inventor attached sheet-metal plates and their bends can keep editable history on an unchanged
 L-shaped or notched base. The plate must span one proven straight profile edge at 90 degrees;

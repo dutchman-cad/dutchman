@@ -127,8 +127,8 @@ lists them. These external commands provide their own interfaces; the conversion
 and JSON reports described here retain their existing schemas.
 
 The full CLI also accepts `dutchman part.f3d` (or `dutchman convert part.f3d`) and derives
-the output beside the input from `--to`. An existing output makes `convert` refuse and name the file and `--replace` option.
-Use `--replace` (or `--force`) to replace it atomically; a failed conversion keeps the old design.
+the output beside the input from `--to`. An existing file is never replaced: the design is
+written to the next free name (`part (2).sc`), and `--replace` (or `--force`) replaces it.
 `--force` conflicts with `--no-clobber`, which does nothing now. MCP output paths remain required.
 
 For public Fusion (`a360.co` or `*.autodesk360.com`) and Google Drive file shares, use
@@ -351,9 +351,10 @@ workers, reduced for dense parts or a large retained preparation queue.
   user decide what to share; suggest a small design they made themselves for the purpose.
 - **Use absolute paths.** Paths are on the machine running the server; a relative one is read
   against the server's working directory.
-- **Don't overwrite without asking.** `convert` refuses existing output unless `overwrite: true` is set;
-  `convert_all` uses a free numbered name unless replacement is requested. Write to a new file or folder
+- **Don't overwrite without asking.** `convert` replaces an existing output file and
+  `convert_all` replaces same-named designs in `out_dir`. Write to a new file or folder
   (for example `converted/` next to the originals) unless the user said otherwise.
+  Replacing a design is atomic: a failed conversion keeps the old design.
 - **Say "convert", not "import".** The result is a SolidCraft design; the user's file is not
   changed.
 

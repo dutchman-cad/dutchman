@@ -240,8 +240,8 @@ lists them. These external commands provide their own interfaces; the conversion
 and JSON reports described here retain their existing schemas.
 
 The full CLI also accepts `dutchman part.f3d` (or `dutchman convert part.f3d`) and derives
-the output beside the input from `--to`. An existing output makes `convert` refuse and name the file and `--replace` option.
-Use `--replace` (or `--force`) to replace it atomically; a failed conversion keeps the old design.
+the output beside the input from `--to`. An existing file is never replaced: the design is
+written to the next free name (`part (2).sc`), and `--replace` (or `--force`) replaces it.
 `--force` conflicts with `--no-clobber`, which does nothing now. MCP output paths remain required except for `convert` with `dry_run: true`.
 
 `dutchman-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io) server. It lets
@@ -727,7 +727,7 @@ The formats report includes each reader's status and cadmpeg's published headlin
 | Argument | Type | Meaning |
 |---|---|---|
 | `input` | string | Absolute path of a native CAD file: `.f3d`, `.f3z`, `.ipt`, `.iam`, or `.sldprt` or `.FCStd`, or an OpenSCAD `.scad` script. |
-| `output` | string | Absolute path of the `.sc` file to write (`.solidcraft` and `.solvecraft` also work). An existing file is refused unless `overwrite` is true. |
+| `output` | string | Absolute path of the `.sc` file to write (`.solidcraft` and `.solvecraft` also work). An existing file is replaced, unless `overwrite` is false. |
 | `inputs` | array of strings, at least one | Absolute paths of files, and of folders to search (with their subfolders) for files Dutchman knows. |
 | `out_dir` | string | Absolute path of the folder for the designs, keeping paths relative to each input folder. Linked design companions stay beside each design. Created if missing; repeated runs reuse the same paths. |
 | `jobs` | integer, at least 1 | How many files to convert at once. Default: the machine's cores, at most 8. |
@@ -748,7 +748,7 @@ The formats report includes each reader's status and cadmpeg's published headlin
 | `verify_timeout` | integer, at least 1 | Seconds each SolidCraft check may run before the history is written unverified. Default 120. |
 | `stand_up` | boolean | Always rotate so +Y becomes SolidCraft's +Z axis (+90° about +X). By default a design is stood up only when its source states that it is Y-up. |
 | `no_stand_up` | boolean | Keep the file's axes and never rotate (the CLI's `--keep-axes`). |
-| `overwrite` | boolean | Replace an existing `.sc` file (default false). Single-file conversion refuses an existing output and names the file and `overwrite` option. Replacement is atomic; a failed conversion keeps the old design. |
+| `overwrite` | boolean | Replace an existing `.sc` file (default true). When false, an existing file is left alone and that file's conversion fails with "already exists". |
 | `project` | string | Absolute path of the project folder an assembly's part files are searched in when they are not at their stored paths. Default: the nearest folder above the assembly holding an Inventor `.ipj`, else two folders up; for `convert_all`, each folder given. See [Finding the part files](inventor.md#finding-the-part-files). |
 | `search` | array of strings | Absolute paths of more folders to search, with their subfolders, for part files the project folder does not hold. |
 
@@ -932,9 +932,9 @@ parameter edits, particularly named sketch constraint expressions and object-lab
   once it is complete. The server has no list of allowed folders: it can read and write
   wherever the account running it can. Point `output` and `out_dir` at a folder for converted
   designs, and check what your assistant asks for before you approve it.
-- **Existing files.** `convert` refuses an existing `output` unless `overwrite: true` is supplied.
-  Replacement is atomic, and failed conversions keep the old design. `convert_all`
-  uses a free numbered name unless replacement is requested.
+- **Existing files.** `convert` replaces an existing `output` file, and `convert_all`
+  replaces designs of the same name in `out_dir`. Use a fresh folder when that matters.
+  Replacing a design is atomic: a failed conversion keeps the old design.
 - **Caps.** Input files over 1 GiB are refused before they are read. One `convert_all`
   converts at most 10,000 files and searches folders at most 32 levels deep. An assembly
   brings in at most 1,000 part files and 100,000 placements, nested at most 32 deep. Each
