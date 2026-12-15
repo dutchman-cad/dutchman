@@ -5645,8 +5645,7 @@ mod paste_inputs {
         assert!(h.query_by_label("Onshape: Test designer").is_some());
         assert!(h.query_by_label("Access key").is_none());
         assert!(h.query_by_label("Secret key").is_none());
-        assert!(h.query_by_label("Advanced").is_some());
-        assert!(h.query_by_label("Use bearer token file").is_none());
+        assert!(h.query_by_label("Use bearer token file").is_some());
         assert!(h.query_by_label("Change keys").is_some());
         assert!(h.query_by_label("Disconnect").is_some());
         h.get_by_label("Change keys").click_accesskit();
@@ -10112,8 +10111,7 @@ fn onshape_sign_in_screenshots() {
                 });
             h.ctx.set_theme(theme);
             h.run_steps(8);
-            h.get_by_label("Advanced");
-            assert!(h.query_by_label("Use bearer token file").is_none());
+            h.get_by_label("Use bearer token file");
             let image = h.render().unwrap();
             image
                 .save(dir.join(format!("onshape-signin-{state}-{name}.png")))

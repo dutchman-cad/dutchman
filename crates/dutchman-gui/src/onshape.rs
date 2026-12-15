@@ -612,7 +612,10 @@ impl Panel {
         }
         self.lifeboat.poll();
         self.lifeboat.ui(ui);
-        if !self.connected && self.oauth_cancel.is_none() && self.oauth_oob.is_none() {
+        if (!self.connected || self.external_bearer)
+            && self.oauth_cancel.is_none()
+            && self.oauth_oob.is_none()
+        {
             let configured = dutchman::onshape::oauth::configured();
             ui.horizontal_wrapped(|ui| {
                 if ui
@@ -677,6 +680,7 @@ impl Panel {
         }
         if self.connected
             && self.bearer
+            && !self.external_bearer
             && ui
                 .add_enabled(!self.busy, egui::Button::new("Disconnect"))
                 .clicked()
@@ -700,7 +704,7 @@ impl Panel {
             ))
             .strong(),
         );
-        if self.bearer {
+        if self.external_bearer {
             ui.label(i18n::text(locale, Text::OnshapeBearerInUse));
         }
         if self.connected && !self.bearer {
@@ -752,33 +756,32 @@ impl Panel {
                     .custom_parser(move |text| i18n::parse_decimal(locale, text)),
             );
         }
-        egui::CollapsingHeader::new("Advanced")
-            .default_open(false)
-            .show(ui, |ui| {
-                if ui
-                    .add_enabled(!self.busy, egui::Button::new("Use bearer token file"))
-                    .clicked()
-                {
-                    if let Some(path) = rfd::FileDialog::new()
-                        .set_title("Choose private Onshape bearer token file")
-                        .pick_file()
-                    {
-                        self.bearer_token_file = Some(path);
-                        self.refresh_auth(ctx);
-                    }
-                }
-                if self.bearer_token_file.is_some()
-                    && ui
-                        .add_enabled(!self.busy, egui::Link::new("Clear token file"))
-                        .clicked()
-                {
-                    self.bearer_token_file = None;
-                    self.refresh_auth(ctx);
-                }
-                if self.external_bearer {
-                    ui.label("Using an OAuth bearer token for fetching.");
-                }
-            });
+        if ui
+            .add_enabled(
+                !self.busy,
+                egui::Button::new(i18n::text(locale, Text::OnshapeBearerFile)),
+            )
+            .clicked()
+        {
+            if let Some(path) = rfd::FileDialog::new()
+                .set_title(i18n::text(locale, Text::OnshapeBearerFileTitle))
+                .pick_file()
+            {
+                self.bearer_token_file = Some(path);
+                self.refresh_auth(ctx);
+            }
+        }
+        if self.bearer_token_file.is_some()
+            && ui
+                .add_enabled(
+                    !self.busy,
+                    egui::Link::new(i18n::text(locale, Text::OnshapeClearBearerFile)),
+                )
+                .clicked()
+        {
+            self.bearer_token_file = None;
+            self.refresh_auth(ctx);
+        }
         if self.busy {
             ui.spinner();
         }

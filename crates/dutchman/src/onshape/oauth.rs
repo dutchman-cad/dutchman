@@ -1,4 +1,5 @@
 //! Desktop authorization. The relay alone holds the app secret.
+//! State is the only CSRF guard: the current relay exchange contract carries code and redirect_uri, with no PKCE verifier.
 use super::{Error, ErrorKind, Result};
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -105,12 +106,17 @@ impl Authorization {
             }
             match listener.accept() {
                 Ok((mut stream, _)) => {
-                    stream
-                        .set_read_timeout(Some(Duration::from_millis(250)))
-                        .ok();
-                    stream
-                        .set_write_timeout(Some(Duration::from_millis(250)))
-                        .ok();
+                    // BSD sockets may inherit the listener's nonblocking mode.
+                    if stream.set_nonblocking(false).is_err()
+                        || stream
+                            .set_read_timeout(Some(Duration::from_millis(250)))
+                            .is_err()
+                        || stream
+                            .set_write_timeout(Some(Duration::from_millis(250)))
+                            .is_err()
+                    {
+                        continue;
+                    }
                     let mut bytes = Vec::new();
                     let mut chunk = [0u8; 1024];
                     while bytes.len() < 8192
@@ -134,9 +140,12 @@ impl Authorization {
                         .and_then(|s| s.split_whitespace().next())
                         .unwrap_or_default();
                     let parsed = url::Url::parse(&format!("http://localhost{target}"));
+                    let mut provider_error = false;
                     let result = parsed
                         .ok()
-                        .filter(|u| u.path() == "/callback")
+                        .filter(|u| {
+                            u.path() == "/callback" && bytes.windows(4).any(|w| w == b"\r\n\r\n")
+                        })
                         .ok_or_else(|| {
                             auth_error("Onshape sign-in callback was not recognized; reconnect.")
                         })
@@ -149,6 +158,13 @@ impl Authorization {
                             {
                                 return Err(auth_error(
                                     "Onshape sign-in state did not match; reconnect.",
+                                ));
+                            }
+                            // Only an error with our state ends the authorization attempt.
+                            if pairs.iter().any(|(k, _)| k == "error") {
+                                provider_error = true;
+                                return Err(auth_error(
+                                    "Onshape sign-in was not approved; reconnect.",
                                 ));
                             }
                             if pairs.iter().filter(|(k, _)| k == "code").count() != 1 {
@@ -170,12 +186,13 @@ impl Authorization {
                         "Sign-in failed. Return to Dutchman and reconnect."
                     };
                     let _ = write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len());
-                    return result;
+                    if result.is_ok() || provider_error {
+                        return result;
+                    }
+                    // Ignore preconnects, unrelated requests, and callbacks for other states.
                 }
-                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                    std::thread::sleep(Duration::from_millis(25))
-                }
-                Err(_) => return Err(auth_error("Could not receive Onshape sign-in; reconnect.")),
+                // The listener is nonblocking; keep checking cancellation and the deadline.
+                Err(_) => std::thread::sleep(Duration::from_millis(25)),
             }
         }
         Err(auth_error(
@@ -625,7 +642,102 @@ mod tests {
             .wait(&AtomicBool::new(false), Duration::from_secs(2))
             .unwrap_err()
             .message
-            .contains("state did not match"));
+            .contains("timed out"));
+        request.join().unwrap();
+    }
+    #[test]
+    fn busy_port_cancel_and_timeout() {
+        let busy = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = busy.local_addr().unwrap().port();
+        let flow = Authorization::with_client(Some("synthetic"), [port, 0]).unwrap();
+        assert!(!flow.is_oob());
+        assert_ne!(
+            flow.redirect_uri,
+            format!("http://localhost:{port}/callback")
+        );
+        assert!(flow
+            .wait(&AtomicBool::new(true), Duration::from_secs(1))
+            .unwrap_err()
+            .message
+            .contains("canceled"));
+        assert!(flow
+            .wait(&AtomicBool::new(false), Duration::ZERO)
+            .unwrap_err()
+            .message
+            .contains("timed out"));
+    }
+
+    fn callback_request(port: u16, target: Option<&str>) -> String {
+        let mut stream =
+            std::net::TcpStream::connect((std::net::Ipv4Addr::LOCALHOST, port)).unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        if let Some(target) = target {
+            write!(stream, "GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
+        } else {
+            stream.shutdown(std::net::Shutdown::Write).unwrap();
+        }
+        let mut response = String::new();
+        stream.read_to_string(&mut response).unwrap();
+        response
+    }
+
+    #[test]
+    fn stray_connections_do_not_consume_the_real_callback() {
+        for stray in [
+            None,
+            Some("/favicon.ico"),
+            Some("/callback?code=synthetic&state=wrong"),
+            Some("/callback?state=wrong&error=access_denied"),
+        ] {
+            let flow = Authorization::with_client(Some("synthetic"), [0]).unwrap();
+            let port = url::Url::parse(&flow.redirect_uri).unwrap().port().unwrap();
+            let target = format!("/callback?code=synthetic-code&state={}", flow.state);
+            let request = std::thread::spawn(move || {
+                assert!(callback_request(port, stray).contains("Sign-in failed"));
+                assert!(callback_request(port, Some(&target)).contains("Connected"));
+            });
+            assert_eq!(
+                flow.wait(&AtomicBool::new(false), Duration::from_secs(5))
+                    .unwrap(),
+                "synthetic-code"
+            );
+            request.join().unwrap();
+        }
+    }
+
+    #[test]
+    fn matching_provider_denial_ends_the_wait() {
+        let flow = Authorization::with_client(Some("synthetic"), [0]).unwrap();
+        let port = url::Url::parse(&flow.redirect_uri).unwrap().port().unwrap();
+        let target = format!("/callback?error=access_denied&state={}", flow.state);
+        let request = std::thread::spawn(move || {
+            assert!(callback_request(port, Some(&target)).contains("Sign-in failed"));
+        });
+        assert!(flow
+            .wait(&AtomicBool::new(false), Duration::from_secs(5))
+            .unwrap_err()
+            .message
+            .contains("not approved"));
+        request.join().unwrap();
+    }
+
+    #[test]
+    fn stray_callback_still_times_out() {
+        let flow = Authorization::with_client(Some("synthetic"), [0]).unwrap();
+        let port = url::Url::parse(&flow.redirect_uri).unwrap().port().unwrap();
+        let request = std::thread::spawn(move || {
+            assert!(
+                callback_request(port, Some("/callback?code=synthetic&state=wrong"))
+                    .contains("Sign-in failed")
+            );
+        });
+        assert!(flow
+            .wait(&AtomicBool::new(false), Duration::from_secs(1))
+            .unwrap_err()
+            .message
+            .contains("timed out"));
         request.join().unwrap();
     }
     struct Unavailable;
@@ -640,10 +752,8 @@ mod tests {
             Err(storage_error())
         }
     }
-    #[cfg(not(unix))]
     #[derive(Default)]
     struct Memory(std::cell::RefCell<Option<String>>);
-    #[cfg(not(unix))]
     impl TokenBackend for Memory {
         fn load(&self) -> Result<Option<String>> {
             Ok(self.0.borrow().clone())
@@ -657,6 +767,112 @@ mod tests {
             Ok(())
         }
     }
+    #[test]
+    fn system_storage_round_trip_and_forget() {
+        let store = TokenStore {
+            system: Box::new(Memory::default()),
+            file: Box::new(Unavailable),
+        };
+        // A successful system save removes any fallback record.
+        let store = TokenStore {
+            file: Box::new(Memory::default()),
+            ..store
+        };
+        assert!(!store
+            .save(Tokens {
+                access_token: "synthetic-access".into(),
+                refresh_token: "synthetic-refresh".into(),
+                expires_in: 3600,
+                token_type: "Bearer".into(),
+                scope: None,
+            })
+            .unwrap());
+        let credential = store.load().unwrap().unwrap();
+        assert_eq!(credential.source, super::super::Source::SystemStore);
+        assert_eq!(credential.authorization(), "Bearer synthetic-access");
+        assert!(credential.check_bytes(b"synthetic-refresh").is_err());
+        credential.store.forget().unwrap();
+        assert!(credential.store.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn fallback_replaces_stale_system_tokens_when_save_fails() {
+        struct FailingSave(Memory);
+        impl TokenBackend for FailingSave {
+            fn load(&self) -> Result<Option<String>> {
+                self.0.load()
+            }
+            fn save(&self, _: &str) -> Result<()> {
+                Err(storage_error())
+            }
+            fn forget(&self) -> Result<()> {
+                self.0.forget()
+            }
+        }
+        let old = SavedTokens {
+            tokens: Tokens {
+                access_token: "old-access".into(),
+                refresh_token: "old-refresh".into(),
+                expires_in: 3600,
+                token_type: "Bearer".into(),
+                scope: None,
+            },
+            expires_at: now().saturating_add(3600),
+        };
+        let store = TokenStore {
+            system: Box::new(FailingSave(Memory(std::cell::RefCell::new(Some(
+                serde_json::to_string(&old).unwrap(),
+            ))))),
+            file: Box::new(Memory::default()),
+        };
+        assert!(store
+            .save(Tokens {
+                access_token: "replacement-access".into(),
+                refresh_token: "replacement-refresh".into(),
+                expires_in: 3600,
+                token_type: "Bearer".into(),
+                scope: None,
+            })
+            .unwrap());
+        assert!(store.system.load().unwrap().is_none());
+        let credential = store.load().unwrap().unwrap();
+        assert_eq!(credential.source, super::super::Source::PrivateFile);
+        assert_eq!(credential.authorization(), "Bearer replacement-access");
+        assert_eq!(
+            credential.saved.borrow().tokens.refresh_token,
+            "replacement-refresh"
+        );
+    }
+
+    #[test]
+    fn expired_tokens_refresh_before_use_and_persist() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = mock_store(dir.path().join("tokens"));
+        store
+            .save(Tokens {
+                access_token: "synthetic-access".into(),
+                refresh_token: "synthetic-refresh".into(),
+                expires_in: 0,
+                token_type: "Bearer".into(),
+                scope: None,
+            })
+            .unwrap();
+        let mut credential = store.load().unwrap().unwrap();
+        let identity = credential.scope();
+        let (base, task) = relay_server(
+            200,
+            r#"{"access_token":"replacement-access","refresh_token":"replacement-refresh","expires_in":3600,"token_type":"Bearer"}"#,
+        );
+        credential.relay = base;
+        credential.prepare().unwrap();
+        task.join().unwrap();
+        assert_eq!(credential.authorization(), "Bearer replacement-access");
+        assert_eq!(credential.scope(), identity);
+        assert!(credential.check_bytes(b"synthetic-access").is_err());
+        let reloaded = credential.store.load().unwrap().unwrap();
+        assert_eq!(reloaded.authorization(), "Bearer replacement-access");
+    }
+
     fn mock_store(path: std::path::PathBuf) -> TokenStore {
         #[cfg(unix)]
         let file: Box<dyn TokenBackend> = Box::new(TokenFile(path));
