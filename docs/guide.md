@@ -1486,6 +1486,12 @@ also closes its folder window. The app refreshes its changed designs list when
 Sync publishes a new state; repairing a source clears the previous failure on
 the next check.
 
+If a linked source moves, restore it at the path Sync reports, or convert it again
+from its new location to create a new link record. If Sync cannot read a source,
+check its permissions and try again. Sync keeps the previous design and link record
+when the source is missing or cannot be read. Multiple designs linked to the same
+source are updated independently.
+
 Dutchman Sync gives each source its own converted design, including parts used by an assembly.
 Its badged icon distinguishes it from Convert. Copied designs with their link records can
 find their source at its original location; keep that source available when updating.
