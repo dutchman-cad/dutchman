@@ -3703,6 +3703,25 @@ mod tests {
         mapped.map(|main| (main, ctx.extra.clone()))
     }
 
+    #[test]
+    fn equal_two_distance_chamfers_need_no_reference_face() {
+        // The synthetic topology has no faces or source final-body geometry.
+        let map = |spec| {
+            blend(
+                "chamfer",
+                json!([{"edges": picks(&["a"]), "spec": spec}]),
+                json!({}),
+                None,
+            )
+            .unwrap()
+        };
+        let equal = map(json!({"kind": "two_distances", "first": 2.0, "second": 2.0}));
+        let single = map(json!({"kind": "distance", "distance": 2.0}));
+        assert_eq!(equal, single);
+        assert_eq!(equal.0["distance"], "2 mm");
+        assert!(equal.0.get("distance2").is_none());
+    }
+
     /// The loss code a refusal carries in the import report.
     fn code(reason: &str) -> Option<String> {
         let mut notes = dutchman_core::Report::default();

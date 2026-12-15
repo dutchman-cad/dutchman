@@ -84,8 +84,8 @@ side or direction values. Proven controls emit a typed design feature.
 The final STEP geometry remains available. Repeated ellipse trims and incomplete
 outside-face witness lists use the existing history rows; unresolved intersections
 and tied connections retain `onshape/history.not-supported`. Two-offset and distance-and-angle chamfers retain their dimensions in
-CADIR; asymmetric forms report missing input reference-face ordering in the existing
-history feature reason. Ellipses and variable expressions add no report fields.
+CADIR; asymmetric forms map when the source body proves a unique face order and
+SolidCraft replay confirms the cut. Unproven orders use the existing history feature reason. Ellipses and variable expressions add no report fields.
 Unproven open dividers and exhausted cumulative region-recovery budgets produce
 `onshape/history.not-supported` before writing, including with verification off.
 Simplify the sketch or split the bundle when the recovery budget is exhausted;
