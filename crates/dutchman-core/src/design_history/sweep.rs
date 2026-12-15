@@ -313,6 +313,16 @@ fn native_options(op: &Value) -> Result<(), String> {
             .and_then(Value::as_object)
             .ok_or("its sweep options are unreadable")?;
         for (key, option) in options {
+            // These name the source features and operations the picks came from. The picks
+            // themselves are read and proven apart from them.
+            if arena == "source_settings"
+                && matches!(
+                    key.as_str(),
+                    "onshape:dependency_feature_ids" | "onshape:dependency_operation_ids"
+                )
+            {
+                continue;
+            }
             let value = option
                 .get("value")
                 .and_then(super::json::literal)
