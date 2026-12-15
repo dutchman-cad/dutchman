@@ -1242,7 +1242,7 @@ pub fn text(report: &Value) -> String {
             ));
         }
     }
-    out
+    crate::human_paths::text(&out)
 }
 
 fn summary_text(report: &Value, failing: Option<usize>) -> String {
