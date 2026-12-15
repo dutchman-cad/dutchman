@@ -159,7 +159,7 @@ fn feature_reason(reason: &str) -> String {
     let reason = reason.trim();
     let mut chars = reason.chars();
     let Some(first) = chars.next() else {
-        return "This feature could not be converted.".to_owned();
+        return "This feature could not be converted; its original geometry is kept where possible.".to_owned();
     };
     let mut sentence: String = if first.is_alphabetic() {
         first.to_uppercase().chain(chars).collect()
