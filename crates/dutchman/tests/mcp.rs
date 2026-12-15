@@ -819,3 +819,70 @@ fn version_and_help_print_and_exit_without_stdin() {
         assert!(out.contains(&expected), "{flag}: {out}");
     }
 }
+
+/// Check full paths, so mentioning a similarly named field elsewhere is insufficient.
+fn assert_convert_fields_documented(value: &Value, path: &str) {
+    let docs = include_str!("../../../docs/mcp.md");
+    match value {
+        Value::Object(fields) => {
+            for (key, child) in fields {
+                let field = if path.is_empty() {
+                    key.clone()
+                } else {
+                    format!("{path}.{key}")
+                };
+                assert!(
+                    docs.lines()
+                        .any(|line| line.starts_with(&format!("| `{field}` |"))),
+                    "MCP convert field `{field}` needs a row in docs/mcp.md"
+                );
+                assert_convert_fields_documented(child, &field);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                assert_convert_fields_documented(child, &format!("{path}[]"));
+            }
+        }
+        _ => {}
+    }
+}
+
+#[test]
+fn convert_result_fields_are_documented() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut client = Client::start();
+    // Existing fixtures are synthetic; no installed SolidCraft CLI is needed.
+    for name in ["generated_unit_cube.f3d", "design_sketch_constraints.f3d"] {
+        let reply = client.call(
+            "convert",
+            json!({"input": fixture(name), "output": dir.path().join(format!("{name}.sc")),
+                   "verify": false, "solidcraft_version": "0.18.2", "preset": "full"}),
+        );
+        assert_eq!(reply["isError"], false, "{reply}");
+        assert_convert_fields_documented(&reply["structuredContent"], "");
+    }
+    let dry = client.call(
+        "convert",
+        json!({"input": fixture("generated_unit_cube.f3d"), "dry_run": true}),
+    );
+    assert_eq!(dry["isError"], false, "{dry}");
+    assert_convert_fields_documented(&dry["structuredContent"], "");
+    let failed = client.call(
+        "convert",
+        json!({"input": fixture("generated_unit_cube.f3d"), "output": dir.path().join("cube.step"),
+               "verify": false, "solidcraft_version": "0.18.2"}),
+    );
+    assert_eq!(failed["isError"], true, "{failed}");
+    assert_convert_fields_documented(&failed["structuredContent"], "");
+    client.finish();
+}
+
+#[test]
+#[should_panic(expected = "MCP convert field `history.features[].undocumented` needs a row")]
+fn convert_field_documentation_check_rejects_unknown_nested_fields() {
+    assert_convert_fields_documented(
+        &json!({"history": {"features": [{"undocumented": true}]}}),
+        "",
+    );
+}
