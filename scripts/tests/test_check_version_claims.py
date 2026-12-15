@@ -64,7 +64,7 @@ SolidCraft 0.64 is supported; the default target is 0.60.
         self.assertNotIn('CHANGELOG.md', paths)
 
     def test_reports_stale_claims_with_expected_versions(self):
-        with tempfile.TemporaryDirectory(dir=ROOT / '.lane') as directory:
+        with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / 'crates/dutchman-solidcraft/src/verify.rs'
             source.parent.mkdir(parents=True)
