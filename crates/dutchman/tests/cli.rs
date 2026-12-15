@@ -4907,7 +4907,11 @@ fn convert_all_progress_counts_match_the_five_file_summary() {
     ] {
         std::fs::copy(fixture(source), inputs.join(name)).unwrap();
     }
-    std::fs::write(inputs.join("unsupported.txt"), b"synthetic unsupported input").unwrap();
+    std::fs::write(
+        inputs.join("unsupported.txt"),
+        b"synthetic unsupported input",
+    )
+    .unwrap();
     // Exercise both serial and concurrent progress aggregation.
     for jobs in ["1", "2"] {
         let out_dir = dir.path().join(format!("out-{jobs}"));

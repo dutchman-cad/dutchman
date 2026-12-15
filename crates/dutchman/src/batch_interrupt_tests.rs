@@ -34,17 +34,14 @@ fn interrupted_batch_child() {
             if input.file_stem().is_some_and(|name| name == "b") {
                 // Pause inside the same atomic writer used for designs, after the
                 // first job (including its journal record) has completed.
-                let _ = dutchman_core::safe_output::write_with(
-                    &root.join("out/b.sc"),
-                    false,
-                    |file| {
+                let _ =
+                    dutchman_core::safe_output::write_with(&root.join("out/b.sc"), false, |file| {
                         file.write_all(b"unfinished design")?;
                         std::fs::write(root.join("ready"), b"ready")?;
                         loop {
                             std::thread::park();
                         }
-                    },
-                );
+                    });
             }
         },
     )

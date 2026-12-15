@@ -1410,7 +1410,16 @@ fn search(
             continue;
         }
         if meta.is_dir() {
-            search(root, &path, depth + 1, out, skipped, include, left, nested_zips);
+            search(
+                root,
+                &path,
+                depth + 1,
+                out,
+                skipped,
+                include,
+                left,
+                nested_zips,
+            );
         } else if meta.is_file()
             && Format::from_path(&path).is_none()
             && !crate::tool_library::is_library(&path)
@@ -2566,7 +2575,10 @@ mod tests {
         assert_eq!(
             guide_selected(
                 dir.path(),
-                vec![dir.path().join("plate.step"), dir.path().join("bracket.STEP")]
+                vec![
+                    dir.path().join("plate.step"),
+                    dir.path().join("bracket.STEP")
+                ]
             ),
             vec![PathBuf::from("bracket.STEP"), PathBuf::from("plate.step")]
         );
@@ -2983,7 +2995,11 @@ mod tests {
         assert_eq!(converted_names(&flat), converted_names(&wrapped));
         assert_eq!(
             flat.jobs.iter().map(|job| &job.output).collect::<Vec<_>>(),
-            wrapped.jobs.iter().map(|job| &job.output).collect::<Vec<_>>()
+            wrapped
+                .jobs
+                .iter()
+                .map(|job| &job.output)
+                .collect::<Vec<_>>()
         );
         assert_eq!(flat.skipped, wrapped.skipped);
     }
