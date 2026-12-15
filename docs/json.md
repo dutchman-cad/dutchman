@@ -2272,7 +2272,10 @@ for a single file. CSV contains only its header and one row per file.
 Inputs are relative to their common parent; outputs beneath the
 output folder are relative to that folder. Output paths elsewhere remain as
 recorded. A failed file without an output path has an empty cell. Rows sort by
-input path. Full history and Geometry only describe the retained mode; they do
+input path. CSV fields use double quotes, with embedded quotes doubled; commas,
+pipes, and line breaks are preserved inside fields. Markdown escapes pipes and
+replaces line breaks with spaces so each file occupies one table row. Both
+formats keep the column order listed above. Full history and Geometry only describe the retained mode; they do
 not add a verification claim. Partial N of M uses `history.rebuilt` and
 `history.needing`, falling back to `history.mapped` and `history.total` for older
 reports. Flattened verification always gives Geometry only.
