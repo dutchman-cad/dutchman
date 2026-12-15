@@ -1911,6 +1911,9 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
             "{cause}. The ACIS body could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
         ));
     }
+    if recovery && format == Format::FreeCadDocument {
+        return freecad_container_error(&cause);
+    }
     if recovery {
         Error::Decode(format!(
             "{cause}. The file may be incomplete or not a {} file; download or copy it again, \
@@ -1922,6 +1925,18 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
     } else {
         Error::Decode(cause)
     }
+}
+
+/// Translate container failures reported by cadmpeg without inspecting native bytes.
+fn freecad_container_error(cause: &str) -> Error {
+    let message = if cause.contains("Document.xml") {
+        "Document.xml is missing or could not be read from this FreeCAD document"
+    } else {
+        "the FreeCAD ZIP container could not be read; a .FCStd file needs a readable ZIP container"
+    };
+    Error::Decode(format!(
+        "{message}. Open the original in FreeCAD and save a new .FCStd copy, then convert that copy"
+    ))
 }
 
 /// Picks the codec for `bytes`: the one cadmpeg recognises from the contents, or, when the
@@ -1955,7 +1970,13 @@ fn select_codec<'a>(
     };
     ctx.finish_session()
         .map_err(|err| Error::Decode(err.to_string()))?;
-    match resolved.map_err(|err| Error::Decode(err.to_string()))? {
+    match resolved.map_err(|err| {
+        if format == Format::FreeCadDocument {
+            freecad_container_error(&err.to_string())
+        } else {
+            Error::Decode(err.to_string())
+        }
+    })? {
         ResolvedSource::Native { codec, .. } if codec.id().as_str() == codec_id => Ok(codec),
         ResolvedSource::Native { codec, .. } => {
             let found = Format::from_codec_id(codec.id().as_str()).map_or_else(
@@ -1967,10 +1988,16 @@ fn select_codec<'a>(
                 format.name()
             )))
         }
-        ResolvedSource::Cadir | ResolvedSource::Unrecognized => Err(Error::Decode(format!(
-            "its contents are not {}",
-            format.name()
-        ))),
+        ResolvedSource::Cadir | ResolvedSource::Unrecognized => {
+            if format == Format::FreeCadDocument {
+                Err(freecad_container_error("unrecognized container"))
+            } else {
+                Err(Error::Decode(format!(
+                    "its contents are not {}",
+                    format.name()
+                )))
+            }
+        }
     }
 }
 

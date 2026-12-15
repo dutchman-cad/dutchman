@@ -24,6 +24,14 @@ sketches remain available; a successfully replayed body cannot stay merely becau
 its features run without errors. SolidCraft's numerical eval includes hidden bodies
 as well as the visible final shape.
 
+## Incomplete inputs
+
+A `.FCStd` document needs a readable ZIP container and a `Document.xml` member.
+If either cannot be read, the message names it and asks you to open the original
+in FreeCAD and save a new `.FCStd` copy. When a referenced `.brp` shape file is
+missing, the conversion report names the missing shape; shapes that are present
+still convert.
+
 ## What converts
 
 The pinned reader lists child occurrences on their product definitions. Dutchman

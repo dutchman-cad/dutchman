@@ -502,3 +502,11 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+### FreeCAD input error containers
+
+`tests/freecad_input_errors.rs` builds ZIP containers and minimal two-object
+`Document.xml` content in code. Its present shape is `Box.Shape.brp` from the
+CC0 `core_design_product.FCStd` fixture documented above; the second shape is
+intentionally absent. The non-ZIP and missing-document inputs are built entirely
+in code. No additional CAD files are stored.
