@@ -29878,7 +29878,9 @@ fn solidworks_outside_cut_preserves_the_profile_island() {
     if let Some(cli) = solidcraft() {
         let got = volumes(&cli, &written(&model).0);
         assert_eq!(got.len(), 1);
-        assert!((got[0] - 3840.0).abs() < 1e-3, "{got:?}");
+        // 30*20*10 - (30*20 - 10*6)*4 = 3840 mm³.
+        let expected = 30.0 * 20.0 * 10.0 - (30.0 * 20.0 - 10.0 * 6.0) * 4.0;
+        assert!((got[0] - expected).abs() < 1e-3, "{got:?}");
     }
 }
 
@@ -29903,4 +29905,53 @@ fn solidworks_hole_starts_on_the_datum_above_the_block() {
         assert_eq!(got.len(), 1);
         assert!((got[0] - expected).abs() < 1e-3, "{got:?}");
     }
+}
+
+#[test]
+fn solidworks_outside_cut_accepts_a_resolved_selected_loop() {
+    let mut model = solidworks_outside_datum_model(true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][3]["definition"]["value"]["value"]["profile"] = json!({"kind":"planar","value":{"kind":"sketch_profiles","value":{
+            "sketch":HOLES,"profiles":[0]}}});
+    let ir = common::legacy::from_value(wire).unwrap();
+    let mut wire = serde_json::to_value(ir).unwrap();
+    wire["design"]["features"][3]["definition"]["operation"]["value"]["outside"] =
+        json!({"kind":"literal","value":true});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{report:?}"
+    );
+    if let Some(cli) = solidcraft() {
+        let got = volumes(&cli, &written(&model).0);
+        // The selected 10*6 island survives within the four-millimetre cut slab.
+        let expected = 30.0 * 20.0 * 10.0 - (30.0 * 20.0 - 10.0 * 6.0) * 4.0;
+        assert_eq!(got.len(), 1);
+        assert!((got[0] - expected).abs() < 1e-3, "{got:?}");
+    }
+}
+
+#[test]
+fn solidworks_outside_cut_after_two_sided_stock_needs_result_proof() {
+    let mut model = solidworks_outside_datum_model(true);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    wire["model"]["features"][1]["definition"]["value"]["value"]["extent"] = json!({"kind":"two_sided", "first":{"termination":{"kind":"blind","length":10.0}},
+            "second":{"termination":{"kind":"blind","length":5.0}}});
+    let ir = common::legacy::from_value(wire).unwrap();
+    let mut wire = serde_json::to_value(ir).unwrap();
+    wire["design"]["features"][3]["definition"]["operation"]["value"]["outside"] =
+        json!({"kind":"literal","value":true});
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    let (_, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        format!("{report:?}").contains("outside cut is not proved"),
+        "{report:?}"
+    );
 }
