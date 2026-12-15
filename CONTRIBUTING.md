@@ -128,11 +128,16 @@ Before you open a pull request, run the checks CI runs (`.github/workflows/ci.ym
 scripts/solidcraft-window.sh --print
 python3 scripts/check-version-gates.py --base HEAD
 python3 scripts/check-test-accept.py
+python3 scripts/check-doc-anchors.py
 python3 -m unittest discover -s scripts/tests -v
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
+
+The offline documentation check verifies relative file links and GitHub heading anchors in
+`README.md`, `CONTRIBUTING.md`, `docs/`, and `release-notes/`. Run
+`python3 scripts/check-doc-anchors.py` after editing those documents.
 
 Pull requests and merge groups run formatting, Linux Clippy and x86_64 tests (or the
 focused docs tests), release notes, changelog and version gates. Code merge groups also build
