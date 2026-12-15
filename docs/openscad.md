@@ -121,3 +121,7 @@ A script is refused, never run without bounds. The limits are counters, not cloc
 The reader is new and does not yet cover all of OpenSCAD: forward references between
 variables, some overloaded searches and the exact lexical scope of `use` are
 among the gaps its own README lists. A script that trips one fails with a line and column.
+
+If a script ends inside a brace, string, or module call, the error names the line and
+column where the reader stops making sense of it and says the file may be incomplete.
+Check that line in OpenSCAD, save the complete script, and convert it again.

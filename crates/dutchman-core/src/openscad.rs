@@ -79,9 +79,15 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
     let root = path.parent().map(Path::to_path_buf).unwrap_or_default();
     let (result, skipped) = evaluate(text, root)?;
     let document = result.map_err(|error| {
+        let message = script_error_message(&error.message);
+        let advice = if message != error.message.trim_end_matches('.') {
+            "Check that line and save the complete script from OpenSCAD, then convert it again."
+        } else {
+            "Fix that line, or export a STEP file from OpenSCAD and convert that."
+        };
         Error::Decode(format!(
-            "OpenSCAD script, line {}, column {}: {}. Fix that line, or export a STEP file from OpenSCAD and convert that.",
-            error.span.line, error.span.column, error.message
+            "OpenSCAD script, line {}, column {}: {message}. {advice}",
+            error.span.line, error.span.column
         ))
     })?;
     for (code, detail) in skipped {
@@ -132,6 +138,27 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
         merge_bodies: false,
         openscad: Some(Arc::new(document)),
     })
+}
+
+/// Keep parser implementation terms out of the recovery advice. The reader owns the
+/// syntax and source location; no script text is inspected here.
+fn script_error_message(message: &str) -> &str {
+    let lower = message.to_ascii_lowercase();
+    if [
+        "expected",
+        "unexpected",
+        "unterminated",
+        "unclosed",
+        "end of",
+        "eof",
+    ]
+    .iter()
+    .any(|word| lower.contains(word))
+    {
+        "the script stops making sense here; the file may be incomplete"
+    } else {
+        message.trim_end_matches('.')
+    }
 }
 
 /// The loss code for one of the reader's construct names: `openscad/` and the name in
@@ -421,6 +448,36 @@ mod tests {
                 "{name}: {:?}",
                 model.map(|_| ())
             );
+        }
+    }
+
+    // These scripts are synthetic and deliberately stop in unfinished statements.
+    #[test]
+    fn truncated_scripts_name_the_line_and_suggest_a_complete_file() {
+        for (name, text, line) in [
+            ("brace", "module peg() {\n  cube(2);\n", 3),
+            ("string", "cube(2);\nlabel = \"unfinished", 2),
+            ("call", "module peg(h) { cube(h); }\npeg(\n  h =", 3),
+        ] {
+            let mut report = Report::default();
+            let result = read(Path::new("truncated.scad"), text.as_bytes(), &mut report);
+            let Err(Error::Decode(message)) = result else {
+                panic!("{name}: expected a readable decoding error");
+            };
+            assert!(
+                message.contains(&format!("line {line},")),
+                "{name}: {message}"
+            );
+            assert!(message.contains("file may be incomplete"), "{name}: {message}");
+            assert!(
+                message.contains("save the complete script"),
+                "{name}: {message}"
+            );
+            assert!(
+                !message.to_ascii_lowercase().contains("invalid"),
+                "{name}: {message}"
+            );
+            assert!(!message.contains("Eof"), "{name}: {message}");
         }
     }
 
