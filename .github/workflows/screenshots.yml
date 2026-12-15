@@ -17,12 +17,17 @@ on:
         description: Branch, tag or commit to render (default is the selected ref)
         type: string
         default: ""
+      language:
+        description: App language to render (en or de)
+        type: choice
+        options: [en, de]
+        default: en
 
 permissions:
   contents: read
 
 concurrency:
-  group: gui-screenshots-${{ github.event.pull_request.number || github.event.inputs.ref || github.ref }}
+  group: gui-screenshots-${{ github.event.pull_request.number || github.event.inputs.ref || github.ref }}-${{ github.event.inputs.language || 'en' }}
   cancel-in-progress: true
 
 env:
@@ -38,7 +43,9 @@ jobs:
     env:
       FILTER: ${{ github.event.inputs.filter || 'screenshot' }}
       # The artifact's name: the pull request number, or the ref with slashes made safe.
-      SHOTS_NAME: ${{ github.event.pull_request.number || github.event.inputs.ref || github.ref_name }}
+      SHOTS_NAME: ${{ github.event.pull_request.number || github.event.inputs.ref || github.ref_name }}${{ github.event.inputs.language == 'de' && '-de' || '' }}
+      # The app reads its language from DUTCHMAN_LANGUAGE only; "en" leaves it in English.
+      DUTCHMAN_LANGUAGE: ${{ github.event.inputs.language || 'en' }}
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:
