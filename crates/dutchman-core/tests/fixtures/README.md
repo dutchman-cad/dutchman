@@ -507,3 +507,7 @@ The incomplete-bundle regression in `tests/onshape.rs` rebuilds the synthetic
 `onshape-derived.onshape-bundle` and `onshape-plate-fillet.onshape-bundle` archives
 in memory, removing reference members or truncating the root features response.
 It uses no external CAD data.
+
+The Onshape bundle recovery tests in `src/onshape/tests.rs` build ZIP containers in
+memory with an empty JSON manifest or a text attachment, then cut off the archive
+or omit the manifest. They use no downloaded documents or CAD geometry.
