@@ -1943,3 +1943,9 @@ Sheet walls, contour flanges, and edge flanges can retain history with opaque
 source settings only after the rebuilt geometry matches the original. The Info
 loss `design-history/native-options-unread` reports the unread key count without
 values. Typed shape operands still require supported, unambiguous meanings.
+
+
+When a source explicitly targets all bodies for a join, cut or sweep, we keep
+that operation editable using every body in its part before the feature.
+An explicit sweep body list still needs SolidCraft 0.60 or newer; unsupported
+target forms keep the original geometry with a named reason.

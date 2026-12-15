@@ -210,7 +210,9 @@ pub(super) fn translate(wire: &mut Value, inputs: Value) {
                 .as_ref()
                 .and_then(|f| f.get("surface").filter(|s| !s.is_null()).cloned())
                 .or_else(|| infer_surface(wire, input, &face));
-            let Some(shape) = shape else { continue };
+            // Membership survives even when the sampled boundary cannot establish
+            // a carrier (for example a deliberately warped splitting face).
+            let shape = shape.unwrap_or_else(|| json!({"kind":"unknown"}));
             let coedges = boundaries.remove(name).unwrap_or_default();
             records["surfaces"]
                 .as_array_mut()
@@ -306,6 +308,31 @@ fn infer_surface(wire: &Value, input: &Value, face: &Value) -> Option<Value> {
         {
             return Some(json!({"kind":"cylinder", "origin":a["center"],
                 "axis":a["axis"], "ref_direction":a["ref_direction"], "radius":a["radius"]}));
+        }
+    }
+    // A historical planar cap need not coincide with any final-body surface.
+    // Derive its carrier from three non-collinear samples and check every sample.
+    let origin = points[0];
+    for a in &points {
+        let x = sub(*a, origin);
+        let x_len = dot(x, x).sqrt();
+        if x_len < 1e-10 {
+            continue;
+        }
+        for b in &points {
+            let normal = cross(x, sub(*b, origin));
+            let length = dot(normal, normal).sqrt();
+            if length < 1e-10 {
+                continue;
+            }
+            let normal = normal.map(|v| v / length);
+            if points
+                .iter()
+                .all(|p| dot(sub(*p, origin), normal).abs() < 1e-7)
+            {
+                return Some(json!({"kind":"plane", "origin":xyz(origin),
+                    "normal":xyz(normal), "u_axis":xyz(x.map(|v| v / x_len))}));
+            }
         }
     }
     rows(&wire["geometry"], "surfaces")
@@ -548,7 +575,39 @@ pub(super) fn consumed_captures(wire: &mut Value, source: &Value) {
                         if tool { capture_index } else { 0 },
                     ))
                     .or_default()
-                    .push(capture["topology"].clone());
+                    .push({
+                        let topology = capture["topology"].clone();
+                        // The design layer expresses an earlier state using the same
+                        // body identity, rather than a model-view state_of alias.
+                        if let (Some(old), Some(current)) = (
+                            topology.pointer("/body/id").and_then(Value::as_str),
+                            capture.get("state_of").and_then(Value::as_str),
+                        ) {
+                            fn rename(value: &mut Value, old: &str, current: &str) {
+                                match value {
+                                    Value::String(id) if id.as_str() == old => {
+                                        *id = current.to_owned()
+                                    }
+                                    Value::Array(rows) => {
+                                        for row in rows {
+                                            rename(row, old, current);
+                                        }
+                                    }
+                                    Value::Object(fields) => {
+                                        for row in fields.values_mut() {
+                                            rename(row, old, current);
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                            }
+                            let mut renamed = topology.clone();
+                            rename(&mut renamed, old, current);
+                            renamed
+                        } else {
+                            topology
+                        }
+                    });
             }
         }
     }
@@ -715,5 +774,25 @@ mod consumed_capture_tests {
             .unwrap()
             .iter()
             .all(|body| body["id"] != "test:geometry:body#final"));
+    }
+}
+
+#[cfg(test)]
+mod plane_cap_regression {
+    use super::*;
+
+    #[test]
+    fn sampled_cap_can_be_absent_from_final_surfaces() {
+        let wire = json!({"geometry":{"surfaces":[]}});
+        let input = json!({"edge_geometry":[
+            {"faces":["cap"], "start":xyz([0.,0.,8.]),
+             "interior":xyz([5.,0.,8.]), "end":xyz([10.,0.,8.])},
+            {"faces":["cap"], "start":xyz([10.,0.,8.]),
+             "interior":xyz([10.,5.,8.]), "end":xyz([10.,10.,8.])}
+        ]});
+        let surface = infer_surface(&wire, &input, &json!("cap")).unwrap();
+        assert_eq!(surface["kind"], "plane");
+        assert_eq!(surface["origin"]["z"], 8.);
+        assert_eq!(surface["normal"], xyz([0., 0., 1.]));
     }
 }

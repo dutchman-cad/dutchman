@@ -374,7 +374,13 @@ fn operation_of(output: &Value) -> Result<Option<&'static str>, String> {
     match kind(boolean) {
         Some("new_body") => Ok(Some("new_body")),
         Some("apply") => {
-            if boolean.get("targets").is_some() {
+            // With no target list SolidCraft applies this Boolean to every body
+            // in the part at this step, exactly the meaning of design "all".
+            // This does not depend on final-body identities or topology caches.
+            if boolean
+                .get("targets")
+                .is_some_and(|targets| kind(targets) != Some("all"))
+            {
                 return Err(
                     "its named Boolean targets are not supported yet for this operation".to_owned(),
                 );
@@ -2636,6 +2642,31 @@ mod sheet_output_tests {
 #[cfg(test)]
 mod boolean_target_tests {
     use super::*;
+
+    #[test]
+    fn all_targets_apply_to_one_or_two_input_bodies() {
+        let mut plan = Plan::new(&json!({"scopes":[{"definition":"part","roots":["root"]}],
+            "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[]}}]})).unwrap();
+        for bodies in [json!(["body-a"]), json!(["body-a", "body-b"])] {
+            plan.input_topologies = vec![json!({"input_of":"consumer","bodies":bodies})];
+            for op in ["join", "cut", "intersect"] {
+                let output = json!({"boolean":{"kind":"apply",
+                    "op":{"kind":op},"targets":{"kind":"all"}}});
+                assert_eq!(extrude_op(&output, "consumer", &plan).unwrap(), op);
+                assert_eq!(required_op(&output).unwrap(), op);
+            }
+        }
+    }
+
+    #[test]
+    fn unsupported_boolean_target_form_keeps_named_refusal() {
+        let output = json!({"boolean":{"kind":"apply","op":{"kind":"cut"},
+            "targets":{"kind":"native","value":"synthetic"}}});
+        assert_eq!(
+            required_op(&output).unwrap_err(),
+            "its named Boolean targets are not supported yet for this operation"
+        );
+    }
 
     #[test]
     fn unread_join_has_one_target_only_with_one_proven_input_body() {

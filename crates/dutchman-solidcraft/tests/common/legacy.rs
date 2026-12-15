@@ -512,12 +512,7 @@ fn to_design(wire: &mut Value) {
                 && carrier.get("product_definition").is_none()
                 && !original_design["sketches"]
                     .as_array()
-                    .is_some_and(|sketches| {
-                        sketches.iter().any(|sketch| {
-                            sketch["id"] == id
-                                && rows.iter().any(|row| row["id"] == sketch["owner"])
-                        })
-                    })
+                    .is_some_and(|sketches| sketches.iter().any(|sketch| sketch["id"] == id))
             {
                 continue;
             }
@@ -1244,6 +1239,11 @@ fn swept_profile(value: &Value) -> Option<Value> {
             &value["value"]
         };
         return body::selection(&json!({"kind":"faces","value":ids}), "face");
+    }
+    // The projection names exact regions, not the old profile index. Their
+    // boundaries are installed after the sketch entities have been translated.
+    if value["kind"] == "sketch_regions" {
+        return Some(profile(value["value"]["sketch"].as_str()?));
     }
     if value["kind"] == "spatial_sketch_curves" {
         let picks: Vec<_> = value["value"]["curves"]
