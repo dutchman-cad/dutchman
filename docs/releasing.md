@@ -564,5 +564,5 @@ label. Python, workflows, docs, and test-only changes do not select it on their 
 manifest and lock changes select it only for platform-specific dependencies. An unreadable
 diff selects Windows. The required `ci-result` and runner assignment use the same
 `platform` output; writer compatibility coverage keeps its separate `floor` output.
-When CI fails on `main`, `scripts/ci-main-signal.py` opens or updates the main CI issue. It names
-the systems whose tests failed and the pull requests merged since the last passing commit.
+`scripts/ci-main-signal.py` keeps one issue for failing CI on `main`. The issue names the systems
+whose tests failed, along with the pull requests merged since the last passing commit.
