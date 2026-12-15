@@ -416,6 +416,9 @@ a format Dutchman knows (`notes.txt`, say) are skipped and counted at the end. T
 when no conversions failed, including when there is nothing to convert, and 1 when
 one or more conversions failed. Skipped files do not count as failures. A memory-budget
 refusal uses exit code 2. `--jobs N` sets how many files
+when no attempted conversions failed, else 1. An empty folder or a folder containing
+only unsupported files exits 0 and says "No designs were found," with a pointer to
+`dutchman formats` for the supported file extensions. `--jobs N` sets how many files
 convert at once (default: the machine's cores, at most 8). With more than one file at a
 time the batch schedules middle-out: the largest files (assemblies and multi-document
 archives first) start first, and a file starts only when its predicted peak memory fits the

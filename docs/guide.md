@@ -784,6 +784,9 @@ later inputs get `-2`, `-3`, and so on before the extension. For example,
 folder. This also applies to `a.step` and `a.STEP`, and with `--replace`.
 Each JSON `results` entry maps `input.path` to the actual `output.path`.
 Existing files can require an additional free-name suffix.
+If no designs are found (the folder is empty or contains only unsupported files),
+Dutchman says so and points to `dutchman formats` for supported extensions. The exit
+code is 0 when no attempted conversions failed.
 
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
