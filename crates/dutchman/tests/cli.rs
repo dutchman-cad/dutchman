@@ -713,6 +713,90 @@ fn formats_markdown_matches_the_formats_page() {
     );
 }
 
+// Compare the published tables with JSON independently of the Markdown renderer.
+#[test]
+fn formats_json_matches_readme_and_guide_tables() {
+    let out = dutchman(&["formats", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    let report = json_of(&out);
+    let mut expected = std::collections::BTreeMap::new();
+    for format in report["formats"].as_array().unwrap() {
+        let id = format["id"].as_str().unwrap();
+        // These pages describe release builds, which include FreeCAD.
+        if id == "freecad_document" && !cfg!(feature = "freecad") {
+            continue;
+        }
+        let name = if id == "unclassified_part" {
+            "Unidentified part (Creo or NX)"
+        } else {
+            format["name"].as_str().unwrap().split(" (").next().unwrap()
+        };
+        let extensions = format["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|extension| format!("`.{}`", extension.as_str().unwrap()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let reads = if id == "iges" {
+            "recognized, not converted"
+        } else {
+            format["words"].as_str().unwrap()
+        };
+        let converts = if id == "iges" {
+            "import it in SolidCraft directly (File > Import)"
+        } else if format["status"] == "not_supported" && id != "module_board" {
+            "not yet"
+        } else {
+            format["converts"].as_str().unwrap()
+        };
+        assert!(expected
+            .insert(
+                name.to_owned(),
+                (extensions, reads.to_lowercase(), converts.to_lowercase()),
+            )
+            .is_none());
+    }
+    for (path, page) in [
+        ("README.md", include_str!("../../../README.md")),
+        ("docs/guide.md", include_str!("../../../docs/guide.md")),
+    ] {
+        let table = page
+            .split_once("<!-- formats: generated from dutchman formats --markdown -->")
+            .unwrap_or_else(|| panic!("{path}: missing formats table"))
+            .1
+            .split_once("<!-- /formats -->")
+            .unwrap_or_else(|| panic!("{path}: missing formats table end"))
+            .0;
+        let mut actual = std::collections::BTreeMap::new();
+        for line in table.lines().filter(|line| line.starts_with("| ")) {
+            let cells: Vec<_> = line.trim_matches('|').split('|').map(str::trim).collect();
+            assert_eq!(cells.len(), 5, "{path}: malformed row: {line}");
+            let name = cells[0];
+            if name == "Format" || (name == "FreeCAD document" && !cfg!(feature = "freecad")) {
+                continue;
+            }
+            assert!(
+                actual
+                    .insert(
+                        name.to_owned(),
+                        (
+                            cells[1].to_owned(),
+                            cells[2].to_lowercase(),
+                            cells[4].to_lowercase(),
+                        ),
+                    )
+                    .is_none(),
+                "{path}: duplicate format: {name}"
+            );
+        }
+        assert_eq!(
+            actual, expected,
+            "{path}: update formats, extensions, and conversion words from dutchman formats --json"
+        );
+    }
+}
+
 #[test]
 fn formats_describes_the_included_board_module() {
     for option in [None, Some("--json"), Some("--markdown")] {
