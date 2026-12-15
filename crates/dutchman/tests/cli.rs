@@ -3870,6 +3870,48 @@ fn repro_follows_a_diagnose_report_to_the_failing_part() {
 }
 
 #[test]
+fn convert_explains_folder_inputs_and_suggests_convert_all() {
+    let dir = tempfile::tempdir().unwrap();
+    // A folder named like a native file must still take the project route.
+    let input = dir.path().join("my project.f3d");
+    std::fs::create_dir(&input).unwrap();
+    std::fs::copy(fixture("generated_unit_cube.f3d"), input.join("cube.f3d")).unwrap();
+    for (index, output_option) in [None, Some("-o"), Some("--output"), Some("")]
+        .into_iter()
+        .enumerate()
+    {
+        let output = dir.path().join(format!("output {index}"));
+        let mut args = vec!["convert", input.to_str().unwrap(), "--json", "--no-verify"];
+        if let Some(option) = output_option {
+            if !option.is_empty() {
+                args.push(option);
+            }
+            args.push(output.to_str().unwrap());
+        }
+        let result = dutchman(&args);
+        let stderr = String::from_utf8_lossy(&result.stderr);
+        assert!(result.status.success(), "{stderr}");
+        assert!(
+            stderr.contains(&format!("{} is a folder", input.display())),
+            "{stderr}"
+        );
+        assert!(
+            stderr.contains("dutchman convert-all with the same input and options"),
+            "{stderr}"
+        );
+        assert!(stderr.contains("--out-dir"), "{stderr}");
+        assert!(!stderr.contains("Is a directory"), "{stderr}");
+        assert!(!stderr.contains("os error"), "{stderr}");
+        let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+        assert_eq!(report["schema"], "dutchman.convert-all/1");
+        assert_eq!(report["converted"], 1);
+        if output_option.is_some() {
+            assert!(output.join("cube.sc").is_file());
+        }
+    }
+}
+
+#[test]
 fn folders_and_zips_convert_with_automatic_sibling_output_folders() {
     use serde_json::Value;
     use std::io::Write as _;
