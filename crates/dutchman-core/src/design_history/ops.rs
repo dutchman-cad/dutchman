@@ -169,7 +169,10 @@ pub(super) fn project(
             | "combine",
         ) => super::body::project(operation, feature, plan, sketches, binder),
         Some("unresolved") if text(payload(operation), "family") == Some("thread") => Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".into()),
-        Some("unresolved") => Err("the source states only its family".to_owned()),
+        Some("unresolved") => Err(super::json::kind_reason(
+            "the source states only its family",
+            text(payload(operation), "family"),
+        )),
         // Readers retain tree structure as a native operation in design. It has no
         // geometry recipe; parameters are read independently from the design arena.
         Some("native")
@@ -211,9 +214,11 @@ pub(super) fn project(
                 .ok_or("its native record class is missing")?;
             Err(format!("InventorClass:{class} is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"))
         }
-        // The enclosing diagnostic already names the feature. Keep the reason
-        // readable rather than prefixing it with a raw format-specific kind tag.
-        Some("native") => Err("the source states only its own kind".to_owned()),
+        // Report the typed kind, never the editable feature name.
+        Some("native") => Err(super::json::kind_reason(
+            "the source states only its own kind",
+            text(payload(operation), "kind"),
+        )),
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
     }
@@ -1300,8 +1305,10 @@ fn blend(
                 Some("distance_angle") => {
                     json!({"kind":"distance_angle","distance":payload(size).get("distance"),"angle":payload(size).get("angle")})
                 }
-                Some("native") if kind == "fillet" => return Err(
-                    "fillets other than constant-radius or chord-length are not supported yet".into()),
+                Some("native") if kind == "fillet" => return Err(super::json::kind_reason(
+                    "fillets other than constant-radius or chord-length are not supported yet",
+                    payload(size).as_str(),
+                )),
                 Some("offsets") => {
                     return Err(
                         "fillets other than constant-radius or chord-length are not supported yet"

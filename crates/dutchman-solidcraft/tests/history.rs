@@ -23464,7 +23464,7 @@ fn a_design_history_stops_at_a_first_feature_that_is_not_projected() {
     assert_eq!(blocked.status, dutchman_core::FeatureStatus::Blocked);
     assert_eq!(
         blocked.reason.as_deref(),
-        Some("the source states only its own kind")
+        Some("the source states only its own kind (\"test:vendor\")")
     );
     assert!(
         report

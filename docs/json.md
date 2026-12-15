@@ -2675,3 +2675,9 @@ Sheet-metal source settings on walls, contour flanges, and edge flanges use the
 Info loss `design-history/native-options-unread`. Its detail counts unread keys
 on the feature and its rule without listing their values. The rebuilt geometry
 must match the original before the feature is kept live.
+
+Unsupported design-history operations include their stated native kind or family in the
+refusal reason when it is a short label (at most 64 ASCII letters, digits, underscores,
+hyphens, colons, periods, or spaces). Other labels keep the original reason.
+Feature names and native entity names are not used as kind labels. These diagnostics
+do not enable additional rebuilding or change replay, verification, or version checks.

@@ -669,7 +669,10 @@ fn drill_point(bottom: Option<&Value>, binder: &Binder<'_>) -> Result<Drill, Str
             };
             Ok(Drill::Point { angle, to_tip })
         }
-        Some("native") => Err("a native bottom is not projected yet".to_owned()),
+        Some("native") => Err(super::json::kind_reason(
+            "a native bottom is not projected yet",
+            payload(bottom).as_str(),
+        )),
         _ => Err("its bottom is malformed".to_owned()),
     }
 }
@@ -889,5 +892,22 @@ fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Re
     match state.get("bodies").and_then(Value::as_array).map(Vec::as_slice) {
         Some([body]) if body.is_string() => Ok(true),
         _ => Err("its target body is not stated in the file; exactly one body must exist before the hole".into()),
+    }
+}
+
+#[cfg(test)]
+mod native_reason_tests {
+    use super::*;
+
+    #[test]
+    fn native_kinds_still_stop() {
+
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for label in ["synthetic_bottom", "bad/label"] {
+            let bottom = json!({"kind":"native","value":label});
+            let reason = drill_point(Some(&bottom), &binder).err().unwrap();
+            assert_eq!(reason, super::super::json::kind_reason("a native bottom is not projected yet", Some(label)));
+        }
     }
 }

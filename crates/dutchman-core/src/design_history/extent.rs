@@ -452,7 +452,10 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
                     name @ ("through_next" | "to_first" | "to_last" | "to_vertex"
                     | "offset_from_face" | "to_shape"),
                 ) => Ok(json!({"kind":name})),
-                _ => Err("this native revolve limit is not supported yet".into()),
+                _ => Err(super::json::kind_reason(
+                    "this native revolve limit is not supported yet",
+                    payload(limit).as_str(),
+                )),
             },
             Some("to_geometry") => {
                 super::ops::refuse_stated(payload(limit), &["target", "offset"], &[])?;
@@ -811,5 +814,22 @@ mod input_proof_tests {
         assert!(run(json!({"target":{"kind":"native"}}))
             .unwrap_err()
             .contains("no resolved input face or witness"));
+    }
+}
+
+#[cfg(test)]
+mod native_reason_tests {
+    use super::*;
+
+    #[test]
+    fn native_kinds_still_stop() {
+
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for label in ["synthetic_limit", "bad/label"] {
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},"end":{"kind":"native","value":label}});
+            let reason = revolve(&span, &binder).unwrap_err();
+            assert_eq!(reason, super::super::json::kind_reason("this native revolve limit is not supported yet", Some(label)));
+        }
     }
 }

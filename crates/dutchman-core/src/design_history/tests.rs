@@ -3583,3 +3583,31 @@ fn geometry_free_native_requires_equal_stored_states_and_no_consumers() {
         }
     }
 }
+
+#[test]
+fn refused_operations_name_only_the_typed_kind_or_family() {
+    for (operation, expected) in [
+        (
+            native("sldprt:synthetic_kind"),
+            "the source states only its own kind (\"sldprt:synthetic_kind\")",
+        ),
+        (
+            json!({"kind":"unresolved","value":{"family":"extrude","native_options":{},"source_settings":{}}}),
+            "the source states only its family (\"extrude\")",
+        ),
+    ] {
+        let ir = design_only(
+            vec![feature(1, "Private feature name", operation)],
+            Vec::new(),
+            None,
+        );
+        let mut report = Report::default();
+        let (projected, counts) = super::project(&ir, &mut report).unwrap();
+        assert_eq!(counts.unprojected, 1);
+        assert_eq!(
+            projected["features"][0]["definition"]["value"]["value"]["projection_reason"],
+            expected
+        );
+        assert!(!expected.contains("Private feature name"));
+    }
+}

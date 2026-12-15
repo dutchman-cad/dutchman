@@ -5810,7 +5810,7 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Component Insert 1\": the source states only its own kind"
+            "feature \"Component Insert 1\": the source states only its own kind (\"test:insert_component\")"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses[0], FeatureStatus::NotNeeded);
@@ -5855,7 +5855,7 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"CopyPaste 1\": the source states only its own kind"
+            "feature \"CopyPaste 1\": the source states only its own kind (\"test:component_transfer\")"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses[0], FeatureStatus::NotNeeded);
@@ -5904,7 +5904,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err,
-            "feature \"Earlier\": the source states only its own kind"
+            "feature \"Earlier\": the source states only its own kind (\"test:Mystery\")"
         );
     }
 
@@ -5925,10 +5925,10 @@ mod tests {
             crate::SolidCraftVersion::default(),
         );
         // This synthetic native row has no proven no-op transition. The
-        // plain-language refusal names the feature once, without a codec tag.
+        // refusal names the feature once and includes its typed kind.
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Reference\": the source states only its own kind"
+            "feature \"Reference\": the source states only its own kind (\"test:Canvas\")"
         );
         assert_eq!(
             mapping.features.get(1).map(|f| f.status),
@@ -5988,7 +5988,7 @@ mod tests {
         )
         .result
         .unwrap_err();
-        assert!(reason.ends_with("the source states only its own kind"));
+        assert!(reason.ends_with("the source states only its own kind (\"test:Mystery\")"));
     }
 
     #[test]
@@ -6011,7 +6011,7 @@ mod tests {
         );
         assert_eq!(
             mapping.result.unwrap_err(),
-            "feature \"Flat Pattern\": the source states only its own kind"
+            "feature \"Flat Pattern\": the source states only its own kind (\"test:FlatPattern\")"
         );
         let statuses: Vec<FeatureStatus> = mapping.features.iter().map(|f| f.status).collect();
         assert_eq!(statuses.get(1), Some(&FeatureStatus::Blocked));
@@ -6036,7 +6036,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             err,
-            "feature \"Flat Pattern 2\": the source states only its own kind"
+            "feature \"Flat Pattern 2\": the source states only its own kind (\"test:FlatPatternSomethingElse\")"
         );
     }
 

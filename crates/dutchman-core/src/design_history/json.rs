@@ -85,3 +85,33 @@ pub(super) fn native_pick_text(pick: &Value) -> Option<&str> {
         .then(|| payload(legacy).as_str())
         .flatten()
 }
+
+/// Append only a bounded kind/family label, never a feature or entity name.
+pub(super) fn kind_reason(reason: &str, label: Option<&str>) -> String {
+    match label.filter(|label| {
+        !label.trim().is_empty()
+            && label.len() <= 64
+            && label.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b':' | b'.' | b' ')
+            })
+    }) {
+        Some(label) => format!("{reason} (\"{label}\")"),
+        None => reason.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+
+    #[test]
+    fn labels_are_bounded_ascii_kinds() {
+        for label in ["sldprt:synthetic_kind-1.0", "synthetic family", &"a".repeat(64)] {
+            assert_eq!(kind_reason("stop", Some(label)), format!("stop (\"{label}\")"));
+        }
+        for label in ["", " ", "a/b", "a\n", "a\t", "a\"b", "é", &"a".repeat(65)] {
+            assert_eq!(kind_reason("stop", Some(label)), "stop");
+        }
+        assert_eq!(kind_reason("stop", None), "stop");
+    }
+}

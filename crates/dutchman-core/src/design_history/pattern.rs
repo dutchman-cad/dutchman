@@ -463,7 +463,12 @@ fn run(run: &Value, binder: &Binder<'_>, what: &str) -> Result<Placed, String> {
             }
             Placed::Offsets(offsets)
         }
-        Some("native") => return Err("its spacing is not established".to_owned()),
+        Some("native") => {
+            return Err(super::json::kind_reason(
+                "its spacing is not established",
+                body.as_str(),
+            ));
+        }
         _ => return Err("its spacing is malformed".to_owned()),
     };
     if symmetric && !matches!(placed, Placed::Regular { .. }) {
@@ -1283,5 +1288,24 @@ mod generated_seed_tests {
             generated_seeds(&selection, "pattern", &plan).unwrap_err(),
             "its generated body does not name its anchored producer"
         );
+    }
+}
+
+#[cfg(test)]
+mod native_reason_tests {
+    use super::*;
+
+    #[test]
+    fn native_spacing_still_stops() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        for label in ["synthetic_spacing", "bad/label"] {
+            let value = json!({"spacing":{"kind":"native","value":label}});
+            let reason = run(&value, &binder, "linear").err().unwrap();
+            assert_eq!(
+                reason,
+                super::super::json::kind_reason("its spacing is not established", Some(label))
+            );
+        }
     }
 }

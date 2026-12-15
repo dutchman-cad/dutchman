@@ -34,3 +34,9 @@ for blend selection. Polynomial and rational B-splines use cadmpeg's typed curve
 evaluation. The reader checks the trim
 endpoints against the edge's vertices; missing or unproven facts keep the existing
 refusal. Curved samples do not enable curved flange attachments.
+
+Unsupported design-history operations include their stated native kind or family in the
+refusal reason when it is a short label (at most 64 ASCII letters, digits, underscores,
+hyphens, colons, periods, or spaces). Other labels keep the original reason.
+Feature names and native entity names are not used as kind labels. These diagnostics
+do not enable additional rebuilding or change replay, verification, or version checks.
