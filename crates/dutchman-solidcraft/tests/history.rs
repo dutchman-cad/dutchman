@@ -29096,3 +29096,79 @@ fn solidcraft_removes_nothing_for_a_hole_pointing_out_of_the_part() {
     assert!(cut(&one, [0.0, 0.0, -1.0]) < 990.0);
     assert!(cut(&two, [0.0, 0.0, -1.0]) < 980.0);
 }
+
+/// Synthetic CADIR: the selected half of a split top face has a stated carrier,
+/// but no complete boundary. Its sibling lies on the same plane.
+fn split_start_plane(hole: bool, carrier: u8) -> Model {
+    let selection = json!({"kind": "historical", "value": {
+        "state": "test:split:input#0", "faces": ["test:split:face#left"],
+        "native": "synthetic half face"}});
+    let mut model = if hole {
+        holed_cube(1.0, |d| {
+            d.as_object_mut().unwrap().remove("profile");
+            d["face"] = selection.clone();
+            d["placements"] = json!([{"kind": "directed",
+                "position": {"x": 2.5, "y": 5.0, "z": 10.0},
+                "direction": {"x": 0.0, "y": 0.0, "z": -1.0}}]);
+            d["extent"] = json!({"kind": "blind", "length": 2.0});
+        })
+    } else {
+        face_ended_extrude(true, 1.0, false)
+    };
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    if !hole {
+        wire["model"]["features"][2]["definition"]["value"]["value"]["start"]["face"] = selection;
+    }
+    let mut geometry = if carrier != 0 {
+        json!([{"face": "test:split:face#left", "reversed": false,
+            "surface": {"kind": "plane", "origin": {"x": 2.5, "y": 5.0, "z": 10.0},
+                "normal": {"x": 0.0, "y": 0.0, "z": 1.0},
+                "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}}}])
+    } else {
+        json!([])
+    };
+    if carrier == 2 {
+        geometry[0]["surface"] = torus_ring();
+    }
+    wire["model"]["feature_input_topologies"] = json!([{
+        "id": "test:split:input#0",
+        "input_of": if hole { "f3d:model:feature#4" } else { "f3d:model:feature#3" },
+        "faces": ["test:split:face#left", "test:split:face#right"],
+        "edges": [], "vertices": [], "bodies": [], "edge_geometry": [],
+        "face_owners": [], "body_writers": [], "face_geometry": geometry}]);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    model
+}
+
+#[test]
+fn split_planar_start_faces_use_the_stated_plane() {
+    for hole in [false, true] {
+        for carrier in [0, 1, 2] {
+            let (document, report) = convert(
+                &split_start_plane(hole, carrier),
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            let name = if hole { "Hole" } else { "Face extent" };
+            let mapped = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["name"] == name);
+            assert_eq!(
+                mapped.is_some(),
+                carrier == 1,
+                "{}",
+                history_line(&report)
+            );
+            if carrier == 1 {
+                let mapped = mapped.unwrap();
+                if hole {
+                    assert_eq!(mapped["position"], json!([2.5, 5.0, 10.0]));
+                } else {
+                    assert_eq!(mapped["extent"]["from"], json!([2.5, 5.0, 10.0]));
+                    assert_eq!(mapped["extent"]["start_offset"], "1 mm");
+                }
+            }
+        }
+    }
+}

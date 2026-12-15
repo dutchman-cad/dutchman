@@ -836,3 +836,9 @@ the default target at 0.60, and all existing writer settings and version gates.
 STEP import now places Onshape assembly parts where the file puts them and keeps
 part names; the release also fixes fillet, chamfer, shell, and Boolean kernel
 operations. These fixes do not relax Dutchman's existing history refusals.
+
+An extrude or a directed hole can start on part of a split planar face when the
+source explicitly supplies that face’s plane in the feature’s own input topology.
+The start uses the plane and preserves the stated offset. A nonplanar face or a
+face without a stated plane still receives a named refusal; the original shape
+is retained. Existing complete-face history mappings keep their current behavior.

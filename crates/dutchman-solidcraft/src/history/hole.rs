@@ -543,7 +543,20 @@ fn placement(
                     return Ok((position, direction, None));
                 }
                 if definition.get("face").is_some_and(|face| !face.is_null()) {
-                    let mut face = entry_face(feature, definition.get("face"), ctx)?;
+                    let mut face = match entry_face(feature, definition.get("face"), ctx) {
+                        Ok(face) => face,
+                        Err(reason) => {
+                            let (point, normal) =
+                                super::faces::start_plane(ctx, feature, definition.get("face"))
+                                    .map_err(|_| reason)?;
+                            if dot(sub(position, point), normal).abs() > 1e-7
+                                || dot(direction, normal) >= 0.0
+                            {
+                                return Err("its placement does not drill into its start face plane".to_owned());
+                            }
+                            return Ok((position, direction, None));
+                        }
+                    };
                     if dot(sub(position, face.point), face.normal).abs() > 1e-7
                         || !face.contains(position)
                         || (face.entry.is_none() && dot(direction, face.normal) >= 0.0)
@@ -982,7 +995,9 @@ fn round_face(
         return Ok(None);
     };
     let value = selection.get("value").unwrap_or(&Value::Null);
-    if super::face_profile::planar_normal(feature, value, ctx).is_ok() {
+    if super::faces::historical_surface(ctx, feature, Some(value)) == Some("plane")
+        || super::face_profile::planar_normal(feature, value, ctx).is_ok()
+    {
         return Ok(None);
     }
     let (origin, axis, radius, (low, high)) =
