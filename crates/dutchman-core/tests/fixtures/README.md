@@ -8,6 +8,10 @@ The CLI test `oversized_input_reports_size_cap_and_next_step` creates a sparse,
 zero-filled file one byte over `MAX_INPUT_BYTES` at runtime using `File::set_len`.
 It contains no CAD design or third-party data.
 
+The CLI test `convert_synthetic_igs_directs_to_solidcraft_without_writing_files`
+authors an empty IGES envelope in code with start and terminate records and no
+geometry. It uses no external design or fixture file.
+
 | File | What it is | Where it came from |
 |---|---|---|
 | `generated_unit_cube.f3d` | A generated Fusion archive holding one solid 10 mm cube (one body, six faces). | Copied unchanged from cadmpeg `main` at `f816fb00fb54` (cadmpeg PR #257), `crates/cadmpeg-codec-f3d/tests/golden/fixtures/`. |
