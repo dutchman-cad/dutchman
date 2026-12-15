@@ -2249,6 +2249,77 @@ fn conversion_progress_stays_on_stderr_and_quiet_suppresses_it() {
     }
 }
 
+// Mask only the numeric duration token in the original stdout. Parsing and then
+// serializing a Value would sort its keys and conceal the regression we test.
+fn report_bytes_without_elapsed(stdout: &[u8]) -> String {
+    let text = std::str::from_utf8(stdout).unwrap();
+    let mut normalized = String::new();
+    let mut rest = text;
+    while let Some(start) = rest.find("\"elapsed_ms\":") {
+        let end = start + "\"elapsed_ms\":".len();
+        normalized.push_str(&rest[..end]);
+        rest = &rest[end..];
+        let whitespace = rest.len() - rest.trim_start().len();
+        normalized.push_str(&rest[..whitespace]);
+        rest = &rest[whitespace..];
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        assert!(digits > 0, "elapsed_ms must be a nonnegative integer");
+        normalized.push('0');
+        rest = &rest[digits..];
+    }
+    normalized.push_str(rest);
+    normalized
+}
+
+#[test]
+fn json_report_key_order_is_stable_between_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let cube = fixture("generated_unit_cube.f3d");
+    let other = fixture("synthetic_cube.f3d");
+    let output = dir.path().join("cube.sc");
+    let batch_output = dir.path().join("batch");
+    for command in ["convert", "convert-all", "inspect"] {
+        let mut args = vec![command, "--json", "--quiet"];
+        if command != "inspect" {
+            args.extend(["--no-verify", "--replace"]);
+        }
+        args.push(&cube);
+        if command == "convert" {
+            args.push(output.to_str().unwrap());
+        } else if command == "convert-all" {
+            args.extend([
+                &other,
+                "--jobs",
+                "2",
+                "--out-dir",
+                batch_output.to_str().unwrap(),
+            ]);
+        }
+        let mut previous = None;
+        for _ in 0..3 {
+            let out = dutchman(&args);
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{command}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let report = json_of(&out);
+            assert_eq!(report["ok"], true);
+            assert_eq!(report["schema"], format!("dutchman.{command}/1"));
+            if command == "convert-all" {
+                assert_eq!(report["converted"], 2);
+                assert_eq!(report["results"].as_array().unwrap().len(), 2);
+            }
+            let bytes = report_bytes_without_elapsed(&out.stdout);
+            if let Some(previous) = &previous {
+                assert_eq!(&bytes, previous, "{command} report changed between runs");
+            }
+            previous = Some(bytes);
+        }
+    }
+}
+
 #[test]
 fn inspection_progress_leaves_the_final_json_report_on_stdout() {
     for quiet in [false, true] {

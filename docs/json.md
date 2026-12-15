@@ -199,6 +199,11 @@ content and as text, with `isError` set when `ok` is false. The schema is named 
 added: none is renamed, retyped, or removed. A change that would break a reader gets a new
 version (`dutchman.convert/2`).
 
+The `convert`, `convert-all`, and `inspect` reports use ordered JSON object keys,
+including nested objects, so reports can be diffed between runs. For the same inputs,
+options, and output paths, elapsed durations may differ. Compare reports from the same
+build and environment; build identity and conversion settings are included in reports.
+
 Sketch losses describe unresolved distance operands and ambiguous curve-only coincidences
 specifically, including dimension values that match neither the line nor its finite endpoint. Cosmetic thread blockers distinguish missing diameter/pitch from historical
 faces without input surface geometry. Unspecified modeled construction, when an annotation
