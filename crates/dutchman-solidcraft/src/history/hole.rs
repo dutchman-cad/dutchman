@@ -225,6 +225,9 @@ pub(crate) fn map(
             fields.insert("to".to_owned(), json!(to));
         }
     }
+    if through_all && out.pointer("/points/flip").and_then(Value::as_bool) == Some(true) {
+        report.push(Severity::Info, describe(feature), "This hole points away from the material and changes nothing");
+    }
     if let Some(note) = thread_note {
         report.push(Severity::Degraded, describe(feature), note);
     }
@@ -565,6 +568,30 @@ fn placement(
                     }
                     if let Some(entry) = face.entry.take() {
                         ctx.blends.push(entry.pending_at(direction, true, position));
+                    }
+                }
+                // A single spatial hole is loaded through SolidCraft's legacy Single
+                // placement, which mirrors an outward direction into the body. Use the
+                // sketch-point side control when the preceding body proves this is a no-op.
+                if definition.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
+                    && crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version)
+                {
+                    let normal = direction.map(|c| -c);
+                    let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+                        .into_iter()
+                        .min_by(|a, b| dot(*a, normal).abs().total_cmp(&dot(*b, normal).abs()))
+                        .ok_or("its direction is zero")?;
+                    let x = unit(cross(helper, normal)).ok_or("its direction is zero")?;
+                    let y = unit(cross(normal, x)).ok_or("its direction is zero")?;
+                    let entities = [json!({"id": "location", "construction": false,
+                        "geometry": {"kind": "point", "position": {"u": 0.0, "v": 0.0}}})];
+                    let (_, mapped) = synthesized(0, "Hole locations", (position, x, y), &entities)?;
+                    if material_side(feature, &mapped, ctx).is_some_and(|toward| dot(direction, toward) < -1e-9) {
+                        let id = ctx.id();
+                        let (sketch, mapped) = synthesized(id, "Hole locations", (position, x, y), &entities)?;
+                        let ids: Vec<_> = mapped.points.iter().skip(1).map(|(id, _)| id).collect();
+                        ctx.extra.push(sketch);
+                        return Ok((position, direction, Some(json!({"sketch": id, "ids": ids, "flip": true}))));
                     }
                 }
                 Ok((position, direction, None))
@@ -1720,6 +1747,22 @@ mod tests {
             out["points"],
             json!({"sketch": 7, "ids": ["p1"], "flip": true})
         );
+    }
+
+    #[test]
+    fn a_directed_through_all_hole_preserves_the_open_side() {
+        for (z, outward) in [(1.0, true), (-1.0, false)] {
+            let directed = hole(json!({"placements": [{"kind": "directed",
+                "position": {"x": 3.0, "y": 4.0, "z": 10.0},
+                "direction": {"x": 0.0, "y": 0.0, "z": z}}]}));
+            let out = mapped_on_box(&directed);
+            assert_eq!(out["direction"], json!([0.0, 0.0, z]));
+            if outward {
+                assert_eq!(out["points"]["flip"], true);
+            } else {
+                assert!(out.get("points").is_none());
+            }
+        }
     }
 
     #[test]

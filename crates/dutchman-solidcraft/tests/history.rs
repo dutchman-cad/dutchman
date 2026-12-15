@@ -29729,3 +29729,62 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
         assert_eq!(extrude["profiles"]["points"].as_array().unwrap().len(), 2);
     }
 }
+
+/// Synthetic CADIR: an unchanged captured box followed by an outward directed bore.
+#[test]
+fn directed_through_all_holes_respect_the_stated_side_of_a_box() {
+    let Some(cli) = solidcraft() else { return };
+    let version = "0.58.0".parse().unwrap();
+    for upward in [true, false] {
+        let base = drilled_cube(&[[5.0, 5.0]], [0.0, 0.0, 1.0]);
+        let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+        fn stretch(value: &mut Value) {
+            match value {
+                Value::Array(rows) => rows.iter_mut().for_each(stretch),
+                Value::Object(fields) => {
+                    for (key, value) in fields {
+                        if let Some(n) = value.as_f64().filter(|n| n.abs() > 1.0) {
+                            if key == "x" || key == "u" { *value = json!(n * 3.0); }
+                            if key == "y" || key == "v" { *value = json!(n * 2.0); }
+                        } else { stretch(value); }
+                    }
+                }
+                _ => {}
+            }
+        }
+        stretch(&mut wire["geometry"]);
+        stretch(&mut wire["model"]["sketch_entities"]);
+        wire["model"]["sketch_constraints"] = json!([]);
+        let op = &mut wire["model"]["features"][3]["definition"]["value"]["value"];
+        op.as_object_mut().unwrap().remove("profile");
+        op["placements"] = json!([{"kind": "directed",
+            "position": {"x": 15.0, "y": 10.0, "z": 10.0},
+            "direction": {"x": 0.0, "y": 0.0, "z": if upward { 1.0 } else { -1.0 }}}]);
+        let mut model = cube_model(&wire);
+        if upward {
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            let delta = cadmpeg_ir::design::evaluation::StateDelta {
+                records: serde_json::from_value(wire["geometry"].clone()).unwrap(),
+                ..Default::default()
+            };
+            wire["design"]["evaluations"] = json!([{
+                "id": "test:box:evaluation#extrude",
+                "scope": wire["design"]["scopes"][0]["definition"],
+                "of": {"kind": "state", "value": {"kind": "after", "value": {
+                    "kind": "feature", "value": wire["design"]["features"][1]["id"]}}},
+                "status": "current", "content": {"base": {"kind": "empty"},
+                    "delta": delta}
+            }]);
+            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+        }
+        let writer = SolidCraftWriter::new().target_version(Some(version))
+            .verification(if upward { Verification::With(cli.clone()) } else { Verification::Off });
+        let (bytes, report) = written_with(&model, &writer);
+        let measured = volumes(&cli, &bytes);
+        let expected = 6000.0 - if upward { 0.0 } else { std::f64::consts::PI * 2.25 * 10.0 };
+        assert!((measured[0] - expected).abs() < 1e-3, "{measured:?}: {report:?}");
+        if upward {
+            assert!(matches!(report.outcome().unwrap().check, Check::Verified), "{report:?}");
+        }
+    }
+}

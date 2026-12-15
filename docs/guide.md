@@ -144,6 +144,9 @@ every target down to SolidCraft 0.18.2. This preserves the geometry without a lo
 and to-face counterbores, countersinks, and chamfered entries retain their point on SolidCraft
 0.22.1 and newer; older targets retain the existing refusal and original geometry.
 
+On SolidCraft 0.54 and newer, a directed through-all hole that provably points away
+from the preceding body retains its open side and is reported as changing nothing.
+
 Holes ending at a proven earlier planar cap can retain both an entry countersink and
 a drill point. For Fusion Extents To, the cylindrical shoulder reaches the face and
 the tip extends beyond it. An unproven target still blocks body-building history.
