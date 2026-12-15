@@ -905,7 +905,10 @@ selecting among several input bodies is not supported yet. The original geometry
 Older targets keep the previous point-only representation.
 
 Shells require removed faces from their own historical input topology, a resolved
-thickness and inward or outward direction, and one earlier named body. A shell input-face
+thickness and inward, outward, or both-sided direction, and one earlier named body.
+The decoded `outward` flag states a one-sided direction; `mode: both_sides` states
+a symmetric wall whose total thickness is split across the original boundary.
+When neither field states a direction, the original geometry is kept. A shell input-face
 blocker means the source selection or historical boundary is not supported yet; final-body
 faces cannot establish which face existed before shelling.
 

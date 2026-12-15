@@ -502,3 +502,8 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The `shell_box` helper in `dutchman-solidcraft/tests/history.rs` constructs synthetic
+CADIR for a 30 × 20 × 10 mm box with an open top, using the unit-cube history
+helper and resized sketch and historical face coordinates. It tests inward,
+outward, both-sided, and unstated shell directions; no native file is copied.

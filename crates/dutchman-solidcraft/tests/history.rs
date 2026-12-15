@@ -21357,6 +21357,78 @@ fn shells_map_historical_input_faces_and_signed_direction() {
     }
 }
 
+/// Synthetic CADIR only: stretch the historical cube into a 30 x 20 x 10
+/// box and remove its top face. No native CAD bytes are involved.
+fn shell_box(outward: Option<bool>, mode: Option<&str>) -> Model {
+    let model = historical_shell(false);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    for entity in wire["model"]["sketch_entities"].as_array_mut().unwrap() {
+        for end in ["start", "end"] {
+            let point = &mut entity["geometry"][end];
+            point["u"] = json!(point["u"].as_f64().unwrap() * 3.0);
+            point["v"] = json!(point["v"].as_f64().unwrap() * 2.0);
+        }
+    }
+    wire["model"]["sketch_constraints"] = json!([]);
+    for edge in wire["model"]["feature_input_topologies"][0]["edge_geometry"]
+        .as_array_mut()
+        .unwrap()
+    {
+        for key in ["start", "end", "interior"] {
+            edge[key]["x"] = json!(edge[key]["x"].as_f64().unwrap() * 3.0);
+            edge[key]["y"] = json!(edge[key]["y"].as_f64().unwrap() * 2.0);
+        }
+    }
+    let shell = &mut wire["model"]["features"][2]["definition"]["value"]["value"];
+    shell["outward"] = json!(outward);
+    shell["mode"] = json!(mode);
+    Model {
+        ir: dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap(),
+        ..model
+    }
+}
+
+#[test]
+fn shells_resolve_stated_directions_on_a_rectangular_box() {
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    for (outward, mode, direction, expected) in [
+        (Some(false), None, "inside", 6000.0 - 28.0 * 18.0 * 9.0),
+        (Some(true), None, "outside", 32.0 * 22.0 * 11.0 - 6000.0),
+        (
+            None,
+            Some("both_sides"),
+            "both",
+            31.0 * 21.0 * 10.5 - 29.0 * 19.0 * 9.5,
+        ),
+    ] {
+        let model = shell_box(outward, mode);
+        let (document, report) = convert(&model, &writer);
+        let shell = document["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "shell")
+            .unwrap_or_else(|| panic!("{}", history_line(&report)));
+        assert_eq!(shell["direction"], direction);
+        assert_eq!(shell["thickness"], "1 mm");
+        if let Some(cli) = solidcraft() {
+            let got = volumes(&cli, &written_with(&model, &writer).0);
+            assert_eq!(got.len(), 1, "{direction}: {got:?}");
+            assert!(
+                (got[0] - expected).abs() < 1.0,
+                "{direction}: {got:?} vs {expected}"
+            );
+        }
+    }
+    let (document, report) = convert(&shell_box(None, None), &writer);
+    assert!(!document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "shell"));
+    assert!(history_line(&report).contains("its shell direction is not resolved"));
+}
+
 #[test]
 fn shells_require_their_own_historical_input_faces() {
     let model = historical_shell(false);
