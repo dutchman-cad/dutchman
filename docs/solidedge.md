@@ -122,5 +122,8 @@ refusal rather than being discarded.
 Sheet walls, contour flanges, and edge flanges may carry unread native option maps,
 including maps on referenced sheet rules. Dutchman reports that the options were not
 read and requires the rebuilt geometry to match the original before showing it.
-Source settings and constructions without this check retain their named refusals;
+Opaque source settings on these constructions and their referenced rules use the
+same check, with an Info note that counts unread keys without exposing values.
+Typed thickness, bend radius, neutral factor, relief, and side operands still must
+be supported and unambiguous. Constructions without this check retain their named refusals;
 cuts across bends and cuts normal to the flat remain unsupported.

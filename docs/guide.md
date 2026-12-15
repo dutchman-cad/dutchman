@@ -1937,3 +1937,8 @@ The rebuilt geometry must match the original in SolidCraft before it replaces th
 If verification is unavailable or disabled, the editable history stays hidden beside the
 visible original. Unsupported source settings and ambiguous loft controls still keep their
 named refusal.
+
+Sheet walls, contour flanges, and edge flanges can retain history with opaque
+source settings only after the rebuilt geometry matches the original. The Info
+loss `design-history/native-options-unread` reports the unread key count without
+values. Typed shape operands still require supported, unambiguous meanings.

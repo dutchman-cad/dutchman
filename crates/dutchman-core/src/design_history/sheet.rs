@@ -13,14 +13,24 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Result<(Value, Vec<String>), String> {
+    let source_settings = unread_source_settings(sheet, plan);
+    if source_settings > 0 && !checked_construction(sheet) {
+        return Err("sheet-metal source_settings are not supported yet; their construction has no established SolidCraft equivalent".into());
+    }
     let mut row = if sheet.pointer("/kind/kind").and_then(Value::as_str) == Some("flange") {
         flange(sheet, feature, plan, binder)?
     } else {
         operation(sheet, feature, sketches, binder, plan)?
     };
-    if unread_options(sheet, plan) {
+    if unread_options(sheet, plan) || source_settings > 0 {
         if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
             fields.insert("unread_sheet_options".into(), json!(true));
+            if source_settings > 0 {
+                fields.insert(
+                    "unread_source_settings_count".into(),
+                    json!(source_settings),
+                );
+            }
         }
     }
     let mut dependencies = Vec::new();
@@ -66,6 +76,27 @@ fn unread_options(sheet: &Value, plan: &Plan) -> bool {
         })
 }
 
+// NativeOption states value types, not codec-key semantics. Typed shape operands
+// still pass through their own checks before any opaque settings can be deferred.
+fn unread_source_settings(sheet: &Value, plan: &Plan) -> usize {
+    let count = |value: &Value| {
+        value
+            .get("source_settings")
+            .and_then(Value::as_object)
+            .map_or(0, |fields| fields.len())
+    };
+    let rule_count = sheet.pointer("/kind/value/rule").map_or(0, |rule| {
+        if let Some(id) = rule.as_str() {
+            super::json::rows(&plan.design, "sheet_metal_rules")
+                .find(|rule| text(rule, "id") == Some(id))
+                .map_or(0, count)
+        } else {
+            count(rule)
+        }
+    });
+    count(sheet).saturating_add(rule_count)
+}
+
 // Rules are operands, not opaque native settings. Keep unknown settings visible.
 fn rule(data: &Value, row: &mut Value, plan: &Plan, binder: &Binder<'_>) -> Result<(), String> {
     let Some(rule) = data.get("rule").filter(|v| !v.is_null()) else {
@@ -102,8 +133,9 @@ fn rule(data: &Value, row: &mut Value, plan: &Plan, binder: &Binder<'_>) -> Resu
                 "allowance",
                 "native_ref",
                 "native_options",
+                "source_settings",
             ],
-            &[("source_settings", "source settings")],
+            &[],
         )?;
         let bend = rule
             .get("bend")
@@ -164,8 +196,7 @@ fn operation(
 ) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
-        if key == "native_options"
-            && checked_construction(sheet)
+        if checked_construction(sheet)
             && sheet.get(key).is_some_and(Value::is_object)
         {
             continue;
@@ -462,8 +493,7 @@ fn profile(value: &Value) -> Result<Value, String> {
 fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Result<Value, String> {
     super::ops::refuse_stated(sheet, &["kind", "native_options", "source_settings"], &[])?;
     for key in ["native_options", "source_settings"] {
-        if key == "native_options"
-            && checked_construction(sheet)
+        if checked_construction(sheet)
             && sheet.get(key).is_some_and(Value::is_object)
         {
             continue;

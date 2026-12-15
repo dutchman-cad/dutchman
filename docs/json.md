@@ -2657,3 +2657,8 @@ Loft native-option maps also emit `design-history/native-options-unread` at info
 The subject names the loft, and the detail lists the option keys and states that rebuilt
 geometry requires verification. This note does not assert that verification succeeded;
 consult the conversion outcome. Without verification, the original remains visible.
+
+Sheet-metal source settings on walls, contour flanges, and edge flanges use the
+Info loss `design-history/native-options-unread`. Its detail counts unread keys
+on the feature and its rule without listing their values. The rebuilt geometry
+must match the original before the feature is kept live.

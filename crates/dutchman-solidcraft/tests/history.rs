@@ -30455,7 +30455,7 @@ fn sweep_targets_refuse_older_writers_and_unnamed_bodies() {
 
 #[test]
 fn sheet_option_maps_require_a_matching_rebuild() {
-    let model = design_cube(
+    let mut model = design_cube(
         vec![design_feature(
             1,
             "Tab",
@@ -30470,29 +30470,49 @@ fn sheet_option_maps_require_a_matching_rebuild() {
         &[(1, 1)],
         None,
     );
-    for difference in [false, true] {
-        let writer = if difference {
-            SolidCraftWriter::new()
-                .evaluator(std::sync::Arc::new(MeasuredReplayDifference("volume")))
-        } else {
-            SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default()))
-        };
-        let mut projection = Report::default();
-        let _ = dutchman_core::design_history::project(&model.ir, &mut projection);
-        assert!(
-            projection.losses().iter().any(|loss| {
-                loss.code.as_deref() == Some("design-history/native-options-unread")
-                    && loss.detail.contains("native options were not read")
-            }),
-            "{projection:?}"
-        );
-        let (document, report) = convert(&model, &writer);
-        let live = document["features"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|feature| feature["type"] == "sheet_base" && feature["suppressed"] != true);
-        assert_eq!(live, !difference, "{report:?}");
+    for map in ["native_options", "source_settings"] {
+        let mut wire = serde_json::to_value(&model.ir).unwrap();
+        let sheet = &mut wire["design"]["features"][0]["definition"]["operation"]["value"];
+        sheet["native_options"] = json!({});
+        sheet[map] = json!({"test:option": {"kind": "integer", "value": {"kind": "literal", "value": 1}}});
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        for difference in [false, true] {
+            let writer = if difference {
+                SolidCraftWriter::new()
+                    .evaluator(std::sync::Arc::new(MeasuredReplayDifference("volume")))
+            } else {
+                SolidCraftWriter::new().evaluator(std::sync::Arc::new(RecordedEvaluator::default()))
+            };
+            let mut projection = Report::default();
+            let _ = dutchman_core::design_history::project(&model.ir, &mut projection);
+            assert!(
+                projection.losses().iter().any(|loss| {
+                    loss.code.as_deref() == Some("design-history/native-options-unread")
+                        && loss.detail.contains(if map == "native_options" {
+                            "native options were not read"
+                        } else {
+                            "source settings were not read: 1 keys"
+                        })
+                }),
+                "{projection:?}"
+            );
+            if map == "source_settings" {
+                let note = projection
+                    .losses()
+                    .iter()
+                    .find(|loss| loss.detail.contains("source settings were not read"))
+                    .unwrap();
+                assert!(!note.detail.contains("test:option"));
+                assert!(!note.detail.contains("literal"));
+            }
+            let (document, report) = convert(&model, &writer);
+            let live = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|feature| feature["type"] == "sheet_base" && feature["suppressed"] != true);
+            assert_eq!(live, !difference, "{report:?}");
+        }
     }
 }
 
