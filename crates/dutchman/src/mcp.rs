@@ -1078,6 +1078,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn overwrite_schema_default_matches_mcp_docs() {
+        let listed = tools();
+        let docs = include_str!("../../../docs/mcp.md");
+        let row = docs
+            .lines()
+            .find(|line| line.starts_with("| `overwrite` |"))
+            .unwrap();
+        for name in ["convert", "convert_all"] {
+            let tool = listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|tool| tool["name"] == name)
+                .unwrap();
+            // Overwrite advertises its default in the schema description.
+            let description = tool["inputSchema"]["properties"]["overwrite"]["description"]
+                .as_str()
+                .unwrap();
+            let default = description
+                .split_once("(default ")
+                .unwrap()
+                .1
+                .split_once(')')
+                .unwrap()
+                .0;
+            assert_eq!(default, "false");
+            assert!(row.contains(&format!(
+                "(default {default} for both `convert` and `convert_all`)"
+            )));
+        }
+        assert!(row.contains("next free numbered name"));
+        assert!(row.contains("`name (2).sc`"));
+    }
+
+    #[test]
     fn orientation_options_are_advertised_validated_and_forwarded() {
         let listed = tools();
         for name in ["convert", "convert_all"] {

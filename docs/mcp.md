@@ -727,7 +727,7 @@ The formats report includes each reader's status and cadmpeg's published headlin
 | Argument | Type | Meaning |
 |---|---|---|
 | `input` | string | Absolute path of a native CAD file: `.f3d`, `.f3z`, `.ipt`, `.iam`, or `.sldprt` or `.FCStd`, or an OpenSCAD `.scad` script. |
-| `output` | string | Absolute path of the `.sc` file to write (`.solidcraft` and `.solvecraft` also work). An existing file is replaced, unless `overwrite` is false. |
+| `output` | string | Absolute path of the `.sc` file to write (`.solidcraft` and `.solvecraft` also work). By default, an existing file is kept and the design goes to the next free numbered name, such as `name (2).sc`; see `overwrite` below. |
 | `inputs` | array of strings, at least one | Absolute paths of files, and of folders to search (with their subfolders) for files Dutchman knows. |
 | `out_dir` | string | Absolute path of the folder for the designs, keeping paths relative to each input folder. Linked design companions stay beside each design. Created if missing; repeated runs reuse the same paths. |
 | `jobs` | integer, at least 1 | How many files to convert at once. Default: the machine's cores, at most 8. |
@@ -748,7 +748,7 @@ The formats report includes each reader's status and cadmpeg's published headlin
 | `verify_timeout` | integer, at least 1 | Seconds each SolidCraft check may run before the history is written unverified. Default 120. |
 | `stand_up` | boolean | Always rotate so +Y becomes SolidCraft's +Z axis (+90° about +X). By default a design is stood up only when its source states that it is Y-up. |
 | `no_stand_up` | boolean | Keep the file's axes and never rotate (the CLI's `--keep-axes`). |
-| `overwrite` | boolean | Replace an existing `.sc` file (default true). When false, an existing file is left alone and that file's conversion fails with "already exists". |
+| `overwrite` | boolean | Replace an existing design (default false for both `convert` and `convert_all`). By default, `convert` keeps an existing `output` file and chooses the next free numbered name, such as `name (2).sc`; `convert_all` does the same for designs in `out_dir`. The report gives the actual output path. An unedited, recognized conversion of the same input can be updated in place. Set `overwrite: true` to replace an existing design at the requested path. |
 | `project` | string | Absolute path of the project folder an assembly's part files are searched in when they are not at their stored paths. Default: the nearest folder above the assembly holding an Inventor `.ipj`, else two folders up; for `convert_all`, each folder given. See [Finding the part files](inventor.md#finding-the-part-files). |
 | `search` | array of strings | Absolute paths of more folders to search, with their subfolders, for part files the project folder does not hold. |
 
@@ -932,8 +932,10 @@ parameter edits, particularly named sketch constraint expressions and object-lab
   once it is complete. The server has no list of allowed folders: it can read and write
   wherever the account running it can. Point `output` and `out_dir` at a folder for converted
   designs, and check what your assistant asks for before you approve it.
-- **Existing files.** `convert` replaces an existing `output` file, and `convert_all`
-  replaces designs of the same name in `out_dir`. Use a fresh folder when that matters.
+- **Existing files.** `convert` and `convert_all` default to `overwrite: false`: they
+  keep existing designs and choose the next free numbered name, such as `name (2).sc`,
+  reporting the actual output path. An unedited, recognized conversion of the same input can be
+  updated in place. Set `overwrite: true` only when replacement is intended.
 - **Caps.** Input files over 1 GiB are refused before they are read. One `convert_all`
   converts at most 10,000 files and searches folders at most 32 levels deep. An assembly
   brings in at most 1,000 part files and 100,000 placements, nested at most 32 deep. Each

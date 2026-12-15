@@ -351,9 +351,12 @@ workers, reduced for dense parts or a large retained preparation queue.
   user decide what to share; suggest a small design they made themselves for the purpose.
 - **Use absolute paths.** Paths are on the machine running the server; a relative one is read
   against the server's working directory.
-- **Don't overwrite without asking.** `convert` replaces an existing output file and
-  `convert_all` replaces same-named designs in `out_dir`. Write to a new file or folder
-  (for example `converted/` next to the originals) unless the user said otherwise.
+- **Don't overwrite without asking.** `convert` and `convert_all` default to
+  `overwrite: false`. `convert` keeps an existing `output` file and chooses the next
+  free numbered name, such as `name (2).sc`; `convert_all` does the same for designs
+  in `out_dir`. Read the actual output path from the report. An unedited, recognized conversion
+  of the same input can be updated in place; use a fresh file or folder to keep it.
+  Set `overwrite: true` only after the user approves replacing existing designs.
 - **Say "convert", not "import".** The result is a SolidCraft design; the user's file is not
   changed.
 
