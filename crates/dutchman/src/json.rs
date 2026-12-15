@@ -2084,6 +2084,42 @@ mod tests {
     }
 
     #[test]
+    fn conversion_schema_matches_docs_and_has_changelog_entry() {
+        let docs = include_str!("../../../docs/json.md");
+        let documented_schema = docs
+            .lines()
+            .find_map(|line| line.strip_prefix("Current conversion report schema: `"))
+            .and_then(|line| line.strip_suffix("`."))
+            .expect("docs/json.md must declare the current conversion report schema");
+        assert_eq!(
+            CONVERT, documented_schema,
+            "Update docs/json.md with CONVERT"
+        );
+
+        let report = success(CONVERT, Value::Null, &Report::default());
+        assert_eq!(report["schema"], documented_schema);
+        let error = failure(CONVERT, Value::Null, "Could not read the input file.");
+        assert_eq!(error["schema"], documented_schema);
+
+        let changelog = docs
+            .split_once("### Conversion schema changelog\n")
+            .expect("docs/json.md must include the conversion schema changelog")
+            .1
+            .split("\n##")
+            .next()
+            .expect("schema changelog section");
+        let row_prefix = format!("| `{documented_schema}` | ");
+        assert!(
+            changelog.lines().any(|line| {
+                line.strip_prefix(&row_prefix)
+                    .and_then(|changes| changes.strip_suffix('|'))
+                    .is_some_and(|changes| !changes.trim().is_empty())
+            }),
+            "Add a changelog row for {documented_schema} in docs/json.md"
+        );
+    }
+
+    #[test]
     fn placement_counts_accumulate_and_keep_fallbacks_separate() {
         use dutchman_core::{PartPositionCounts, PartPositions};
         let mut report = Report::default();
