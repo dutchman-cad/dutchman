@@ -2298,8 +2298,7 @@ mod output_tests {
                 .unwrap();
             assert!(error.contains("--memory-limit"));
         }
-        let settings =
-            diagnose_settings(None, Some(0.0000015), ConvertOptions::default()).unwrap();
+        let settings = diagnose_settings(None, Some(0.0000015), ConvertOptions::default()).unwrap();
         assert_eq!(settings.memory_limit, Some(1500));
         // A ceiling above installed RAM does not reserve or allocate that memory.
         let settings = diagnose_settings(None, Some(1e10), ConvertOptions::default()).unwrap();

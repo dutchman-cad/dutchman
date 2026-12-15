@@ -1151,8 +1151,14 @@ mod tests {
             assert_eq!(error, "Choose memory_mb or memory_limit_mb, not both");
         }
         for (arguments, bytes) in [
-            (json!({"memory_mb": null, "memory_limit_mb": 1024}), 1024 << 20),
-            (json!({"memory_mb": 512, "memory_limit_mb": null}), 512 << 20),
+            (
+                json!({"memory_mb": null, "memory_limit_mb": 1024}),
+                1024 << 20,
+            ),
+            (
+                json!({"memory_mb": 512, "memory_limit_mb": null}),
+                512 << 20,
+            ),
         ] {
             let settings = diagnostic_settings(arguments.as_object().unwrap()).unwrap();
             assert_eq!(settings.memory_limit, Some(bytes));
@@ -1169,10 +1175,7 @@ mod tests {
             assert_eq!(settings.time_limit, std::time::Duration::from_secs(30));
             assert_eq!(settings.memory_limit, Some(512 << 20));
         }
-        for arguments in [
-            json!({"time_limit": u64::MAX}),
-            json!({"memory_mb": 255}),
-        ] {
+        for arguments in [json!({"time_limit": u64::MAX}), json!({"memory_mb": 255})] {
             assert!(diagnostic_settings(arguments.as_object().unwrap()).is_err());
         }
     }
