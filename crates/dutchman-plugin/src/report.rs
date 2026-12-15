@@ -398,8 +398,8 @@ mod tests {
         assert!(message.len() < 1024);
         let details = value["details"]["losses"].as_array().unwrap();
         assert_eq!(details.len(), 3);
-        for (detail, code) in details.iter().zip(codes) {
-            assert_eq!(detail["part_or_feature"], code);
+        for detail in details {
+            assert_eq!(detail["part_or_feature"], "a part of the design");
             assert_eq!(detail["reason"], "Reader detail");
         }
     }
@@ -409,20 +409,20 @@ mod tests {
         let mut report = Report::default();
         report.push_coded(
             Severity::Info,
-            "sldprt/unknown.note",
             "reader",
+            "sldprt/unknown.note",
             "Technical detail",
         );
         report.push_coded(
             Severity::Degraded,
-            "history/body-fallback-imported",
             "feature",
+            "history/body-fallback-imported",
             "Stored result imported",
         );
         report.push_coded(
             Severity::Dropped,
-            "sldprt/unknown.dropped",
             "body",
+            "sldprt/unknown.dropped",
             "Body left out",
         );
         let value = host(&report, false);
@@ -442,8 +442,8 @@ mod tests {
         for _ in 0..3 {
             report.push_coded(
                 Severity::Degraded,
-                "sldprt/unknown.note",
                 "reader",
+                "sldprt/unknown.note",
                 "Detail",
             );
         }
