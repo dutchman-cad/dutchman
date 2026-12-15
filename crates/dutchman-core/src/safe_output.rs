@@ -397,10 +397,33 @@ pub fn write_own_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     write_with_mode(path, true, false, Some(0o600), |file| file.write_all(bytes))
 }
 
+#[cfg(test)]
+type MidWriteHook = Option<Box<dyn FnOnce()>>;
+
+// Thread-local so parallel tests cannot pause an unrelated output. Absent from production.
+#[cfg(test)]
+thread_local! {
+    pub(crate) static MID_WRITE: std::cell::RefCell<MidWriteHook> = const { std::cell::RefCell::new(None) };
+}
+
 /// Writes `bytes` to exactly `path`, atomically (see [`write_with`]).
 pub fn write(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<()> {
     use std::io::Write as _;
-    write_with(path, replace, |file| file.write_all(bytes))
+    write_with(path, replace, |file| {
+        #[cfg(test)]
+        {
+            let (first, rest) = bytes.split_at(bytes.len() / 2);
+            file.write_all(first)?;
+            MID_WRITE.with(|slot| {
+                if let Some(pause) = slot.take() {
+                    pause();
+                }
+            });
+            file.write_all(rest)
+        }
+        #[cfg(not(test))]
+        file.write_all(bytes)
+    })
 }
 
 /// Writes `bytes` to `path`, which is replaced only when `replace` is set; otherwise to the
