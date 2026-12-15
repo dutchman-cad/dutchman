@@ -1405,7 +1405,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             match written {
                 Ok(log) if !json => eprintln!("dutchman: every loss, in full: {}", log.display()),
                 Ok(_) => {}
-                Err(err) => return log_failure(&log, &err),
+                Err(err) => log_failure(&log, &err),
             }
             if let Some(request) = anon {
                 let written =
@@ -1847,9 +1847,8 @@ fn share_failure(message: &str, as_json: bool) -> ExitCode {
     ExitCode::FAILURE
 }
 
-fn log_failure(path: &Path, error: &std::io::Error) -> ExitCode {
+fn log_failure(path: &Path, error: &std::io::Error) {
     eprintln!("dutchman: cannot write {}: {error}", path.display());
-    ExitCode::FAILURE
 }
 
 fn convert(
@@ -1895,7 +1894,7 @@ fn convert(
     if let Some(log) = log {
         let text = json::full_log(&report, &batch::line(&report));
         if let Err(err) = dutchman::write_file(log, text.as_bytes(), options.replace) {
-            return log_failure(log, &err);
+            log_failure(log, &err);
         }
     }
     if let Some(request) = anon {
@@ -2380,7 +2379,7 @@ mod output_tests {
                 assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
                 assert!(error.to_string().contains("disk is full"));
                 assert!(error.to_string().contains(&*output.to_string_lossy()));
-                assert_eq!(log_failure(&output, &error), ExitCode::FAILURE);
+                log_failure(&output, &error);
                 if existing {
                     assert_eq!(std::fs::read(&output).unwrap(), b"previous report");
                 } else {
@@ -2395,7 +2394,7 @@ mod output_tests {
     }
 
     #[test]
-    fn disk_full_during_convert_log_returns_failure_after_saving_design() {
+    fn disk_full_during_convert_log_preserves_conversion_exit_code() {
         let dir = tempfile::tempdir().unwrap();
         let input = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
@@ -2406,6 +2405,19 @@ mod output_tests {
             no_verify: true,
             ..ConvertOptions::default()
         };
+        let baseline = convert(
+            &input,
+            &dir.path().join("baseline.sc"),
+            &options,
+            false,
+            None,
+            None,
+            Output {
+                json: false,
+                verbose: false,
+                quiet: true,
+            },
+        );
         let code = dutchman_core::safe_output::with_write_failure(&log, 7, || {
             convert(
                 &input,
@@ -2421,10 +2433,11 @@ mod output_tests {
                 },
             )
         });
-        assert_eq!(code, ExitCode::FAILURE);
+        assert_eq!(baseline, ExitCode::SUCCESS);
+        assert_eq!(code, baseline);
         assert!(output.exists());
         assert!(!log.exists());
-        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 
     #[test]

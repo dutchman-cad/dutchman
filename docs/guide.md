@@ -1709,6 +1709,7 @@ rebuilt history are not labeled perfect; their detailed result cards remain avai
 
 When the disk fills while `convert` or `convert-all` writes a design, report, or
 log, the error names the output path and asks you to free space on that disk.
-The command returns exit code 1, including when a design was saved but its log
-could not be written. A failed write leaves no partial file under the final
-name and preserves any existing file there. Free space and run the command again.
+A design write failure returns exit code 1. A log write failure prints a warning
+on stderr and keeps the conversion's exit code: a successful conversion still
+returns 0. A failed write leaves no partial file under the final name and preserves
+any existing file there. Free space and run the command again.
