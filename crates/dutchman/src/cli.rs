@@ -2913,7 +2913,10 @@ mod command_line_docs_tests {
         let cli_docs = docs
             .replace("scripts/solidcraft-window.sh --print", "window script")
             .replace("--releases saved-releases.json", "saved release input")
-            .replace("dutchman print FILE --printer ID", "external print command");
+            .replace("dutchman print FILE --printer ID", "external print command")
+            // Other programs' options quoted in prose.
+            .replace("`cp -p`", "copy command")
+            .replace("`rsync -t`", "sync command");
         let documented_options = flags(&cli_docs);
         let missing: Vec<_> = options.difference(&documented_options).collect();
         let stale: Vec<_> = documented_options.difference(&options).collect();
