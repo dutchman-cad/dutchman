@@ -1893,6 +1893,17 @@ Each object in `files` has these fields, including nullable checks:
 | `solidcraft_notice` | Compatibility advisory string, or null when none applies. |
 | `history_replay` | Conversion verification status, or null when unavailable. |
 
+The top-level `schema` identifies this report, and `summary` is a fixed human-readable
+privacy and review reminder. File `check_status` is the diagnose status (`complete`,
+`read_failed`, or `running`), `unavailable` when no diagnose status exists, or
+`checkpoint_write_failed` when the private checkpoint could not be saved.
+`target_part` is nullable; null means no individual part was requested.
+The check names are `placement_checks`, `history_replay`, `step_comparison`, and
+`geometry_checks`; each is null when it was not run or no result was recorded.
+A placement check uses `status: checked`. An unavailable STEP or geometry comparison
+has `status: unavailable`, empty `parts`, and a fixed `reason` explaining recovery.
+Non-SolidCraft output leaves `geometry_checks` and `history_replay` null.
+
 Each doctor file also has nullable `completeness`, containing numeric `placed`,
 `placed_empty`, `placements`, and `left_out` (the number left out, without names or
 reasons). Empty placements add a finding with outcome `degraded`, stage `map`, kind
