@@ -118,3 +118,12 @@ provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-fa
 selector by identity or point: `flip` switches between the face facing most upward
 and the other face. A stated source reference face therefore retains a named
 refusal rather than being discarded.
+
+## Stored input edges
+
+When replaying fillets and chamfers from design history, Dutchman can reuse an
+edge from an earlier input state only with proof that the body stayed unchanged.
+Readable, complete, empty state deltas provide that proof. Any recorded change,
+including a name or placement change, breaks the proof; missing states do too.
+This check is conservative: a change to another body also prevents reuse.
+Existing edge checks and SolidCraft version requirements still apply.

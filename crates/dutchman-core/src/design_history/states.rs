@@ -15,7 +15,7 @@ use std::rc::Rc;
 
 use cadmpeg_core::decode::ResourceLimits;
 use cadmpeg_ir::design::container::Container;
-use cadmpeg_ir::design::evaluation::Evaluation;
+use cadmpeg_ir::design::evaluation::{Evaluation, StateBase, StateDelta};
 use cadmpeg_ir::design::ids::{ContainerId, FeatureId};
 use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
@@ -691,6 +691,44 @@ pub fn topology(ir: &CadIr, body: &StateBody) -> Option<Topology> {
 /// The most edges of a stored input state the projection samples.
 const SAMPLED_EDGES: usize = 2_000;
 
+/// A conservative writer identity: only completely empty deltas share it.
+/// StateDelta defines the complete difference, including names and placements.
+/// Treat changes to any body as a barrier rather than guessing topology ownership.
+fn unchanged_writer(index: &StateIndex<'_>, evaluation: &Evaluation) -> Option<String> {
+    let mut current = evaluation;
+    let mut seen = BTreeSet::new();
+    for _ in 0..SAMPLED_EDGES {
+        if !seen.insert(current.id.as_str())
+            || current.scope != evaluation.scope
+            || current.configuration != evaluation.configuration
+            || index
+                .ir
+                .design
+                .evaluations
+                .iter()
+                .filter(|e| e.id == current.id)
+                .count()
+                != 1
+        {
+            return None;
+        }
+        // A missing or unreadable state never supplies an unchanged-body proof.
+        index.resolve(current)?;
+        let content = current.content.as_ref()?;
+        if content.delta != StateDelta::default() {
+            return Some(current.id.as_str().to_owned());
+        }
+        match &content.base {
+            StateBase::Evaluation(id) => current = *index.evaluations.ids.get(id.as_str())?,
+            // Do not join independent current-state or empty roots.
+            StateBase::Current(_) | StateBase::Empty => {
+                return Some(current.id.as_str().to_owned());
+            }
+        }
+    }
+    None
+}
+
 /// The input topology of `feature` as the history mappers read it: the faces and edges of the
 /// state stored just before it, with each edge sampled and the faces beside it named. A face
 /// that borders an edge the projection cannot sample (a carrier other than a line or a circle)
@@ -858,11 +896,19 @@ fn input_topology_in(
         face_geometry.push(json!({"face": face, "surface": surface, "reversed": reversed}));
     }
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
+    let body_writers = unchanged_writer(index, evaluation)
+        .map(|writer| {
+            bodies
+                .keys()
+                .map(|body| json!({"body": body, "writer": writer}))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
     Some(json!({
         "id": if pinned.is_some() { format!("{feature}:{}:design-input", evaluation.id.as_str()) } else { format!("{feature}:design-input") }, "input_of": feature, "bodies": bodies.keys().collect::<Vec<_>>(),
         "faces": kept, "edges": edges, "edge_geometry": sampled, "entity_names": entity_names,
         "face_geometry": face_geometry, "face_owners": owners,
-        "body_writers": [], "vertices": [],
+        "body_writers": body_writers, "vertices": [],
     }))
 }
 

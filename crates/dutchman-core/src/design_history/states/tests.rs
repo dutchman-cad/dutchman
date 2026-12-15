@@ -461,3 +461,55 @@ fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
     future["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
     assert_eq!(projected_blend(future)["kind"], "native");
 }
+
+#[test]
+fn unchanged_writer_requires_complete_empty_deltas() {
+    use cadmpeg_ir::design::evaluation::{StateBase, StateDelta};
+
+    let mut ir = history(|earlier, nothing| {
+        let mut shared = state(2, 2, nothing);
+        shared["content"]["base"] = json!({
+            "kind": "evaluation", "value": "test:design:evaluation#1"
+        });
+        vec![state(1, 1, earlier), shared]
+    });
+    let writer = |ir: &CadIr, n: usize| {
+        super::unchanged_writer(&super::StateIndex::new(ir), &ir.design.evaluations[n])
+    };
+    assert_eq!(writer(&ir, 0), writer(&ir, 1));
+    let projected = input_topology(&ir, &feature_id(2)).unwrap();
+    assert_eq!(
+        projected["body_writers"][0]["writer"],
+        writer(&ir, 0).unwrap()
+    );
+
+    // A replaced body record is a barrier, even when its content compares equal.
+    let records = ir.design.evaluations[0]
+        .content
+        .as_ref()
+        .unwrap()
+        .delta
+        .records
+        .clone();
+    ir.design.evaluations[1].content.as_mut().unwrap().delta.records = records;
+    assert_ne!(writer(&ir, 0), writer(&ir, 1));
+
+    // Names and placements also break the proof without changing topology.
+    for field in ["names", "poses"] {
+        let mut delta = serde_json::to_value(StateDelta::default()).unwrap();
+        delta[field] = if field == "names" {
+            json!([[{"kind":"body","value":"synthetic:earlier:body#0"}, null]])
+        } else {
+            json!([[[], null]])
+        };
+        ir.design.evaluations[1].content.as_mut().unwrap().delta =
+            serde_json::from_value(delta).unwrap();
+        assert_ne!(writer(&ir, 0), writer(&ir, 1), "{field}");
+    }
+    ir.design.evaluations[1].content.as_mut().unwrap().delta = StateDelta::default();
+    ir.design.evaluations[0].content = None;
+    assert_eq!(writer(&ir, 1), None);
+    let id = ir.design.evaluations[1].id.clone();
+    ir.design.evaluations[1].content.as_mut().unwrap().base = StateBase::Evaluation(id);
+    assert_eq!(writer(&ir, 1), None);
+}
