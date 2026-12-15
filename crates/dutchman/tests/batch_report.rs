@@ -283,3 +283,54 @@ fn totals_keep_zero_categories_and_count_retained_outcomes() {
         assert!(csv.starts_with("Input path,Output path,Outcome,First reason\r\n"));
     }
 }
+
+/// Exercise the same summary writer as convert-all --batch-report without tying
+/// the Markdown contract to native decoding or an installed SolidCraft release.
+#[test]
+fn synthetic_folder_markdown_matches_golden() {
+    let folder = tempfile::tempdir().unwrap();
+    let sources = folder.path().join("sources");
+    let converted = folder.path().join("converted");
+    let mut full = report("converted", "history");
+    let mut partial = report("partial", "partial_history");
+    partial["history"]["features"] = json!([
+        {"status": "blocked", "reason": "Synthetic fillet is not supported yet."}
+    ]);
+    let mut unsupported = json!({
+        "schema": "dutchman.convert/1", "ok": false,
+        "error": {"message": "Synthetic design is not supported yet."}
+    });
+    // Deliberately save in reverse display order to cover deterministic sorting.
+    for (name, result) in [
+        ("unsupported", &mut unsupported),
+        ("partial", &mut partial),
+        ("converted", &mut full),
+    ] {
+        result["input"] = json!({"path": sources.join(format!("{name}.ipt"))});
+        if result["ok"] == true {
+            result["output"] = json!({"path": converted.join(format!("{name}.sc"))});
+        }
+        // Real saved reports carry timings. They must not leak into the summary.
+        result["timings"] = json!({"read_ms": 17, "write_ms": 29});
+        saved_report::save(&converted.join(format!("{name}.sc")), result).unwrap();
+    }
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .arg("batch-report")
+        .arg(&converted)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    let markdown =
+        std::fs::read_to_string(converted.join("dutchman-batch-report.md")).unwrap();
+    // Paths are normalized by the production writer to folder-relative names;
+    // timings are omitted. Normalize only the build-dependent identity line.
+    let identity = dutchman::identity::header(&json!({"results": [full, partial, unsupported]}));
+    let normalized = markdown
+        .strip_prefix(&format!("{identity}\n"))
+        .unwrap();
+    assert_eq!(normalized, include_str!("fixtures/batch-report.md"));
+}
