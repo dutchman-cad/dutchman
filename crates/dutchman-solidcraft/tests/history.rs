@@ -1843,6 +1843,47 @@ fn an_unused_joint_origin_does_not_stop_later_body_history() {
         .any(|f| f["type"] == "extrude"));
 }
 
+/// Use the existing non-geometric Canvas path rather than inventing light/camera state.
+#[test]
+fn leading_non_geometric_items_do_not_stop_sketch_and_extrude_history() {
+    use dutchman_core::FeatureStatus::{Mapped, NotNeeded};
+
+    let mut model = cube_with_history(10.0, first_profile(), None);
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    let (expected, _) = convert(&model, &writer);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    for feature in features.iter_mut() {
+        feature["ordinal"] = json!(feature["ordinal"].as_u64().unwrap() + 2);
+    }
+    for ordinal in (0..2).rev() {
+        features.insert(
+            0,
+            json!({
+                "id": format!("f3d:model:feature#reference{ordinal}"), "ordinal": ordinal,
+                "name": format!("Reference {ordinal}"), "suppressed": false,
+                "definition": {"kind": "operation", "value": {"kind": "native",
+                    "value": {"kind": "Canvas", "parameters": {}}}},
+                "dependencies": [], "outputs": [], "source_properties": {}, "source_content": [],
+            }),
+        );
+    }
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let (document, report) = convert(&model, &writer);
+    let outcome = report.outcome().unwrap();
+    assert_eq!(
+        outcome.features.iter().map(|f| f.status).collect::<Vec<_>>(),
+        [NotNeeded, NotNeeded, Mapped, Mapped]
+    );
+    assert_eq!(outcome.features[2].kind, "sketch");
+    assert_eq!(outcome.features[3].kind, "extrude");
+    assert_eq!(
+        history_line(&report),
+        "2 of 2 features rebuilt; unverified: verification turned off"
+    );
+    assert_eq!(document, expected);
+}
+
 #[test]
 fn a_sketch_and_extrude_history_is_written() {
     let model = cube_with_history(10.0, first_profile(), None);

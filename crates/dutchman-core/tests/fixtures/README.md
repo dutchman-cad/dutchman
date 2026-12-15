@@ -502,3 +502,9 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The leading non-geometric history regression in `dutchman-solidcraft/tests/history.rs`
+constructs CADIR in code from `cadmpeg_ir::examples::unit_cube`, with two native
+`Canvas` reference items before the synthetic square sketch and extrusion. It uses
+the existing `not_needed` path without introducing light or camera state. No native
+file or private design is used.
