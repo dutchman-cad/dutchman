@@ -300,6 +300,23 @@ pub fn with_checked<T>(path: &Path, checked: Option<&CheckedOutput>, run: impl F
     run()
 }
 
+/// Refuses an existing read-only output, including when the directory permits replacement.
+/// Missing outputs are allowed; other metadata errors retain their original cause.
+pub fn check_writable(path: &Path) -> std::io::Result<()> {
+    match std::fs::metadata(path) {
+        Ok(metadata) if metadata.permissions().readonly() => Err(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            format!(
+                "{}: the file is read-only; make it writable or choose another output",
+                path.display()
+            ),
+        )),
+        Ok(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 /// Fills a new temporary file beside `path` with `fill`, syncs it, and moves it to `path`:
 /// over what is there when `replace` is set (atomically), else only if nothing is there
 /// ([`std::io::ErrorKind::AlreadyExists`] otherwise). The temporary file is removed on any
@@ -338,6 +355,7 @@ fn write_unrecorded(
     private: Option<u32>,
     fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
+    check_writable(path)?;
     let parent = path
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -371,6 +389,7 @@ fn write_unrecorded(
     }
     temporary.as_file().sync_all()?;
     let _publication = PENDING.lock().unwrap_or_else(|error| error.into_inner());
+    check_writable(path)?;
     if replace && !retire_old {
         return temporary.persist(path).map(drop).map_err(|e| e.error);
     }
@@ -747,5 +766,32 @@ mod absent_output_contract {
         .is_err());
         assert!(!output.exists());
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+}
+
+#[cfg(all(test, unix))]
+mod readonly_tests {
+    #[test]
+    fn readonly_mode_prevents_atomic_replacement() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("synthetic.sc");
+        std::fs::write(&path, b"original").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o444)).unwrap();
+        for replace in [false, true] {
+            let error = super::write(&path, b"converted", replace).unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::PermissionDenied);
+            assert!(error.to_string().contains("read-only"));
+            assert_eq!(std::fs::read(&path).unwrap(), b"original");
+            assert_eq!(
+                std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+                0o444
+            );
+            assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+        }
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::write(&path, b"converted", true).unwrap();
+        assert_eq!(std::fs::read(&path).unwrap(), b"converted");
     }
 }

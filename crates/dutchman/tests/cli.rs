@@ -1121,6 +1121,36 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
     assert!(!stderr.contains("--verbose prints"), "{stderr}");
 }
 
+#[cfg(unix)]
+#[test]
+fn converting_onto_a_readonly_output_refuses_with_or_without_replace() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("readonly.sc");
+    std::fs::write(&output, b"SENTINEL").unwrap();
+    std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let cube = fixture("synthetic_cube.ipt");
+    for replace in [false, true] {
+        let mut args = vec!["convert", "--no-verify", &cube, output.to_str().unwrap()];
+        if replace {
+            args.push("--replace");
+        }
+        let out = dutchman(&args);
+        assert!(!out.status.success(), "{out:?}");
+        let error = String::from_utf8_lossy(&out.stderr);
+        assert!(error.contains("read-only"), "{error}");
+        assert!(error.contains(output.to_str().unwrap()), "{error}");
+        assert_eq!(std::fs::read(&output).unwrap(), b"SENTINEL");
+        assert_eq!(
+            std::fs::metadata(&output).unwrap().permissions().mode() & 0o777,
+            0o444
+        );
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+    std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
 #[test]
 fn an_existing_design_is_never_replaced() {
     let dir = std::env::temp_dir().join(format!("dutchman-noclobber-{}", std::process::id()));

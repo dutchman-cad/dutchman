@@ -242,6 +242,10 @@ pub fn slot(output: &Path, input: &Path) -> Slot {
 /// else the next free numbered name (a numbered design made from `input` is taken again too, so
 /// converting twice does not pile up copies). With `replace` set, `output` is always used.
 pub fn place(input: &Path, output: &Path, replace: bool) -> (std::path::PathBuf, bool) {
+    if dutchman_core::safe_output::check_writable(output).is_err() {
+        // Keep the requested path so conversion reports its permission error.
+        return (output.to_path_buf(), replace);
+    }
     if replace {
         return (output.to_path_buf(), true);
     }
