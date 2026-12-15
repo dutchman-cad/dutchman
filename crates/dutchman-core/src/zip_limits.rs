@@ -25,7 +25,8 @@ pub(crate) fn open<R: Read + Seek>(
     mut file: R,
     max_members: usize,
 ) -> Result<zip::ZipArchive<R>, Refusal> {
-    let (members, bytes, offset, length) = archive_directory(&mut file).ok_or(Refusal::Unreadable)?;
+    let (members, bytes, offset, length) =
+        archive_directory(&mut file).ok_or(Refusal::Unreadable)?;
     if members > max_members as u64 {
         return Err(Refusal::Members);
     }

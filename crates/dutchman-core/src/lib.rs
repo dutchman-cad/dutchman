@@ -27,7 +27,6 @@ pub mod estimate;
 mod export_folder;
 mod format;
 mod fusion_archive;
-mod zip_limits;
 mod hidden;
 mod input_edges;
 #[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
@@ -61,6 +60,7 @@ mod source_version;
 mod test_products;
 pub mod time;
 mod up_axis;
+mod zip_limits;
 pub use module::{BoardBodies, BoardMask, CopperLayers};
 pub use part_positions::{PartPositionCounts, PartPositions, PlacementAssumption};
 pub use refusal::{

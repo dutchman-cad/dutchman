@@ -262,9 +262,7 @@ mod directory_limit_tests {
     fn refuses_huge_directory_before_allocating_members() {
         let folder = tempfile::tempdir().unwrap();
         let path = folder.path().join("synthetic.tools");
-        for (members, size, message) in
-            [(60_000, 0, "member count"), (0, u32::MAX, "16 MiB")]
-        {
+        for (members, size, message) in [(60_000, 0, "member count"), (0, u32::MAX, "16 MiB")] {
             let bytes = crate::zip_limits::declared_directory(members, size);
             assert_eq!(bytes.len(), 22);
             std::fs::write(&path, bytes).unwrap();

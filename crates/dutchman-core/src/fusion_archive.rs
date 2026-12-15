@@ -240,7 +240,8 @@ fn linked_designs(bytes: &[u8]) -> usize {
 pub(crate) fn missing_geometry(bytes: &[u8]) -> Option<String> {
     match open(bytes) {
         Err(
-            error @ (crate::zip_limits::Refusal::Members | crate::zip_limits::Refusal::DirectorySize),
+            error @ (crate::zip_limits::Refusal::Members
+            | crate::zip_limits::Refusal::DirectorySize),
         ) => {
             return Some(format!("Fusion archive: {error}"));
         }
@@ -282,7 +283,12 @@ mod tests {
     #[test]
     fn refuses_huge_directory_before_allocating_members() {
         for (members, size, refusal, message) in [
-            (60_000, 0, crate::zip_limits::Refusal::Members, "member count"),
+            (
+                60_000,
+                0,
+                crate::zip_limits::Refusal::Members,
+                "member count",
+            ),
             (
                 0,
                 u32::MAX,

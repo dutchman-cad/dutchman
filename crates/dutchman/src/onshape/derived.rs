@@ -164,10 +164,9 @@ mod directory_limit_tests {
     #[test]
     fn refuses_huge_directory_count() {
         let bytes = crate::choices::huge_directory_count();
-        assert!(crate::choices::checked_archive(
-            std::io::Cursor::new(bytes),
-            MAX_READER_MEMBERS,
-        )
-        .is_err());
+        assert!(
+            crate::choices::checked_archive(std::io::Cursor::new(bytes), MAX_READER_MEMBERS,)
+                .is_err()
+        );
     }
 }

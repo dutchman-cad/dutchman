@@ -651,7 +651,8 @@ fn archive_without(input: &Path, design: &str) -> Option<(tempfile::TempDir, Pat
 /// Writes the zip `input` to `out` without its entry `name`, copying every other entry as it
 /// is stored (nothing is decompressed). Whether `name` was there.
 pub(crate) fn without_entry(input: &Path, name: &str, out: &Path) -> zip::result::ZipResult<bool> {
-    let mut source = crate::choices::checked_archive(std::fs::File::open(input)?, MAX_READER_MEMBERS)?;
+    let mut source =
+        crate::choices::checked_archive(std::fs::File::open(input)?, MAX_READER_MEMBERS)?;
     let mut writer = zip::ZipWriter::new(std::fs::File::create(out)?);
     let mut found = false;
     for index in 0..source.len() {
@@ -747,11 +748,9 @@ pub(crate) fn mark_left_out(
 /// their paths in the archive; empty when it has none or it cannot be read.
 fn users_of(input: &Path, design: &str) -> Vec<String> {
     let read = || -> Option<Value> {
-        let mut archive = crate::choices::checked_archive(
-            std::fs::File::open(input).ok()?,
-            MAX_READER_MEMBERS,
-        )
-        .ok()?;
+        let mut archive =
+            crate::choices::checked_archive(std::fs::File::open(input).ok()?, MAX_READER_MEMBERS)
+                .ok()?;
         let entry = archive.by_name("DesignDescription.json").ok()?;
         let mut text = String::new();
         entry.take(16 << 20).read_to_string(&mut text).ok()?;
