@@ -442,6 +442,30 @@ impl<'a> StateIndex<'a> {
             local
         }
     }
+    /// A unique join witnessed by adjacent stored states: one body gains faces
+    /// while retaining an earlier face, and every other body's face inventory stays put.
+    pub(super) fn unique_join(&self, feature: &str) -> Option<String> {
+        let place = self.outputs.places.get(feature)?;
+        let (_, before, input) = bodies(self, place.scope, &place.before)?;
+        let (_, after, output) = bodies(self, place.scope, &place.after)?;
+        if before.is_empty() || !before.keys().eq(after.keys()) {
+            return None;
+        }
+        let mut target = None;
+        for id in before.keys() {
+            let old = faces(&input, id);
+            let new = faces(&output, id);
+            if old == new {
+                continue;
+            }
+            if target.is_some() || old.is_disjoint(&new) || new.difference(&old).next().is_none() {
+                return None;
+            }
+            target = Some(id.clone());
+        }
+        target
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;

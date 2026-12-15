@@ -949,7 +949,10 @@ faces cannot establish which face existed before shelling.
 A body made by a new-body feature is named from the source; when the source leaves it
 unnamed, it is named "Body 1", "Body 2" and so on (the first number not yet taken), so later
 features can still target it. An extrude stored as a join before any feature has built a
-body makes that first body. On SolidCraft 0.50 or newer, a through-all cut can also use
+body makes that first body. An unread join can also use adjacent recorded body states
+when exactly one existing body gains faces and retains an earlier face, while the
+other bodies keep their face inventories. Missing states or changes to two bodies
+keep the refusal. On SolidCraft 0.50 or newer, a through-all cut can also use
 an earlier body named by its unique captured feature result, even without a final-model
 output ID. Missing or ambiguous captured identities do not supply a name. A through-all
 cut is `blocked` before replay if no earlier mapped feature supplied a usable body name,

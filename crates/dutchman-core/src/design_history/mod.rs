@@ -336,6 +336,12 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
         .filter(|id| outputs_index.has_current_input(id))
         .cloned()
         .collect();
+    plan.proven_joins = plan
+        .order
+        .members
+        .iter()
+        .filter_map(|id| outputs_index.unique_join(id).map(|body| (id.clone(), body)))
+        .collect();
     // The faces and edges a pick can only name in the state just before its feature.
     plan.input_topologies = plan
         .order
@@ -563,6 +569,7 @@ struct Plan {
     design: Value,
     spatial_profiles: spatial_profiles::Profiles,
     input_topologies: Vec<Value>,
+    proven_joins: BTreeMap<String, String>,
     datum_inputs: BTreeSet<String>,
     unevaluated_blends: BTreeSet<String>,
     result_topologies: Vec<Value>,
@@ -652,6 +659,7 @@ impl Plan {
             design: design.clone(),
             spatial_profiles: spatial_profiles::Profiles::new(design),
             input_topologies: Vec::new(),
+            proven_joins: BTreeMap::new(),
             datum_inputs: BTreeSet::new(),
             unevaluated_blends: BTreeSet::new(),
             result_topologies: Vec::new(),

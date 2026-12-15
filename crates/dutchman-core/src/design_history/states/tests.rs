@@ -461,3 +461,55 @@ fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
     future["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
     assert_eq!(projected_blend(future)["kind"], "native");
 }
+
+#[test]
+fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
+    // Synthetic cube topology only. A retained face and an added face witness
+    // the joined body; an independent renamed cube must remain untouched.
+    for (two_bodies, touch_both) in [(false, false), (true, false), (true, true)] {
+        let ir = history(|earlier, _| {
+            let mut before = earlier.clone();
+            if two_bodies {
+                let second: Value = serde_json::from_str(
+                    &earlier.to_string().replace("synthetic:earlier:", "synthetic:second:"),
+                )
+                .unwrap();
+                for (arena, rows) in second.as_object().unwrap() {
+                    before[arena]
+                        .as_array_mut()
+                        .unwrap()
+                        .extend(rows.as_array().unwrap().clone());
+                }
+            }
+            let mut after = before.clone();
+            let faces = after["faces"].as_array_mut().unwrap();
+            let mut added = faces[0].clone();
+            added["id"] = json!("synthetic:joined:face#1");
+            faces.push(added);
+            if touch_both {
+                let mut added = faces
+                    .iter()
+                    .find(|face| {
+                        face["id"]
+                            .as_str()
+                            .unwrap()
+                            .starts_with("synthetic:second:")
+                    })
+                    .unwrap()
+                    .clone();
+                added["id"] = json!("synthetic:joined:face#2");
+                faces.push(added);
+            }
+            vec![state(1, 1, &before), state(2, 2, &after)]
+        });
+        let target = super::StateIndex::new(&ir).unique_join(&feature_id(2));
+        assert_eq!(
+            target.as_deref(),
+            if touch_both {
+                None
+            } else {
+                Some("synthetic:earlier:body#0")
+            }
+        );
+    }
+}
