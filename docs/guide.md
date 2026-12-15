@@ -1478,7 +1478,7 @@ record lookup rules.
 
 If the file cannot be read as a SolidCraft design, check its location, read permissions,
 and that it was saved as a design in SolidCraft, then send it again. If its container
-format is not supported yet, update Dutchman and send the design again. Paths with
+format is not supported yet, update Dutchman, and then send the design again. Paths with
 spaces and non-ASCII characters are supported.
 
 Dutchman Sync follows the app's Day, Night, or System appearance. An explicit app
