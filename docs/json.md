@@ -1119,7 +1119,8 @@ On Windows, batch output names use a stable safe spelling: replace `: * ? " < > 
 and control characters with `_`, remove trailing dots and spaces from the stem,
 and insert `_` after a reserved device name (`CON.sc` becomes `CON_.sc`, including
 names such as `NUL` and `COM1`). An empty stem becomes `_`. Safe names keep their
-spelling. On Linux and macOS, input-derived names keep their original spelling.
+spelling. Linux and macOS apply the same rules for trailing dots, trailing spaces, and
+device names, and keep the characters only Windows forbids.
 Collisions use the existing numbered-name policy. Each affected batch
 conversion report records the original path in `output.requested_path` and explains
 the change in `output.note`, alongside the actual `output.path`.
