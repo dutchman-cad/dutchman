@@ -2657,8 +2657,19 @@ to an enum is compatible only when that enum is explicitly documented as open
 and readers are instructed to handle unknown values. Existing enum values keep
 their meanings. No blanket promise that all enums are open is implied.
 
-`version --json` returns build identity (`version`, `commit`), `report_schemas`
-as an array of strings, and `formats` as an array of format descriptor objects.
+`dutchman version --json` returns one object with these fields:
+
+| Field | JSON type | Meaning |
+| --- | --- | --- |
+| `version` | string | Dutchman build version, including any release suffix; the same version printed by `dutchman --version` and `dutchman version`. |
+| `commit` | string | First seven characters of the build commit, or `unknown` when unavailable; also printed in parentheses by `dutchman version`. |
+| `report_schemas` | array of strings | Report schema identifiers advertised by this build. |
+| `formats` | array of objects | The same format descriptors as the `formats` field of `dutchman formats --json`. |
+
+`dutchman --version` prints `dutchman <version>` followed by a newline.
+`dutchman version` prints `dutchman <version> (<commit>)` followed by a newline.
+The name appears in text only. These outputs do not include a cadmpeg pin,
+SolidCraft targets, or a build profile.
 CLI partial outputs now use exit 3; their existing JSON shape is unchanged.
 
 SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk to curved
