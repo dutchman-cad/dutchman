@@ -2021,7 +2021,10 @@ mod tests {
         assert_eq!(first_losses, second_losses);
         assert_eq!(first, second);
         assert_eq!(listed_losses(&first, true), listed_losses(&second, true));
-        assert_eq!(full_log(&first, "converted"), full_log(&second, "converted"));
+        assert_eq!(
+            full_log(&first, "converted"),
+            full_log(&second, "converted")
+        );
     }
 
     #[test]
@@ -2526,7 +2529,10 @@ mod tests {
                 assert_eq!(line.split_whitespace().count(), 1, "{line}");
             }
         }
-        assert_eq!(wrap_report("  café stays here\n\n"), "  café stays here\n\n");
+        assert_eq!(
+            wrap_report("  café stays here\n\n"),
+            "  café stays here\n\n"
+        );
         let unicode_prose = "é ".repeat(60);
         let wrapped = wrap_report(&unicode_prose);
         assert_eq!(wrapped.lines().next().unwrap().chars().count(), 79);
@@ -2574,7 +2580,10 @@ mod tests {
         );
         assert!(log.contains("\nbase.ipt: history flattened"), "{log}");
         assert!(
-            log.split_whitespace().collect::<Vec<_>>().join(" ").contains(
+            log.split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+                .contains(
                 "Degraded: base.ipt: f3d/material.not-transferred: Materials were not transferred."
             ),
             "{log}"
