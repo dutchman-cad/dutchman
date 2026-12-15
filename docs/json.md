@@ -2268,7 +2268,8 @@ The Markdown and CSV files are named `dutchman-batch-report.md` and
 `dutchman-batch-report.csv`. Columns are Input path, Output path, Outcome, and
 First reason. Directly below the Markdown heading, a totals line counts all
 files and each of the four outcomes, including zero categories, using “1 file”
-for a single file. CSV contains only its header and one row per file.
+for a single file. After the build identity line, CSV contains only its column
+header and one row per file.
 Inputs are relative to their common parent; outputs beneath the
 output folder are relative to that folder. Output paths elsewhere remain as
 recorded. A failed file without an output path has an empty cell. Rows sort by
@@ -2276,6 +2277,22 @@ input path. Full history and Geometry only describe the retained mode; they do
 not add a verification claim. Partial N of M uses `history.rebuilt` and
 `history.needing`, falling back to `history.mapped` and `history.total` for older
 reports. Flattened verification always gives Geometry only.
+
+There is no `batch-report --json` form. The CSV starts with the build identity
+line (version, commit, SolidCraft target, OS, and architecture), followed by these
+four columns in order:
+
+| Column | Value |
+|---|---|
+| Input path | `input.path`, relative to the common input parent. |
+| Output path | `output.path`, relative to the output folder when beneath it; empty when absent. |
+| Outcome | Full history, Partial N of M, Geometry only, or Failed, as described above. |
+| First reason | The first applicable explanation, using the precedence below; empty when absent. |
+
+CSV records end with CRLF. Every data cell is double-quoted, embedded quotes
+are doubled, and line breaks inside cells are preserved. The header cells are
+unquoted. The synthetic CSV golden and its refresh instructions live in
+`crates/dutchman/tests/batch_report/README.md`.
 
 First reason uses the failure message, otherwise the first `blocked` or
 `left_out` feature reason, excluding downstream notes (including “after the
