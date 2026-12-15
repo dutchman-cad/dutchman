@@ -10164,3 +10164,46 @@ fn sync_window_german_screenshots() {
             .unwrap();
     }
 }
+
+/// Copy the conversion's full text, including notes hidden in the panel, through egui's
+/// clipboard output hook. Convert the same synthetic design with the CLI for comparison.
+#[test]
+fn copy_report_matches_convert_text_report() {
+    let (mut harness, work) = ai_result_card(ThemePreference::Light);
+    let row = &harness.state().rows()[0];
+    let log = work.path().join("convert.txt");
+    assert_eq!(
+        dutchman::cli::run(vec![
+            "dutchman".into(),
+            "convert".into(),
+            row.input.clone().into_os_string(),
+            row.output.as_ref().unwrap().clone().into_os_string(),
+            "--no-verify".into(),
+            "--replace".into(),
+            "--log".into(),
+            log.clone().into_os_string(),
+        ]),
+        std::process::ExitCode::SUCCESS,
+    );
+    let heading = "Is there a problem? Is something missing?";
+    harness.get_by_label(heading).scroll_to_me();
+    harness.run_steps(8);
+    let pos = harness.get_by_label(heading).rect().center();
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    harness.run_steps(2);
+    harness.get_by_label("Copy report").click_accesskit();
+    harness.step();
+    assert_eq!(
+        copied_texts(&harness),
+        vec![std::fs::read_to_string(log).unwrap()]
+    );
+}

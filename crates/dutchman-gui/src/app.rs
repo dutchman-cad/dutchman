@@ -5668,15 +5668,33 @@ impl App {
     /// The full report panel in the narrow page, reached by scrolling or the pinned bar.
     /// Numbered steps lead to Discord, with GitHub as the backup and rarer tools under More.
     fn report_panel(&mut self, ui: &mut egui::Ui, view: &present::RunView) {
-        self.report_heading(ui);
+        self.report_heading(ui, view);
         self.report_panel_body(ui, view);
     }
 
-    fn report_heading(&mut self, ui: &mut egui::Ui) {
+    fn report_heading(&mut self, ui: &mut egui::Ui, view: &present::RunView) {
         let p = *theme::palette(ui);
         let question =
             crate::i18n::text(self.report_locale, crate::i18n::Text::ReportPanelQuestion);
         let heading = ui.label(RichText::new(question).heading().color(p.ink));
+        let report = self
+            .report_index(view)
+            .and_then(|index| self.rows.get(index))
+            .and_then(|row| row.report.as_ref());
+        heading.context_menu(|ui| {
+            if ui
+                .add_enabled(report.is_some(), egui::Button::new("Copy report"))
+                .clicked()
+            {
+                if let Some(report) = report {
+                    ui.ctx().copy_text(dutchman::json::full_log(
+                        report,
+                        &dutchman::batch::line(report),
+                    ));
+                }
+                ui.close();
+            }
+        });
         self.report_heading_visible = ui.clip_rect().intersects(heading.rect);
         if std::mem::take(&mut self.reveal_report) {
             heading.scroll_to_me(Some(Align::Min));

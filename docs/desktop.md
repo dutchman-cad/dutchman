@@ -868,3 +868,8 @@ post-conversion offer in English and German at 1280×800, in Day and Night theme
 Its artifacts include side-by-side language comparisons for checking text fit.
 
 Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.64. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, choose **Match installed SolidCraft (0.60 if none is found)** in the **Target SolidCraft** selector. An installed release older than the selected target gets a warning to update or choose an older target.
+
+Right-click the report panel's heading and choose **Copy report** to copy the selected
+file's complete text report, including all loss notes. This is the same text that
+`dutchman convert --log FILE` writes. Reports can contain private file names and paths;
+review the text before sharing it.
