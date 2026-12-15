@@ -1445,6 +1445,21 @@ The invitation appears once for programs with `ok: false`, `verification.status:
 or `history.mapped < history.total`, except IGES and circuit boards, and offers test-file recipes at
 <https://dutchmancad.xyz/fixtures/> and private help in Discord.
 
+### Fields that vary by build
+
+The listing describes the build and machine it runs on, so two installs can print different
+`formats --json` for the same release. Only these fields differ; every other field, and the
+order of `formats`, is the same everywhere:
+
+| Row | Fields | Why |
+|---|---|---|
+| `module_board` (circuit boards) | `status`, `converts` | Boards are read by the optional electronics module (`dutchman-electronics`). With it next to `dutchman`, in the per-user modules folder, or on `PATH`, `status` is `converts` and `converts` describes the placed parts and board layers. Without it, `status` is `not_supported`. `extensions` stays the fixed fallback list, so it does not vary. |
+| `freecad_document` | `status`, `converts` | A build made without the `freecad` feature leaves FreeCAD documents out: `status` is `not_supported` and `converts` says the build left them out. Release builds include them. |
+
+`level` comes from the cadmpeg release a build links, so builds of different releases can
+publish different levels. Consumers should treat the `module_board` and `freecad_document`
+`status` as a statement about this install, not about the format.
+
 ## `dutchman.inspect/1`
 
 The same fields as `convert` except `output` (with `completeness` for an assembly), plus
