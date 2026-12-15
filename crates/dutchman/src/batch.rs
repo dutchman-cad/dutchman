@@ -409,9 +409,16 @@ fn convert_all_prepared(
     let fresh: Mutex<Vec<Option<Value>>> = Mutex::new(vec![None; pending.len()]);
     let journal_error: Mutex<Option<String>> = Mutex::new(None);
     let journal_lock = Mutex::new(journal.take());
-    let progress = BatchProgress::new(work.len());
+    // Discovery has already resolved skipped inputs and planning failures. Include
+    // them as completed work so progress and the final report count the same files.
+    let resolved = skipped.saturating_add(problems.len());
+    let progress = BatchProgress::new(work.len().saturating_add(resolved));
     if let Ok(mut states) = progress.states.lock() {
-        for &index in &skip {
+        for index in skip
+            .iter()
+            .copied()
+            .chain(work.len()..work.len().saturating_add(resolved))
+        {
             if let Some(state) = states.get_mut(index) {
                 state.0 = 1_000_000;
                 state.1 = true;
