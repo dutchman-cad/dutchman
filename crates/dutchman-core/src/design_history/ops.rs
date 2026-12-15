@@ -586,7 +586,9 @@ pub(super) fn refuse_stated(
             let value = refusal_value(value)
                 .map(|value| format!(" ({value})"))
                 .unwrap_or_default();
-            return Err(format!("it states {key}{value}, which is not projected yet"));
+            return Err(format!(
+                "it states {key}{value}, which is not projected yet"
+            ));
         }
     }
     Ok(())
