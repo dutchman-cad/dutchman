@@ -537,3 +537,8 @@ inches (25.4 mm), and an unspecified length unit. No external design is used.
 The test reads the embedded STEP payload back through cadmpeg and checks its extent
 in millimeters. Unit reporting is not asserted until the STEP reader exposes the
 declared unit and any default assumption.
+STEP length-unit regressions in `dutchman-solidcraft/src/step.rs` build a unit cube
+with `cadmpeg_ir::examples::unit_cube()` and cadmpeg's AP214 encoder entirely in
+memory. They replace its millimeter declaration with meters or a conversion-based
+inch or furlong declaration, adding a synthetic millimeter conversion measure.
+No external STEP file or design is used.
