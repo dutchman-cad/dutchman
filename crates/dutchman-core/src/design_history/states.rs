@@ -170,8 +170,8 @@ fn position_key(position: &Position) -> (u8, &str) {
 impl<'a> Evaluations<'a> {
     fn new(evaluations: &'a [Evaluation]) -> Self {
         let mut index = Self {
-            ids: BTreeMap::new(),
             scopes: evaluations.iter().map(|e| e.scope.as_str()).collect(),
+            ids: BTreeMap::new(),
             states: BTreeMap::new(),
             tools: BTreeMap::new(),
             #[cfg(test)]

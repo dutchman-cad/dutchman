@@ -2620,3 +2620,10 @@ angle in degrees from the oriented profile normal, and unsupported direction kin
 by their kind and direction/payload field names. Operand values are omitted from
 the kind diagnostic. These reasons use existing history and loss fields; report
 schemas are unchanged.
+
+When a through-all hole's target is unread but one rebuilt entry face contains
+all resolved positions with the required inward direction, an `info` loss entry
+says "its target face is not stated in the file; Dutchman used the one face at the hole positions".
+No match or several matches remain feature refusals.
+An unread hole body target recovered from a unique input body instead adds an
+`info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".

@@ -460,9 +460,9 @@ pub(super) fn edge_flange(
         "id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Flange{id}")),
         "type": "sheet_flange", "suppressed": false,
-        "edges": picks, "height": format!("{height} mm"),
-        "angle": format!("{} deg", angle.to_degrees()),
-        "radius": format!("{radius} mm"), "position": position,
+        "edges": picks, "height": ctx.bound_parameter(feature, height).unwrap_or_else(|| format!("{height} mm")),
+        "angle": ctx.bound_parameter(feature, angle).unwrap_or_else(|| format!("{} deg", angle.to_degrees())),
+        "radius": ctx.bound_parameter(feature, radius).unwrap_or_else(|| format!("{radius} mm")), "position": position,
     }))
 }
 
