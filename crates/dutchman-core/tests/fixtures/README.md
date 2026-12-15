@@ -502,3 +502,7 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The Onshape bundle recovery tests in `src/onshape/tests.rs` build ZIP containers in
+memory with an empty JSON manifest or a text attachment, then cut off the archive
+or omit the manifest. They use no downloaded documents or CAD geometry.
