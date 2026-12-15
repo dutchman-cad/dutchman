@@ -44,7 +44,7 @@ pub struct Command {
     /// The SolidCraft CLI that checks a written history against the original geometry.
     #[arg(long, value_name = "PATH", conflicts_with = "no_verify")]
     pub solidcraft: Option<PathBuf>,
-    /// Print one final JSON result on stdout and JSON events on stderr.
+    /// Print one JSON event per line.
     #[arg(long)]
     pub json: bool,
 }

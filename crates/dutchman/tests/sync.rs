@@ -39,13 +39,7 @@ fn read_record(path: &Path) -> Value {
 }
 
 fn text(output: &Output) -> String {
-    if serde_json::from_slice::<Value>(&output.stdout)
-        .is_ok_and(|value| value["schema"] == "dutchman.sync/1")
-    {
-        String::from_utf8_lossy(&output.stderr).into_owned()
-    } else {
-        String::from_utf8_lossy(&output.stdout).into_owned()
-    }
+    String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 /// `in/part.f3d` (the unit cube) converted to `out/part.sc` with its link record, in a new
@@ -394,7 +388,7 @@ impl Drop for WatchChild {
 
 /// Lines of `child`'s output, as they come.
 fn lines_of(child: &mut std::process::Child) -> mpsc::Receiver<String> {
-    let stdout = child.stderr.take().unwrap();
+    let stdout = child.stdout.take().unwrap();
     let (sender, receiver) = mpsc::channel();
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(stdout)
@@ -428,7 +422,7 @@ fn watching_converts_a_saved_source_once_it_settles() {
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .spawn()
         .unwrap();
     let mut child = WatchChild(child);
@@ -608,7 +602,6 @@ fn onshape_is_skipped_even_when_the_snapshot_is_missing() {
         ])
         .arg(dir.path().join("out"))
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     let lines = lines_of(&mut child);

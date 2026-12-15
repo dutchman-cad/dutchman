@@ -1707,5 +1707,6 @@ the review identifies those files rather than silently sending only their summar
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
 
-With `--json`, stdout contains one JSON document. Watch and Sync stream events to
-stderr and write a final result on stdout when they exit, even for an empty scan.
+JSON report commands write one document to stdout, with progress and warnings on
+stderr. Watch and Sync instead stream newline-delimited JSON event objects on
+stdout with `--json`; empty runs may emit no lines.

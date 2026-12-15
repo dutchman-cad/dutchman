@@ -46,7 +46,7 @@ pub struct Command {
     pub max_memory: u64,
     #[command(flatten)]
     pub options: ConvertOptions,
-    /// Print one final JSON result on stdout and JSON events on stderr.
+    /// Print one JSON event per line.
     #[arg(long)]
     pub json: bool,
 }
@@ -643,7 +643,8 @@ fn emit(
     )
 }
 
-/// Writes JSON events to stderr, or text events to stdout. Shared with `dutchman sync`.
+/// Writes one line on stdout: a JSON event of `schema` when `json` is set (`event` is the first
+/// of `names`), else text led by the second name. Shared with `dutchman sync`.
 pub(crate) fn write_event(
     schema: &str,
     json: bool,
@@ -656,14 +657,10 @@ pub(crate) fn write_event(
     let (outcome, label) = names;
     let elapsed = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
     let event = json!({"schema": schema, "event": outcome, "path": path.to_string_lossy(), "elapsed_ms": elapsed, "message": message, "report": report});
-    if json {
-        let mut stderr = std::io::stderr().lock();
-        return writeln!(stderr, "{event}")
-            .and_then(|()| stderr.flush())
-            .map_err(|e| e.to_string());
-    }
     let mut stdout = std::io::stdout().lock();
-    {
+    if json {
+        writeln!(stdout, "{event}")
+    } else {
         writeln!(
             stdout,
             "{label} {} ({elapsed} ms) {message}",
