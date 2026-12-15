@@ -17,6 +17,9 @@ It converts exactly as `dutchman convert-all` does, each file in a process of it
 when it runs past its time or memory limit. Uploads and designs stay on the server, and are
 deleted after a while (an hour by default).
 
+Result cards display part names, paths, and reasons as literal text, including quotes,
+ampersands, and non-ASCII characters. HTML in these fields is escaped before display.
+
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning
