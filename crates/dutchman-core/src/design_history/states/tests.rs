@@ -461,3 +461,76 @@ fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
     future["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
     assert_eq!(projected_blend(future)["kind"], "native");
 }
+
+#[test]
+fn current_base_delta_samples_unranged_line_edges_for_bounded_blends() {
+    let mut wire = cross_stream_blend();
+    let mut records =
+        serde_json::to_value(cadmpeg_ir::examples::unit_cube().unwrap().geometry).unwrap();
+    // SolidWorks evaluation deltas retain curve carriers and endpoint vertices,
+    // but omit parameter intervals. Keep the face loops and coedge adjacency.
+    for edge in records["edges"].as_array_mut().unwrap() {
+        let curve = edge["carrier"]["curve"].clone();
+        edge["carrier"] = json!({"curve":curve});
+    }
+    let edge = records["edges"][0]["id"].clone();
+    let mut evaluation = state(1, 1, &records);
+    evaluation["content"]["base"] = json!({"kind":"current","value":{
+        "kind":"after","value":{"kind":"feature","value":feature_id(1)}}});
+    wire["design"]["evaluations"] = json!([evaluation]);
+    // Declare which history position the scope's current geometry represents.
+    wire["design"]["scopes"][0]["current"] = json!([{
+        "at":{"kind":"after","value":{"kind":"feature","value":feature_id(1)}},
+        "bodies":["synthetic:cube:body#0"],"poses":[],"status":"current"}]);
+    let ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
+    let evaluation = ir.design.evaluations.first().unwrap();
+    let resolved = ir.resolved_evaluation_state(
+        &evaluation.id,
+        &cadmpeg_core::decode::ResourceLimits::default(),
+    );
+    assert!(resolved.is_ok(), "{resolved:?}");
+    let input = input_topology(&ir, &feature_id(3)).unwrap();
+    assert_eq!(input["edge_geometry"].as_array().unwrap().len(), 12);
+    let chosen = input["edge_geometry"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["edge"] == edge)
+        .unwrap();
+    assert_eq!(chosen["faces"].as_array().unwrap().len(), 2);
+    let face_name = |i: usize| {
+        json!({"kind":"generated","value":{
+        "kind":"face","feature":feature_id(1),"role":{"kind":"side"},
+        "generator":{"kind":"sketch_entity","value":format!("test:sketch:entity#{i}")}}})
+    };
+    let faces = records["faces"].as_array().unwrap();
+    let names: Vec<_> = faces
+        .iter()
+        .enumerate()
+        .map(|(i, f)| json!([{"kind":"face","value":f["id"]},{"name":face_name(i)}]))
+        .collect();
+    wire["design"]["evaluations"][0]["content"]["delta"]["names"] = json!(names);
+    let beside = chosen["faces"].as_array().unwrap();
+    let adjacent: Vec<_> = faces
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| beside.contains(&f["id"]))
+        .map(|(i, _)| face_name(i))
+        .collect();
+    let ends: Vec<_> = faces
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| !beside.contains(&f["id"]))
+        .take(2)
+        .map(|(i, _)| face_name(i))
+        .collect();
+    wire["design"]["features"][2]["definition"]["operation"]["value"]["sets"][0]["edges"]
+        ["picks"]["value"][0] = json!({"target":{"kind":"entity","value":{"kind":"bounded","value":{"faces":adjacent,"ends":ends}}},
+            "resolved":[{"kind":"edge","value":edge}]});
+    let projected = projected_blend(wire);
+    assert_eq!(projected["kind"], "fillet", "{projected}");
+    assert_eq!(
+        projected["value"]["groups"][0]["edges"]["kind"],
+        "historical"
+    );
+}

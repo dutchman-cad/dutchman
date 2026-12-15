@@ -14,3 +14,9 @@ the original geometry with the existing version reason. Picks with stored input
 edge samples continue to use those samples. Pinned, scoped and unsupported blend
 treatments retain their existing checks; final-body edges are not substituted
 for the blend's input edges.
+
+Historical input evaluations may store straight-edge carriers and endpoint
+vertices without parameter ranges. Dutchman samples these edges only when both
+vertices are distinct and lie on the stored line, after applying the input body's
+rigid placement. Other missing ranges and inconsistent carriers retain a named
+refusal. The blend still has to match the rebuilt input body uniquely.
