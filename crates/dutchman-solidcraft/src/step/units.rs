@@ -1,7 +1,7 @@
 //! Unit declarations in the STEP exchange payload retained by an Import.
 //!
 //! Geometry and scale conversion remain in cadmpeg. This check describes the
-//! payload's assigned units and refuses ones with no established length scale.
+//! payload's assigned units and says when one has no established length scale.
 use super::split::statements;
 use dutchman_core::{Error, Report, Severity};
 use std::collections::{BTreeMap, BTreeSet};
@@ -94,7 +94,7 @@ fn arguments<'a, 'b>(record: &'b [Token<'a>], name: &str) -> Option<&'b [Token<'
 fn unsupported(name: &str) -> Error {
     let name: String = name.chars().take(120).collect();
     Error::Encode(format!(
-        "STEP length unit {name:?} is not supported yet; export the design in millimeters and convert again"
+        "reading the size of the STEP length unit {name:?} is not supported yet; check the size of the converted design, or export it in millimeters and convert again"
     ))
 }
 
@@ -169,7 +169,24 @@ fn length_unit(
     Err(unsupported(&format!("#{id}")))
 }
 
-pub(crate) fn note(text: &str, report: &mut Report) -> Result<(), Error> {
+/// Names each assigned length unit in the report. The STEP text goes to SolidCraft unchanged
+/// either way, so a unit this check cannot read is reported and never stops the conversion.
+pub(crate) fn note(text: &str, report: &mut Report) {
+    if let Err(err) = note_units(text, report) {
+        push(report, err.to_string());
+    }
+}
+
+fn push(report: &mut Report, detail: String) {
+    report.push_coded(
+        Severity::Info,
+        "STEP length units",
+        "step/source.length-unit",
+        detail,
+    );
+}
+
+fn note_units(text: &str, report: &mut Report) -> Result<(), Error> {
     let spans = statements(text).ok_or_else(|| unsupported("unreadable unit declarations"))?;
     let mut records = BTreeMap::new();
     for span in spans {
@@ -188,6 +205,7 @@ pub(crate) fn note(text: &str, report: &mut Report) -> Result<(), Error> {
         }
     }
     let mut names = BTreeSet::new();
+    let mut unknown = BTreeSet::new();
     for record in records.values() {
         let Some(args) = arguments(record, "GLOBAL_UNIT_ASSIGNED_CONTEXT") else {
             continue;
@@ -200,17 +218,18 @@ pub(crate) fn note(text: &str, report: &mut Report) -> Result<(), Error> {
                 .get(id)
                 .is_some_and(|record| arguments(record, "LENGTH_UNIT").is_some())
             {
-                names.insert(length_unit(*id, &records, 0)?);
+                match length_unit(*id, &records, 0) {
+                    Ok(name) => names.insert(name),
+                    Err(err) => unknown.insert(err.to_string()),
+                };
             }
         }
     }
     for name in names {
-        report.push_coded(
-            Severity::Info,
-            "STEP length units",
-            "step/source.length-unit",
-            format!("the STEP length unit is {name}; the converted design retains the original STEP unit declaration"),
-        );
+        push(report, format!("the STEP length unit is {name}; the converted design retains the original STEP unit declaration"));
+    }
+    for detail in unknown {
+        push(report, detail);
     }
     Ok(())
 }
@@ -227,7 +246,7 @@ mod tests {
             /* GLOBAL_UNIT_ASSIGNED_CONTEXT((#2)); */
             #4=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#1)) REPRESENTATION_CONTEXT('',''));";
         let mut report = Report::default();
-        note(text, &mut report).unwrap();
+        note(text, &mut report);
         assert_eq!(report.losses().len(), 1);
         assert!(report
             .losses()
@@ -242,7 +261,7 @@ mod tests {
             #3=(CONVERSION_BASED_UNIT('furlong',#2) LENGTH_UNIT() NAMED_UNIT(*));
             #4=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#3)) REPRESENTATION_CONTEXT('',''));";
         let mut report = Report::default();
-        note(text, &mut report).unwrap();
+        note(text, &mut report);
         assert_eq!(report.losses().len(), 1);
         assert!(report
             .losses()
@@ -255,8 +274,12 @@ mod tests {
         let text = "#1=(CONVERSION_BASED_UNIT('loop unit',#2) LENGTH_UNIT() NAMED_UNIT(*));
             #2=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(1.),#1);
             #3=(GLOBAL_UNIT_ASSIGNED_CONTEXT((#1)) REPRESENTATION_CONTEXT('',''));";
-        let error = note(text, &mut Report::default()).unwrap_err().to_string();
-        assert!(error.contains("not supported yet"), "{error}");
-        assert!(error.contains("loop unit"), "{error}");
+        let mut report = Report::default();
+        note(text, &mut report);
+        let [loss] = report.losses() else {
+            panic!("{:?}", report.losses());
+        };
+        assert!(loss.detail.contains("not supported yet"), "{loss:?}");
+        assert!(loss.detail.contains("loop unit"), "{loss:?}");
     }
 }

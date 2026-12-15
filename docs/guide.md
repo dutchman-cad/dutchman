@@ -8,10 +8,9 @@ imports are labeled **Rest of the design**. Source names and hashes in
 STEP inputs retain their original unit declarations in the converted design.
 Inches and meters keep their physical size; millimeter inputs keep the same
 geometry and STEP payload as before. The conversion report names each assigned
-length unit. A context-dependent length unit without a conversion scale stops
-conversion with “not supported yet” and names the unit. Export that design in
-millimeters from the source application, then convert it again. A named unit
-with an explicit supported conversion factor, such as inches, is accepted.
+length unit. When a unit has no conversion scale we can read, the design still
+converts and the report names the unit: check the size of the result, or export the
+design in millimeters from the source application and convert it again.
 
 Large-design conversion streams container JSON while writing. Decoder memory
 limits still apply.

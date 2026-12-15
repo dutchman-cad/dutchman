@@ -7,8 +7,8 @@ or source hashes in `dutchman.json`, parameter names, or the report schema.
 STEP conversions add an informational `step/source.length-unit` entry in the
 existing losses list for each distinct assigned length unit. Its detail names
 the source unit retained in the STEP payload. No report fields or schema versions
-change. Context-dependent length units without a conversion scale stop conversion
-with a message naming the unit and advising a millimeter export.
+change. A length unit without a conversion scale gets the same entry, with a detail
+that says its size cannot be read yet and advises checking the size.
 
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots

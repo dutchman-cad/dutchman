@@ -1,4 +1,4 @@
 ### Formats
 
 - Name STEP length units in conversion reports while preserving the original geometry and unit declarations.
-- Stop conversion for length units without a supported scale, name the unit, and explain how to export in millimeters.
+- Say in the report when a STEP length unit has no scale we can read, so you can check the size or export in millimeters.

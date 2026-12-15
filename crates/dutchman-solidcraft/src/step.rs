@@ -479,19 +479,23 @@ mod tests {
     }
 
     #[test]
-    fn step_length_unit_unmapped_names_the_unit() {
+    fn step_length_unit_unmapped_is_reported_and_still_converts() {
         use dutchman_core::Writer;
 
         let text = step_length_unit_text("CONTEXT_DEPENDENT_UNIT('workshop_length')");
         let mut report = Report::default();
-        let result = step_length_unit_read(&text, &mut report).and_then(|model| {
-            crate::SolidCraftWriter::new()
-                .verification(crate::Verification::Off)
-                .write(&model, &mut Vec::new(), &mut report)
-        });
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains("not supported yet"), "{error}");
-        assert!(error.to_lowercase().contains("workshop_length"), "{error}");
+        let model = step_length_unit_read(&text, &mut report).unwrap();
+        crate::SolidCraftWriter::new()
+            .verification(crate::Verification::Off)
+            .write(&model, &mut Vec::new(), &mut report)
+            .unwrap();
+        assert!(
+            report.losses().iter().any(|loss| {
+                loss.detail.contains("workshop_length") && loss.detail.contains("not supported yet")
+            }),
+            "{:?}",
+            report.losses()
+        );
     }
 
     #[test]
