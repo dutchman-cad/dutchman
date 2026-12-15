@@ -273,7 +273,8 @@ with open(sys.argv[1], encoding='utf-8', newline='') as stream:
         .map(|index| {
             json!([
                 format!("{}.ipt", names[index]),
-                format!("{}.sc", names[index]),
+                // The command reads the saved reports, whose output paths name the output folder.
+                format!("converted/{}.sc", names[index]),
                 "Geometry only",
                 reasons[index]
             ])
@@ -305,7 +306,7 @@ with open(sys.argv[1], encoding='utf-8', newline='') as stream:
         assert_eq!(
             *row,
             format!(
-                "| {}.ipt | {}.sc | Geometry only | {} |",
+                "| {}.ipt | converted/{}.sc | Geometry only | {} |",
                 escape(names[index]),
                 escape(names[index]),
                 escape(reasons[index])
