@@ -20,7 +20,13 @@ pub fn check_normalized(
             path.display()
         )
     })?;
-    compare(path, &normalize(&expected), &normalize(actual))
+    compare(path, &lf(&normalize(&expected)), &lf(&normalize(actual)))
+}
+
+/// `text` with every `\r\n` line ending replaced by `\n`, so a golden checked out with
+/// Windows line endings matches the same output.
+pub fn lf(text: &str) -> String {
+    text.replace("\r\n", "\n")
 }
 
 fn compare(path: &Path, expected: &str, actual: &str) -> Result<(), String> {
@@ -67,4 +73,12 @@ fn golden_diff_shows_changed_lines_and_final_newlines() {
     assert!(compare(path, "removed\n", "")
         .unwrap_err()
         .contains("-removed"));
+}
+
+#[test]
+fn a_crlf_golden_matches_the_lf_output_and_keeps_escapes() {
+    let path = Path::new("example.golden");
+    let golden = "{\r\n  \"a\": 1\r\n}\r\n";
+    assert!(compare(path, &lf(golden), &lf("{\n  \"a\": 1\n}\n")).is_ok());
+    assert_eq!(lf("a\rb\\n"), "a\rb\\n");
 }
