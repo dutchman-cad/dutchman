@@ -52,6 +52,7 @@ texts! {
     ConvertSaveTo => "convert.save_to",
     ConvertEmpty => "convert.empty",
     ConvertCheck => "convert.check",
+    EstimateUpTo => "estimate.up_to" [value],
     EstimateRange => "estimate.range" [low, high],
     EstimateUnderMinute => "estimate.under_minute",
     EstimateAbout => "estimate.about" [value],
@@ -67,6 +68,32 @@ texts! {
     CheckHistory => "check.history" [name],
     CheckLimit => "check.limit" [name, limit, outcome],
     CheckKept => "check.kept",
+    SolidCraftTitle => "solidcraft_panel.title",
+    SolidCraftMissing => "solidcraft_panel.missing",
+    SolidCraftPlaces => "solidcraft_panel.places",
+    SolidCraftHelp => "solidcraft_panel.help",
+    SolidCraftUnset => "solidcraft_panel.unset",
+    SolidCraftMissingFile => "solidcraft_panel.missing_file",
+    SolidCraftNotFound => "solidcraft_panel.not_found",
+    SolidCraftFound => "solidcraft_panel.found",
+    SolidCraftTarget => "solidcraft_panel.target" [version],
+    SolidCraftAutomatic => "solidcraft_panel.automatic" [version],
+    SolidCraftDefault => "solidcraft_panel.default" [version],
+    SolidCraftNewest => "solidcraft_panel.newest" [version],
+    SolidCraftLegacy => "solidcraft_panel.legacy",
+    SolidCraftChoose => "solidcraft_panel.choose",
+    SolidCraftDownload => "solidcraft_panel.download",
+    SolidCraftFind => "solidcraft_panel.find",
+    SolidCraftInstalled => "solidcraft_panel.installed" [version],
+    SolidCraftAppOnly => "solidcraft_panel.app_only",
+    SolidCraftUpdate => "solidcraft_panel.update",
+    ResultLosses => "result.losses",
+    ResultDetails => "result.details",
+    ResultDeveloper => "result.developer",
+    ResultInfo => "result.info",
+    ResultDegraded => "result.degraded",
+    ResultDropped => "result.dropped",
+
     BatchPerfect => "batch.perfect" [count],
     BatchOpen => "batch.open",
     BatchProblems => "batch.problems" [count],
@@ -892,6 +919,16 @@ texts! {
     SendToAppConvertAgain => "send_to_app.convert_again",
     SendToAppReport => "send_to_app.report",
     SendToAppClose => "send_to_app.close",
+    /// One sentence under the heading of Dutchman Sync's first screen.
+    SyncWindowExplain => "sync_window.explain",
+    /// The line under a finished conversion offering Dutchman Sync.
+    SyncOfferNote => "sync_offer.note",
+    /// The button beside that line; it opens Dutchman Sync with the folders filled in.
+    SyncOfferButton => "sync_offer.button",
+    /// `{reason}` is the system's message, in English.
+    SyncOfferCannotOpen => "sync_offer.cannot_open" [reason],
+    /// The link beside the keep-up-to-date switch; opens the Dutchman Sync page of the guide.
+    HelpMenuAboutSync => "help_menu.about_sync",
 }
 
 /// A language the app has a catalog for.
@@ -1091,6 +1128,7 @@ fn check_text_in(locale: Locale, source: &str) -> String {
             .join("\n");
     }
     for id in [
+        Text::EstimateUpTo,
         Text::EstimateRange,
         Text::EstimateUnderMinute,
         Text::EstimateAbout,
@@ -1154,7 +1192,17 @@ fn check_text_in(locale: Locale, source: &str) -> String {
             } else if key == "memory" || key == "time" {
                 check_text_in(locale, value)
             } else if matches!(key, "value" | "low" | "high") {
-                // Only numeric estimate fragments reach this placeholder, never file names.
+                // Reject sentence and name matches before localizing decimal punctuation.
+                let number = value.split_whitespace().next().unwrap_or_default();
+                let suffix = value.strip_prefix(number).unwrap_or_default().trim();
+                if number.is_empty()
+                    || !number.chars().all(|c| c.is_ascii_digit() || c == '.')
+                    || number.parse::<f64>().is_err()
+                    || !matches!(suffix, "" | "GB" | "MB" | "min")
+                {
+                    matched = false;
+                    break;
+                }
                 value.replace('.', ",")
             } else if matches!(key, "target" | "outcome") {
                 check_text_in(locale, value)
@@ -1182,6 +1230,12 @@ pub(crate) fn board_text(source: &str) -> String {
 
 fn board_text_in(locale: Locale, source: &str) -> String {
     let ids = [
+        Text::ResultLosses,
+        Text::ResultDetails,
+        Text::ResultDeveloper,
+        Text::ResultInfo,
+        Text::ResultDegraded,
+        Text::ResultDropped,
         Text::BoardLeftOutMany,
         Text::BoardLeftOutOne,
         Text::BoardFromFile,
@@ -1212,6 +1266,18 @@ fn board_text_in(locale: Locale, source: &str) -> String {
         .unwrap_or_else(|| source.to_owned())
 }
 
+/// Translate the shared report's count summary at the desktop boundary.
+pub(crate) fn result_summary(source: &str) -> String {
+    source
+        .split(' ')
+        .map(|word| {
+            let bare = word.trim_end_matches([',', ':']);
+            format!("{}{}", board_text(bare), &word[bare.len()..])
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
@@ -1227,8 +1293,19 @@ mod tests {
         let translated = super::check_text_in(super::Locale::De, file);
         assert_eq!(translated, "Bracket.ipt benötigt 0,5 bis 2 GB Arbeitsspeicher; die Konvertierung dauert unter einer Minute. Die SolidCraft-Prüfung läuft anschließend; ihre verstrichene Zeit wird währenddessen angezeigt.");
         assert_eq!(super::check_text_in(super::Locale::En, file), file);
+        for name in [
+            "Bracket.ipt",
+            "Bracket.0.5.ipt",
+            "0.5.ipt",
+            "Bracket to 2.ipt",
+        ] {
+            let source = format!("{name} needs up to 1.8 GB of memory; converting takes under a minute. The SolidCraft check runs afterward; its elapsed time appears while it runs.");
+            let translated = super::check_text_in(super::Locale::De, &source);
+            assert!(translated.starts_with(&format!("{name} benötigt bis zu 1,8 GB")));
+        }
         for (source, expected) in [
             ("1 to 3 min", "1 bis 3 min"),
+            ("up to 1.8 GB", "bis zu 1,8 GB"),
             ("under 0.1 GB", "unter 0,1 GB"),
             ("under 3 min", "unter 3 min"),
             ("roughly 2 min", "ungefähr 2 min"),

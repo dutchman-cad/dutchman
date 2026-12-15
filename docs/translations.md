@@ -78,6 +78,10 @@ name it. So does the note on a SolidCraft update offer. The update request's own
 a check that was replaced by a newer one, a server with no saved copy or a response that is too
 large, stay English for now.
 
+The **Keep it up to date** line and button under a converted file, the **About Dutchman Sync** link
+beside the keep-up-to-date switch, and the sentence under Dutchman Sync's first heading use the
+catalogs too.
+
 The **Dutchman Sync** window uses the catalogs for its folder list, status words, buttons, the
 add-folder page and the reasons it gives when a folder can't be added or saved. The first-screen heading, folder labels and dialogs, start-at-login control, notifications,
 relative check times and Onshape status also have German translations. Program names and
@@ -181,6 +185,10 @@ and `running_step_bilingual_screenshots` UI tests render English and German in b
 These tests also save English-left/German-right comparisons (2560×800), with each
 app window at 1280×800, and Markdown indexes in the CI screenshot artifact. They
 assert that the estimate and running-check labels stay within the window.
+The Sync explanation, conversion offer, and About link have German catalog entries.
+`sync_explanation_screenshots` and `sync_conversion_offer_screenshots` render these views
+in English and German, in day and night themes at 1280×800. These ignored UI tests run in
+the GUI screenshots workflow with `test-support` enabled.
 
 The CI integration test `sync_window_german_screenshots` renders the Sync first screen
 at 1280×800 in English and German, in Day and Night themes, and checks every accessible
@@ -189,3 +197,7 @@ images and `sync-window-german-first-screen-en-de-{Day,Night}.png` comparisons u
 prefix from the Sync explanation screenshots. `sync-window-german-validation-de-{Day,Night}.png`
 shows the German message after Start is pressed without choosing a folder. These renders
 run in the screenshot workflow's `--test ui` target; the Sync unit tests remain in place.
+
+Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
+(**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.
+Decimal commas apply only to numeric estimates; design names and extensions stay unchanged.

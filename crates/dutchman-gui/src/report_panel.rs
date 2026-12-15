@@ -154,28 +154,12 @@ pub fn cards(
     pressed
 }
 
-/// A card's title in a row two lines tall at the normal size, the same in every card so the
-/// buttons below line up. A title past two lines ends in an ellipsis, with the full title on
-/// hover. The font never shrinks.
+/// Card titles wrap at their normal font size without clipping.
 fn fit_title(ui: &mut egui::Ui, p: &Palette, title: &str) {
-    const LINES: usize = 2;
-    let width = ui.available_width();
     let font = egui::TextStyle::Body.resolve(ui.style());
     let line = ui.fonts_mut(|fonts| fonts.row_height(&font));
-    ui.set_min_height(LINES as f32 * line);
-    let cut = ui
-        .painter()
-        .layout(title.to_owned(), font.clone(), p.ink, width)
-        .rows
-        .len()
-        > LINES;
-    let mut job = egui::text::LayoutJob::simple(title.to_owned(), font, p.ink, width);
-    job.wrap.max_rows = LINES;
-    job.wrap.overflow_character = Some('\u{2026}');
-    let response = ui.add(egui::Label::new(job).wrap_mode(egui::TextWrapMode::Wrap));
-    if cut {
-        response.on_hover_text(title);
-    }
+    ui.set_min_height(2.0 * line);
+    ui.add(egui::Label::new(egui::RichText::new(title).color(p.ink)).wrap());
 }
 
 /// The step's number in a circle: filled for a step with a button, outlined for advice.

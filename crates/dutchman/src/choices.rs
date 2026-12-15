@@ -139,11 +139,13 @@ fn memory_text(estimate: Estimate, band: bool) -> String {
     if estimate.peak_bytes < 100_000_000 {
         "under 0.1 GB".to_owned()
     } else if band {
-        format!(
-            "{:.1} to {:.1} GB",
-            gb(estimate.peak_bytes) * (1.0 - estimate.memory_band).max(0.0),
-            gb(estimate.peak_bytes) * (1.0 + estimate.memory_band)
-        )
+        let low = gb(estimate.peak_bytes) * (1.0 - estimate.memory_band).max(0.0);
+        let high = gb(estimate.peak_bytes) * (1.0 + estimate.memory_band);
+        if format!("{low:.1}") == "0.0" {
+            format!("up to {high:.1} GB")
+        } else {
+            format!("{low:.1} to {high:.1} GB")
+        }
     } else {
         format!("about {:.1} GB", gb(estimate.peak_bytes))
     }
@@ -1149,6 +1151,17 @@ mod tests {
         assert_eq!(
             estimate_text_with_bands(measured),
             "1.9 to 3.1 GB, 2 to 4 min"
+        );
+        assert_eq!(
+            memory_text(
+                Estimate {
+                    peak_bytes: 900_000_000,
+                    memory_band: 0.99,
+                    ..measured
+                },
+                true
+            ),
+            "up to 1.8 GB"
         );
         let rough = Estimate {
             time_band: None,
