@@ -890,7 +890,29 @@ fn plan_with_zip_detection(
         let root = extracted.as_deref().unwrap_or(input.as_path());
         if root.is_dir() {
             let mut left = dutchman_core::MAX_SEARCHED;
-            search(root, root, 0, &mut found, &mut skipped, include, &mut left);
+            let mut nested_zips = Vec::new();
+            search(
+                root,
+                root,
+                0,
+                &mut found,
+                &mut skipped,
+                include,
+                &mut left,
+                &mut nested_zips,
+            );
+            if project_files.is_some() {
+                for relative in nested_zips {
+                    problems.push(report::failure(
+                        report::CONVERT,
+                        report::input(input),
+                        &format!(
+                            "nested ZIP {} is not supported yet; extract it and pass its folder separately",
+                            relative.display()
+                        ),
+                    ));
+                }
+            }
             if left == 0 {
                 problems.push(report::failure(
                     report::CONVERT,
@@ -1338,6 +1360,7 @@ fn search(
     skipped: &mut BTreeMap<String, usize>,
     include: fn(&Path) -> bool,
     left: &mut usize,
+    nested_zips: &mut Vec<PathBuf>,
 ) {
     if depth > MAX_DEPTH || *left == 0 {
         return;
@@ -1363,11 +1386,16 @@ fn search(
             continue;
         }
         if meta.is_dir() {
-            search(root, &path, depth + 1, out, skipped, include, left);
+            search(root, &path, depth + 1, out, skipped, include, left, nested_zips);
         } else if meta.is_file()
             && Format::from_path(&path).is_none()
             && !crate::tool_library::is_library(&path)
         {
+            if extension_of(&path) == "zip" {
+                if let Ok(relative) = path.strip_prefix(root) {
+                    nested_zips.push(relative.to_path_buf());
+                }
+            }
             *skipped.entry(extension_of(&path)).or_insert(0) += 1;
         } else if meta.is_file() {
             let relative = path
@@ -2755,6 +2783,62 @@ mod tests {
             converted_names(&planned),
             ["Asm v1.f3d", "Big v1.f3z", "Lone v1.f3d", "Plate v1.f3d"]
         );
+    }
+
+    #[test]
+    fn project_zip_wrapping_folder_keeps_the_flat_zip_plan() {
+        let dir = tempfile::tempdir().unwrap();
+        let flat = dir.path().join("export.zip");
+        let wrapped = dir.path().join("wrapped.zip");
+        let entries = export_entries();
+        let borrowed: Vec<(&str, &[u8])> = entries
+            .iter()
+            .map(|(name, bytes)| (*name, bytes.as_slice()))
+            .collect();
+        project_zip(&flat, &borrowed);
+        let wrapped_entries: Vec<_> = entries
+            .iter()
+            .map(|(name, bytes)| (format!("export/{name}"), bytes.as_slice()))
+            .collect();
+        let borrowed: Vec<_> = wrapped_entries
+            .iter()
+            .map(|(name, bytes)| (name.as_str(), *bytes))
+            .collect();
+        project_zip(&wrapped, &borrowed);
+        let out = dir.path().join("out");
+        let flat = plan(&[flat], &out);
+        let wrapped = plan(&[wrapped], &out);
+        assert!(flat.problems.is_empty(), "{:?}", flat.problems);
+        assert!(wrapped.problems.is_empty(), "{:?}", wrapped.problems);
+        assert_eq!(converted_names(&flat), converted_names(&wrapped));
+        assert_eq!(
+            flat.jobs.iter().map(|job| &job.output).collect::<Vec<_>>(),
+            wrapped.jobs.iter().map(|job| &job.output).collect::<Vec<_>>()
+        );
+        assert_eq!(flat.skipped, wrapped.skipped);
+    }
+
+    #[test]
+    fn project_zip_names_nested_zips_and_keeps_supported_siblings() {
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("inner.zip");
+        project_zip(&inner, &[("part.f3d", b"synthetic")]);
+        let inner_bytes = std::fs::read(&inner).unwrap();
+        for sibling in [false, true] {
+            let archive = dir.path().join("project.zip");
+            let mut entries = vec![("wrapper/inside.ZIP", inner_bytes.as_slice())];
+            if sibling {
+                entries.push(("wrapper/outer.f3d", b"synthetic"));
+            }
+            project_zip(&archive, &entries);
+            let planned = plan(&[archive], &dir.path().join("out"));
+            assert_eq!(planned.jobs.len(), usize::from(sibling));
+            assert_eq!(planned.problems.len(), 1);
+            let message = planned.problems.first().unwrap().to_string();
+            assert!(message.contains("wrapper/inside.ZIP"), "{message}");
+            assert!(message.contains("not supported yet"), "{message}");
+            assert!(message.contains("extract it"), "{message}");
+        }
     }
 
     #[test]

@@ -4,6 +4,10 @@ Every file here is a synthetic test input from cadmpeg (<https://github.com/cadm
 Apache-2.0; its donated FreeCAD corpus is CC0-1.0), or a CC0 CAD Fixture Recipes model.
 None is a real design.
 
+Project ZIP regression tests in `crates/dutchman/src/batch.rs` build their archives
+in code with `ZipWriter`. Wrapping-folder tests reuse the synthetic export entries;
+nested-ZIP tests use placeholder file contents and check planning only.
+
 | File | What it is | Where it came from |
 |---|---|---|
 | `generated_unit_cube.f3d` | A generated Fusion archive holding one solid 10 mm cube (one body, six faces). | Copied unchanged from cadmpeg `main` at `f816fb00fb54` (cadmpeg PR #257), `crates/cadmpeg-codec-f3d/tests/golden/fixtures/`. |
