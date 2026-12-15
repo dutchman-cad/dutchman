@@ -106,7 +106,9 @@ new design is numbered, with a line saying why. `--replace` (`--force` means the
 existing file without asking, sending it to the trash (or keeping it beside the new one as
 `name.replaced-<time>.sc`); `DUTCHMAN_NO_TRASH=1` always keeps it beside. The old `--no-clobber` is
 accepted and does nothing, and `--force` conflicts with it. The report names the file actually
-written. Built-in commands win
+written. When a file is kept, the note on stderr names it, says it was left untouched, and points to
+`--force` to replace it or `-o PATH` to write elsewhere; the exit code is still `0`, because the design
+was written. If a run is refused because the output exists, the exit code is `1`. Built-in commands win
 over files with the same name; use `dutchman convert pilot` for a file named `pilot`.
 Installed tools take precedence over bare files; otherwise an existing file or a recognized
 CAD extension selects conversion.

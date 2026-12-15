@@ -1263,8 +1263,11 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             let (output, replaces) = dutchman::mark::place(&input, &output, options.replace);
             if !json && output != requested {
                 eprintln!(
-                    "dutchman: {}",
-                    dutchman::mark::numbered_note(&requested, &output)
+                    "dutchman: {}. {} was left untouched; to replace it, run again with --force, or write elsewhere with -o PATH",
+                    dutchman::mark::numbered_note(&requested, &output),
+                    requested
+                        .file_name()
+                        .map_or_else(String::new, |n| n.to_string_lossy().into_owned())
                 );
             }
             if !json {
