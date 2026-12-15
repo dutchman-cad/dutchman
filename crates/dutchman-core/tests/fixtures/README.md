@@ -516,3 +516,6 @@ The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is prod
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
 No native design file is used.
+`tests/alibre.rs` also truncates in-memory copies of `alibre-cc0/P01a.AD_PRT`
+and replaces its header signature with zeros to check incomplete-file messages.
+No modified native files are stored.
