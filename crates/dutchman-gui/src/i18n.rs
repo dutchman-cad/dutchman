@@ -1225,7 +1225,11 @@ pub(crate) fn current_locale() -> Locale {
 /// Catalog lookup for static widget text at the desktop boundary.
 pub(crate) fn ui_text(source: &str) -> &str {
     let catalogs = catalogs();
-    let Some((id, _)) = catalogs.en.iter().find(|(_, english)| english.as_str() == source) else {
+    let Some((id, _)) = catalogs
+        .en
+        .iter()
+        .find(|(_, english)| english.as_str() == source)
+    else {
         return source;
     };
     lookup(catalogs, current_locale(), id)

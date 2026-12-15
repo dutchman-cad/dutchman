@@ -484,13 +484,17 @@ pub fn pick(kind: Pick, messages: Sender<Message>, ctx: egui::Context) {
                     .into_iter()
                     .collect(),
                 Pick::Project => dialog
-                    .set_title(crate::i18n::ui_text("Choose the project folder for assemblies' part files"))
+                    .set_title(crate::i18n::ui_text(
+                        "Choose the project folder for assemblies' part files",
+                    ))
                     .pick_folder()
                     .await
                     .into_iter()
                     .collect(),
                 Pick::SearchFolder(_) => dialog
-                    .set_title(crate::i18n::ui_text("Choose a folder holding the missing part files"))
+                    .set_title(crate::i18n::ui_text(
+                        "Choose a folder holding the missing part files",
+                    ))
                     .pick_folder()
                     .await
                     .into_iter()

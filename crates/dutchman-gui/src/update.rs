@@ -925,7 +925,14 @@ impl Updater {
                     }
                 });
                 if !self.allowed {
-                    ui.label(crate::i18n::format(crate::i18n::current_locale(), crate::i18n::Text::UpdatesDisabled, &[("version", dutchman::BUILD_VERSION), ("reason", self.off_reason)]));
+                    ui.label(crate::i18n::format(
+                        crate::i18n::current_locale(),
+                        crate::i18n::Text::UpdatesDisabled,
+                        &[
+                            ("version", dutchman::BUILD_VERSION),
+                            ("reason", self.off_reason),
+                        ],
+                    ));
                 }
                 let heading = ui.heading(crate::i18n::ui_text("Header buttons"));
                 heading.ctx.accesskit_node_builder(heading.id, |node| {
