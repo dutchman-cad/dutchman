@@ -1075,10 +1075,37 @@ fn write_output(output: &Path, bytes: &[u8], replace: bool) -> Result<(), Error>
             std::thread::sleep(std::time::Duration::from_secs(1));
         }
     }
-    safe_output::write(output, bytes, replace).map_err(|source| match source.kind() {
+    use std::io::Write as _;
+    write_output_with(output, replace, |file| file.write_all(bytes))
+}
+
+fn write_output_with(
+    output: &Path,
+    replace: bool,
+    fill: impl FnOnce(&mut std::fs::File) -> std::io::Result<()>,
+) -> Result<(), Error> {
+    safe_output::write_with(output, replace, fill).map_err(|source| match source.kind() {
         std::io::ErrorKind::AlreadyExists => Error::OutputExists {
             path: output.to_path_buf(),
         },
+        kind @ (std::io::ErrorKind::StorageFull | std::io::ErrorKind::PermissionDenied) => {
+            let folder = output
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            let advice = if kind == std::io::ErrorKind::StorageFull {
+                "is full; free up space or choose another output folder"
+            } else {
+                "is not writable; check its permissions or choose another output folder"
+            };
+            Error::Io {
+                path: output.to_path_buf(),
+                source: std::io::Error::new(
+                    kind,
+                    format!("output folder {} {advice}", folder.display()),
+                ),
+            }
+        }
         _ => Error::Io {
             path: output.to_path_buf(),
             source,
@@ -1379,6 +1406,71 @@ mod tests {
 mod output_checks {
     use super::*;
     use std::cell::Cell;
+
+    #[test]
+    fn full_disk_cleans_partial_output_and_preserves_existing_design() {
+        use std::io::Write as _;
+        struct FullDisk;
+        impl std::io::Write for FullDisk {
+            fn write(&mut self, _: &[u8]) -> std::io::Result<usize> {
+                Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("synthetic.sc");
+        for replace in [false, true] {
+            if replace {
+                std::fs::write(&output, b"existing design").unwrap();
+            }
+            let error = write_output_with(&output, replace, |file| {
+                file.write_all(b"partial design")?;
+                FullDisk.write_all(b"rest")
+            })
+            .unwrap_err();
+            let message = error.to_string();
+            assert!(message.contains(&dir.path().display().to_string()));
+            assert!(message.contains("is full; free up space"));
+            if replace {
+                assert_eq!(std::fs::read(&output).unwrap(), b"existing design");
+            } else {
+                assert!(!output.exists());
+            }
+            assert_eq!(
+                std::fs::read_dir(dir.path()).unwrap().count(),
+                usize::from(replace)
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_only_output_folder_explains_permissions_and_leaves_no_output() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("synthetic.sc");
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o555)).unwrap();
+        let result = write_output(&output, b"design", false);
+        std::fs::set_permissions(dir.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        // Privileged users can write to a read-only directory; exercise the error path too.
+        let error = match result {
+            Err(error) => error,
+            Ok(()) => {
+                std::fs::remove_file(&output).unwrap();
+                write_output_with(&output, false, |_| {
+                    Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied))
+                })
+                .unwrap_err()
+            }
+        };
+        let message = error.to_string();
+        assert!(message.contains(&dir.path().display().to_string()));
+        assert!(message.contains("is not writable; check its permissions"));
+        assert!(!output.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
 
     #[test]
     fn a_file_appearing_after_precheck_is_preserved_until_replacement_is_chosen() {
