@@ -37,7 +37,7 @@ const fn joined<const N: usize>(base: &str, pre: &str) -> Option<[u8; N]> {
         return None;
     }
     let mut out = [0u8; N];
-    let mut remaining = out.as_mut_slice();
+    let mut remaining: &mut [u8] = &mut out;
     let mut source = base.as_bytes();
     while let Some((byte, rest)) = source.split_first() {
         let Some((slot, tail)) = remaining.split_first_mut() else {
