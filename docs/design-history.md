@@ -313,3 +313,11 @@ Symmetric span projection accepts an explicitly stated whole amount as the total
 span, and a half amount as the distance on each side. The retained total/per_side
 spellings keep the same interpretation. Missing or unknown measures, nonpositive
 amounts and totals that overflow still decline; projection never guesses a measure.
+
+Stored input edges can be sampled from trimmed ellipses and polynomial or rational
+B-splines, as well as lines and circles. Curved samples require an explicit rigid
+body placement, a finite trim range, a defined unit tangent at an interior point,
+and evaluated endpoints matching the edge's own vertices within `1e-8`.
+Missing vertices, unsupported placements, and unproven curve data retain the
+existing refusal. Sampling does not enable curved flange attachments or relax
+shell, draft, pattern, or blend replay checks.

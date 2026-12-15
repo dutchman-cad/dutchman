@@ -540,6 +540,20 @@ fn flange(sheet: &Value, feature: &str, plan: &Plan, binder: &Binder<'_>) -> Res
     {
         return Err("its flange input topology has no edge geometry".into());
     }
+    // A curved carrier can now have a sample, but that does not prove a straight
+    // flange attachment. Preserve the refusal for these newly sampled edges.
+    if state
+        .get("edge_geometry")
+        .and_then(Value::as_array)
+        .is_some_and(|rows| {
+            rows.iter().any(|row| {
+                text(row, "edge").is_some_and(|id| edges.iter().any(|edge| edge == id))
+                    && matches!(text(row, "curve_kind"), Some("ellipse" | "nurbs"))
+            })
+        })
+    {
+        return Err("its flange input topology has no edge geometry".into());
+    }
     let state_id = state
         .get("id")
         .ok_or("its flange input state is missing; it needs this feature's input edge geometry")?;
