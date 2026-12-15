@@ -2265,8 +2265,16 @@ finishes, beside the converted and failed counts. After writing, its status
 says `<converted> converted, <failed> failed · Report saved to <output folder name>/`. JSON schemas are unchanged.
 
 The Markdown and CSV files are named `dutchman-batch-report.md` and
-`dutchman-batch-report.csv`. Columns are Input path, Output path, Outcome, and
-First reason. Directly below the Markdown heading, a totals line counts all
+`dutchman-batch-report.csv`. Both use these columns in this order:
+
+| Column |
+|---|
+| Input path |
+| Output path |
+| Outcome |
+| First reason |
+
+Directly below the Markdown heading, a totals line counts all
 files and each of the four outcomes, including zero categories, using “1 file”
 for a single file. Both files begin with a build identity line. After that line,
 CSV contains its column header and one row per file. CSV is UTF-8 without a byte

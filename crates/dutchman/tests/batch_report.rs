@@ -13,6 +13,47 @@ fn report(name: &str, mode: &str) -> Value {
 }
 
 #[test]
+fn batch_report_columns_match_documented_order() {
+    let docs = include_str!("../../../docs/json.md");
+    let section = docs
+        .split_once("### Whole-folder summaries\n")
+        .unwrap()
+        .1
+        .split("\n### ")
+        .next()
+        .unwrap();
+    let columns: Vec<_> = section
+        .split_once("| Column |\n|---|\n")
+        .unwrap()
+        .1
+        .lines()
+        .take_while(|line| line.starts_with('|'))
+        .map(|line| line.trim_matches('|').trim())
+        .collect();
+    assert!(!columns.is_empty(), "Document the batch report columns");
+
+    let (md, csv) = batch_report::render(
+        &[report("synthetic", "history")],
+        std::path::Path::new("converted"),
+    );
+    // The identity line precedes the CSV header; Markdown has a title and totals too.
+    let csv_columns: Vec<_> = csv.lines().nth(1).unwrap().split(',').collect();
+    let md_columns: Vec<_> = md
+        .lines()
+        .find(|line| line.starts_with('|'))
+        .unwrap()
+        .trim_matches('|')
+        .split('|')
+        .map(str::trim)
+        .collect();
+    assert_eq!(csv_columns, columns, "CSV columns differ from docs/json.md");
+    assert_eq!(
+        md_columns, columns,
+        "Markdown columns differ from docs/json.md"
+    );
+}
+
+#[test]
 fn each_outcome_has_a_row_with_the_first_cause() {
     let mut partial = report("partial", "partial_history");
     partial["history"]["features"] = json!([
