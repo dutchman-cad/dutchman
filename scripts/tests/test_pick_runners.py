@@ -42,7 +42,7 @@ def job(status, *labels, name=""):
 
 
 class PickRunners(unittest.TestCase):
-    def pick(self, data, token="t", slots=None, run_id="1", online="6", count_self=False):
+    def pick(self, data, token="t", slots=None, run_id="1", online="6", count_self=False, places=None):
         with tempfile.TemporaryDirectory() as tmp:
             gh = Path(tmp) / "gh"
             gh.write_text(FAKE_GH)
@@ -59,6 +59,8 @@ class PickRunners(unittest.TestCase):
                 env["GH_TOKEN"] = token
             if slots is not None:
                 env["FLYER_SLOTS"] = slots
+            if places is not None:
+                env["FLYER_PLACES"] = places
             if count_self:
                 env["COUNT_SELF"] = "1"
             if online is not None:
@@ -173,6 +175,12 @@ class PickRunners(unittest.TestCase):
                     self.assertEqual(picked["flyer"], "true" if free >= 1 else "false")
                     self.assertEqual(picked["flyer_spare"], "true" if free >= 2 else "false")
 
+    def test_jobs_fill_the_runners_that_are_online(self):
+        data = {"runs": {"in_progress": [2]},
+                "jobs": {"2": [job("in_progress", "self-hosted", "flyer")] * 2}}
+        for online, free in (("1", "0"), ("2", "0"), ("3", "1"), ("4", "2"), ("9", "2")):
+            self.assertEqual(self.pick(data, online=online)["flyer_free"], free, online)
+
     def test_light_jobs_take_no_slot(self):
         light = job("in_progress", "self-hosted", "flyer-light")
         data = {"runs": {"in_progress": [2]}, "jobs": {"2": [light] * 5}}
@@ -189,6 +197,12 @@ class PickRunners(unittest.TestCase):
                 if "runs-on:" in line and '"flyer-light"' in line:
                     self.assertIn("github.event.pull_request.head.repo.full_name == github.repository", line, path.name)
                     self.assertIn("github.event.pull_request.user.type != 'Bot'", line, path.name)
+
+    def test_the_waiting_place_can_be_turned_off(self):
+        data = {"runs": {}, "jobs": {}}
+        self.assertEqual(self.pick(data, slots="4", places="1")["flyer_free"], "4")
+        for places in ("", "0", "x", "-1", "20"):
+            self.assertEqual(self.pick(data, slots="4", places=places)["flyer_free"], "8", places)
 
     def test_flyer_slot_override_is_respected(self):
         flyer = job("queued", "self-hosted", "flyer")

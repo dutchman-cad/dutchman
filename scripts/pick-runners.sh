@@ -9,7 +9,8 @@
 # Reads the jobs of this repository's queued and running workflow runs with the job's own
 # GITHUB_TOKEN (needs `actions: read`), and counts the jobs that hold, or wait for, our runners:
 #   mac=true    no job holds or may be about to request our Mac runner
-#   flyer_free=N  places at our heavy flyer runners: two per runner (one running, one waiting)
+#   flyer_free=N  places at our heavy flyer runners: FLYER_PLACES per runner (default 2: one running, one
+#               waiting; 1 sends a job to GitHub unless a runner is free)
 #               less the jobs that run on, or wait for, one of them. The runners are FLYER_SLOTS
 #               (default 4), and never more than FLYER_ONLINE, those online now, busy or not (a
 #               repo variable written every two minutes by flyer-online-sync). Unset or not a
@@ -22,7 +23,7 @@
 # Writes those four lines to $GITHUB_OUTPUT (or stdout outside Actions).
 #
 # Env: GH_TOKEN, GITHUB_REPOSITORY, GITHUB_RUN_ID (this run's own jobs are not counted),
-#      FLYER_SLOTS (optional), FLYER_ONLINE (online flyer runners; unset = none), COUNT_SELF=1 (a
+#      FLYER_SLOTS and FLYER_PLACES (optional), FLYER_ONLINE (online flyer runners; unset = none), COUNT_SELF=1 (a
 #      pick in the middle of a run: the run's own earlier jobs count too).
 set -u
 
@@ -41,6 +42,8 @@ repo="${GITHUB_REPOSITORY:-}"
 self="${GITHUB_RUN_ID:-0}"
 slots="${FLYER_SLOTS:-4}"
 [[ "$slots" =~ ^[0-9]+$ ]] || slots=4
+places="${FLYER_PLACES:-2}"
+[[ "$places" =~ ^[1-9]$ ]] || places=2
 [ -n "$repo" ] && [ -n "${GH_TOKEN:-}" ] || pick false 0 "no repository or token"
 
 runs=$(
@@ -87,6 +90,6 @@ online="${FLYER_ONLINE:-}"
 [[ "$online" =~ ^[0-9]+$ ]] || online=0
 runners=$((10#$slots))
 [ "$runners" -le "$((10#$online))" ] || runners=$((10#$online))
-free=$((2 * runners - flyer_jobs))
+free=$((places * runners - flyer_jobs))
 [ "$free" -ge 0 ] || free=0
 pick "$mac" "$free" "Mac jobs $mac_jobs, flyer jobs $flyer_jobs, $runners flyer runners online"

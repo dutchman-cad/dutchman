@@ -4,9 +4,10 @@
 Reads the run's facts from the environment and prints `flyer_jobs=[...]` for $GITHUB_OUTPUT: the
 jobs that go to flyer. A job that gets no place runs on a GitHub-hosted runner. The placement
 checks start only when their build is done, so they are handed out then (STAGE=placements, asked
-by placements.yml), from a fresh count, and not at the start of the run. Merge groups and pushes to main may take every free place; a pull
-request or a run started by hand leaves one free for them. Pull requests from forks and bots
-never get a slot: they run code nobody has reviewed on machines we share.
+by placements.yml), from a fresh count, and not at the start of the run. Merge groups and pushes
+to main may take every free place; a pull request or a run started by hand leaves one free for
+them. Pull requests from forks and bots never get a place: they run code nobody has reviewed on
+machines we share.
 """
 import json
 import os
@@ -16,15 +17,16 @@ def wanted(env):
     """The jobs this run will start, most useful on flyer first. Mirrors the `if:` of each job."""
     event = env.get("EVENT", "")
     on = lambda key: env.get(key) == "true"
-    full, code, queue, pr = on("FULL"), on("CODE"), event == "merge_group", event == "pull_request"
+    full, code, pr = on("FULL"), on("CODE"), event == "pull_request"
     jobs = [
+        # PLATFORM includes the Windows label and changed-line selection, even for packaging.
         ("test", code or (pr and on("PLATFORM"))),
         ("clippy", code),
         ("plugin-host", code and (full or on("PLUGIN"))),
         ("plugin-size", on("PLUGIN_SIZE")),
         ("msrv", (full and code) or on("LOCKFILE")),
-        ("solidcraft-roundtrip newest", (full or queue) and code),
-        ("solidcraft-roundtrip 0.18.2", ((full or queue) and code) or (pr and on("FLOOR"))),
+        ("solidcraft-roundtrip newest", code),
+        ("solidcraft-roundtrip 0.18.2", code),
         ("wasm", full and code),
         ("docs", not code),
         ("fmt", code),
