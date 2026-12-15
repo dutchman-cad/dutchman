@@ -340,10 +340,10 @@ Docker and root-needing jobs stay on GitHub.
 Our self-hosted runners supplement GitHub's; they never make a run wait. At the start of each run,
 `scripts/pick-runners.sh` reads the repository's queued and running jobs: a macOS job (tests, the
 first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
-it or waiting for it. The free `flyer` slots are `FLYER_SLOTS` (repository variable, default 4) less
-the jobs that hold or wait for one, and never more than the runners online and idle now: the
-repository variable `FLYER_ONLINE`, kept current by the fleet, where unset counts as none, so an
-offline flyer never queues a job. Merge groups and `main` may take every free slot; a pull request
+it or waiting for it. The free `flyer` slots are `FLYER_SLOTS` (repository variable, default 4), or the number of
+runners online when that is lower, less the jobs that hold or wait for one. The repository variable
+`FLYER_ONLINE`, kept current by the fleet, counts the runners online, and unset counts as none, so
+an offline flyer never queues a job. Merge groups and `main` may take every free slot; a pull request
 or a run started by hand leaves one for them. Otherwise, and whenever the check fails, the
 job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
 always use GitHub's runners. Moving a release
