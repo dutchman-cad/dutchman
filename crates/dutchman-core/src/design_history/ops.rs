@@ -32,6 +32,55 @@ pub(super) fn project(
     }
 }
 
+/// Remove only typed operands whose documented meaning leaves the profile unchanged.
+/// Native maps have no universal default: never infer one from a false or zero value.
+pub(super) fn without_no_effect_options(operation: &Value) -> (Value, Vec<&'static str>) {
+    let mut result = operation.clone();
+    let mut ignored = Vec::new();
+    let name = kind(operation);
+    if !matches!(name, Some("extrude" | "revolve")) {
+        return (result, ignored);
+    }
+    let Some(data) = result.get_mut("value").and_then(Value::as_object_mut) else {
+        return (result, ignored);
+    };
+    if name == Some("extrude") && data.get("outside").and_then(literal) == Some(&Value::Bool(false)) {
+        data.remove("outside");
+        ignored.push("outside=false");
+    }
+    if data.get("fit").and_then(Value::as_object).is_some_and(|fit| {
+        ["outer", "inner"].iter().all(|key| {
+            fit.get(*key).and_then(literal).and_then(Value::as_f64) == Some(0.0)
+        })
+            && fit.iter().all(|(key, value)| match key.as_str() {
+                "outer" | "inner" => literal(value).and_then(Value::as_f64) == Some(0.0),
+                // Join laws have no corners to join when neither loop is offset.
+                "outer_join" | "inner_join" => true,
+                _ => false,
+            })
+    }) {
+        data.remove("fit");
+        ignored.push("zero profile fit");
+    }
+    if name == Some("extrude")
+        && data.get("draft").and_then(Value::as_object).is_some_and(|draft| {
+            ["start", "end"].iter().all(|key| {
+                draft.get(*key).and_then(literal).and_then(Value::as_f64) == Some(0.0)
+            })
+                && draft.iter().all(|(key, value)| match key.as_str() {
+                    "start" | "end" => literal(value).and_then(Value::as_f64) == Some(0.0),
+                    "neutral" => matches!(value.as_str(), Some("origin" | "start")),
+                    "holes" => matches!(kind(value), Some("with_region" | "with_outer")),
+                    _ => false,
+                })
+        })
+    {
+        data.remove("draft");
+        ignored.push("zero draft");
+    }
+    (result, ignored)
+}
+
 /// The whole sketch a profile names, and the feature row that carries it.
 fn profile<'a>(
     selection: Option<&'a Value>,

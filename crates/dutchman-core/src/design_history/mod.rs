@@ -335,18 +335,27 @@ impl Plan {
             out.sketch_feature(header, built, report);
             return;
         }
+        let (normalized, ignored) = ops::without_no_effect_options(operation);
         let built = match refusal {
             Some(reason) => Err(reason),
             None if kind(operation) == Some("datum") => {
                 datum::project(feature).map(|operation| (operation, Vec::new()))
             }
-            None => ops::project(operation, id, self, sketches, binder),
+            None => ops::project(&normalized, id, self, sketches, binder),
         };
         // The parameters a projected row's dimensions bound are named on it, so the source's
         // names survive beside the resolved values.
         let bound = binder.take();
         if built.is_ok() {
             header.bound = bound;
+            for option in ignored {
+                report.push_coded(
+                    Severity::Info,
+                    &header.name,
+                    "design-history/option-ignored",
+                    format!("ignored {option}: it has no effect on geometry"),
+                );
+            }
         }
         out.operation_feature(header, operation, built, report);
     }

@@ -2550,3 +2550,8 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+The Info code `design-history/option-ignored`, with the feature name as subject,
+records a typed option ignored because it has no effect on geometry: an
+extrude's false outside flag or zero draft, or an extrude's or revolution's
+zero profile fit. The report fields are unchanged.
