@@ -415,6 +415,7 @@ pub(crate) fn anonymous_failure(report: &Value) -> Value {
                 *kind,
                 "io" | "not_a_file"
                     | "too_large"
+                    | "empty_file"
                     | "unknown_format"
                     | "not_supported_yet"
                     | "output_exists"
