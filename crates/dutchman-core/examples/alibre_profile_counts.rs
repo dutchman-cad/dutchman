@@ -108,11 +108,8 @@ fn proof_failure(reason: Option<&str>) -> Value {
     }
     let (function, condition) = match reason {
         None => ("none", "projection accepted"),
-        Some("fragment boundary does not close uniquely within sketch tolerance") => {
-            ("fragments::ring", "endpoint has no unique continuation")
-        }
-        Some("fragment boundary does not close within sketch tolerance") => {
-            ("fragments::ring", "last endpoint does not meet first")
+        Some(r) if r.starts_with("fragment boundary is not uniquely closed:") => {
+            ("fragments::ring", "boundary connectivity is not uniquely closed")
         }
         Some("its profile picks are not boundaries of one sketch") => {
             ("ops::profile", "mixed sketches or extra pick fields")

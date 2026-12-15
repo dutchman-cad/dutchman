@@ -1904,11 +1904,7 @@ fn only_exact_fusion_timeline_native_kinds_are_non_geometric() {
             report
                 .losses()
                 .iter()
-                .any(|loss| loss.detail.contains(if case == "specific_native" {
-                    "replacing a source shape with its mirror"
-                } else {
-                    "the source states only its own kind"
-                })),
+                .any(|loss| loss.detail.contains("the source states only its own kind")),
             "{kind}"
         );
     }

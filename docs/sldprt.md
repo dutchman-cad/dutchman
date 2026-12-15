@@ -140,7 +140,8 @@ original shape and does not substitute the preceding feature as a seed.
 Linear pattern directions without a cached result can use a fully stated axis,
 line segment, planar face normal, two ordered point witnesses, or a picked direction
 witness. Extra construction constraints, post-steps, and incomplete references keep
-the named “it states no resolved direction” refusal. Cached directions stay unchanged.
+a refusal beginning “it states no resolved direction:” followed by the unresolved
+construction reason. Cached directions stay unchanged.
 
 Each needs the decoder to supply the missing reference, profile, or feature type first; Dutchman
 never selects a nearby sketch, infers contours from final faces, or picks edges and faces by
@@ -304,7 +305,7 @@ version requirements and refusal reasons.
 
 Dutchman projects the main model timeline when a SolidWorks part also has separate
 flat-pattern or cut-list trees. Side roots containing only structural nodes,
-sketches, reference geometry or flat-pattern operations do not prevent the model
+sketches, reference geometry, or flat-pattern operations do not prevent the model
 history from rebuilding. Their rows remain available for per-feature reporting;
 unsupported operands still receive a named reason, and the final geometry remains
 the fallback.

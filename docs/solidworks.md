@@ -11,7 +11,7 @@ indexes cannot break a tie between replayed edges.
 
 Generated-face edge picks require SolidCraft 0.53.0 or newer. Older targets keep
 the original geometry with the existing version reason. Picks with stored input
-edge samples continue to use those samples. Pinned, scoped and unsupported blend
+edge samples continue to use those samples. Pinned, scoped, and unsupported blend
 treatments retain their existing checks; final-body edges are not substituted
 for the blend's input edges.
 
@@ -22,7 +22,7 @@ rigid placement. Other missing ranges and inconsistent carriers retain a named
 refusal. The blend still has to match the rebuilt input body uniquely.
 
 Stored input sampling and rebuilt-body matching are separate checks. An input
-state with named faces, coedges, line carriers and endpoint vertices supplies the
+state with named faces, coedges, line carriers, and endpoint vertices supplies the
 source edge geometry without SolidCraft. Replay then proves that each sampled
 edge selects exactly one edge on the rebuilt body. Turning verification and
 replay off prevents that final match; it does not mean the stored input is
