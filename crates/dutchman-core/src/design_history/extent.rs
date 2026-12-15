@@ -26,8 +26,8 @@ fn end(limit: &Value, binder: &Binder<'_>) -> Result<End, String> {
 }
 
 /// How much a symmetric amount spans in all, from what the source says it measures.
-fn total(span: &Value, binder: &Binder<'_>) -> Result<f64, String> {
-    let amount = binder.number(span.get("amount").ok_or("the span has no amount")?)?;
+fn total(span: &Value, read: impl Fn(&Value) -> Result<f64, String>) -> Result<f64, String> {
+    let amount = read(span.get("amount").ok_or("the span has no amount")?)?;
     if amount <= 0.0 {
         return Err("a symmetric amount is not positive".to_owned());
     }
@@ -51,7 +51,7 @@ fn through_all() -> Value {
 pub(super) fn extrude(span: &Value, binder: &Binder<'_>) -> Result<(Value, bool), String> {
     if kind(span) == Some("symmetric") {
         return Ok((
-            json!({"kind": "symmetric", "side": blind(total(span, binder)?)}),
+            json!({"kind": "symmetric", "side": blind(total(span, |value| binder.number(value))?)}),
             false,
         ));
     }
@@ -428,7 +428,9 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
         }
     };
     if kind(span) == Some("symmetric") {
-        return Ok(json!({"kind": "symmetric", "termination": angle(total(span, binder)?)?}));
+        return Ok(
+            json!({"kind": "symmetric", "termination": angle(total(span, |value| binder.angle(value))?)?}),
+        );
     }
     if kind(span) != Some("between") {
         return Err("its span is malformed".to_owned());
@@ -437,7 +439,7 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
         match kind(limit) {
             Some("amount") => {
                 let value = payload(limit);
-                let amount = binder.number(value)?;
+                let amount = binder.angle(value)?;
                 if amount < 0.0 && kind(value) != Some("literal") {
                     return Err("a parameter-bound negative revolve angle is not supported yet; kept the final geometry".to_owned());
                 }
@@ -543,21 +545,23 @@ mod tests {
         ] {
             let span = json!({"kind":"symmetric","measure":measure,
                               "amount":{"kind":"literal","value":amount}});
-            assert_eq!(total(&span, &binder).unwrap(), 8.0);
+            assert_eq!(total(&span, |value| binder.number(value)).unwrap(), 8.0);
             for value in [0.0, -1.0] {
                 let mut bad = span.clone();
                 bad["amount"]["value"] = json!(value);
-                assert!(total(&bad, &binder).is_err());
+                assert!(total(&bad, |value| binder.number(value)).is_err());
             }
         }
         for measure in [Value::Null, json!("unknown")] {
             let span = json!({"kind":"symmetric","measure":measure,
                               "amount":{"kind":"literal","value":8.0}});
-            assert!(total(&span, &binder).is_err());
+            assert!(total(&span, |value| binder.number(value)).is_err());
         }
         let span = json!({"kind":"symmetric","measure":"half",
                           "amount":{"kind":"literal","value":f64::MAX}});
-        assert!(total(&span, &binder).unwrap_err().contains("too large"));
+        assert!(total(&span, |value| binder.number(value))
+            .unwrap_err()
+            .contains("too large"));
     }
 
     #[test]

@@ -42,7 +42,9 @@ require all remaining document fields to agree.
 Parameter-binding regressions build typed design parameters with resolved quantity
 caches and explicit expression-reference tokens. They check the consumer's projected
 extent, parameter ownership, retained expression and dependency identities, and
-`bound_parameter` source property. Source expression evaluation belongs to cadmpeg.
+`bound_parameter` source property. Source expression evaluation belongs to cadmpeg, except
+for a neutral expression whose value the source does not store: a decoder never computes it,
+so the projection evaluates it and names the parameter in `evaluated_parameter`.
 
 Onshape regression bundles distinguish final geometry exports from historical
 body-detail snapshots. A snapshot used as a feature-input witness does not replace
@@ -334,4 +336,5 @@ A straight edge that states only its ends and an interior point must match exact
 rebuilt edge, or the blend keeps its final geometry with a named reason.
 A dimension whose source states only an expression takes the value of that expression. It
 stays unresolved, and the feature keeps its final geometry, when the expression reads an
-unresolved parameter or when a configuration overrides a parameter.
+unresolved parameter or when a configuration overrides a parameter. The value must also have
+the unit the field takes: a length for a length field, and an angle for an angle field.

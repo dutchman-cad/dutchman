@@ -2776,6 +2776,85 @@ fn expressions_without_a_stored_value_drive_their_dimensions() {
     }
 }
 
+/// A worked-out value drives a length or an angle only when its expression gives that unit, and
+/// the row names it apart from a value the source stores.
+#[test]
+fn an_evaluated_dimension_has_the_unit_its_field_takes() {
+    for (text, kind, angular, value) in [
+        ("6[mm] * 2", [1, 0], false, Some(12.0)),
+        (
+            "45[deg] * 2",
+            [0, 1],
+            true,
+            Some(std::f64::consts::FRAC_PI_2),
+        ),
+        ("45[deg] * 2", [0, 1], false, None),
+        ("6[mm] * 2", [1, 0], true, None),
+    ] {
+        for stored in [false, true] {
+            let id = "test:design:parameter#size";
+            let mut parameter = json!({"id":id,"scope":SCOPE,"position":0,"name":"Size",
+                "kind":{"kind":"quantity","value":{"length":kind[0],"mass":0,"angle":kind[1],"time":0}},
+                "definition":{"kind":"expression","value":{"kind":"neutral","value":{
+                    "text":text,"refs":[],"measures":[]}}},
+                "native_options":{},"source_settings":{}});
+            if stored {
+                let Some(value) = value else { continue };
+                parameter["value"] = json!({"kind":"number","value":value});
+            }
+            let ir = design_with_parameters(
+                vec![
+                    feature(1, "Profile", json!({"kind":"sketch","value":sketch_id(1)})),
+                    feature(2, "Block", extrude(1, Some(blind(5.0)), new_body())),
+                ],
+                vec![square_sketch(1, 1)],
+                None,
+                vec![parameter],
+            );
+            let span = json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"amount","value":{"kind":"parameter","value":id}}});
+            let mut design = serde_json::to_value(&ir.design).unwrap();
+            design["features"][1]["definition"]["operation"] = if angular {
+                revolve(1, span)
+            } else {
+                extrude(1, Some(span), new_body())
+            };
+            let (rows, _) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+            let row = rows["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["id"] == feature_id(2))
+                .unwrap();
+            let Some(value) = value else {
+                let reason = operation(row)["value"]["projection_reason"]
+                    .as_str()
+                    .unwrap();
+                let unit = if angular { "an angle" } else { "a length" };
+                assert!(
+                    reason.contains(&format!("does not give {unit}")),
+                    "{reason}"
+                );
+                assert!(row["source_properties"]
+                    .get("evaluated_parameter")
+                    .is_none());
+                continue;
+            };
+            let found = if angular {
+                &operation(row)["value"]["construction"]["value"]["extent"]["termination"]["angle"]
+            } else {
+                &operation(row)["value"]["extent"]["side"]["termination"]["length"]
+            };
+            assert!((found.as_f64().unwrap() - value).abs() < 1e-12, "{found}");
+            assert_eq!(row["source_properties"]["bound_parameter"], "Size");
+            assert_eq!(
+                row["source_properties"].get("evaluated_parameter"),
+                (!stored).then(|| json!("Size")).as_ref()
+            );
+        }
+    }
+}
+
 /// A source that keeps only its final body stores no evaluations: a blend's witness carriers
 /// reach the writer, unless a state of its scope exists or a pick has no carrier.
 #[test]

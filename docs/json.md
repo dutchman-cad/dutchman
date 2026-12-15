@@ -2570,8 +2570,11 @@ Design-history blend radii, chamfer distances, chamfer angles, and tangency weig
 same parameter binding projection as extrusion and revolution dimensions, for every
 input format. A binding uses the parameter's resolved IR value (including a negated
 binding) and retains its source name in the projected row's existing
-`source_properties.bound_parameter` property. An expression without a resolved value
-is refused with the parameter's name; Dutchman does not evaluate it or guess a value.
+`source_properties.bound_parameter` property. When the source stores no value, Dutchman
+evaluates a neutral expression, and `source_properties.evaluated_parameter` names each
+parameter whose value it worked out. The value must be a length for a length field and an
+angle for an angle field. An expression that stays without a value is refused with the
+parameter's name; Dutchman never guesses a value.
 A binding finds its parameter in whichever design scope states it (the root or a component),
 by its id, or by the id without a member-document qualifier (`f3d:<document>@model:...` and
 `f3d:model:...`) when exactly one parameter matches. The SolidCraft history writer reads the

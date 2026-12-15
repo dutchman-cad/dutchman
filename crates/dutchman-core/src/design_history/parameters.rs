@@ -20,6 +20,8 @@ use super::json::{kind, payload, text};
 
 const MAX_RECORDS: usize = 100_000;
 const MAX_TEXT: usize = 65_536;
+/// Marks a parameter row whose value [`evaluated`] worked out and the source does not store.
+const EVALUATED: &str = "dutchman:evaluated";
 
 /// Identity stays separate from display names: two owners may both have `width`.
 #[derive(Debug, PartialEq)]
@@ -558,6 +560,8 @@ pub(super) struct Bound {
     pub name: String,
     /// The resolved value in design units (millimetres, radians), negated for a negated binding.
     pub value: f64,
+    /// The kind of a value worked out from the expression; `None` for one the source stores.
+    pub evaluated: Option<ValueKind>,
 }
 
 /// The id without its member-document qualifier: `f3d:<document>@model:parameter#1` and
@@ -667,6 +671,7 @@ pub(super) fn evaluated<'a>(ir: &CadIr, design: &'a Value) -> Cow<'a, Value> {
             .and_then(|id| found.get(id));
         if let Some(value) = value.cloned() {
             row.entry("value").or_insert(value);
+            row.insert(EVALUATED.to_owned(), Value::Bool(true));
         }
     }
     Cow::Owned(design)
@@ -704,6 +709,9 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
     Ok(Some(Bound {
         name: name.to_owned(),
         value: if negated { -value } else { value },
+        evaluated: row
+            .get(EVALUATED)
+            .and_then(|_| serde_json::from_value(row.get("kind")?.clone()).ok()),
     }))
 }
 
@@ -712,6 +720,7 @@ pub(super) fn bound(design: &Value, dimension: &Value) -> Result<Option<Bound>, 
 pub(super) struct Binder<'a> {
     design: &'a Value,
     used: RefCell<BTreeSet<String>>,
+    evaluated: RefCell<BTreeSet<String>>,
 }
 
 impl<'a> Binder<'a> {
@@ -719,21 +728,48 @@ impl<'a> Binder<'a> {
         Self {
             design,
             used: RefCell::new(BTreeSet::new()),
+            evaluated: RefCell::new(BTreeSet::new()),
         }
     }
 
     /// The number of a dimension: its literal, or the resolved value of the parameter it binds.
+    /// A value worked out from an expression must be a length; an angle uses [`Self::angle`].
     pub(super) fn number(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(dimension, Quantity::LENGTH, "a length")
+    }
+
+    /// [`Self::number`] for a field that takes an angle.
+    pub(super) fn angle(&self, dimension: &Value) -> Result<f64, String> {
+        self.read(dimension, Quantity::ANGLE, "an angle")
+    }
+
+    fn read(&self, dimension: &Value, needed: Quantity, what: &str) -> Result<f64, String> {
         if self.design.is_null() {
             return super::json::number(dimension);
         }
         match bound(self.design, dimension)? {
             None => super::json::number(dimension),
             Some(found) => {
+                if let Some(kind) = &found.evaluated {
+                    if *kind != ValueKind::Quantity(needed) {
+                        return Err(format!(
+                            "the expression of the parameter {} does not give {what}",
+                            found.name
+                        ));
+                    }
+                    self.evaluated.borrow_mut().insert(found.name.clone());
+                }
                 self.used.borrow_mut().insert(found.name);
                 Ok(found.value)
             }
         }
+    }
+
+    /// The names of the bound parameters whose value was worked out since the last call.
+    pub(super) fn take_evaluated(&self) -> Vec<String> {
+        std::mem::take(&mut *self.evaluated.borrow_mut())
+            .into_iter()
+            .collect()
     }
 
     /// The names of the parameters bound since the last call, in name order.

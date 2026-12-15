@@ -791,7 +791,7 @@ fn extrude_draft(
     let angle = |key: &str| {
         draft
             .get(key)
-            .map(|value| binder.number(value).map(|angle| 0.0 - angle))
+            .map(|value| binder.angle(value).map(|angle| 0.0 - angle))
             .transpose()
     };
     let (to_end, to_start) = (angle("end")?, angle("start")?);
@@ -1426,7 +1426,12 @@ fn blend(
             let value = dimension
                 .get(*field)
                 .ok_or("its blend dimension is missing")?;
-            converted.insert((*field).to_owned(), json!(binder.number(value)?));
+            let value = if *field == "angle" {
+                binder.angle(value)?
+            } else {
+                binder.number(value)?
+            };
+            converted.insert((*field).to_owned(), json!(value));
         }
         row.insert(key.to_owned(), Value::Object(converted));
         if let Some(weight) = group.get("tangency_weight").filter(|v| !v.is_null()) {
