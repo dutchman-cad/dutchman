@@ -1,5 +1,8 @@
 # Getting started
 
+Use `dutchman --help` or `dutchman <command> --help` to see all options.
+CLI help wraps descriptions within 100 columns, including when `COLUMNS` is unset.
+
 Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
 `product-<n>` ids in file order), keeping product names unchanged. Partial history
 imports are labeled **Rest of the design**. Source names and hashes in

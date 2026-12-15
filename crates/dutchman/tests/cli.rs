@@ -4707,3 +4707,59 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+#[test]
+fn every_subcommand_help_fits_100_columns_without_columns() {
+    fn check(path: &[String]) {
+        let mut children = Vec::new();
+        for flag in ["-h", "--help"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+                .args(path)
+                .arg(flag)
+                .env_remove("COLUMNS")
+                .env("NO_COLOR", "1")
+                .test_output()
+                .unwrap();
+            assert!(output.status.success(), "{path:?} {flag}: {output:?}");
+            let help = String::from_utf8(output.stdout).unwrap();
+            for line in help.lines() {
+                assert!(
+                    line.chars().count() <= 100,
+                    "{path:?} {flag}: line exceeds 100 columns: {line}",
+                );
+            }
+            if flag == "--help" {
+                let mut in_commands = false;
+                for line in help.lines() {
+                    if line == "Commands:" {
+                        in_commands = true;
+                    } else if !line.is_empty() && !line.starts_with(' ') {
+                        in_commands = false;
+                    } else if in_commands && line.starts_with("  ") {
+                        // Command rows start in column three; wrapped descriptions do not.
+                        if let Some(name) = line.strip_prefix("  ") {
+                            if !name.starts_with(' ') {
+                                if let Some(name) = name.split_whitespace().next() {
+                                    if path.last().is_none_or(|command| command != "help") {
+                                        children.push(name.to_owned());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if path.is_empty() {
+            assert!(children.iter().any(|name| name == "convert"));
+            assert!(children.iter().any(|name| name == "onshape"));
+        }
+        for child in children {
+            let mut path = path.to_vec();
+            path.push(child);
+            check(&path);
+        }
+    }
+
+    check(&[]);
+}

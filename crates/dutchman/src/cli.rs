@@ -22,6 +22,7 @@ use crate::share_scratch;
     version = dutchman::BUILD_VERSION,
     about,
     allow_external_subcommands = true,
+    term_width = 100,
     after_help = "Examples:\n  dutchman part.f3d\n  dutchman part.f3d out.sc\n  dutchman convert part.f3d out.sc"
 )]
 struct Cli {
@@ -124,9 +125,10 @@ enum Command {
         #[command(flatten)]
         options: ConvertOptions,
     },
-    /// Look into a conversion that went wrong, for the user's AI: reads the report saved beside
-    /// the design (or converts once), narrows a failure, writes one shareable summary.md and
-    /// asks once whether to send it to the Dutchman team.
+    /// Investigate a conversion problem and prepare a shareable summary.
+    ///
+    /// Read the report beside the design (or convert once), narrow the failure for your AI,
+    /// and write summary.md. Ask once whether to send it to the Dutchman team.
     Investigate {
         /// The design file the conversion was made from.
         input: PathBuf,
@@ -171,8 +173,9 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Find which parts of a large design fail, run slowly or take the memory, on this machine,
-    /// and write a ranked report that names parts by number only; nothing leaves the machine.
+    /// Find parts that fail, run slowly, or use the most memory.
+    ///
+    /// Write a ranked local report with part numbers only. Nothing leaves this machine.
     Diagnose {
         /// Matching STEP export; a same-name export beside the file is found automatically.
         #[arg(long, requires = "input")]
@@ -355,8 +358,9 @@ enum Command {
         #[arg(long)]
         board: Option<String>,
     },
-    /// List a native CAD file's bodies, features and parameters, and what Dutchman can map of
-    /// each feature, without converting or writing anything.
+    /// List bodies, features, parameters, and what can convert.
+    ///
+    /// Read the native CAD file without converting or writing anything.
     Contents {
         /// The native design file to read.
         input: PathBuf,
@@ -2287,6 +2291,48 @@ fn onshape_status() -> ExitCode {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn subcommand_help_preserves_option_descriptions() {
+        fn normalized(text: &str) -> String {
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+
+        fn check(command: &mut clap::Command) {
+            for long in [false, true] {
+                let help = if long {
+                    command.render_long_help()
+                } else {
+                    command.render_help()
+                }
+                .to_string();
+                let help = normalized(&help);
+                for arg in command.get_arguments().filter(|arg| !arg.is_hide_set()) {
+                    let description = if long {
+                        arg.get_long_help().or_else(|| arg.get_help())
+                    } else {
+                        arg.get_help()
+                    };
+                    if let Some(description) = description {
+                        let description = normalized(&description.to_string());
+                        assert!(
+                            help.contains(&description),
+                            "{}: description for {} was cut off: {description}\n{help}",
+                            command.get_name(),
+                            arg.get_id(),
+                        );
+                    }
+                }
+            }
+            for subcommand in command.get_subcommands_mut() {
+                check(subcommand);
+            }
+        }
+
+        let mut command = Cli::command();
+        command.build();
+        check(&mut command);
+    }
 
     #[test]
     fn from_solidcraft_parses_one_design_path() {
