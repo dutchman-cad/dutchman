@@ -938,3 +938,48 @@ fn complete_step_cube_still_reads() {
     .unwrap();
     assert_eq!(model.ir.geometry.bodies.len(), 1);
 }
+
+#[test]
+fn step_without_solids_or_surfaces_does_not_write_a_design() {
+    struct RecordingWriter(std::cell::Cell<bool>);
+    impl dutchman_core::Writer for RecordingWriter {
+        fn extension(&self) -> &'static str {
+            "sc"
+        }
+
+        fn write(
+            &self,
+            _: &dutchman_core::Model,
+            _: &mut dyn std::io::Write,
+            _: &mut Report,
+        ) -> Result<(), Error> {
+            self.0.set(true);
+            Ok(())
+        }
+    }
+
+    // Synthetic STEP exchange built here, with a product, points, and optionally a curve.
+    for (name, geometry) in [
+        ("points", ""),
+        (
+            "curves",
+            "#30 = DIRECTION('',(1.,0.,0.));\n#31 = VECTOR('',#30,1.);\n#32 = LINE('',#12,#31);",
+        ),
+    ] {
+        let text = format!(
+            "ISO-10303-21;\nHEADER;\nFILE_DESCRIPTION(('Synthetic'),'2;1');\nFILE_NAME('test.step','',(''),(''),'','','');\nFILE_SCHEMA(('AUTOMOTIVE_DESIGN'));\nENDSEC;\nDATA;\n#1 = APPLICATION_CONTEXT('mechanical design');\n#2 = PRODUCT_CONTEXT('',#1,'mechanical');\n#3 = PRODUCT('test','test','',(#2));\n#12 = CARTESIAN_POINT('',(0.,0.,0.));\n{geometry}\nENDSEC;\nEND-ISO-10303-21;"
+        );
+        let path = scratch(&format!("no_solids_{name}.step"), text.as_bytes());
+        let output = path.with_extension("sc");
+        let writer = RecordingWriter(std::cell::Cell::new(false));
+        let error = dutchman_core::convert(&path, &output, &writer).unwrap_err();
+        let message = error.to_string();
+        assert!(
+            message.contains("No solids or surfaces were found"),
+            "{message}"
+        );
+        assert!(message.contains("Export solid bodies"), "{message}");
+        assert!(!writer.0.get());
+        assert!(!output.exists());
+    }
+}

@@ -643,6 +643,9 @@ fn decode_unguarded(
         if format == Format::Step && step_holds_no_shapes(bytes) {
             return Err(Error::EmptyExport(EMPTY_STEP_MESSAGE.to_owned()));
         }
+        if format == Format::Step {
+            return Err(Error::Decode(NO_STEP_SHAPES_MESSAGE.to_owned()));
+        }
         if format == Format::FusionArchive {
             if let Some(why) = crate::fusion_archive::missing_geometry(bytes) {
                 return Err(Error::EmptyExport(format!(
@@ -791,6 +794,9 @@ fn mesh_only_error(
         Error::Decode(message)
     })
 }
+
+/// Advice for a decoded STEP file without writable geometry.
+pub(crate) const NO_STEP_SHAPES_MESSAGE: &str = "No solids or surfaces were found in this STEP file. Export solid bodies or surfaces from the source CAD program, then convert the new STEP file";
 
 /// What to tell the user when a STEP file's writer exported a design with nothing in it.
 pub const EMPTY_STEP_MESSAGE: &str = "This STEP file contains no shapes: it has a product but no solids, surfaces, or curves, so the program that wrote it exported an empty design. Check the design has bodies, then export it again; mesh bodies are not written to STEP, so turn a design's meshes into solid bodies before exporting (in Fusion: Mesh > Modify > Convert Mesh), or export the mesh as STL and open that in SolidCraft directly.";
