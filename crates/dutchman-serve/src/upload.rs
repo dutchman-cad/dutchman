@@ -185,9 +185,9 @@ pub fn unzip(archive: &Path, dest: &Path, limits: &mut ZipLimits) -> Result<(), 
         let entry = zip
             .by_index(index)
             .map_err(|_| format!("{label} could not be read"))?;
-        let raw = entry
-            .name()
-            .map_err(|_| format!("{label} holds an unreadable entry name; zip the project folder itself"))?;
+        let raw = entry.name().map_err(|_| {
+            format!("{label} holds an unreadable entry name; zip the project folder itself")
+        })?;
         let normalized = raw.replace('\\', "/");
         if normalized.contains(':') {
             return Err(format!(
