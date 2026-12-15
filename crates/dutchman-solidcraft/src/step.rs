@@ -1,7 +1,9 @@
 //! The model's geometry restated as STEP text, the form a SolidCraft Import keeps.
 
 mod split;
+mod units;
 pub(crate) use split::split_sheet_edges;
+pub(crate) use units::note as note_length_units;
 
 use cadmpeg_ir::codec::write::target::TargetRequest;
 use cadmpeg_ir::codec::write::EncodeInput;
@@ -373,7 +375,7 @@ mod tests {
     use super::*;
 
     // Synthetic STEP: cadmpeg's encoder writes a cube; only its unit declaration
-    // changes. Coordinates remain 0..1, so the expected millimeter bounds are known.
+    // changes. Coordinates remain 0..10, so the expected millimeter bounds are known.
     fn step_length_unit_text(unit: &str) -> String {
         let mut model = crate::testing::cube();
         model.ir = cadmpeg_ir::examples::unit_cube().unwrap();
@@ -439,7 +441,7 @@ mod tests {
         let mut found = false;
         for index in 0..archive.len() {
             let mut entry = archive.by_index(index).unwrap();
-            if entry.name().ends_with(".step") {
+            if entry.name().unwrap().ends_with(".step") {
                 let mut payload = String::new();
                 entry.read_to_string(&mut payload).unwrap();
                 assert!(
@@ -455,34 +457,32 @@ mod tests {
                 .losses()
                 .iter()
                 .any(|loss| loss.detail.to_lowercase().contains(name)),
-            "the report must name {name}: {:?}; decoded source: {:?}",
-            report.losses(),
-            serde_json::to_value(&model.ir).unwrap()
+            "the report must name {name}: {:?}",
+            report.losses()
         );
     }
 
     #[test]
     fn step_length_unit_millimeters_preserve_size() {
-        step_length_unit_size("SI_UNIT(.MILLI.,.METRE.)", "millimeter", 1.0);
+        step_length_unit_size("SI_UNIT(.MILLI.,.METRE.)", "millimeter", 10.0);
     }
 
     #[test]
     fn step_length_unit_meters_preserve_size() {
-        step_length_unit_size("SI_UNIT($,.METRE.)", "meter", 1000.0);
+        step_length_unit_size("SI_UNIT($,.METRE.)", "meter", 10000.0);
     }
 
     #[test]
     fn step_length_unit_inches_preserve_size() {
         // The helper appends a millimeter conversion measure at a reserved entity id.
-        step_length_unit_size("CONVERSION_BASED_UNIT('inch',#999999)", "inch", 25.4);
+        step_length_unit_size("CONVERSION_BASED_UNIT('inch',#999999)", "inch", 254.0);
     }
 
     #[test]
     fn step_length_unit_unmapped_names_the_unit() {
         use dutchman_core::Writer;
 
-        let text = step_length_unit_text("CONVERSION_BASED_UNIT('furlong',#999999)")
-            .replace("LENGTH_MEASURE(25.4)", "LENGTH_MEASURE(201168.)");
+        let text = step_length_unit_text("CONTEXT_DEPENDENT_UNIT('workshop_length')");
         let mut report = Report::default();
         let result = step_length_unit_read(&text, &mut report).and_then(|model| {
             crate::SolidCraftWriter::new()
@@ -491,7 +491,7 @@ mod tests {
         });
         let error = result.unwrap_err().to_string();
         assert!(error.contains("not supported yet"), "{error}");
-        assert!(error.to_lowercase().contains("furlong"), "{error}");
+        assert!(error.to_lowercase().contains("workshop_length"), "{error}");
     }
 
     #[test]

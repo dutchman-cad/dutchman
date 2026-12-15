@@ -8,6 +8,14 @@ Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
 imports are labeled **Rest of the design**. Source names and hashes in
 `dutchman.json`, and parameter names, remain unchanged.
 
+STEP inputs retain their original unit declarations in the converted design.
+Inches and meters keep their physical size; millimeter inputs keep the same
+geometry and STEP payload as before. The conversion report names each assigned
+length unit. A context-dependent length unit without a conversion scale stops
+conversion with “not supported yet” and names the unit. Export that design in
+millimeters from the source application, then convert it again. A named unit
+with an explicit supported conversion factor, such as inches, is accepted.
+
 Large-design conversion streams container JSON while writing. Decoder memory
 limits still apply.
 
