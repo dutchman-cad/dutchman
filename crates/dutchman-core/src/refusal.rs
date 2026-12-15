@@ -42,7 +42,7 @@ const KNOWN: &[Known] = &[
 ];
 
 /// A refusal found inside a longer reason: the text before it, the refusal, the text after.
-fn split(reason: &str) -> Option<(&str, Refusal, &str)> {
+fn split(reason: &str) -> Option<(&str, Refusal, String)> {
     let start = reason.find("feature \"")?;
     let rest = reason.get(start + "feature \"".len()..)?;
     let close = rest.find('"')?;
