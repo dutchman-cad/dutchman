@@ -16,6 +16,8 @@ pub(crate) fn map(
     ctx: &mut Context,
     report: &mut Report,
 ) -> Result<Value, String> {
+    let normalized = datum_start(definition, ctx)?;
+    let definition = &normalized;
     let (position, direction, points) = placement(feature, definition, ctx)?;
     if definition.get("infer_target_body").and_then(Value::as_bool) == Some(true) {
         ctx.blends.push(super::face_profile::inferred_hole_body(
@@ -227,6 +229,67 @@ pub(crate) fn map(
     }
     if let Some(note) = thread_note {
         report.push(Severity::Degraded, describe(feature), note);
+    }
+    Ok(out)
+}
+
+/// A datum supplies the start plane only when no entry face was selected.
+fn datum_start(definition: &Value, ctx: &Context) -> Result<Value, String> {
+    let mut out = definition.clone();
+    let is_datum = |value: &Value| value.get("kind").and_then(Value::as_str) == Some("datum");
+    if definition
+        .get("face")
+        .is_some_and(|face| !face.is_null() && !is_datum(face))
+    {
+        return Ok(out);
+    }
+    let Some(target) = definition
+        .get("start")
+        .or_else(|| definition.get("face"))
+        .map(|start| start.get("target").unwrap_or(start))
+        .filter(|start| is_datum(start))
+    else {
+        return Ok(out);
+    };
+    let target = target.get("value").unwrap_or(target);
+    if target.get("part").is_some_and(|part| !part.is_null()) {
+        return Err("a hole started from a datum in another part is not supported yet".to_owned());
+    }
+    let frame = target
+        .get("feature")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.planes.get(id))
+        .ok_or("its hole start datum is not an earlier resolved plane")?;
+    if let Some(fields) = out.as_object_mut() {
+        fields.remove("face");
+    }
+    let placements = out.get_mut("placements").and_then(Value::as_array_mut)
+        .filter(|placements| !placements.is_empty() && placements.len() <= 4096)
+        .ok_or("a hole started from a datum needs resolved spatial placements; not supported yet for sketch locations")?;
+    for placement in placements {
+        if placement.get("kind").and_then(Value::as_str) != Some("directed") {
+            return Err("a hole started from a datum needs a directed placement; not supported yet for this placement".to_owned());
+        }
+        let position = v3(placement.get("position")).ok_or("its position is not given")?;
+        let direction = v3(placement.get("direction"))
+            .and_then(unit)
+            .ok_or("its direction is zero")?;
+        let cos = dot(direction, frame.normal);
+        if cos.abs() < 1e-9 {
+            return Err("its hole direction is parallel to its start datum".to_owned());
+        }
+        let position = add(
+            position,
+            direction,
+            dot(sub(frame.origin, position), frame.normal) / cos,
+        );
+        if !position.iter().all(|coordinate| coordinate.is_finite()) {
+            return Err("its hole start datum intersection cannot be resolved".to_owned());
+        }
+        if let Some(fields) = placement.as_object_mut() {
+            let [x, y, z] = position;
+            fields.insert("position".to_owned(), json!({"x": x, "y": y, "z": z}));
+        }
     }
     Ok(out)
 }
@@ -1667,6 +1730,39 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn datum_start_projects_onto_the_plane_and_keeps_face_precedence() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.planes.insert(
+            "plane".to_owned(),
+            super::super::datum::Frame {
+                origin: [0.0, 0.0, 13.0],
+                normal: [0.0, 0.0, 1.0],
+                x: [1.0, 0.0, 0.0],
+            },
+        );
+        let mut definition = hole(json!({
+            "start":{"kind":"datum", "feature":"plane", "part":null},
+            "placements":[{"kind":"directed", "position":{"x":3.0,"y":4.0,"z":10.0}, "direction":{"x":0.0,"y":0.0,"z":-1.0}}]
+        }));
+        let mapped = map(
+            &json!({"name":"Hole"}),
+            &definition,
+            &mut ctx,
+            &mut Report::default(),
+        )
+        .unwrap();
+        assert_eq!(mapped["position"], json!([3.0, 4.0, 13.0]));
+        assert_eq!(mapped["direction"], json!([0.0, 0.0, -1.0]));
+        definition["start"]["feature"] = json!("missing");
+        assert!(datum_start(&definition, &ctx)
+            .unwrap_err()
+            .contains("start datum"));
+        definition["face"] = json!({"kind":"faces", "value":["entry"]});
+        assert_eq!(datum_start(&definition, &ctx).unwrap(), definition);
     }
 
     #[test]

@@ -599,3 +599,12 @@ The variable-fillet direction tests in `crates/dutchman-solidcraft/tests/history
 construct typed CADIR operands on the existing synthetic 10 mm box before reading and
 writing it normally. Radii, station fractions, vertex witnesses, and reversed carriers
 are invented in code; no native or target sample files are included.
+
+
+The `solidworks_outside_datum_model` helper in
+`dutchman-solidcraft/tests/history.rs` builds synthetic CADIR in code: a 30 × 20 × 10 mm
+block, a centered 10 × 6 mm outside cut 4 mm deep, and, separately, a 4 mm bore
+started on a datum 3 mm above the top face. No native CAD file is used.
+
+Outside-cut bounds regressions also construct selected-loop profiles and two-sided stock
+in code using the same generic block fixture; no CAD files are added.
