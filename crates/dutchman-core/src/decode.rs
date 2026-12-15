@@ -2184,10 +2184,7 @@ mod tests {
     #[test]
     fn incomplete_step_keeps_cadmpegs_cause_and_line() {
         let cause = "STEP reading stopped at line 42: unexpected end of input";
-        let error = decode_failure(
-            Format::Step,
-            CodecError::Malformed(cause.to_owned()).into(),
-        );
+        let error = decode_failure(Format::Step, CodecError::Malformed(cause.to_owned()).into());
         assert_eq!(
             error.to_string(),
             format!(

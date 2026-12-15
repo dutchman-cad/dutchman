@@ -1015,9 +1015,7 @@ fn convert_impl(
         && model.ir.geometry.bodies.is_empty()
         && model.ir.geometry.faces.is_empty()
     {
-        return Err(Error::Encode(
-            decode::NO_STEP_SHAPES_MESSAGE.into(),
-        ));
+        return Err(Error::Encode(decode::NO_STEP_SHAPES_MESSAGE.into()));
     }
 
     // Encode in memory so a failed conversion never leaves a partial file behind.

@@ -495,11 +495,7 @@ mod extension_tests {
                 } else {
                     format
                 };
-                let suffix = if *suffix == "prt.N" {
-                    "prt.7"
-                } else {
-                    suffix
-                };
+                let suffix = if *suffix == "prt.N" { "prt.7" } else { suffix };
                 let mixed: String = suffix
                     .chars()
                     .enumerate()

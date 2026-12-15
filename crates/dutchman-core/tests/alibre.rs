@@ -133,7 +133,10 @@ fn assert_incomplete_alibre(bytes: &[u8]) {
     assert!(message.contains("save it again"), "{message}");
     // cadmpeg owns the reader details; Dutchman's recovery wording must stay plain.
     let recovery = message.split("Reader details:").next().unwrap();
-    assert!(!recovery.to_ascii_lowercase().contains("invalid"), "{message}");
+    assert!(
+        !recovery.to_ascii_lowercase().contains("invalid"),
+        "{message}"
+    );
     assert!(!message.to_ascii_lowercase().contains("panic"), "{message}");
 }
 

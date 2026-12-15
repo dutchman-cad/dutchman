@@ -232,7 +232,10 @@ fn oversized_input_reports_size_cap_and_next_step() {
     let cap = dutchman_core::MAX_INPUT_BYTES;
     let size = cap + 1;
     // Synthetic sparse zeros: metadata must reject this before reading or decoding it.
-    std::fs::File::create(&input).unwrap().set_len(size).unwrap();
+    std::fs::File::create(&input)
+        .unwrap()
+        .set_len(size)
+        .unwrap();
     for command in ["inspect", "convert"] {
         for json in [false, true] {
             let mut args = vec![command, input.to_str().unwrap()];
@@ -656,8 +659,16 @@ fn inspect_unsupported_formats_explain_support_and_exit_one() {
             assert_eq!(out.status.code(), Some(1));
             assert!(out.stdout.is_empty());
             let message = String::from_utf8_lossy(&out.stderr);
-            for expected in ["not supported yet", name, "dutchman formats", "docs/formats.md"] {
-                assert!(message.contains(expected), "missing {expected:?}: {message}");
+            for expected in [
+                "not supported yet",
+                name,
+                "dutchman formats",
+                "docs/formats.md",
+            ] {
+                assert!(
+                    message.contains(expected),
+                    "missing {expected:?}: {message}"
+                );
             }
         }
     }
@@ -1685,7 +1696,10 @@ fn a_build_without_freecad_explains_the_requirement_on_stderr() {
         message.contains("FreeCAD documents need a build with FreeCAD support"),
         "{message}"
     );
-    assert!(message.contains("https://dutchmancad.xyz/download"), "{message}");
+    assert!(
+        message.contains("https://dutchmancad.xyz/download"),
+        "{message}"
+    );
     assert!(!output.exists());
 }
 

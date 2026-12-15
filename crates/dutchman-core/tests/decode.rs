@@ -830,10 +830,7 @@ fn solidworks_truncated_parts_explain_how_to_recover() {
             message.contains("looks incomplete"),
             "cut at {end}: {message}"
         );
-        assert!(
-            message.contains("save it again"),
-            "cut at {end}: {message}"
-        );
+        assert!(message.contains("save it again"), "cut at {end}: {message}");
         assert!(
             !message.to_lowercase().contains("invalid"),
             "cut at {end}: {message}"
@@ -885,10 +882,7 @@ fn rhino_incomplete_inputs_suggest_saving_again() {
     let encoder = build_encoder(CodecFormat::Rhino);
     let (_, target) = encoder.targets().default().unwrap();
     let plan = encoder
-        .plan(
-            EncodeInput::new(&ir, None)
-                .with_target(TargetRequest::Explicit(target.id.as_str())),
-        )
+        .plan(EncodeInput::new(&ir, None).with_target(TargetRequest::Explicit(target.id.as_str())))
         .unwrap();
     let mut bytes = Vec::new();
     plan.write_to(&mut bytes).unwrap();
