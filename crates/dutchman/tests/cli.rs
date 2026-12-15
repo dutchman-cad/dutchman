@@ -671,6 +671,33 @@ fn inspect_prints_a_text_summary() {
 }
 
 #[test]
+fn formats_text_matches_the_golden() {
+    let out = dutchman(&["formats"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let text = String::from_utf8(out.stdout).unwrap();
+    // Feature flags change conversion availability and descriptions; the electronics
+    // module changes only its conversion status. Keep every other byte, including
+    // blank lines and the final newline, so layout changes need an explicit update.
+    let normalized: String = text
+        .split_inclusive('\n')
+        .map(|line| {
+            if line.starts_with("FreeCAD document (") || line.starts_with("Onshape bundle (") {
+                let (prefix, _) = line.rsplit_once("  ").unwrap();
+                format!("{prefix}  <build-dependent>\n")
+            } else if line.starts_with("Circuit board (") {
+                let (prefix, description) = line.split_once(": ").unwrap();
+                let (prefix, _) = prefix.rsplit_once("  ").unwrap();
+                format!("{prefix}  <build-dependent>: {description}")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    assert_eq!(normalized, include_str!("fixtures/formats.txt"));
+}
+
+#[test]
 fn formats_markdown_matches_the_formats_page() {
     let out = dutchman(&["formats", "--markdown"]);
     assert!(out.status.success(), "{out:?}");

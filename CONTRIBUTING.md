@@ -364,6 +364,12 @@ are synthetic inputs from cadmpeg's test suite, or generated with cadmpeg's own 
 none is a real design. Their README records where each came from. Expected results are kept
 as golden files in `crates/dutchman-solidcraft/tests/golden/`.
 
+The CLI text listing has a golden in `crates/dutchman/tests/fixtures/formats.txt`.
+The `formats_text_matches_the_golden` test normalizes conversion availability and
+descriptions for optional FreeCAD and Onshape readers, and the electronics module
+status. Review changes to this golden deliberately; row order, spacing, and footer
+text are part of the expected output.
+
 ## Moving the cadmpeg pin
 
 Dutchman pins cadmpeg to one commit of its `main` (the `rev` in the workspace `Cargo.toml`).
