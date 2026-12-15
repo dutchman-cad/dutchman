@@ -178,7 +178,7 @@ class PickRunners(unittest.TestCase):
     def test_jobs_fill_the_runners_that_are_online(self):
         data = {"runs": {"in_progress": [2]},
                 "jobs": {"2": [job("in_progress", "self-hosted", "flyer")] * 2}}
-        for online, free in (("1", "0"), ("2", "0"), ("3", "1"), ("4", "2"), ("9", "2")):
+        for online, free in (("1", "0"), ("2", "2"), ("3", "4"), ("4", "6"), ("9", "6")):
             self.assertEqual(self.pick(data, online=online)["flyer_free"], free, online)
 
     def test_light_jobs_take_no_slot(self):
