@@ -1091,6 +1091,9 @@ followed), several at a time (`--jobs N`, default: the machine's cores, at most 
 design goes to `DIR`, keeping the folder layout below each folder named. A file that fails
 does not stop the others.
 
+Files beyond the 10,000-file cap receive failure reports. Split larger batches into
+separate folders of at most 10,000 files and run each folder separately.
+
 ```json
 {"schema": "dutchman.convert-all/1", "ok": false, "converted": 2, "failed": 1, "skipped": 1,
  "skipped_by_extension": {"txt": 1}, "skipped_revisions": [], "resumed": 0,
