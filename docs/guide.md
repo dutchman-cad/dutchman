@@ -1674,6 +1674,9 @@ coordinates) are omitted with a history loss reason.
 Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.64. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.64 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
+When printing the browser HTML report, buttons, form controls, and download links are
+hidden, and table rows stay together across pages. These styles apply only when printing.
+
 In the desktop report, browser HTML report, saved text report, and command-line summary,
 missing or open bodies come first in each body's component section, with the reason each
 could not be carried over as a solid. Changes naming a body or feature remain visible.
