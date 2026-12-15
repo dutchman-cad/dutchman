@@ -1097,19 +1097,19 @@ pub struct FailingPart {
     pub outcome: String,
 }
 
-fn seconds(ms: u64) -> String {
+fn seconds(ms: u64, german: bool) -> String {
     if ms < 1000 {
         format!("{ms} ms")
     } else if ms < 60_000 {
-        format!("{:.1} s", ms as f64 / 1000.0)
+        format!("{} s", report_decimal(ms as f64 / 1000.0, german))
     } else {
         format!("{} min {} s", ms / 60_000, ms / 1000 % 60)
     }
 }
 
-fn megabytes(mb: u64) -> String {
+fn megabytes(mb: u64, german: bool) -> String {
     if mb >= 1024 {
-        format!("{:.1} GB", mb as f64 / 1024.0)
+        format!("{} GB", report_decimal(mb as f64 / 1024.0, german))
     } else {
         format!("{mb} MB")
     }
@@ -1117,6 +1117,23 @@ fn megabytes(mb: u64) -> String {
 
 /// `report.txt`: the ranked summary, with part numbers only.
 pub fn text(report: &Value) -> String {
+    text_in(
+        report,
+        std::env::var("DUTCHMAN_LANGUAGE").is_ok_and(|v| v == "de" || v == "de-DE"),
+    )
+}
+
+fn report_decimal(value: f64, german: bool) -> String {
+    let text = format!("{value:.1}");
+    if german {
+        text.replace('.', ",")
+    } else {
+        text
+    }
+}
+
+/// Render numeric measurements in the selected UI language; JSON remains unchanged.
+pub fn text_in(report: &Value, german: bool) -> String {
     let mut out = String::from(
         "Dutchman diagnose report. Safe to share: it has part numbers, outcomes, and sizes and no\n\
          names, paths, or geometry. Do not share local-key.json or the design itself.\n\n",
@@ -1147,12 +1164,13 @@ pub fn text(report: &Value) -> String {
         report
             .pointer("/read/time_ms")
             .and_then(Value::as_u64)
-            .map_or("not finished".to_owned(), seconds),
+            .map_or("not finished".to_owned(), |ms| seconds(ms, german)),
         megabytes(
             report
                 .pointer("/read/peak_memory_mb")
                 .and_then(Value::as_u64)
-                .unwrap_or(0)
+                .unwrap_or(0),
+            german,
         )
     ));
     if let Some(kind) = report.pointer("/read/error_kind").and_then(Value::as_str) {
@@ -1168,10 +1186,10 @@ pub fn text(report: &Value) -> String {
         "Limits per part: {}, {}\n\n",
         report["limits"]["time_limit_s"]
             .as_f64()
-            .map_or(String::new(), |s| seconds((s * 1000.0) as u64)),
+            .map_or(String::new(), |s| seconds((s * 1000.0) as u64, german)),
         report["limits"]["memory_limit_mb"]
             .as_u64()
-            .map_or("no memory limit".to_owned(), megabytes)
+            .map_or("no memory limit".to_owned(), |mb| megabytes(mb, german))
     ));
     out.push_str("Rank  Part  Outcome        Stage    Error        Time        Memory     Size\n");
     for part in report["parts"].as_array().into_iter().flatten() {
@@ -1192,8 +1210,8 @@ pub fn text(report: &Value) -> String {
             part["outcome"].as_str().unwrap_or(""),
             part["stage"].as_str().unwrap_or("-"),
             error,
-            seconds(part["time_ms"].as_u64().unwrap_or(0)),
-            megabytes(part["peak_memory_mb"].as_u64().unwrap_or(0)),
+            seconds(part["time_ms"].as_u64().unwrap_or(0), german),
+            megabytes(part["peak_memory_mb"].as_u64().unwrap_or(0), german),
             part["entities"].as_u64().unwrap_or(0),
             if part["kind"] == "assembly" {
                 " (holds parts)"

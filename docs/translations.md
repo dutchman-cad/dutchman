@@ -190,3 +190,8 @@ images and `sync-window-german-first-screen-en-de-{Day,Night}.png` comparisons u
 prefix from the Sync explanation screenshots. `sync-window-german-validation-de-{Day,Night}.png`
 shows the German message after Start is pressed without choosing a folder. These renders
 run in the screenshot workflow's `--test ui` target; the Sync unit tests remain in place.
+
+Report measurements follow the UI language selected by `DUTCHMAN_LANGUAGE`:
+German diagnosis text reports and desktop comparisons use comma decimals. Source
+and conversion dates in the desktop dialog use day.month.year and 24-hour time
+in German. English formatting and JSON numbers and timestamps stay unchanged.

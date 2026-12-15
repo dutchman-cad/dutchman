@@ -478,8 +478,8 @@ fn comparison_ui(ui: &mut egui::Ui, locale: Locale, title: &str, comparison: Opt
                 locale,
                 Text::DoctorDifferences,
                 &[
-                    ("volume", &format!("{:.2}", volume * 100.0)),
-                    ("placement", &format!("{placement:.3}")),
+                    ("volume", &i18n::decimal(locale, volume * 100.0, 2..=2)),
+                    ("placement", &i18n::decimal(locale, placement, 3..=3)),
                 ],
             ));
         }
@@ -532,6 +532,35 @@ fn send_previews(folder: &std::path::Path, label: &str, locale: Locale, sender: 
 mod tests {
     use super::*;
     use egui_kittest::kittest::Queryable;
+    #[test]
+    fn report_comparisons_follow_the_ui_language() {
+        for (locale, expected) in [
+            (
+                Locale::En,
+                "Volume difference 1.25%; position difference 0.040 mm",
+            ),
+            (
+                Locale::De,
+                "Volume difference 1,25%; position difference 0,040 mm",
+            ),
+        ] {
+            let report = serde_json::json!({"status": "measured", "parts": [{
+                "body": 1, "looks_wrong": true,
+                "differences": {"volume_relative": 0.0125, "placement_mm": 0.04}
+            }]});
+            let mut harness = egui_kittest::Harness::new_state(
+                |ctx, report: &mut Value| {
+                    egui::CentralPanel::default().show(ctx, |ui| {
+                        comparison_ui(ui, locale, "Synthetic comparison", Some(report));
+                    });
+                },
+                report,
+            );
+            harness.run_steps(2);
+            harness.get_by_label(expected);
+        }
+    }
+
     #[test]
     fn page_exposes_local_controls_without_starting_work() {
         let mut harness = egui_kittest::Harness::new_state(
@@ -606,7 +635,7 @@ mod tests {
         harness.get_by_label("File 2: Needs review");
         harness.get_by_label("Matching STEP");
         harness.get_by_label("Body 1: Review difference");
-        harness.get_by_label("Volume difference 1.25%; position difference 0.040 mm");
+        harness.get_by_label("Volume difference 1,25%; position difference 0,040 mm");
         harness.get_by_label("3 occurrence(s): Conversion stopped");
     }
 

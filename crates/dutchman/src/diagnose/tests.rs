@@ -339,3 +339,30 @@ fn selecting_a_report_target_keeps_it_local_and_validates_the_number() {
         .unwrap()
         .contains(PRIVATE_NAME));
 }
+
+#[test]
+fn report_measurements_follow_the_ui_language() {
+    let report = serde_json::json!({
+        "status": "finished",
+        "read": {"time_ms": 1250, "peak_memory_mb": 1536},
+        "limits": {"time_limit_s": 2.5, "memory_limit_mb": 2560},
+        "parts": [{"rank": 1, "part": 1, "time_ms": 3750, "peak_memory_mb": 3584}]
+    });
+    let original = report.to_string();
+    for (german, values) in [
+        (
+            false,
+            ["1.2 s", "1.5 GB", "2.5 s", "2.5 GB", "3.8 s", "3.5 GB"],
+        ),
+        (
+            true,
+            ["1,2 s", "1,5 GB", "2,5 s", "2,5 GB", "3,8 s", "3,5 GB"],
+        ),
+    ] {
+        let rendered = super::text_in(&report, german);
+        for value in values {
+            assert!(rendered.contains(value), "{rendered}");
+        }
+    }
+    assert_eq!(report.to_string(), original);
+}
