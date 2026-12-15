@@ -325,6 +325,20 @@ pub fn elapsed(seconds: u64) -> String {
     }
 }
 
+/// Format measured milliseconds for text reports and console progress.
+/// Retain tenths below a minute and use the whole-second format thereafter.
+pub fn elapsed_ms(ms: u64) -> String {
+    if ms >= 60_000 {
+        return elapsed(ms / 1000);
+    }
+    let tenths = ms.saturating_add(50) / 100;
+    if tenths % 10 == 0 {
+        elapsed(tenths / 10)
+    } else {
+        format!("{}.{} s", tenths / 10, tenths % 10)
+    }
+}
+
 /// Decoder member activity, including repeated reads of the same member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MemberEvent {
