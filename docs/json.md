@@ -1883,7 +1883,11 @@ are null), `differences` (`volume_relative`, `area_relative`, `bbox_max_mm`,
 `placement_mm`, `faces`), `status` (`measured`, `incomplete`, or `unmatched`), `looks_wrong`, and
 `findings`. Codes are `step_volume`, `step_area`, `step_bbox`, `step_placement`, and
 `step_unmatched`. Face differences are informational. Placement is the Euclidean
-distance between bbox centers. Matching is one-to-one, by geometry with placement and
+distance between bbox centers. The difference fields `volume_relative`,
+`area_relative`, `bbox_max_mm`, and `placement_mm` are nullable: unavailable or
+non-finite derived measurements are written as null. All JSON report numbers
+are finite; NaN and positive or negative infinity are represented as null.
+Matching is one-to-one, by geometry with placement and
 order breaking ties; it is a heuristic, not proof of identical topology. Evaluated
 body numbers differ from diagnose part numbers in assemblies. No names, paths,
 CLI messages or geometry bytes are returned. Missing kernel support gives a fixed
