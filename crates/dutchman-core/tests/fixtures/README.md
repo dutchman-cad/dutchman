@@ -502,3 +502,8 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The CLI test `sync_json_shape_matches_golden` in `crates/dutchman/tests/sync.rs`
+links the synthetic `generated_unit_cube.f3d` above, moves it away, and resaves
+it with an unused text ZIP entry. No external design is used; its event golden
+is `crates/dutchman/tests/golden/sync.json`.
