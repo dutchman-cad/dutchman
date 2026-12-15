@@ -473,6 +473,13 @@ pub(super) fn revolve(span: &Value, binder: &Binder<'_>) -> Result<Value, String
     };
     let start = span.get("start").ok_or("the span has no start")?;
     let stop = span.get("end").ok_or("the span has no end")?;
+    // CADIR states a full turn as through all from the profile plane.
+    if matches!(
+        (kind(start), kind(stop)),
+        (Some("at_origin"), Some("through_all")) | (Some("through_all"), Some("at_origin"))
+    ) {
+        return Ok(json!({"kind":"one_sided","termination":angle(std::f64::consts::TAU)?}));
+    }
     if kind(start) == Some("at_origin") {
         Ok(json!({"kind":"one_sided","termination":termination(stop)?}))
     } else {
@@ -687,13 +694,34 @@ mod constructed_limit_tests {
 mod revolve_limit_tests {
     use super::*;
     #[test]
+    fn through_all_from_the_profile_plane_is_a_full_turn() {
+        let design = json!({});
+        let binder = Binder::new(&design);
+        let origin = json!({"kind":"at_origin"});
+        let all = json!({"kind":"through_all"});
+        for (start, end) in [(&origin, &all), (&all, &origin)] {
+            let extent =
+                revolve(&json!({"kind":"between","start":start,"end":end}), &binder).unwrap();
+            assert_eq!(extent["kind"], "one_sided");
+            assert_eq!(extent["termination"]["kind"], "angle");
+            let turn = extent["termination"]["angle"].as_f64().unwrap();
+            assert!((turn - std::f64::consts::TAU).abs() < 1e-12);
+        }
+        let partial = json!({"kind":"between","start":all,
+            "end":{"kind":"amount","value":{"kind":"literal","value":1.0}}});
+        assert_eq!(
+            revolve(&partial, &binder).unwrap()["second"]["kind"],
+            "through_all"
+        );
+    }
+
+    #[test]
     fn refusal_limits_keep_their_kind_on_either_end() {
         let design = json!({});
         let binder = Binder::new(&design);
         for (limit, expected) in [
             (json!({"kind":"unread"}), "unresolved"),
             (json!({"kind":"native","value":"to_vertex"}), "to_vertex"),
-            (json!({"kind":"through_all"}), "through_all"),
             (
                 json!({"kind":"to_geometry","value":{"target":{},"offset":{"kind":"translated","value":{"kind":"literal","value":2.0}}}}),
                 "to_face",

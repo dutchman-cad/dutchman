@@ -322,3 +322,10 @@ vertices. The stricter proof against SolidCraft's rebuilt edge still follows.
 Missing vertices, unsupported placements, and unproven curve data retain the
 existing refusal. Sampling does not enable curved flange attachments or relax
 shell, draft, pattern, or blend replay checks.
+
+Explicit all-body Boolean targets retain join, cut, and intersection operations.
+Chamfer sets measured by face offsets retain their stated distances; other
+measurement conventions remain reported as not supported yet.
+A revolve that runs through all from its profile plane is a full turn and stays editable.
+An assigned Onshape variable keeps its value as a parameter; its own history row builds
+no geometry and does not stop the features after it.

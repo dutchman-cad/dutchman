@@ -175,10 +175,7 @@ pub(super) fn project(
         )),
         // Readers retain tree structure as a native operation in design. It has no
         // geometry recipe; parameters are read independently from the design arena.
-        Some("native")
-            if text(payload(operation), "kind").and_then(|kind| kind.rsplit(':').next())
-                == Some("tree_node") =>
-        {
+        Some("native") if super::timeline::builds_nothing(operation) => {
             Ok((json!({"kind": "tree_node", "value": {}}), Vec::new()))
         }
         Some("native")
@@ -374,7 +371,10 @@ fn operation_of(output: &Value) -> Result<Option<&'static str>, String> {
     match kind(boolean) {
         Some("new_body") => Ok(Some("new_body")),
         Some("apply") => {
-            if boolean.get("targets").is_some() {
+            if boolean
+                .get("targets")
+                .is_some_and(|targets| targets != &json!({"kind":"all"}))
+            {
                 return Err(
                     "its named Boolean targets are not supported yet for this operation".to_owned(),
                 );
@@ -1290,7 +1290,20 @@ fn blend(
                 }
                 section.get("size").ok_or("its blend size is missing")?
             } else {
-                refuse_blend_stated(kind, set, &["edges", "size", "flip", "reference"], &[])?;
+                refuse_blend_stated(
+                    kind,
+                    set,
+                    &["edges", "size", "flip", "reference", "measure"],
+                    &[],
+                )?;
+                if set
+                    .get("measure")
+                    .is_some_and(|measure| self::kind(measure) != Some("offset_faces"))
+                {
+                    return Err(
+                        "chamfer measurements other than face offsets are not supported yet".into(),
+                    );
+                }
                 if set.get("reference").is_some() {
                     return Err("its chamfer reference face is not supported yet: SolidCraft has no reference-face selector for distance2 or angle; flip only switches the face facing most upward and the other face".into());
                 }
@@ -1918,6 +1931,35 @@ mod blend_tests {
                 "{refusal}"
             );
         }
+    }
+
+    #[test]
+    fn all_body_boolean_targets_preserve_the_operation() {
+        for op in ["join", "cut", "intersect"] {
+            let output = json!({"boolean":{"kind":"apply",
+                "op":{"kind":op},"targets":{"kind":"all"}}});
+            assert_eq!(required_op(&output).unwrap(), op);
+        }
+        let output = json!({"boolean":{"kind":"apply",
+            "op":{"kind":"cut"},"targets":{"kind":"selected"}}});
+        assert!(required_op(&output).is_err());
+    }
+
+    #[test]
+    fn chamfer_offset_measure_preserves_face_distances() {
+        let mut operation = json!({"sets":[{
+            "edges":{"at":{"kind":"input"},"picks":{"kind":"unread"}},
+            "size":{"kind":"distance","value":{"kind":"literal","value":0.4}},
+            "measure":{"kind":"offset_faces"}
+        }]});
+        let binder = Binder::new(&Value::Null);
+        let (row, _) = blend("chamfer", &operation, "f", &[], false, &binder).unwrap();
+        assert_eq!(
+            row["value"]["groups"][0]["spec"],
+            json!({"kind":"distance","distance":0.4})
+        );
+        operation["sets"][0]["measure"] = json!({"kind":"along_faces"});
+        assert!(blend("chamfer", &operation, "f", &[], false, &binder).is_err());
     }
 
     #[test]

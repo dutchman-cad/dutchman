@@ -1594,6 +1594,7 @@ fn structural_native_nodes_project_without_a_refusal() {
         "onshape:tree_node",
         "fusion:tree_node",
         "freecad:tree_node",
+        "onshape:assignVariable",
     ] {
         let ir = design_only(
             vec![feature(1, "Structural node", native(kind))],
