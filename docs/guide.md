@@ -751,9 +751,8 @@ available, with one unit for a design without a feature count.
 Folder runs in the desktop app and CLI keep paths relative to the input folder:
 `in/ProjectA/part.f3d` becomes `out/ProjectA/part.sc`. Designs with the same name in
 other subfolders stay separate. When multiple inputs still map to the same output
-(for example, two input folders or a project ZIP and a loose file containing
-`part.f3d`), the first keeps `part.sc` and later inputs get `part-2.sc`,
-`part-3.sc`, and so on. Names are compared without regard to case, even on
+(for example, two input folders that both contain `part.f3d`), the first keeps
+`part.sc` and later inputs get `part-2.sc`, `part-3.sc`, and so on. Names are compared without regard to case, even on
 case-sensitive systems: `A.f3d` and `a.f3d` keep separate outputs. This rule
 also applies with `--replace`, which never lets two inputs overwrite each other
 within a run. The summary reports each renamed output and its requested path.

@@ -4726,16 +4726,23 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
         .unwrap();
     zip.write_all(&bytes).unwrap();
     zip.finish().unwrap();
+    // Loose files in a zip go into a folder named after the zip, so they collide with a folder
+    // input that holds a subfolder of that name.
+    let tree = dir.path().join("tree");
+    std::fs::create_dir_all(tree.join("project")).unwrap();
+    std::fs::write(tree.join("project").join("A.f3d"), &bytes).unwrap();
     // Separate source folders also work on case-insensitive source filesystems.
     let lower = dir.path().join("lower");
     std::fs::create_dir(&lower).unwrap();
     std::fs::write(lower.join("a.f3d"), &bytes).unwrap();
-    for (case, inputs, expected) in [
-        ("folders", vec![first.clone(), second], "A-2.sc"),
-        ("zip", vec![first.join("A.f3d"), archive], "A-2.sc"),
+    for (case, inputs, folder, requested, expected) in [
+        ("folders", vec![first.clone(), second], "", "A.sc", "A-2.sc"),
+        ("zip", vec![tree, archive], "project", "A.sc", "A-2.sc"),
         (
             "case",
             vec![first.join("A.f3d"), lower.join("a.f3d")],
+            "",
+            "a.sc",
             "a-2.sc",
         ),
     ] {
@@ -4770,23 +4777,24 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
                 })
                 .collect();
             assert_eq!(paths.len(), 2);
-            let listing: Vec<_> = std::fs::read_dir(&out)
+            let saved = out.join(folder);
+            let listing: Vec<_> = std::fs::read_dir(&saved)
                 .unwrap()
                 .map(|entry| entry.unwrap().file_name())
                 .collect();
             assert!(
-                out.join("A.sc").is_file(),
+                saved.join("A.sc").is_file(),
                 "{case} replace={replace}: {listing:?} {report}"
             );
             assert!(
-                out.join(expected).is_file(),
+                saved.join(expected).is_file(),
                 "{case} replace={replace}: expected {expected} in {listing:?} {report}"
             );
             let renamed = results
                 .iter()
                 .find(|r| r["output"]["note"].is_string())
                 .unwrap();
-            let requested = out.join(if case == "case" { "a.sc" } else { "A.sc" });
+            let requested = saved.join(requested);
             assert_eq!(
                 renamed["output"]["requested_path"],
                 requested.to_str().unwrap()
