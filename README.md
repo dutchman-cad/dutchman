@@ -127,7 +127,7 @@ Early development: **Reads** says whether a format's geometry can be read, and e
 | SolidWorks assembly | `.sldasm` | Reads geometry | L4 | Placed parts and sub-assemblies, read from their files in the project |
 | FreeCAD document | `.FCStd` | Reads geometry | L5 | Geometry and components; feature history and joints when they map |
 | CATIA part | `.CATPart` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
-| Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry through STEP; solids and surfaces SolidCraft can import |
+| Creo part | `.prt`, `.prt.N` | Reads geometry | L1 | Geometry; solids and surfaces SolidCraft can import |
 | NX part | `.prt` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Creo View | `.pvz` | Reads geometry | L3 | Geometry through STEP; solids and surfaces SolidCraft can import |
 | Alibre Design part | `.AD_PRT`, `.AD_SMP` | Reads geometry | L4 | Geometry through STEP; solids and surfaces SolidCraft can import |

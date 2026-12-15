@@ -52,6 +52,7 @@ fn walk(
     id: &ContainerId,
     seen: &mut BTreeSet<String>,
     out: &mut Vec<(FeatureId, Position, Position)>,
+    positions: &mut BTreeMap<Position, usize>,
 ) {
     if !seen.insert(id.as_str().to_owned()) {
         return;
@@ -66,12 +67,14 @@ fn walk(
         Container::Unordered { .. } | Container::Unstated { .. } => return,
     };
     let mut before = Position::Start(id.clone());
+    positions.insert(before.clone(), out.len());
     for member in members {
         let after = Position::After(member.clone());
         match member {
             Member::Feature(feature) => out.push((feature.clone(), before.clone(), after.clone())),
-            Member::Container(inner) => walk(containers, inner, seen, out),
+            Member::Container(inner) => walk(containers, inner, seen, out, positions),
         }
+        positions.insert(after.clone(), out.len());
         before = after;
     }
 }
@@ -80,6 +83,7 @@ fn walk(
 pub(super) struct OutputIndex<'a> {
     places: BTreeMap<String, Place<'a>>,
     named: BTreeMap<&'a str, Vec<String>>,
+    positions: BTreeMap<Position, usize>,
 }
 
 impl<'a> OutputIndex<'a> {
@@ -91,18 +95,20 @@ impl<'a> OutputIndex<'a> {
             .map(|container| (container.id().as_str(), container))
             .collect();
         let mut places = BTreeMap::new();
+        let mut positions = BTreeMap::new();
+        let mut order = Vec::new();
         for scope in &ir.design.scopes {
-            let mut order = Vec::new();
+            let first = order.len();
             let mut seen = BTreeSet::new();
             for root in &scope.roots {
-                walk(&containers, root, &mut seen, &mut order);
+                walk(&containers, root, &mut seen, &mut order, &mut positions);
             }
-            for (id, before, after) in order {
+            for (id, before, after) in order.iter().skip(first) {
                 // The scan returned the first occurrence, including across scopes.
                 places.entry(id.as_str().to_owned()).or_insert(Place {
                     scope,
-                    before,
-                    after,
+                    before: before.clone(),
+                    after: after.clone(),
                 });
             }
         }
@@ -124,7 +130,11 @@ impl<'a> OutputIndex<'a> {
                     .push(body.as_str().to_owned());
             }
         }
-        Self { places, named }
+        Self {
+            places,
+            named,
+            positions,
+        }
     }
 
     #[cfg(test)]
@@ -137,12 +147,86 @@ impl<'a> OutputIndex<'a> {
     }
 }
 
+/// Borrowed evaluation lookups. Keep source order within buckets, including duplicate ids:
+/// the former scans selected the first matching record.
+struct Evaluations<'a> {
+    /// The scopes with any evaluation at all.
+    scopes: BTreeSet<&'a str>,
+    ids: BTreeMap<&'a str, &'a Evaluation>,
+    states: BTreeMap<(&'a str, u8, &'a str), Vec<&'a Evaluation>>,
+    tools: BTreeMap<&'a str, Vec<&'a Evaluation>>,
+    #[cfg(test)]
+    visited: std::cell::Cell<usize>,
+}
+
+fn position_key(position: &Position) -> (u8, &str) {
+    match position {
+        Position::Start(id) => (0, id.as_str()),
+        Position::After(Member::Feature(id)) => (1, id.as_str()),
+        Position::After(Member::Container(id)) => (2, id.as_str()),
+    }
+}
+
+impl<'a> Evaluations<'a> {
+    fn new(evaluations: &'a [Evaluation]) -> Self {
+        let mut index = Self {
+            scopes: evaluations.iter().map(|e| e.scope.as_str()).collect(),
+            ids: BTreeMap::new(),
+            states: BTreeMap::new(),
+            tools: BTreeMap::new(),
+            #[cfg(test)]
+            visited: std::cell::Cell::new(0),
+        };
+        for evaluation in evaluations {
+            index
+                .ids
+                .entry(evaluation.id.as_str())
+                .or_insert(evaluation);
+            match &evaluation.of {
+                Evaluated::State(position) if evaluation.content.is_some() => {
+                    let (kind, id) = position_key(position);
+                    index
+                        .states
+                        .entry((evaluation.scope.as_str(), kind, id))
+                        .or_default()
+                        .push(evaluation);
+                }
+                Evaluated::Tool(feature) => {
+                    index
+                        .tools
+                        .entry(feature.as_str())
+                        .or_default()
+                        .push(evaluation);
+                }
+                _ => {}
+            }
+        }
+        index
+    }
+
+    fn at(&self, scope: &DesignScope, position: &Position) -> Option<&'a Evaluation> {
+        let (kind, id) = position_key(position);
+        self.states
+            .get(&(scope.definition.as_str(), kind, id))?
+            .iter()
+            .copied()
+            .find(|evaluation| {
+                #[cfg(test)]
+                self.visited.set(self.visited.get() + 1);
+                evaluation.configuration == scope.active_configuration
+            })
+    }
+}
+
 /// Stored evaluation records shared by all feature and body reads of one immutable document.
 /// Failed resolutions are cached too; no cache survives the caller's conversion.
 pub struct StateIndex<'a> {
     ir: &'a CadIr,
     outputs: OutputIndex<'a>,
+    evaluations: Evaluations<'a>,
     resolved: RefCell<BTreeMap<String, Option<Rc<StoredState>>>>,
+    input_evaluations: BTreeMap<usize, Option<&'a Evaluation>>,
+    pinned_evaluations: BTreeMap<Position, Option<&'a Evaluation>>,
 }
 
 struct StoredState {
@@ -154,10 +238,44 @@ struct StoredState {
 impl<'a> StateIndex<'a> {
     /// Index the timeline once, resolving each evaluation only on its first use.
     pub fn new(ir: &'a CadIr) -> Self {
+        let outputs = OutputIndex::new(ir);
+        let mut input_evaluations = BTreeMap::new();
+        let mut pinned_evaluations = BTreeMap::new();
+        let active_scopes: BTreeSet<_> = ir
+            .design
+            .scopes
+            .iter()
+            .map(|scope| (&scope.definition, &scope.active_configuration))
+            .collect();
+        for evaluation in &ir.design.evaluations {
+            let Evaluated::State(position) = &evaluation.of else {
+                continue;
+            };
+            if evaluation.content.is_none()
+                || !active_scopes.contains(&(&evaluation.scope, &evaluation.configuration))
+            {
+                continue;
+            }
+            let Some(rank) = outputs.positions.get(position) else {
+                continue;
+            };
+            pinned_evaluations
+                .entry(position.clone())
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(evaluation));
+            // Two evaluations at the same global boundary do not establish a unique input.
+            input_evaluations
+                .entry(*rank)
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(evaluation));
+        }
         Self {
             ir,
-            outputs: OutputIndex::new(ir),
+            outputs,
+            evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
+            input_evaluations,
+            pinned_evaluations,
         }
     }
 
@@ -191,20 +309,51 @@ impl<'a> StateIndex<'a> {
     }
 
     /// Bodies made by a feature, using the shared state resolutions.
-    pub fn made_by(&self, feature: &str) -> Vec<StateBody> {
-        let found = made_by_in(self, feature);
-        if !found.is_empty() {
-            return found;
+    /// The bodies a feature's tool result names without stating any geometry for them. They
+    /// prove which body the feature made, and nothing about its shape.
+    pub(super) fn identity_results(&self, feature: &str) -> Vec<String> {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return Vec::new();
+        };
+        let mut found = BTreeSet::new();
+        for evaluation in self.evaluations.tools.get(feature).into_iter().flatten() {
+            if evaluation.scope != place.scope.definition
+                || evaluation.configuration != place.scope.active_configuration
+            {
+                continue;
+            }
+            let Some(state) = self.resolve(evaluation) else {
+                continue;
+            };
+            for body in &state.records.bodies {
+                let id = body.id.as_str();
+                if faces(&state.records, id).is_empty()
+                    && !self.ir.geometry.bodies.iter().any(|b| b.id.as_str() == id)
+                {
+                    found.insert(id.to_owned());
+                }
+            }
         }
+        found.into_iter().collect()
+    }
+
+    pub fn made_by(&self, feature: &str) -> Vec<StateBody> {
+        let mut found = made_by_in(self, feature);
+        // A producer may have both a state-transition output and a separately
+        // captured tool result. Neither form of evidence replaces the other.
+        let mut seen: BTreeSet<String> = found.iter().map(|body| body.id.clone()).collect();
         // A feature's unmerged tool can retain its full result after a later
         // input checkpoint replaces the model state at the same position.
         let Some(place) = self.outputs.places.get(feature) else {
             return found;
         };
-        self.ir
-            .design
+        let tools = self
             .evaluations
-            .iter()
+            .tools
+            .get(feature)
+            .into_iter()
+            .flatten()
+            .copied()
             .filter(|evaluation| {
                 matches!(&evaluation.of, Evaluated::Tool(id) if id.as_str() == feature)
                     && evaluation.scope == place.scope.definition
@@ -240,7 +389,9 @@ impl<'a> StateIndex<'a> {
                     })
                     .collect::<Vec<_>>()
             })
-            .collect()
+            .filter(|body| seen.insert(body.id.clone()));
+        found.extend(tools);
+        found
     }
     /// Bodies consumed by a feature, using the shared state resolutions.
     pub fn consumed_by(&self, feature: &str) -> Vec<StateBody> {
@@ -248,22 +399,12 @@ impl<'a> StateIndex<'a> {
     }
     /// Records of a stored evaluation, resolved once for this index.
     pub fn records(&self, id: &str) -> Option<Rc<Topology>> {
-        let evaluation = self
-            .ir
-            .design
-            .evaluations
-            .iter()
-            .find(|evaluation| evaluation.id.as_str() == id)?;
+        let evaluation = self.evaluations.ids.get(id)?;
         Some(self.resolve(evaluation)?.records.clone())
     }
     /// Records held by a historical body.
     pub fn topology(&self, body: &StateBody) -> Option<Topology> {
-        let evaluation = self
-            .ir
-            .design
-            .evaluations
-            .iter()
-            .find(|evaluation| evaluation.id.as_str() == body.evaluation)?;
+        let evaluation = self.evaluations.ids.get(body.evaluation.as_str())?;
         Some(self.resolve(evaluation)?.records.as_ref().clone())
     }
     pub(super) fn final_outputs(&self, feature: &str) -> Vec<String> {
@@ -274,7 +415,7 @@ impl<'a> StateIndex<'a> {
             .outputs
             .places
             .get(feature)
-            .and_then(|place| evaluation(self.ir, place.scope, &place.after))
+            .and_then(|place| self.evaluations.at(place.scope, &place.after))
             .and_then(|evaluation| self.resolve(evaluation))
             .map(|state| {
                 state
@@ -318,24 +459,61 @@ impl<'a> StateIndex<'a> {
             "faces":[],"edges":[],"vertices":[],"edge_geometry":[],"face_owners":[],"face_geometry":[],"body_writers":[]}),
         )
     }
-    pub(super) fn input_topology(&self, feature: &str) -> Option<Value> {
-        input_topology_in(self, feature)
+    pub(super) fn has_current_input(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        self.evaluations
+            .at(place.scope, &place.before)
+            .is_some_and(|evaluation| {
+                evaluation.status == cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+                    && self.resolve(evaluation).is_some()
+            })
     }
-}
 
-/// The evaluation of the state of `scope` at `position`, when the design layer stores one.
-fn evaluation<'a>(
-    ir: &'a CadIr,
-    scope: &DesignScope,
-    position: &Position,
-) -> Option<&'a Evaluation> {
-    let of = Evaluated::State(position.clone());
-    ir.design.evaluations.iter().find(|evaluation| {
-        evaluation.scope == scope.definition
-            && evaluation.configuration == scope.active_configuration
-            && evaluation.content.is_some()
-            && evaluation.of == of
-    })
+    /// Whether the design layer stores any evaluation in `feature`'s scope.
+    pub(super) fn has_evaluations(&self, feature: &str) -> bool {
+        self.outputs.places.get(feature).is_some_and(|place| {
+            self.evaluations
+                .scopes
+                .contains(place.scope.definition.as_str())
+        })
+    }
+
+    /// Whether the anchor has a stored state, without sampling or requiring body geometry.
+    pub(crate) fn selection_has_anchor(&self, feature: &str, at: &Value) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        let evaluation = match at.get("kind").and_then(Value::as_str) {
+            Some("input") => self.evaluations.at(place.scope, &place.before),
+            Some("pinned") => {
+                let Some(position) = at
+                    .get("value")
+                    .and_then(|v| serde_json::from_value::<Position>(v.clone()).ok())
+                else {
+                    return false;
+                };
+                self.evaluations.at(place.scope, &position)
+            }
+            _ => return true,
+        };
+        evaluation.is_some_and(|evaluation| self.resolve(evaluation).is_some())
+    }
+
+    /// The exact stored input evaluation projected to selection topology.
+    pub fn input_topology(&self, feature: &str) -> Option<Value> {
+        input_topology_in(self, feature, None)
+    }
+    /// A pinned selection names an exact position, never a nearest-state fallback.
+    pub(super) fn pinned_input_topology(&self, feature: &str, at: &Value) -> Option<Value> {
+        let position: Position = serde_json::from_value(at.get("value")?.clone()).ok()?;
+        let mut topology = input_topology_in(self, feature, Some(&position))?;
+        topology
+            .as_object_mut()?
+            .insert("selection_at".into(), at.clone());
+        Some(topology)
+    }
 }
 
 /// A stored state's evaluation id, body names by body id, and records.
@@ -344,7 +522,7 @@ type StateBodies = (String, BTreeMap<String, Option<String>>, Rc<Topology>);
 /// The bodies of the state of `scope` at `position`, with their names, when it is stored and
 /// resolves.
 fn bodies(index: &StateIndex<'_>, scope: &DesignScope, position: &Position) -> Option<StateBodies> {
-    let evaluation = evaluation(index.ir, scope, position)?;
+    let evaluation = index.evaluations.at(scope, position)?;
     let records = index.resolve(evaluation)?.records.clone();
     let named = records
         .bodies
@@ -523,9 +701,22 @@ pub(crate) fn input_topology(ir: &CadIr, feature: &str) -> Option<Value> {
     StateIndex::new(ir).input_topology(feature)
 }
 
-fn input_topology_in(index: &StateIndex<'_>, feature: &str) -> Option<Value> {
+fn input_topology_in(
+    index: &StateIndex<'_>,
+    feature: &str,
+    pinned: Option<&Position>,
+) -> Option<Value> {
     let place = index.outputs.places.get(feature)?;
-    let evaluation = evaluation(index.ir, place.scope, &place.before)?;
+    let rank = index.outputs.positions.get(&place.before)?;
+    let evaluation = if let Some(position) = pinned {
+        if index.outputs.positions.get(position)? > rank {
+            return None;
+        }
+        (*index.pinned_evaluations.get(position)?)?
+    } else {
+        let (_, evaluation) = index.input_evaluations.range(..=*rank).next_back()?;
+        (*evaluation)?
+    };
     let state = index.resolve(evaluation)?;
     // A state past the sampling bound is never sampled. Decide that on the typed
     // records before copying them to JSON: the copy of a
@@ -540,8 +731,8 @@ fn input_topology_in(index: &StateIndex<'_>, feature: &str) -> Option<Value> {
         return None;
     }
     let entity_names = &state.names;
-    let records = state.records.as_ref().clone();
-    let rows = serde_json::to_value(&records).ok()?;
+    let records = state.records.as_ref();
+    let rows = serde_json::to_value(records).ok()?;
     let by_id = |arena: &str| -> BTreeMap<&str, &Value> {
         rows.get(arena)
             .and_then(Value::as_array)
@@ -668,7 +859,7 @@ fn input_topology_in(index: &StateIndex<'_>, feature: &str) -> Option<Value> {
     }
     let edges: Vec<&str> = edge_faces.keys().map(String::as_str).collect();
     Some(json!({
-        "id": format!("{feature}:design-input"), "input_of": feature, "bodies": bodies.keys().collect::<Vec<_>>(),
+        "id": if pinned.is_some() { format!("{feature}:{}:design-input", evaluation.id.as_str()) } else { format!("{feature}:design-input") }, "input_of": feature, "bodies": bodies.keys().collect::<Vec<_>>(),
         "faces": kept, "edges": edges, "edge_geometry": sampled, "entity_names": entity_names,
         "face_geometry": face_geometry, "face_owners": owners,
         "body_writers": [], "vertices": [],

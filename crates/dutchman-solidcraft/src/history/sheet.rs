@@ -15,8 +15,8 @@ pub(super) fn typed(
     ctx: &mut Context,
     preceding: &[Value],
 ) -> Result<super::Mapped, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_45_0 {
-        return Err("typed sheet-metal history needs SolidCraft 0.45.0 or newer; keep the original geometry".into());
+    if ctx.target_version < crate::SolidCraftVersion::V0_53_0 {
+        return Err("typed sheet-metal history needs SolidCraft 0.53.0 or newer; keep the original geometry".into());
     }
     let kind = definition.pointer("/kind/kind").and_then(Value::as_str);
     let value = definition.pointer("/kind/value").unwrap_or(&Value::Null);
@@ -460,9 +460,9 @@ pub(super) fn edge_flange(
         "id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Flange{id}")),
         "type": "sheet_flange", "suppressed": false,
-        "edges": picks, "height": format!("{height} mm"),
-        "angle": format!("{} deg", angle.to_degrees()),
-        "radius": format!("{radius} mm"), "position": position,
+        "edges": picks, "height": ctx.bound_parameter(feature, height).unwrap_or_else(|| format!("{height} mm")),
+        "angle": ctx.bound_parameter(feature, angle).unwrap_or_else(|| format!("{} deg", angle.to_degrees())),
+        "radius": ctx.bound_parameter(feature, radius).unwrap_or_else(|| format!("{radius} mm")), "position": position,
     }))
 }
 
@@ -1518,6 +1518,7 @@ mod typed_tests {
     fn template_resolves_rule_by_identity() {
         let model = json!({"sheet_metal_rules": [{"id": "r", "thickness": 2.0}]});
         let mut ctx = Context::new(&model);
+        ctx.target_version = crate::SolidCraftVersion::V0_53_0;
         assert!(matches!(
             typed(
                 &json!({}),
@@ -1530,5 +1531,15 @@ mod typed_tests {
         assert!(source_rule(&json!({"rule": "absent"}), &ctx)
             .unwrap_err()
             .contains("absent"));
+        ctx.target_version = crate::SolidCraftVersion::V0_52_0;
+        let error = typed(
+            &json!({}),
+            &json!({"kind": {"kind": "apply_rule", "value": {"rule": "r"}}}),
+            &mut ctx,
+            &[],
+        )
+        .err()
+        .unwrap();
+        assert!(error.contains("0.53.0"), "{error}");
     }
 }

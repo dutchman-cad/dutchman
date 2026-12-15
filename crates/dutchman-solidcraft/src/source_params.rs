@@ -134,6 +134,7 @@ fn design(model: &Model) -> Vec<DesignParameter> {
             let entry = parameter.entry;
             let value = entry.value.map(|amount| match (amount, entry.unit) {
                 (ParameterAmount::Number(n), Some("mm")) => ParameterValue::Length(Real(n)),
+                (ParameterAmount::Number(n), Some("rad")) => ParameterValue::Angle(Real(n)),
                 (ParameterAmount::Number(n), Some("deg")) => {
                     ParameterValue::Angle(Real(n.to_radians()))
                 }
@@ -142,6 +143,8 @@ fn design(model: &Model) -> Vec<DesignParameter> {
                 (ParameterAmount::Boolean(b), _) => ParameterValue::Boolean(b),
                 (ParameterAmount::Text(t), _) => ParameterValue::String(t),
             });
+            let retain_without_sketches =
+                parameter.owner.is_none() && parameter.retain_without_sketches;
             DesignParameter {
                 id: Id(parameter.id),
                 owner: parameter.owner.map(Id),
@@ -152,8 +155,44 @@ fn design(model: &Model) -> Vec<DesignParameter> {
                 expression: entry.expression,
                 value,
                 dependencies: parameter.dependencies.into_iter().map(Id).collect(),
-                properties: BTreeMap::new(),
+                properties: {
+                    let mut properties = BTreeMap::new();
+                    if let Some(unit) = parameter.display_unit {
+                        properties.insert("display_unit".to_owned(), unit.to_owned());
+                    }
+                    if retain_without_sketches {
+                        properties.insert("retain_without_sketches".to_owned(), "true".to_owned());
+                    }
+                    properties
+                },
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+    use super::*;
+    use crate::testing::{cube, design_parameter, designed, Amount};
+
+    #[test]
+    fn undeclared_angles_keep_their_type_and_canonical_display() {
+        let mut row = design_parameter(1, Some("turn"), "", Amount::Angle(90.0), None);
+        row.as_object_mut().unwrap().remove("unit");
+        let model = designed(cube(), vec![], vec![row], vec![]);
+        let parameters = of(&model);
+        assert_eq!(parameters.len(), 1);
+        assert_eq!(
+            parameters[0].value,
+            Some(ParameterValue::Angle(Real(std::f64::consts::FRAC_PI_2)))
+        );
+        assert_eq!(
+            parameters[0]
+                .properties
+                .get("display_unit")
+                .map(String::as_str),
+            Some("rad")
+        );
+    }
 }

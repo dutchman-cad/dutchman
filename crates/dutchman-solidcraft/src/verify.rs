@@ -611,6 +611,8 @@ pub enum VersionGate {
     /// geometry. Every target before it already loses split-face history, so it adds no history
     /// notice.
     SquareFaceChamfer,
+    /// Negative source revolve angles composed with the proven sketch sweep side.
+    SignedRevolve,
     /// Extrude From and To Object on a flat face at a slant to the sketch.
     SlantedFaceExtent,
     /// Planar extrude face picks evaluated from circular or classified trims.
@@ -644,7 +646,8 @@ pub enum VersionGate {
     /// distance from the extrude's start to the plane. Blind extents predate the window; the
     /// gate starts at the oldest release of the support window.
     WorkPlaneExtent,
-    /// Corner Join (`sheet_corner_join`) between two edge flanges, first in SolidCraft 0.51.0.
+    /// Corner Join (`sheet_corner_join`) between two edge flanges. SolidCraft has it since
+    /// 0.51.0; the gate starts at the oldest release of the support window.
     CornerJoin,
 }
 
@@ -671,6 +674,7 @@ impl VersionGate {
             Self::HoleThreadDepth => SolidCraftVersion::V0_40_0,
             Self::HoleThreadClass => SolidCraftVersion::V0_43_0,
             Self::BlendListedEdges => SolidCraftVersion::V0_40_0,
+            Self::SignedRevolve => SolidCraftVersion::V0_53_0,
             Self::SquareFaceChamfer => SolidCraftVersion::V0_46_1,
             Self::CylindricalTerminalFace => SolidCraftVersion::V0_51_2,
             Self::SlantedFaceExtent => SolidCraftVersion::V0_44_0,
@@ -679,7 +683,7 @@ impl VersionGate {
             Self::ScopedBodies => SolidCraftVersion::V0_44_0,
             Self::ClosedCircleBlend | Self::SpatialHoleLocations => SolidCraftVersion::V0_44_1,
             Self::WorkPlaneExtent => SolidCraftVersion::V0_46_0,
-            Self::CornerJoin => SolidCraftVersion::V0_51_0,
+            Self::CornerJoin => SolidCraftVersion::V0_53_0,
         }
     }
 
@@ -773,8 +777,6 @@ impl SolidCraftVersion {
     /// First release with Transform Face and with symmetric and independent two-sided extrusion
     /// tapers; also the release used to prove circular planar extrude face selections.
     pub const V0_52_0: Self = Self([0, 52, 0]);
-    /// First release with Corner Join between edge flanges.
-    pub const V0_51_0: Self = Self([0, 51, 0]);
     /// First release with inch Unified (UNC, UNF) thread designations.
     pub const V0_51_2: Self = Self([0, 51, 2]);
     pub const V0_50_0: Self = Self([0, 50, 0]);

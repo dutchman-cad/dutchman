@@ -1627,7 +1627,7 @@ fn a_sketch_only_part_studio_fetches_without_step_and_keeps_every_sketch_kind() 
     mock.replies.extend([
         response(
             200,
-            json!({"sourceMicroversion":MID,"features":[sketch_only_features()]}),
+            json!({"sourceMicroversion":MID,"rollbackIndex":1,"features":[sketch_only_features()]}),
         ),
         snapshot_reply(&[]),
         response(200, json!({"microversionId":MID,"bodies":[]})),
@@ -2085,11 +2085,13 @@ fn fetched_face_sketch(matrix: Option<Value>) -> (dutchman_core::Model, dutchman
     mock.replies[6].body = step;
     mock.replies[0] = response(
         200,
-        json!({"sourceMicroversion":MID,"features":[
+        json!({"sourceMicroversion":MID,"rollbackIndex":2,"features":[
             {"btType":"BTMSketch-151","featureType":"newSketch","featureId":"sketch","name":"Sketch",
              "parameters":[{"parameterId":"sketchPlane","queries":[{"btType":"BTMIndividualQuery-138","deterministicIds":["support"]}]}],
              "entities":[{"btType":"BTMSketchPoint-158","entityId":"point","x":0.003,"y":0.004}],"constraints":[]},
-            {"featureType":"unsupportedSynthetic","featureId":"unsupported","parameters":[]}
+            {"btType":"BTMFeature-134","featureType":"unsupportedSynthetic",
+             "featureId":"unsupported","name":"Unsupported fixture feature",
+             "suppressed":false,"parameters":[]}
         ]}),
     );
     mock.replies[3] = response(
@@ -3282,6 +3284,17 @@ fn snapshot_with(mut fields: Value) -> Response {
     fields["schemaVersion"] = json!(1);
     if fields.get("entityIds").is_none() {
         fields["entityIds"] = json!([]);
+    }
+    // Match every table emitted by snapshot.fs. A missing table tests an
+    // incomplete snapshot, rather than the sketch/placement under review.
+    for (key, value) in [
+        ("entities", json!([])),
+        ("variables", json!({})),
+        ("sketchPlanes", json!({})),
+    ] {
+        if fields.get(key).is_none() {
+            fields[key] = value;
+        }
     }
     fn encode(value: &Value) -> Value {
         match value {

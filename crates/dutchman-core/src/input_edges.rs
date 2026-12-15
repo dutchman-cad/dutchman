@@ -52,7 +52,7 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
                 .map(|p| p.position())
         };
         let sample = json!({"edge": id, "interior": placed(interior)?, "tangent": tangent,
-            "faces": [], "supports": [], "start": placed(position(edge.start()?)?)?, "end": placed(position(edge.end()?)?)?});
+            "curve_kind": if circular { "circle" } else { "line" }, "faces": [], "supports": [], "start": placed(position(edge.start()?)?)?, "end": placed(position(edge.end()?)?)?});
         ctx.finish_session().ok()?;
         Some(sample)
     }))

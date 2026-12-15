@@ -34,6 +34,22 @@ unresolved and reported. Sketch features now bind their sketch, so history stays
 up to the first feature that doesn't map yet; the [blockers below](#what-still-stops-history)
 name that feature for each kind.
 
+The built-in Origin datum also maps from its explicit principal-origin reference,
+even when its resolved point cache is empty. A point or axis without a resolved
+value now names that element in its refusal instead of reporting a plane origin.
+
+Built-in datum planes with a stated principal-plane reference retain their standard
+origin and axis directions even when cadmpeg leaves the resolved placement cache empty.
+Sketches placed on those datums can use the same frame when they have no stored
+transform. Stored resolved frames take precedence; unstated placements still stop
+editable history with a named reason.
+
+Quantity parameters whose source declares no unit use their canonical cached
+values: lengths in millimeters, angles in radians, and real numbers without a
+unit. These parameters remain readable in editable history. Declared units keep
+the existing display behavior, and composite or unsupported quantities still
+fall back with a named reason.
+
 ## Parts (`.sldprt`)
 
 A solid region with closed internal voids goes through the STEP fallback as one solid with
@@ -273,3 +289,16 @@ curved faces against the source. Exact curved boundaries are not guaranteed. Thi
 is not proof that a surface was tessellated: planar faces can already be present in the
 stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
 analytic surfaces from those planes.
+
+## History roots
+
+Dutchman projects the main model timeline when a SolidWorks part also has separate
+flat-pattern or cut-list trees. Side roots containing only structural nodes,
+sketches, reference geometry or flat-pattern operations do not prevent the model
+history from rebuilding. Their rows remain available for per-feature reporting;
+unsupported operands still receive a named reason, and the final geometry remains
+the fallback.
+
+An additional root containing body-producing or unknown operations prevents
+projection with a reason naming that root. Root names alone never establish that
+a tree is safe to project alongside the model timeline.

@@ -599,6 +599,8 @@ fn dropped_fields(appearance: &Value, look: &Value) -> Vec<String> {
 pub(crate) fn looks(ctx: &mut Context, report: &mut dutchman_core::Report) -> Vec<Value> {
     use std::collections::{BTreeMap, BTreeSet};
 
+    prove_unnamed_bodies_unwritable(ctx);
+
     let mut bound: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
     for binding in ctx.arena("appearance_bindings") {
         if let Some(reason) = scoped_appearance_reason(binding) {
@@ -868,6 +870,49 @@ pub(super) fn placed(body: &Value, p: V3) -> Option<V3> {
     out.iter().all(|v| v.is_finite()).then_some(out)
 }
 
+// Import naming may only see surviving bodies (for example, a stored feature
+// imported before its unwritable sibling). Absence of a name is not itself a
+// proof of omission: use the same bounded restatement proof as import_names.
+fn prove_unnamed_bodies_unwritable(ctx: &mut Context) {
+    if ctx.arena("appearance_bindings").is_empty() {
+        return;
+    }
+    let Some(source) = ctx.source else { return };
+    let named: std::collections::BTreeSet<&str> =
+        ctx.named_bodies.iter().map(|(id, _)| id.as_str()).collect();
+    let candidates: Vec<String> = ctx
+        .arena("bodies")
+        .iter()
+        .filter(|body| {
+            matches!(
+                body.get("kind").and_then(Value::as_str),
+                Some("solid" | "sheet")
+            )
+        })
+        .filter_map(|body| body.get("id").and_then(Value::as_str))
+        .filter(|id| !ctx.unwritten_bodies.contains(*id) && !named.contains(*id))
+        .take(33)
+        .map(str::to_owned)
+        .collect();
+    if candidates.len() > 32 {
+        return;
+    }
+    for body in candidates {
+        let Ok(part) = dutchman_core::with_bodies(source, &[body.as_str()], source.name.clone())
+        else {
+            continue;
+        };
+        let omitted = match crate::step::restate(&part, &mut dutchman_core::Report::default()) {
+            Ok(step) => shape_count(&step) == 0,
+            Err(dutchman_core::Error::NoGeometry(_)) => true,
+            Err(_) => false,
+        };
+        if omitted {
+            ctx.unwritten_bodies.insert(body);
+        }
+    }
+}
+
 /// STEP emits one surface/solid shape per region, in arena order. Only name that
 /// sequence when its shape count agrees, so an omitted region cannot shift a look.
 pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) -> Vec<String> {
@@ -938,10 +983,9 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
             }
             let mut omitted = std::collections::BTreeSet::new();
             for body in bodies {
-                // A stated empty shell cannot carry a STEP solid or surface. In
-                // particular, faces whose reverse shell link survives decoding
-                // do not turn an empty membership list into a writable shell.
-                // Avoid asking the encoder to restate that incomplete fragment.
+                // Shell members hold free edges and vertices. Faces name their
+                // shell through Face.shell, so an empty members list alone does
+                // not mean that a solid shell is empty.
                 let empty_shells = ctx
                     .arena("regions")
                     .iter()
@@ -957,10 +1001,16 @@ pub(super) fn import_names(ctx: &mut Context, ids: &[&str], step: Option<&str>) 
                     .collect::<Vec<_>>();
                 if !empty_shells.is_empty()
                     && empty_shells.iter().all(|shell| {
-                        shell
-                            .and_then(|shell| shell.get("members"))
-                            .and_then(Value::as_array)
-                            .is_some_and(Vec::is_empty)
+                        shell.is_some_and(|shell| {
+                            shell
+                                .get("members")
+                                .and_then(Value::as_array)
+                                .is_some_and(Vec::is_empty)
+                                && !ctx.arena("faces").iter().any(|face| {
+                                    face.get("shell").and_then(Value::as_str)
+                                        == shell.get("id").and_then(Value::as_str)
+                                })
+                        })
                     })
                 {
                     omitted.insert(body.to_owned());

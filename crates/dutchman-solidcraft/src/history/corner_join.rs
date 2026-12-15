@@ -194,7 +194,13 @@ mod tests {
     }
 
     fn newest() -> SolidCraftVersion {
-        SolidCraftVersion::default()
+        SolidCraftVersion::V0_53_0
+    }
+
+    #[test]
+    fn a_complete_seam_still_refuses_an_older_target() {
+        let error = map(&seam(), SolidCraftVersion::V0_52_0, true).unwrap_err();
+        assert!(error.contains("no Corner Join"), "{error}");
     }
 
     #[test]
@@ -230,7 +236,7 @@ mod tests {
 
     #[test]
     fn the_writer_needs_a_release_with_corner_join() {
-        assert!(map(&seam(), SolidCraftVersion::V0_51_0, true).is_ok());
+        assert!(map(&seam(), SolidCraftVersion::V0_53_0, true).is_ok());
         let err = map(&seam(), SolidCraftVersion::V0_50_0, true).unwrap_err();
         assert!(err.contains("no Corner Join"), "{err}");
     }

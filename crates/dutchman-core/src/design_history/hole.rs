@@ -20,6 +20,7 @@ type Projection = Result<(Value, Vec<String>), String>;
 /// The operand keys of a hole that the projection reads or ignores by design.
 const HOLE_KEYS: &[&str] = &[
     "positions",
+    "targets",
     "start",
     "direction",
     "shape",
@@ -42,15 +43,37 @@ pub(super) fn project(
     sketches: &Sketches<'_>,
     binder: &Binder<'_>,
 ) -> Projection {
-    refuse_stated(
-        operation,
-        HOLE_KEYS,
-        &[
-            ("targets", "the bodies it cuts"),
-            ("series", "a series of stages"),
-        ],
-    )?;
+    refuse_stated(operation, HOLE_KEYS, &[("series", "a series of stages")])?;
+    // Recover an explicitly unread target only with unique input-body or
+    // rebuilt entry-face proof, never by selecting every input body.
+    let infer_body = unread_target_body(operation.get("targets"), feature, plan)?;
+    let infer_target = !infer_body
+        && operation.pointer("/targets/kind").and_then(Value::as_str) == Some("selected")
+        && operation
+            .pointer("/targets/picks/kind")
+            .and_then(Value::as_str)
+            == Some("unread")
+        && operation
+            .pointer("/targets/at/kind")
+            .and_then(Value::as_str)
+            == Some("input")
+        && operation.pointer("/positions/kind").and_then(Value::as_str) == Some("placed")
+        && operation.pointer("/shape/kind").and_then(Value::as_str) == Some("bore")
+        && operation.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
+        && operation.get("start").is_none_or(Value::is_null);
+    if let Some(targets) = operation
+        .get("targets")
+        .filter(|targets| !infer_target && !infer_body && super::ops::stated(targets))
+    {
+        super::ops::all_input_bodies(targets, feature, plan)?;
+    }
     let mut row = Map::new();
+    if infer_body {
+        row.insert("infer_target_body".to_owned(), json!(true));
+    }
+    if infer_target {
+        row.insert("infer_target_face".to_owned(), json!(true));
+    }
     let mut dependencies = Vec::new();
     let direction = direction(operation.get("direction"))?;
     let positions = operation.get("positions").ok_or("it states no positions")?;
@@ -69,6 +92,28 @@ pub(super) fn project(
                 .ok_or("its placed positions are empty or exceed the location limit")?;
             let mut rows = Vec::new();
             for placement in placements {
+                let sketch_inputs = placement
+                    .get("inputs")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|input| input.pointer("/reference/value/picks/value"))
+                    .filter_map(Value::as_array)
+                    .flatten()
+                    .any(|pick| {
+                        matches!(
+                            pick.pointer("/target/kind").and_then(Value::as_str),
+                            Some(
+                                "sketch"
+                                    | "sketch_entity"
+                                    | "spatial_sketch"
+                                    | "spatial_sketch_entity"
+                            )
+                        )
+                    });
+                if sketch_inputs {
+                    return Err("its placements are not its sketch locations: placed positions also constrained to sketch picks are not supported yet".into());
+                }
                 if let Some(axis) = placement_axis(placement)? {
                     if let Some(position) = placement.get("resolved").and_then(vector) {
                         rows.push(json!({"kind":"directed", "position":xyz(position), "direction":axis.1}));
@@ -765,6 +810,13 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
     let standard = thread.get("standard").or_else(|| operation.get("standard"));
     let mut spec = Map::new();
     spec.insert("kind".to_owned(), json!("threaded"));
+    if let Some(name) = standard
+        .and_then(|standard| standard.get("standard"))
+        .and_then(Value::as_str)
+    {
+        spec.insert("standard".to_owned(), json!(name));
+    }
+
     if let Some(size) = standard.and_then(|standard| standard.get("size")) {
         let size = literal(size)
             .and_then(Value::as_str)
@@ -810,3 +862,32 @@ fn specification(operation: &Value, binder: &Binder<'_>) -> Result<Option<Value>
 
 #[cfg(test)]
 mod tests;
+
+/// Unread body operands may use only the one body of a unique stored input state.
+fn unread_target_body(targets: Option<&Value>, feature: &str, plan: &Plan) -> Result<bool, String> {
+    let Some(targets) = targets else {
+        return Ok(false);
+    };
+    if targets.pointer("/kind").and_then(Value::as_str) != Some("selected")
+        || targets.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("unread")
+    {
+        return Ok(false);
+    }
+    let mut states = plan
+        .input_topologies
+        .iter()
+        .filter(|s| s.get("input_of").and_then(Value::as_str) == Some(feature));
+    let Some(state) = states.next() else {
+        return Ok(false);
+    };
+    if states.next().is_some() {
+        return Err(
+            "its target body is not stated in the file; its input body state is ambiguous".into(),
+        );
+    }
+    match state.get("bodies").and_then(Value::as_array).map(Vec::as_slice) {
+        Some([body]) if body.is_string() => Ok(true),
+        _ => Err("its target body is not stated in the file; exactly one body must exist before the hole".into()),
+    }
+}

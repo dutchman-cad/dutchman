@@ -55,3 +55,84 @@ fn projects_source_operands_and_refuses_unknown_options() {
         json!({"at":{"kind":"input"},"picks":{"kind":"unresolved"}});
     assert!(operand(&doc).is_err());
 }
+
+#[test]
+fn native_edge_picks_require_unique_members_of_the_captured_input() {
+    let sketches = BTreeMap::new();
+    let entities = BTreeMap::new();
+    let positions = BTreeMap::new();
+    let states = vec![
+        json!({"id":"test:design:evaluation#input","input_of":"sweep",
+        "edges":["test:brep:edge#rail"]}),
+    ];
+    let reader = Selections {
+        sketches: &sketches,
+        entities: &entities,
+        positions: &positions,
+        consumer: "sweep",
+        topologies: &states,
+    };
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+        "target":{"kind":"native","value":{}},"resolved":[{"kind":"edge","value":"test:brep:edge#rail"}]
+    }]}});
+    let _: cadmpeg_ir::design::selection::SetSelection =
+        serde_json::from_value(selection.clone()).unwrap();
+    let path = reader.read(&selection, "path").unwrap();
+    assert_eq!(path["kind"], "historical_edges");
+    assert_eq!(path["value"]["edges"], json!(["test:brep:edge#rail"]));
+    selection["picks"]["value"][0]["resolved"][0]["value"] = json!("test:brep:edge#other");
+    assert!(reader
+        .read(&selection, "path")
+        .unwrap_err()
+        .contains("not in its historical input topology"));
+    selection["picks"]["value"][0]["resolved"] = json!([]);
+    assert!(reader.read(&selection, "path").is_err());
+}
+
+#[test]
+fn native_path_picks_name_the_unresolved_selection() {
+    let mut doc = document();
+    doc["design"]["features"][0]["definition"]["operation"]["value"]["path"] =
+        selection(json!({"kind":"native","value":{}}));
+    let reason = operand(&doc).unwrap_err();
+    assert!(reason.contains("native selection records"), "{reason}");
+    assert!(reason.contains("select resolved sketch curves"), "{reason}");
+}
+
+#[test]
+fn supported_sweep_defaults_are_admitted_and_unknown_options_still_refuse() {
+    for arena in ["native_options", "source_settings"] {
+        for (key, value) in [
+            ("dutchman:path_tangent", json!(false)),
+            ("dutchman:linearize", json!(false)),
+            ("dutchman:extra_sections", json!(false)),
+            ("dutchman:transformation", json!("constant")),
+        ] {
+            let mut operation = json!({"native_options":{},"source_settings":{}});
+            operation
+                .get_mut(arena)
+                .unwrap()
+                .as_object_mut()
+                .unwrap()
+                .insert(
+                    key.to_owned(),
+                    json!({"kind":if value.is_boolean() {"bool"} else {"text"},
+                    "value":{"kind":"literal","value":value}}),
+                );
+            native_options(&operation).unwrap();
+        }
+        let mut operation = json!({"native_options":{},"source_settings":{}});
+        operation
+            .get_mut(arena)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert(
+                "synthetic:unknown".to_owned(),
+                json!({"kind":"bool","value":{"kind":"literal","value":false}}),
+            );
+        assert!(native_options(&operation)
+            .unwrap_err()
+            .contains("not supported yet"));
+    }
+}

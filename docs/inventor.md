@@ -248,3 +248,38 @@ construction. The original geometry remains the fallback.
 
 When no placement survives, the error includes counts for the leading lookup, read, or
 transform reasons. Supply the project folder with `--search DIR` and check these reasons.
+
+Resolved `along` extrusion directions can be projected when their normalized vectors
+are parallel or antiparallel to the selected sketch's resolved normal, allowing a
+dot-product error of at most `1e-12`. An antiparallel vector reverses the extrusion;
+negative and symmetric spans retain their stated side semantics. Oblique vectors
+and unresolved directions remain unsupported.
+
+When an extrusion direction cannot be projected, the report distinguishes an
+oblique `along` vector (with its angle in degrees from the oriented sketch normal)
+from another direction kind. For another kind, it lists the kind and the direction
+and payload field names, without operand values. Keep the original geometry when
+that direction is not supported yet.
+
+Through-all bore holes with placed positions and an unread target can use the one
+rebuilt input face containing every resolved position and facing against the
+stated drilling direction. Planar faces are considered first; a cylindrical face
+needs unique matching positions and two complete measured rims. Missing or
+ambiguous matches stop the feature. Parameter-bound placements use their stated
+resolved positions. A successful inference adds an informational report note:
+"its target face is not stated in the file; Dutchman used the one face at the hole positions".
+
+If the hole's body target is unread and its stored input state has one body,
+Dutchman uses that body only after replay confirms exactly one body still exists
+before the hole. Zero or several bodies stop the feature. The informational note
+is "its target body is not stated in the file; Dutchman used the only body at this point".
+
+Sheet faces with named input sketch regions use the same boundary proof as extrusions:
+selected loops remain selected, and unresolved boundaries retain a named refusal.
+Extrusion modes whose SolidCraft equivalence is not established remain unsupported;
+the refusal names the stated mode rather than silently treating it as a solid extrusion.
+Sheet-metal thicknesses, distances, angles, and rule dimensions bound to a parameter
+use its stated resolved value. Missing resolved values keep a refusal naming the
+parameter. Edge-flange height, angle, and radius retain an unambiguous bound
+parameter as an expression; numeric sheet-rule values retain the resolved value
+and the source binding in the report.

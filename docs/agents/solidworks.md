@@ -92,3 +92,18 @@ Typed attached plates and their joining bends project to the existing edge-flang
 mapper, preserving the explicit `plate` reference and named input-edge selections.
 The mapper still requires a rectangular plate and a proven base edge; unsupported
 profiles retain geometry with a named reason. Unchanged corners remain unsupported.
+
+When constructing synthetic lofts, declare every section's sketch geometry before
+projecting the fixture. Translate explicit regions into design boundary picks;
+a whole-sketch pick does not preserve a selected region. Historical attached-plate
+edges use resolved entity picks. Sheet rules keep typed thickness operands even
+for centered thickness, and face-pattern seeds carry their selection directly.
+
+The same construction order applies to synthetic split-face histories: install
+all datum or tool-face records and captured input samples before the first design
+projection. A temporary native tool can stop projection and leave no editable
+input topology in the model view for later fixture edits.
+
+Synthetic coordinate-system helpers use the design datum `frame` element, retaining
+the resolved origin and all three axes. Both legacy coordinate-system names and
+projected datum-frame names must translate to that element.

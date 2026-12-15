@@ -860,3 +860,24 @@ whole profile.
 SolidCraft 0.63.0 lists no design-format change. Dutchman still writes design
 format 23, keeps the default target at 0.52, and preserves all existing writer
 settings and version gates.
+
+A nested unordered group containing modelling features stops editable history at
+that group. Features before the group retain their history; the group and the
+remaining modelling features use the original geometry because the source states
+no safe modelling order within the group.
+
+When neutral validation identifies a particular feature or a pick declared within
+it, Dutchman refuses that feature's recipe and checks the document again. If the
+remaining document passes, editable history before the refused feature is kept;
+the refused feature and the remaining modelling history are blocked with the
+validation reason. Findings that cannot be assigned to a feature, or failures
+that remain after refusing its recipe, still use the geometry-only fallback.
+A missing-anchor finding may identify the selected face or edge rather than its
+consumer. Dutchman follows that pick back to the owning feature. If the finding
+provides no usable identity, Dutchman locates topological selections whose anchor
+states are absent. This inference applies only to missing-anchor findings, and
+the resulting document must still pass neutral validation.
+
+Several validation issues on one feature share a single refusal recipe. Its
+reason retains each distinct issue text. Diagnostics and recovery consume the
+same attribution results, so the reported owning features are the ones refused.

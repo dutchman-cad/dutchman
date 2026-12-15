@@ -135,9 +135,11 @@ conversion falls back to the STEP body. Sketch dimensions and blind extrude dept
 that use `#name` retain the parameter dependency, including symmetric extrudes.
 The reader evaluates lengths in millimeters while keeping literal units in the
 written expression and a compatible display unit on design parameters. Neutral
-parameter properties explicitly request retention without sketches, and feature
-properties identify symmetric parameters measured over the total span. Readers
-without these capabilities retain their previous default output.
+design-level parameters remain available when no sketch maps when the source
+explicitly states that retention capability. Declared length
+units (millimeters, centimeters, meters, inches, or feet) are retained for display
+while evaluated lengths remain in millimeters. Feature properties identify
+symmetric parameters measured over the total span.
 
 Thin extrusions map explicit sketch-curve selections from `wallShape` in the stored
 `MODEL` domain. `midplane`, `flipWall`, `oppositeDirection`, and the active thickness
@@ -757,3 +759,13 @@ The fallback REST reader uses the STEP member for final geometry only. Its snaps
 design does not replace the Part Studio timeline, sketches, or parameters. When
 REST history is retained in the Onshape namespace, that history takes precedence
 over STEP snapshot rows in the document view.
+
+When a decoded producer has both a captured state-transition output and a
+separate captured tool body, history keeps both as result evidence. Repeated
+body identities keep the state-transition witness once. A captured tool does
+not replace the proof required for a later Boolean selection.
+
+A decoded blend that explicitly supplies its complete edge list retains that
+provenance through design projection. SolidCraft must blend only those edges;
+targets older than 0.40 keep the source geometry with a named refusal. Unresolved
+propagation settings do not establish a complete edge list.

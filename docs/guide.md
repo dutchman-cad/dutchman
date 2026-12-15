@@ -92,10 +92,17 @@ the report says its ordered selections and evaluation states are not mapped yet.
 Typed design sketches retain NURBS curves, selected sketch curves used by revolves,
 and sketch-line axis references. Grouped extrusion-limit face identities reach the
 mapper together, so unsupported multiple-face targets keep their specific reason.
+A sweep's captured wire can resolve to its earlier sketch when the edge picks name
+that sketch as their producer and every selected edge matches an entire sketch curve.
+An unrelated coincident sketch is not used as a substitute.
 Drafts without output identities select their target from face ownership in their
 captured input state; ambiguous ownership still stops history.
 Unresolved revolve operands and unsupported revolve ends keep specific refusal reasons.
 See [the port audit](cadir-v11.md) for the pinned reader contract.
+
+When the Onshape codec retains a single root Part Studio STEP export as an embedded
+source asset, conversion keeps that exact export as the geometry reference. Captured
+Derived-studio exports are not substituted for the root export.
 
 Local Onshape bundles (`.onshape-bundle`) convert through the same command:
 `dutchman convert bracket.onshape-bundle bracket.sc`. The reader works offline on
@@ -844,6 +851,11 @@ complete bounds and derived placement; missing measurements keep the refusal. Re
 only by centroids are refused because a centroid may lie outside its own region. One 120 s
 feature budget covers region discovery (including `sketch.inspect`), mapping, and all candidate
 evaluations; late results keep the refusal.
+
+Fillets with an explicit rolling-ball corner style map like fillets with no corner style,
+for both legacy blend groups and typed blend sets, including corner styles stated
+on blend controls, individual sets, or fillet sections.
+Setback and native corner styles remain refused with a named reason.
 
 Closed circular input edges can become editable fillets and equal-setback chamfers when
 targeting SolidCraft 0.44.1 or newer. Their source edge must reference an exact
@@ -1781,3 +1793,61 @@ loops is refused rather than choosing one of them.
 
 Curve identities recovered as candidates for an unresolved native profile still require
 confirmation against the stored body; they do not by themselves prove an exact selection.
+
+A sheet-metal corner explicitly recorded as leaving geometry and topology unchanged needs
+no replay feature and does not stop the remaining history.
+
+For a native profile pick with no stored loop table, separate closed rings of straight
+lines can supply candidates for body comparison. Ring discovery requires exact shared
+endpoints, consistent direction, and no branches. Touching or intersecting rings remain
+refused; a candidate is kept only after the existing shape and uniqueness checks pass.
+
+A profile selected from a feature result retains its producer identity. Editable history
+requires that producer to be an earlier, active, resolved planar sketch; missing,
+suppressed, later, self-referencing, and non-sketch producers retain named refusals.
+
+An inferred profile earlier in the timeline can be checked against a complete, current
+body snapshot stored immediately after that feature. A cache that only aliases the final
+geometry is insufficient. Saved face counts remain part of the checkpoint comparison.
+
+A document group beside a part's feature timeline may retain independent sketches and
+explicit structural tree nodes, including parameter-owning nodes. These groups do not stop
+body history or discard parameter expressions. Unordered body-producing or unknown group
+members still need an established feature order.
+
+Solver-only scalar equalities and angle differences remain counted as unsupported sketch
+relations when retained as native design records. Their report explains that scalar
+identities have no sketch-entity binding; solved sketch geometry remains exact.
+
+Planar sketch constraints retain literal activity from the design: inactive relations do not
+change the sketch or count as lost constraints. If activity depends on an unresolved
+parameter, the relation is reported as not carried rather than applied as active.
+
+Native circle-center alignments can be retained when the design supplies a complete pair
+of resolved sketch entities, no dimension values, and the point is the solved center of
+the circle or arc. Unresolved operands and off-center points remain reported as not carried.
+
+Sheet attachment and flange selections can name distinct generated edges when each pick
+resolves to one edge in that feature's own historical input state. Final-state or repeated
+edges remain refused.
+
+A whole-sketch loft section still refuses several closed loops when other consumers only
+name part of the sketch's boundaries. A bounded proof of closed line rings supplies the
+missing count; selecting one explicit region keeps its existing behavior.
+
+An unsupported native feature keeps its plain-language reason under the feature's name,
+without an internal kind-tag prefix. A sweep selected by native records asks for resolved
+sketch curves rather than reporting a missing neutral target.
+
+Resolved point-to-point coincidences from planar design history remain carried, including
+points whose coincidence already holds in the solved geometry. Unresolved operands and
+unsupported contact specifications still receive a refusal.
+
+A native profile pick can keep a sketch with no legacy loop table when all its solid
+curves prove exactly one simple closed line region and the source body check confirms
+that inferred selection. A closed boundary alone does not confirm a native pick.
+Several regions or incomplete
+geometry still require the existing source-body confirmation.
+
+Native body operand limits and diagnostic scripts are described in
+[native body operands](native-body-reference.md).

@@ -34,3 +34,26 @@ as an empty reference, and the report names it with
 `alibre/assembly.member-unavailable` and the reason. The parts' own feature history is
 still not written, as for a part; the report names it with `alibre/history.not-supported`.
 A diagnostic bundle for an assembly includes the component files beside it.
+
+Whole, hole-free profile boundaries use the existing sketch profile nesting proof,
+including boundaries made of lines and arcs. Trimmed boundaries retain their region proof.
+An extrusion with a stated join and unread targets can use a uniquely recorded single
+input body. Multiple possible target bodies still stop with a named refusal.
+
+For a revolve, the axis can be an edge of its closed half-profile. Removing that
+edge would open the region and change what is revolved. A separate construction
+centerline stays outside the selected boundary. The design projection checks the
+named boundary through `Sketches::resolve_region` and `fragments::whole_ring` /
+`fragments::ring`; the writer still checks nesting and the revolve sweep side.
+
+Sketch point entities do not become profile edges, including isolated reference
+and center points. Both extrudes and revolves omit them from the boundary curve
+set; the remaining curves must still prove a closed boundary. Isolated-point
+counts in the diagnostic probe are informational and do not refuse a profile.
+
+A whole-sketch profile with point annotations is projected as its proven
+closed curve loop. Revolve axis references are independent of that profile:
+resolved datum and origin axes use their stated line, while named sketch-curve
+axes can retain a sketch-line reference. Projection refusals distinguish missing
+whole-sketch identities, region owners, entity identities, and unresolved entity
+ownership; axis sketch-reference failures are labeled separately.
