@@ -287,6 +287,12 @@ Source endpoint references and constraint start/end loci retain their original
 meaning. Plane remapping transforms the signed interval without wrapping its
 ends independently; profile sampling and intersections use the same source arc.
 
+Selected fragment boundaries collapse duplicate bounded circular arcs whose
+parameter intervals differ by exact full turns. This keeps the original selected
+interval and does not merge distinct spans sharing endpoints. Endpoint chaining
+still requires a unique continuation within the existing sketch tolerance;
+ambiguous branches and larger gaps remain unprojected.
+
 Spatial sketch arcs also carry a `normal` defining positive angular travel and
 a `reference_direction` defining parameter zero. Negative sweeps keep their
 source start, midpoint, and end samples and reverse the written arc normal.
