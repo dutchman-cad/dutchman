@@ -2756,8 +2756,15 @@ mod tests {
         assert!(report.losses()[0].detail.contains("no stored placement"));
     }
 
+    mod golden_check {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-support/golden.rs"
+        ));
+    }
+
     /// The sketch of cadmpeg's synthetic `design_sketch_constraints.f3d`, compared with a
-    /// golden copy. Set `UPDATE_GOLDEN=1` to rewrite it after an intended change.
+    /// golden copy.
     #[test]
     fn a_decoded_fusion_sketch_matches_its_golden_copy() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2781,10 +2788,7 @@ mod tests {
 
         let pretty = serde_json::to_string_pretty(&sketch).unwrap() + "\n";
         let golden = root.join("tests/golden/design_sketch_constraints.sketch.json");
-        if std::env::var_os("UPDATE_GOLDEN").is_some() {
-            std::fs::write(&golden, &pretty).unwrap();
-        }
-        assert_eq!(pretty, std::fs::read_to_string(&golden).unwrap());
+        golden_check::check(&golden, &pretty).unwrap();
     }
     #[test]
     fn long_elliptical_arcs_keep_every_exact_piece_for_profile_selection() {

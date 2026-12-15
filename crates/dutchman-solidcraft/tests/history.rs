@@ -2,12 +2,18 @@
 //! sketch-and-extrude history added as CADIR rows.
 //!
 //! The tests that replay the history in SolidCraft run when `SOLIDCRAFT_CLI` names a
-//! SolidCraft CLI (CI's round-trip job sets it) and are skipped otherwise. Set
-//! `UPDATE_GOLDEN=1` to rewrite the golden file after an intended change.
+//! SolidCraft CLI (CI's round-trip job sets it) and are skipped otherwise.
 // Tests run their programs directly.
 #![allow(clippy::disallowed_methods)]
 // Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+mod golden_check {
+    include!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../test-support/golden.rs"
+    ));
+}
 
 use std::io::{Cursor, Read};
 use std::path::{Path, PathBuf};
@@ -1868,10 +1874,7 @@ fn a_sketch_and_extrude_history_is_written() {
     pretty = pretty.replace(blob, "blobs/<sha256>.step");
     let golden =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/cube_history.document.json");
-    if std::env::var_os("UPDATE_GOLDEN").is_some() {
-        std::fs::write(&golden, &pretty).unwrap();
-    }
-    assert_eq!(pretty, std::fs::read_to_string(&golden).unwrap());
+    golden_check::check(&golden, &pretty).unwrap();
 }
 
 #[test]

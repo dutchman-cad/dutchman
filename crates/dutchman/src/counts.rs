@@ -722,7 +722,7 @@ mod tests {
 
     #[test]
     fn identical_categories_aggregate_without_preserving_file_identity() {
-        let (_, input, _) = fixtures().remove(0);
+        let (_, input) = fixtures().remove(0);
         let mut second = input.clone();
         second["input"]["path"] = json!("/different/private/file.f3d");
         let counts = serde_json::to_value(report(&json!({"results": [input, second]}))).unwrap();
@@ -807,7 +807,7 @@ mod tests {
                     secret.push(c);
                 }
             }
-            for (_, mut input, _) in fixtures() {
+            for (_, mut input) in fixtures() {
                 source_strings(&mut input, &secret);
                 let text = serde_json::to_string(&report(&input)).unwrap();
                 assert!(!text.contains("private-"));
@@ -816,36 +816,49 @@ mod tests {
         }
     }
 
-    fn fixtures() -> Vec<(&'static str, Value, &'static str)> {
+    // This suite uses only the JSON-normalizing entry point.
+    #[allow(dead_code)]
+    mod golden_check {
+        include!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../test-support/golden.rs"
+        ));
+    }
+
+    fn fixtures() -> Vec<(&'static str, Value)> {
         vec![
             (
                 "part",
                 serde_json::from_str(include_str!("../tests/counts/part.input.json")).unwrap(),
-                include_str!("../tests/counts/part.golden.json"),
             ),
             (
                 "assembly",
                 serde_json::from_str(include_str!("../tests/counts/assembly.input.json")).unwrap(),
-                include_str!("../tests/counts/assembly.golden.json"),
             ),
             (
                 "failed",
                 serde_json::from_str(include_str!("../tests/counts/failed.input.json")).unwrap(),
-                include_str!("../tests/counts/failed.golden.json"),
             ),
         ]
     }
     #[test]
     fn every_fixture_matches_its_golden() {
-        for (name, input, golden) in fixtures() {
+        for (name, input) in fixtures() {
             let mut actual = serde_json::to_value(report(&input)).unwrap();
             // Package releases do not change the profile's golden counts.
             actual["converter_version"] = json!([0, 0, 0]);
-            assert_eq!(
-                actual,
-                serde_json::from_str::<Value>(golden).unwrap(),
-                "{name}"
-            );
+            let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join(format!("tests/counts/{name}.golden.json"));
+            // Keep comparing JSON values regardless of key order or whitespace.
+            golden_check::check_normalized(
+                &path,
+                &(serde_json::to_string_pretty(&actual).unwrap() + "\n"),
+                |text| {
+                    serde_json::to_string_pretty(&serde_json::from_str::<Value>(text).unwrap())
+                        .unwrap()
+                },
+            )
+            .unwrap();
         }
     }
     fn source_strings(value: &mut Value, secret: &str) {
@@ -873,7 +886,7 @@ mod tests {
             "秘密🦀\u{202e}\"\\\n".into(),
             "private-long-string-".repeat(4096),
         ];
-        for (_, input, _) in fixtures() {
+        for (_, input) in fixtures() {
             for secret in &secrets {
                 let mut hostile = input.clone();
                 source_strings(&mut hostile, secret);
