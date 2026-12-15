@@ -188,6 +188,7 @@ pub(super) const EXTRUDE_KEYS: &[&str] = &[
     "output",
     "native_options",
     "source_settings",
+    "outside",
 ];
 
 /// The operand keys of a revolution that the projection reads or ignores by design.
@@ -214,13 +215,15 @@ fn extrude(
             ("loops", "a loop nesting"),
             ("draft", "a draft"),
             ("fit", "a profile fit"),
-            ("outside", "an outside setting"),
             ("sheet_cut", "a sheet cut"),
         ],
     )?;
     let (sketch, carrier) = profile(operation.get("profile"), feature, plan, sketches)?;
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
+    if let Some(outside) = operation.get("outside") {
+        row.insert("outside".to_owned(), outside.clone());
+    }
     row.insert("profile".to_owned(), profile_row(sketch));
     // The model row cannot leave a direction or a start out; what the design does not state
     // is written as the row's own unresolved state, which the mapper refuses by name.

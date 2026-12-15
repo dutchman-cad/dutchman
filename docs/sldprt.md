@@ -273,3 +273,9 @@ curved faces against the source. Exact curved boundaries are not guaranteed. Thi
 is not proof that a surface was tessellated: planar faces can already be present in the
 stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
 analytic surfaces from those planes.
+
+Outside cuts use a padded enclosing rectangle with the profile loops as holes.
+When the planar profile or target bounds cannot be resolved, Dutchman keeps the
+original geometry and names the outside cut in the refusal. Directed hole placements can start from an
+earlier resolved datum plane; an entry face selection takes precedence. Datum
+starts with unresolved planes or sketch-only placements are not supported yet.
