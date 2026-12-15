@@ -735,6 +735,31 @@ fn formats_describes_the_included_board_module() {
     }
 }
 
+// The golden records the default build, including FreeCAD support.
+#[cfg(feature = "freecad")]
+#[test]
+fn formats_json_matches_golden() {
+    let out = dutchman(&["formats", "--json"]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty(), "{out:?}");
+    let actual = String::from_utf8(out.stdout).unwrap();
+    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/formats.golden.json");
+    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&golden, &actual).unwrap();
+    }
+    let expected = std::fs::read_to_string(&golden).unwrap_or_else(|error| {
+        panic!(
+            "Read {}: {error}. Refresh with DUTCHMAN_UPDATE_GOLDEN=1.\nActual output:\n{actual}",
+            golden.display()
+        )
+    });
+    assert_eq!(
+        actual, expected,
+        "Refresh with DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test cli formats_json_matches_golden"
+    );
+}
+
 #[test]
 fn formats_lists_what_converts() {
     let out = dutchman(&["formats", "--json"]);
