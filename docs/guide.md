@@ -865,6 +865,12 @@ for both legacy blend groups and typed blend sets, including corner styles state
 on blend controls, individual sets, or fillet sections.
 Setback and native corner styles remain refused with a named reason.
 
+When a fillet or chamfer input sample is missing or incomplete, Dutchman can use
+an earlier stored input state of the same unchanged body. The body and its last
+writer must agree, and exactly one edge must match the edge identity, both
+endpoints (in either order), or the two retained faces. Ambiguous matches keep
+the existing geometry fallback; final-body edges are never used for this recovery.
+
 Closed circular input edges can become editable fillets and equal-setback chamfers when
 targeting SolidCraft 0.44.1 or newer. Their source edge must reference an exact
 circle that the feature's input topology stores beside the edge, with center, axis, radius, and a
