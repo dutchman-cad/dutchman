@@ -312,6 +312,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     if ir.design.features.is_empty() {
         return None;
     }
+    let design = parameters::evaluated(ir, design);
+    let design = design.as_ref();
     let mut plan = match Plan::new(design) {
         Ok(plan) => plan,
         Err(reason) => {

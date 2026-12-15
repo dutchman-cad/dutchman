@@ -2701,6 +2701,81 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
     }
 }
 
+/// A source can state a driven depth as an expression alone. The bound extrude takes the value
+/// the expression has, through a chain, and stays refused while any part of it is unknown.
+#[test]
+fn expressions_without_a_stored_value_drive_their_dimensions() {
+    let parameter = |n: u32, text: &str, refs: &[u32], value: Option<f64>| {
+        let refs: Vec<Value> = refs
+            .iter()
+            .map(|n| {
+                json!({"target":{"kind":"parameter",
+                    "value":format!("test:design:parameter#{n}")}})
+            })
+            .collect();
+        let mut row = json!({"id":format!("test:design:parameter#{n}"),"scope":SCOPE,
+            "position":n,"name":format!("p{n}"),
+            "kind":{"kind":"quantity","value":{"length":1,"mass":0,"angle":0,"time":0}},
+            "unit":[{"symbol":"mm","power":1}],
+            "definition":{"kind":"expression","value":{"kind":"neutral","value":{
+                "text":text,"refs":refs,"measures":[]}}},
+            "native_options":{},"source_settings":{}});
+        if let Some(value) = value {
+            row["value"] = json!({"kind":"number","value":value});
+        }
+        row
+    };
+    let chained = |last: &str, refs: &[u32]| {
+        vec![
+            parameter(1, "$0 / 2", &[2], None),
+            parameter(2, "$0 + 4[mm]", &[3], None),
+            parameter(3, last, refs, None),
+        ]
+    };
+    let mut unknown = chained("20[mm]", &[]);
+    unknown[2]["definition"] = json!({"kind":"unset"});
+    for (parameters, depth) in [
+        (chained("20[mm]", &[]), Some(12.0)),
+        (vec![parameter(1, "20[mm]", &[], Some(7.0))], Some(7.0)),
+        (unknown, None),
+    ] {
+        let ir = design_with_parameters(
+            vec![
+                feature(1, "Profile", json!({"kind":"sketch","value":sketch_id(1)})),
+                feature(2, "Block", extrude(1, Some(blind(5.0)), new_body())),
+            ],
+            vec![square_sketch(1, 1)],
+            None,
+            parameters,
+        );
+        let mut design = serde_json::to_value(&ir.design).unwrap();
+        design["features"][1]["definition"]["operation"] = extrude(
+            1,
+            Some(json!({"kind":"between","start":{"kind":"at_origin"},
+                "end":{"kind":"amount","value":{
+                    "kind":"parameter","value":"test:design:parameter#1"}}})),
+            new_body(),
+        );
+        let (rows, _) = super::project_design(&ir, &design, &mut Report::default()).unwrap();
+        let row = rows["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == feature_id(2))
+            .unwrap();
+        match depth {
+            Some(depth) => assert_eq!(
+                operation(row)["value"]["extent"]["side"]["termination"]["length"],
+                depth
+            ),
+            None => assert!(operation(row)["value"]["projection_reason"]
+                .as_str()
+                .unwrap()
+                .contains("has no resolved value")),
+        }
+    }
+}
+
 /// A source that keeps only its final body stores no evaluations: a blend's witness carriers
 /// reach the writer, unless a state of its scope exists or a pick has no carrier.
 #[test]

@@ -1,10 +1,16 @@
 //! Complete reads of a scope's design parameters, spreadsheet cells included, and the binding of
 //! a dimension to a parameter's resolved value for the projection ([`Binder`]).
 
+use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
+use cadmpeg_ir::design::dimension::RefTarget;
+use cadmpeg_ir::design::edit::{cache_value, evaluate, kind_value};
+use cadmpeg_ir::design::expr::{Expression, Neutral};
+use cadmpeg_ir::design::parameter::ParameterDefinition;
 use cadmpeg_ir::design::units::{Quantity, Unit, ValueKind};
+use cadmpeg_ir::document::CadIr;
 use serde_json::Value;
 
 use crate::contents::{ParameterAmount, ParameterEntry};
@@ -557,15 +563,15 @@ pub(super) struct Bound {
 /// The id without its member-document qualifier: `f3d:<document>@model:parameter#1` and
 /// `f3d:model:parameter#1` name the same parameter of a document read on its own and read as
 /// a member of an assembly.
-pub(super) fn unqualified(id: &str) -> std::borrow::Cow<'_, str> {
+pub(super) fn unqualified(id: &str) -> Cow<'_, str> {
     match id.split_once(':') {
         Some((codec, rest)) => match rest.split_once('@') {
             Some((member, local)) if !member.contains(':') => {
-                std::borrow::Cow::Owned(format!("{codec}:{local}"))
+                Cow::Owned(format!("{codec}:{local}"))
             }
-            _ => std::borrow::Cow::Borrowed(id),
+            _ => Cow::Borrowed(id),
         },
-        None => std::borrow::Cow::Borrowed(id),
+        None => Cow::Borrowed(id),
     }
 }
 
@@ -589,6 +595,81 @@ fn find<'a>(design: &'a Value, id: &str) -> Result<&'a Value, String> {
         None => Ok(row),
         Some(_) => Err(format!("dimension parameter {id} is ambiguous")),
     }
+}
+
+/// The design with a value for each parameter that states a neutral expression and no value.
+/// A source can keep only the expression, and a decoder never computes the value it leaves out.
+/// An expression that reads an unresolved parameter, a measure without a value, or an
+/// occurrence path stays without one. So does every expression when a configuration overrides a
+/// parameter, because the value then depends on which configuration is active.
+pub(super) fn evaluated<'a>(ir: &CadIr, design: &'a Value) -> Cow<'a, Value> {
+    // The longest chain of parameters that each read the next.
+    const MAX_CHAIN: usize = 64;
+    if ir
+        .design
+        .configurations
+        .iter()
+        .any(|configuration| !configuration.overrides.parameters.is_empty())
+    {
+        return Cow::Borrowed(design);
+    }
+    let mut known = BTreeMap::new();
+    let mut open = Vec::new();
+    for row in &ir.design.parameters {
+        let Some(kind) = &row.kind else { continue };
+        if let Some(value) = &row.value {
+            if let Some(value) = cache_value(kind, value) {
+                known.insert(&row.id, value);
+            }
+        } else if let ParameterDefinition::Expression(Expression::Neutral(Neutral(tree))) =
+            &row.definition
+        {
+            open.push((&row.id, kind, tree));
+        }
+    }
+    let mut found = BTreeMap::new();
+    for _ in 0..MAX_CHAIN {
+        let before = open.len();
+        open.retain(|(id, kind, tree)| {
+            let value = evaluate(tree, &mut |reference| match &reference.target {
+                RefTarget::Parameter(id) if reference.through.is_none() => known.get(id).cloned(),
+                _ => None,
+            });
+            let Some(value) = value.ok().and_then(|value| kind_value(kind, value).ok()) else {
+                return true;
+            };
+            let (Some(typed), Ok(wire)) = (cache_value(kind, &value), serde_json::to_value(&value))
+            else {
+                return true;
+            };
+            known.insert(*id, typed);
+            found.insert(id.as_str(), wire);
+            false
+        });
+        if open.is_empty() || open.len() == before {
+            break;
+        }
+    }
+    if found.is_empty() {
+        return Cow::Borrowed(design);
+    }
+    let mut design = design.clone();
+    for row in design
+        .get_mut("parameters")
+        .and_then(Value::as_array_mut)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object_mut)
+    {
+        let value = row
+            .get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| found.get(id));
+        if let Some(value) = value.cloned() {
+            row.entry("value").or_insert(value);
+        }
+    }
+    Cow::Owned(design)
 }
 
 /// The parameter a dimension binds, by identity, with the value the design resolved it to.
