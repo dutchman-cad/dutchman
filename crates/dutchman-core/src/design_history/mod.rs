@@ -819,7 +819,7 @@ impl Plan {
                     rolled_back,
                     native_ref: None,
                     bound: Vec::new(),
-            evaluated: Vec::new(),
+                    evaluated: Vec::new(),
                     owner: self.owners.get(id).cloned().flatten(),
                 },
                 built,
