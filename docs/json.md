@@ -1092,10 +1092,10 @@ design goes to `DIR`, keeping the folder layout below each folder named. A file 
 does not stop the others.
 
 ```json
-{"schema": "dutchman.convert-all/1", "ok": false, "converted": 2, "failed": 1, "skipped": 1,
+{"schema": "dutchman.convert-all/1", "ok": false, "converted": 1, "failed": 1, "skipped": 1,
  "skipped_by_extension": {"txt": 1}, "skipped_revisions": [], "resumed": 0,
- "results": [ {"schema": "dutchman.convert/1", "ok": true, "input": {…}, "output": {…}, "elapsed_ms": 412, …},
-              {"schema": "dutchman.convert/1", "ok": false, "input": {…}, "error": {…}, "elapsed_ms": 96} ]}
+ "results": [ {"schema": "dutchman.convert/1", "ok": true, "input": {"path": "part.f3d", "format": "fusion_archive"}, "output": {"path": "part.sc", "format": "solidcraft/23"}, "elapsed_ms": 412},
+              {"schema": "dutchman.convert/1", "ok": false, "input": {"path": "empty.f3d", "format": "fusion_archive"}, "error": {"stage": "map", "message": "The design has no solids or surfaces to convert."}, "elapsed_ms": 96} ]}
 ```
 
 `results` holds one `dutchman.convert/1` report per file (inputs that are neither a file nor a
@@ -1165,8 +1165,12 @@ The same fields as `convert` except `output` (with `completeness` for an assembl
   "conversion": {"possible": true, "reason": null},
   "mode": "partial_history",
   "verification": {"status": "partial", "reason": "history stopped at feature \"Shell1\": shell waits on input face geometry (2 of 3 features rebuilt); the rest is the imported final shape; prefix unverified: inspect writes nothing"},
-  "history": {"mapped": 2, "total": 3, "rebuilt": 2, "needing": 3, "reapplied": 0, "features": [ … ]},
-  "losses": [ … ]
+  "history": {"mapped": 2, "total": 3, "rebuilt": 2, "needing": 3, "reapplied": 0, "features": [
+    {"name": "Sketch1", "kind": "sketch", "status": "mapped", "reason": null},
+    {"name": "Extrude1", "kind": "extrude", "status": "mapped", "reason": null},
+    {"name": "Shell1", "kind": "shell", "status": "blocked", "reason": "shell waits on input face geometry"}
+  ]},
+  "losses": []
 }
 ```
 
@@ -1324,7 +1328,7 @@ not run.
   "parameters": {"count": 2, "items": [
     {"part": null, "name": "width", "value": 40.0, "unit": "mm", "expression": "40 mm", "feature": null},
     {"part": null, "name": "d1", "value": 20.0, "unit": "mm", "expression": "width / 2", "feature": "Extrude1"}]},
-  "losses": [ … ]
+  "losses": []
 }
 ```
 
@@ -1566,6 +1570,9 @@ not unique design completion counts. Error categories are `wrong_format`, `malfo
 
 ```json
 {"schema":"dutchman.diagnostics/1","type":"member","file":"f0123456789abcdef","elapsed_ms":245,"member":"fabcdef0123456789","event":"fail","ms":23,"code":"resource_limit"}
+```
+
+```json
 {"schema":"dutchman.diagnostics/1","type":"end","file":"f0123456789abcdef","elapsed_ms":246,"ok":false,"stage":"decode","losses":{},"repeated_losses":0,"member_decodes":{"fabcdef0123456789":2},"redecoded":1}
 ```
 
