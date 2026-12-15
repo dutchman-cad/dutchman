@@ -1706,3 +1706,16 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+Numeric resource options reject nonnumbers, negative values, and values outside their
+supported range before conversion starts. The error names the option and its range.
+Worker counts (`--jobs`, `--threads`, web `--uploads`, and web `--runs`) are capped at
+65,536. Integer time limits and scan intervals allow 1–31,536,000 seconds; duration
+options also accept positive fractional seconds and `s`, `m`, or `h` suffixes, up to
+the same limit. Memory and storage limits allow up to 1,073,741,824 MiB;
+`diagnose --memory-limit` allows 0.000001–1,048,576 GB. Onshape `--max-calls`
+allows 1–1,000,000, `--min-interval` allows 0–600 seconds, and web `--keep`
+allows 1–525,600 minutes. Existing defaults stay the same. Zero still means automatic
+for `--threads`, unlimited for `--max-memory`, and no added delay for
+`--min-interval`; `--settle` and web `--min-free` also continue to accept zero.
+Part numbers and feature indices keep their existing meaning, including zero.

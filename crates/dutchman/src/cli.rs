@@ -105,13 +105,13 @@ enum Command {
         #[arg(long)]
         out: Option<PathBuf>,
         /// Maximum concurrent designs, capped by available CPUs.
-        #[arg(long)]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::jobs, long)]
         jobs: Option<std::num::NonZeroUsize>,
         /// Total converter memory budget in MiB, shared across jobs.
-        #[arg(long, default_value_t = 8192)]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::memory_mb, long, default_value_t = 8192)]
         memory_mb: u64,
         /// Longest one part may take.
-        #[arg(long, value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_parser = dutchman::diagnose::parse_duration)]
         time_limit: Option<std::time::Duration>,
         /// Matching STEP for a project with one design; otherwise discovered beside each file.
         #[arg(long)]
@@ -144,13 +144,13 @@ enum Command {
         #[arg(long)]
         fresh: bool,
         /// The longest narrowing a failed conversion may take in all.
-        #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
         step_time_limit: Option<std::time::Duration>,
         /// Don't download the newest nightly and candidate builds to compare with.
         #[arg(long)]
         no_compare: bool,
         /// The longest one newer build may take to convert the design (default 30m).
-        #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
         compare_time_limit: Option<std::time::Duration>,
         /// Print one machine-readable result on stdout instead of the summary.
         #[arg(long)]
@@ -200,18 +200,18 @@ enum Command {
         #[arg(long, value_name = "FILE", conflicts_with = "input")]
         make_report: Option<PathBuf>,
         /// With --narrow or --same-failure: the longest isolating or bisecting may take in all.
-        #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
         step_time_limit: Option<std::time::Duration>,
         /// Fresh folder to write `diagnose/report.json`, `report.txt` and `local-key.json` in
         /// (default: the current folder).
         #[arg(long, value_name = "FOLDER")]
         out: Option<PathBuf>,
         /// The longest one part may take: seconds, or a number with s, m or h.
-        #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
         time_limit: Option<std::time::Duration>,
         /// The most memory, in gigabytes, the converter may hold while it works on one part
         /// (default: four fifths of what is free).
-        #[arg(long, value_name = "GB")]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::memory_limit, long, value_name = "GB")]
         memory_limit: Option<f64>,
         /// The project folder an assembly's part files are searched in when they are not at
         /// their stored paths.
@@ -300,14 +300,14 @@ enum Command {
         #[arg(long, value_name = "DIR")]
         out_dir: Option<PathBuf>,
         /// How many files to convert at once (default: the machine's cores, at most 8).
-        #[arg(long, value_name = "N")]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::jobs, long, value_name = "N")]
         jobs: Option<std::num::NonZeroUsize>,
         /// Seconds one file may take before it is stopped and reported as failed.
-        #[arg(long, value_name = "SECONDS", default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::timeout, long, value_name = "SECONDS", default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
         timeout: u64,
         /// Megabytes of memory one file may hold before it is stopped and reported as failed
         /// (0: no limit).
-        #[arg(long, value_name = "MB", default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::max_memory, long, value_name = "MB", default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
         max_memory: u64,
         /// Record each file's result in FILE as it finishes; files already recorded there,
         /// unchanged since, are not converted again, so a stopped run carries on.
@@ -2838,5 +2838,82 @@ mod integration_exit_contract {
             .unwrap()
             .contains(&serde_json::json!("dutchman.convert/1")));
         assert!(value["formats"].is_array());
+    }
+}
+
+#[cfg(test)]
+mod numeric_range_tests {
+    use super::*;
+
+    #[test]
+    fn numeric_cli_options_enforce_ranges_and_accept_defaults() {
+        fn check(command: clap::Command, mut path: Vec<String>) {
+            path.push(command.get_name().to_owned());
+            for arg in command.get_arguments() {
+                let Some(long) = arg.get_long() else { continue };
+                let parser = arg.get_value_parser();
+                if !matches!(
+                    long,
+                    "jobs"
+                        | "threads"
+                        | "memory-mb"
+                        | "max-memory"
+                        | "memory-limit"
+                        | "timeout"
+                        | "freecad-timeout"
+                        | "verify-timeout"
+                        | "interval"
+                        | "settle"
+                        | "max-calls"
+                        | "min-interval"
+                        | "max-upload"
+                        | "max-data"
+                        | "min-free"
+                        | "max-unzipped"
+                        | "keep"
+                        | "uploads"
+                        | "runs"
+                        | "time-limit"
+                        | "step-time-limit"
+                        | "compare-time-limit"
+                ) {
+                    continue;
+                }
+                let zero_allowed =
+                    matches!(long, "threads" | "max-memory" | "settle" | "min-interval");
+                let mut values = vec!["-1", "NaN", "9999999999999999999999999999999999999999"];
+                if !zero_allowed {
+                    values.push("0");
+                }
+                for value in values {
+                    let error = parser
+                        .parse_ref(&command, Some(arg), std::ffi::OsStr::new(value))
+                        .unwrap_err()
+                        .to_string();
+                    assert!(error.contains(long), "{path:?} {long}: {error}");
+                    assert!(error.contains("range"), "{path:?} {long}: {error}");
+                }
+                for default in arg.get_default_values() {
+                    assert!(
+                        parser.parse_ref(&command, Some(arg), default).is_ok(),
+                        "{long}"
+                    );
+                }
+                if zero_allowed {
+                    assert!(
+                        parser
+                            .parse_ref(&command, Some(arg), std::ffi::OsStr::new("0"))
+                            .is_ok(),
+                        "{long}"
+                    );
+                }
+            }
+            for subcommand in command.get_subcommands() {
+                check(subcommand.clone(), path.clone());
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        check(command, Vec::new());
     }
 }

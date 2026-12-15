@@ -1532,15 +1532,19 @@ pub fn parse_duration(text: &str) -> Result<Duration, String> {
         Some('h') => (&text[..text.len() - 1], 3600.0),
         _ => (text, 1.0),
     };
-    let value: f64 = number
-        .trim()
-        .parse()
-        .map_err(|_| format!("`{text}` is not a time: use seconds or a number with s, m, or h"))?;
-    if !value.is_finite() || value <= 0.0 {
-        return Err(format!("`{text}` is not a time above zero"));
+    let message = || {
+        "time must be in the range 0 < seconds <= 31536000; use seconds or s, m, or h".to_owned()
+    };
+    let value: f64 = number.trim().parse().map_err(|_| message())?;
+    let seconds = value * scale;
+    if !seconds.is_finite() || seconds <= 0.0 || seconds > 31_536_000.0 {
+        return Err(message());
     }
-    Duration::try_from_secs_f64(value * scale)
-        .map_err(|_| "the time limit is too large; use a smaller number of seconds".to_owned())
+    let duration = Duration::try_from_secs_f64(seconds).map_err(|_| message())?;
+    if duration.is_zero() {
+        return Err(message());
+    }
+    Ok(duration)
 }
 
 #[cfg(test)]
