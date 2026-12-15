@@ -41,9 +41,10 @@ pub fn add(report: &mut Value) {
 pub fn header(report: &Value) -> String {
     let target = target(report).map_or_else(|| "not chosen".to_owned(), str::to_owned);
     format!(
-        "Dutchman {} ({}) · SolidCraft target {} · {} {}",
+        "Dutchman {} ({}) · cadmpeg {} · SolidCraft target {} · {} {}",
         crate::BUILD_VERSION,
         commit(),
+        crate::anon::CADMPEG_VERSION,
         target,
         std::env::consts::OS,
         std::env::consts::ARCH
@@ -53,6 +54,13 @@ pub fn header(report: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn header_names_all_three_versions() {
+        let line = header(&json!({"solidcraft": {"target": "0.53"}}));
+        assert!(line.contains(&format!("Dutchman {}", crate::BUILD_VERSION)), "{line}");
+        assert!(line.contains(&format!("cadmpeg {}", crate::anon::CADMPEG_VERSION)), "{line}");
+        assert!(line.contains("SolidCraft target 0.53"), "{line}");
+    }
     #[test]
     fn saved_logs_start_with_identity() {
         for target in [None, Some("0.53")] {

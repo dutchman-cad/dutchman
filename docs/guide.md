@@ -1606,7 +1606,7 @@ evaluation path within the remaining timeout. Empty or sketch-only designs keep 
 evaluation so that sketch failures remain visible. Older and unidentified releases retain
 the existing evaluation path.
 
-Saved conversion logs and batch reports begin with the Dutchman version, build commit, SolidCraft target, and OS/architecture; diagnostic JSONL start records carry the same identity in `header`, and copies saved from the app begin with that plain header.
+Saved conversion logs and batch reports begin with the Dutchman version, build commit, cadmpeg version, SolidCraft target, and OS/architecture; diagnostic JSONL start records carry the same identity in `header`, and copies saved from the app begin with that plain header.
 
 For circuit boards, we also offer `none` (app: **None (placed parts only)**) for part bodies when the installed electronics module advertises `bodies.values` containing `none` in `info --json`. This places components without 3D bodies or missing-model notes. We keep `file` as the default. Older modules receive no `--bodies none` flag; the report explains an unsupported selection. Saved settings and worker commands retain the selected mode.
 
