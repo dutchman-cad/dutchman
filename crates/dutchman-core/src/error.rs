@@ -129,7 +129,7 @@ fn not_supported(format: Format) -> String {
         // Built without the `freecad` feature.
         Format::FreeCadDocument => {
             format!(
-                "this build leaves FreeCAD files out (built without the `freecad` feature); \
+                "FreeCAD documents need a build with FreeCAD support (the `freecad` feature); \
                  Dutchman's release builds convert them: {RELEASES}"
             )
         }
