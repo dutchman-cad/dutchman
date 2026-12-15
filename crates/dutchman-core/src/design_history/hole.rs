@@ -529,17 +529,138 @@ fn centers(centers: Option<&Value>) -> Result<Option<&'static str>, String> {
     })
 }
 
+#[path = "cut_probe.rs"]
+mod cut_probe;
+
 /// The face a hole starts on: faces of the final geometry the pick resolved to, else faces of
 /// the feature's own input topology.
 fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, String> {
+    let code = std::cell::Cell::new("B00");
+    let result = start_face_inner(selection, feature, plan, &code);
+    if result.is_err() && std::env::var_os("DUTCHMAN_CUT_PROBE").is_some() {
+        let picks = selection.pointer("/picks/value").and_then(Value::as_array);
+        let mut event = json!({"code":code.get(), "site":"hole_start", "feature_kind":"hole",
+            "start_target":cut_probe::kind(selection), "selection":cut_probe::shape(selection),
+            "picks":picks.into_iter().flatten().map(|pick| {
+                let target = pick.get("target").unwrap_or(&Value::Null);
+                let category = if pick.get("native").is_some() { "native" }
+                    else if pick.as_object().is_some_and(|p|p.len()>1) && kind(target)==Some("face") { "part_of_face" }
+                    else {cut_probe::kind(target)};
+                json!({"kind":category,"plane_records":probe_planes(target, feature, plan)})
+            }).collect::<Vec<_>>()});
+        cut_probe::append(&mut event);
+    }
+    result
+}
+
+// Scan document records by reference, without exporting their identifiers.
+fn probe_planes(target: &Value, feature: &str, plan: &Plan) -> Vec<Value> {
+    fn references(value: &Value, id: &str, depth: usize) -> bool {
+        if depth == 0 {
+            return false;
+        }
+        match value {
+            Value::String(s) => s == id,
+            Value::Array(a) => a.iter().any(|v| references(v, id, depth - 1)),
+            Value::Object(o) => o.values().any(|v| references(v, id, depth - 1)),
+            _ => false,
+        }
+    }
+    fn normal(value: &Value, depth: usize) -> Option<[f64; 3]> {
+        if depth == 0 {
+            return None;
+        }
+        if let Some(n) = value.get("normal").and_then(vector) {
+            return Some(n);
+        }
+        match value {
+            Value::Array(a) => a.iter().find_map(|v| normal(v, depth - 1)),
+            Value::Object(o) => o.values().find_map(|v| normal(v, depth - 1)),
+            _ => None,
+        }
+    }
+    let records: Vec<_> = [
+        "datums", "features", "sketches", "faces", "surfaces", "planes",
+    ]
+    .into_iter()
+    .flat_map(|arena| {
+        super::json::rows(&plan.design, arena)
+            .take(10_000)
+            .map(move |row| (arena, row))
+    })
+    .collect();
+    let resolve = |seed: &Value| {
+        let mut found = std::collections::BTreeSet::new();
+        let mut frontier = vec![seed];
+        for _ in 0..8 {
+            let next: Vec<_> = records
+                .iter()
+                .enumerate()
+                .filter_map(|(index, (_, row))| {
+                    let id = row.get("id").and_then(Value::as_str)?;
+                    (!found.contains(&index)
+                        && frontier.iter().any(|value| references(value, id, 16)))
+                    .then_some(index)
+                })
+                .collect();
+            if next.is_empty() {
+                break;
+            }
+            frontier = next
+                .iter()
+                .filter_map(|index| records.get(*index).map(|(_, row)| *row))
+                .collect();
+            found.extend(next);
+        }
+        found
+    };
+    let source = plan.features.get(feature).unwrap_or(&Value::Null);
+    let sketch_normal = resolve(source)
+        .iter()
+        .filter_map(|index| records.get(*index))
+        .filter(|(arena, _)| *arena == "sketches")
+        .find_map(|(_, row)| normal(row, 16));
+    let mut out = Vec::new();
+    for index in resolve(target) {
+        if let Some((arena, row)) = records.get(index) {
+            out.push(json!({"record_kind":arena,"plane_available":normal(row,16).is_some(),
+                "parallel_to_sketch":normal(row,16).zip(sketch_normal).and_then(|(a,b)| {
+                    let dot: f64 = a.iter().zip(b).map(|(x,y)|x*y).sum();
+                    let aa: f64 = a.iter().map(|x|x*x).sum();
+                    let bb: f64 = b.iter().map(|x|x*x).sum();
+                    (aa>0.0 && bb>0.0 && dot.is_finite() && (aa*bb).is_finite()).then_some(dot*dot/(aa*bb)>1.0-1e-9)
+                })}));
+        }
+    }
+    out
+}
+
+fn start_face_inner(
+    selection: &Value,
+    feature: &str,
+    plan: &Plan,
+    code: &std::cell::Cell<&'static str>,
+) -> Result<Value, String> {
     if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
-        return Err("its start face is read in a state other than its input".to_owned());
+        return Err(cut_probe::failure(
+            "B01",
+            "its start face is read in a state other than its input".to_owned(),
+            code,
+        ));
     }
     if selection.get("native").is_some() {
-        return Err("its start face has a native selection, which is not projected yet".to_owned());
+        return Err(cut_probe::failure(
+            "B02",
+            "its start face has a native selection, which is not projected yet".to_owned(),
+            code,
+        ));
     }
     if plan.input_topologies.len() > 10_000 {
-        return Err("its input topology exceeds the face resolution limit".to_owned());
+        return Err(cut_probe::failure(
+            "B03",
+            "its input topology exceeds the face resolution limit".to_owned(),
+            code,
+        ));
     }
     if let Some(faces) = resolved_faces(selection) {
         let states: Vec<_> = plan
@@ -549,46 +670,67 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
             .take(2)
             .collect();
         if states.len() > 1 {
-            return Err("its historical input topology is ambiguous".to_owned());
+            return Err(cut_probe::failure(
+                "B04",
+                "its historical input topology is ambiguous".to_owned(),
+                code,
+            ));
         }
         if let Some(state) = states.first() {
             let members = state
                 .get("faces")
                 .and_then(Value::as_array)
                 .filter(|members| members.len() <= 10_000)
-                .ok_or("its input faces are missing or exceed the face limit")?;
+                .ok_or("its input faces are missing or exceed the face limit")
+                .map_err(|error| cut_probe::failure("B10", error, code))?;
             if faces
                 .iter()
                 .all(|face| members.iter().any(|member| member.as_str() == Some(face)))
             {
                 return Ok(json!({"kind":"historical","value":{
-                    "state":state.get("id").ok_or("its input topology has no id")?,
+                    "state":state.get("id").ok_or("its input topology has no id").map_err(|error| cut_probe::failure("B11", error, code))?,
                     "faces":faces,"native":"design input faces"}}));
             }
         }
         return Ok(json!({"kind": "faces", "value": faces}));
     }
     if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
-        return Err("its start face is not a named pick".to_owned());
+        return Err(cut_probe::failure(
+            "B05",
+            "its start face is not a named pick".to_owned(),
+            code,
+        ));
     }
     let picks = selection
         .pointer("/picks/value")
         .and_then(Value::as_array)
         .filter(|picks| !picks.is_empty() && picks.len() <= 256)
-        .ok_or("its start face is empty or exceeds the face limit")?;
+        .ok_or("its start face is empty or exceeds the face limit")
+        .map_err(|error| cut_probe::failure("B12", error, code))?;
     let mut faces = Vec::new();
     for pick in picks {
         let target = pick.get("target").unwrap_or(&Value::Null);
         if kind(target) != Some("face") || !pick.as_object().is_some_and(|p| p.len() == 1) {
-            return Err(
+            return Err(cut_probe::failure(
+                "B06",
                 "its start face is not a whole named face, which is all that is projected yet"
                     .to_owned(),
-            );
+                code,
+            ));
         }
-        faces.push(payload(target).as_str().ok_or("its face name is missing")?);
+        faces.push(
+            payload(target)
+                .as_str()
+                .ok_or("its face name is missing")
+                .map_err(|error| cut_probe::failure("B13", error, code))?,
+        );
     }
     if plan.input_topologies.len() > 10_000 {
-        return Err("its input topology exceeds the face resolution limit".to_owned());
+        return Err(cut_probe::failure(
+            "B07",
+            "its input topology exceeds the face resolution limit".to_owned(),
+            code,
+        ));
     }
     let mut states = plan
         .input_topologies
@@ -596,23 +738,33 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
         .filter(|state| state.get("input_of").and_then(Value::as_str) == Some(feature));
     let state = states
         .next()
-        .ok_or("its resolved historical input topology is missing")?;
+        .ok_or("its resolved historical input topology is missing")
+        .map_err(|error| cut_probe::failure("B14", error, code))?;
     if states.next().is_some() {
-        return Err("its historical input topology is ambiguous".to_owned());
+        return Err(cut_probe::failure(
+            "B08",
+            "its historical input topology is ambiguous".to_owned(),
+            code,
+        ));
     }
     let members = state
         .get("faces")
         .and_then(Value::as_array)
         .filter(|members| members.len() <= 10_000)
-        .ok_or("its input faces are missing")?;
+        .ok_or("its input faces are missing")
+        .map_err(|error| cut_probe::failure("B15", error, code))?;
     if !faces
         .iter()
         .all(|face| members.iter().any(|member| member.as_str() == Some(face)))
     {
-        return Err("its start face is not in its historical input topology".to_owned());
+        return Err(cut_probe::failure(
+            "B09",
+            "its start face is not in its historical input topology".to_owned(),
+            code,
+        ));
     }
     Ok(json!({"kind": "historical", "value": {
-        "state": state.get("id").ok_or("its input topology has no id")?,
+        "state": state.get("id").ok_or("its input topology has no id").map_err(|error| cut_probe::failure("B16", error, code))?,
         "faces": faces, "native": "design input faces"}}))
 }
 

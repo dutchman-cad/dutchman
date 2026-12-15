@@ -1401,6 +1401,9 @@ mod tests {
     }
 }
 
+#[path = "cut_probe.rs"]
+mod cut_probe;
+
 /// Bound all preceding additive extrusions, then invert the whole planar profile by
 /// adding an enclosing loop. Unsupported builders must never yield an undersized box.
 fn outside_region(
@@ -1409,19 +1412,82 @@ fn outside_region(
     profiles: &Value,
     ctx: &mut Context,
 ) -> Result<u64, String> {
+    let code = std::cell::Cell::new("A00");
+    let result = outside_region_inner(feature, sketch_id, profiles, ctx, &code);
+    if result.is_err() && std::env::var_os("DUTCHMAN_CUT_PROBE").is_some() {
+        let entities: Vec<_> = ctx
+            .arena("sketch_entities")
+            .iter()
+            .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(sketch_id))
+            .collect();
+        let reference = json!({"kind":"sketch","value":sketch_id});
+        let target_statement = super::operation(feature)
+            .get("targets")
+            .or_else(|| super::operation(feature).pointer("/boolean/targets"))
+            .or_else(|| feature.get("targets"));
+        let target_count = target_statement.map(|targets| {
+            ctx.arena("bodies")
+                .iter()
+                .filter(|body| {
+                    body.get("id")
+                        .and_then(Value::as_str)
+                        .is_some_and(|id| probe_reference(targets, id, 16))
+                })
+                .count()
+        });
+
+        let mut event = json!({"code":code.get(), "site":"outside_cut",
+            "sketch_resolved":ctx.sketches.contains_key(sketch_id),
+            "plane_resolved":ctx.sketches.contains_key(sketch_id),
+            "regions_resolved":super::profile::swept_area(Some(&reference),ctx).is_some(),
+            "profile_area":super::profile::swept_area(Some(&reference),ctx),
+            "loop_count":super::profile::profile_count(ctx,sketch_id),
+            "entity_count":entities.len(), "edge_kinds":entities.iter().map(|e| cut_probe::kind(e.get("geometry").unwrap_or(&Value::Null))).collect::<Vec<_>>(),
+            "profile_shape":cut_probe::shape(profiles),
+            "feature_shape":cut_probe::shape(feature),
+            "bounds_lookup":"preceding_builders_not_body_records",
+            "target_statement":cut_probe::shape(target_statement.unwrap_or(&Value::Null)),
+            "target_statement_present":target_statement.is_some(),
+            "target_body_records_matched":target_count,
+            "target_body_record_count":ctx.arena("bodies").len(),
+            "body_records":ctx.arena("bodies").iter().map(|body|json!({
+                "has_bounds":body.get("bounds").is_some_and(|v|!v.is_null()),
+                "lookup":"bodies_arena",
+                "targeted":target_statement.zip(body.get("id").and_then(Value::as_str)).is_some_and(|(v,id)|probe_reference(v,id,16))
+            })).collect::<Vec<_>>(),
+            "builder_sizes":probe_builder_sizes(feature,sketch_id,ctx),
+            "preceding_features":ctx.arena("features").iter().filter(|r| r.get("ordinal").and_then(Value::as_u64).zip(feature.get("ordinal").and_then(Value::as_u64)).is_some_and(|(a,b)|a<b)).map(|r|cut_probe::shape(super::operation(r))).collect::<Vec<_>>()});
+        cut_probe::append(&mut event);
+    }
+    result
+}
+
+fn outside_region_inner(
+    feature: &Value,
+    sketch_id: &str,
+    profiles: &Value,
+    ctx: &mut Context,
+    code: &std::cell::Cell<&'static str>,
+) -> Result<u64, String> {
     let refused = "an outside cut is not supported yet: its planar profile or target bounds cannot be resolved";
     if profiles.get("type").and_then(Value::as_str) != Some("all") {
-        return Err(refused.to_owned());
+        return Err(cut_probe::failure("A01", refused.to_owned(), code));
     }
-    let sketch = ctx.sketches.get(sketch_id).cloned().ok_or(refused)?;
+    let sketch = ctx
+        .sketches
+        .get(sketch_id)
+        .cloned()
+        .ok_or_else(|| refused.to_owned())
+        .map_err(|error| cut_probe::failure("A11", error, code))?;
     let ordinal = feature
         .get("ordinal")
         .and_then(Value::as_u64)
-        .ok_or(refused)?;
+        .ok_or_else(|| refused.to_owned())
+        .map_err(|error| cut_probe::failure("A12", error, code))?;
     let mut points = Vec::new();
     let rows = ctx.arena("features");
     if rows.len() > 10_000 {
-        return Err(refused.to_owned());
+        return Err(cut_probe::failure("A02", refused.to_owned(), code));
     }
     for row in rows.iter().filter(|row| {
         row.get("ordinal")
@@ -1432,7 +1498,7 @@ fn outside_region(
             continue;
         }
         if points.len() > 100_000 {
-            return Err(refused.to_owned());
+            return Err(cut_probe::failure("A03", refused.to_owned(), code));
         }
         let op = super::operation(row);
         match super::operation_kind(row) {
@@ -1441,7 +1507,8 @@ fn outside_region(
             }
             Some("extrude") if op.get("op").and_then(Value::as_str) == Some("cut") => continue,
             Some("block") => {
-                let (low, extent) = super::primitive::box_bounds(op)?;
+                let (low, extent) = super::primitive::box_bounds(op)
+                    .map_err(|error| cut_probe::failure("A08", error, code))?;
                 let [x, y, z] = low;
                 let [dx, dy, dz] = extent;
                 for px in [x, x + dx] {
@@ -1461,19 +1528,30 @@ fn outside_region(
                         != Some("blind")
                     || number(op.pointer("/extent/side/draft")).is_some_and(|v| v != 0.0)
                 {
-                    return Err(refused.to_owned());
+                    return Err(cut_probe::failure("A04", refused.to_owned(), code));
                 }
                 let reference = op.get("profile").map(super::profile::planar);
-                let (id, _) = profile(reference, ctx)?;
-                let base = ctx.sketches.get(&id).ok_or(refused)?;
-                let length =
-                    number(op.pointer("/extent/side/termination/length")).ok_or(refused)?;
-                let sign = if forward(op.get("direction"), base.normal)? {
+                let (id, _) = profile(reference, ctx)
+                    .map_err(|error| cut_probe::failure("A09", error, code))?;
+                let base = ctx
+                    .sketches
+                    .get(&id)
+                    .ok_or_else(|| refused.to_owned())
+                    .map_err(|error| cut_probe::failure("A13", error, code))?;
+                let length = number(op.pointer("/extent/side/termination/length"))
+                    .ok_or_else(|| refused.to_owned())
+                    .map_err(|error| cut_probe::failure("A14", error, code))?;
+                let sign = if forward(op.get("direction"), base.normal)
+                    .map_err(|error| cut_probe::failure("A10", error, code))?
+                {
                     1.0
                 } else {
                     -1.0
                 };
-                for point in super::profile::sweep_enclosure(reference, ctx).ok_or(refused)? {
+                for point in super::profile::sweep_enclosure(reference, ctx)
+                    .ok_or_else(|| refused.to_owned())
+                    .map_err(|error| cut_probe::failure("A15", error, code))?
+                {
                     points.push(point);
                     let mut end = point;
                     for (cell, normal) in end.iter_mut().zip(base.normal) {
@@ -1482,15 +1560,16 @@ fn outside_region(
                     points.push(end);
                 }
             }
-            _ => return Err(refused.to_owned()),
+            _ => return Err(cut_probe::failure("A18", refused.to_owned(), code)),
         }
     }
     if points.is_empty() {
-        return Err(refused.to_owned());
+        return Err(cut_probe::failure("A05", refused.to_owned(), code));
     }
     points.extend(
         super::profile::sweep_enclosure(Some(&json!({"kind":"sketch","value":sketch_id})), ctx)
-            .ok_or(refused)?,
+            .ok_or_else(|| refused.to_owned())
+            .map_err(|error| cut_probe::failure("A16", error, code))?,
     );
     let mut low_u = f64::INFINITY;
     let mut low_v = f64::INFINITY;
@@ -1512,7 +1591,7 @@ fn outside_region(
         .iter()
         .all(|v| v.is_finite())
     {
-        return Err(refused.to_owned());
+        return Err(cut_probe::failure("A06", refused.to_owned(), code));
     }
     let corners = [
         [low_u - pad, low_v - pad],
@@ -1527,7 +1606,7 @@ fn outside_region(
         .cloned()
         .collect();
     if entities.len() > 10_000 {
-        return Err(refused.to_owned());
+        return Err(cut_probe::failure("A07", refused.to_owned(), code));
     }
     for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)).take(4) {
         let [u, v] = *a;
@@ -1540,7 +1619,87 @@ fn outside_region(
         "Outside cut region",
         (sketch.origin, sketch.x_dir, sketch.y_dir),
         &entities,
-    )?;
+    )
+    .map_err(|error| cut_probe::failure("A17", error, code))?;
     ctx.extra.push(copy);
     Ok(id)
+}
+
+fn probe_reference(value: &Value, id: &str, depth: usize) -> bool {
+    if depth == 0 {
+        return false;
+    }
+    match value {
+        Value::String(s) => s == id,
+        Value::Array(a) => a.iter().any(|v| probe_reference(v, id, depth - 1)),
+        Value::Object(o) => o.values().any(|v| probe_reference(v, id, depth - 1)),
+        _ => false,
+    }
+}
+
+fn probe_builder_sizes(feature: &Value, sketch_id: &str, ctx: &Context) -> Vec<Value> {
+    fn spans(points: &[[f64; 3]]) -> Option<[f64; 3]> {
+        let mut low = *points.first()?;
+        let mut high = low;
+        for p in points {
+            for ((lo, hi), v) in low.iter_mut().zip(high.iter_mut()).zip(p) {
+                *lo = lo.min(*v);
+                *hi = hi.max(*v);
+            }
+        }
+        let [hx, hy, hz] = high;
+        let [lx, ly, lz] = low;
+        Some([hx - lx, hy - ly, hz - lz])
+    }
+    let reference = json!({"kind":"sketch","value":sketch_id});
+    let profile_size =
+        super::profile::sweep_enclosure(Some(&reference), ctx).and_then(|p| spans(&p));
+    ctx.arena("features")
+        .iter()
+        .filter(|row| {
+            row.get("ordinal")
+                .and_then(Value::as_u64)
+                .zip(feature.get("ordinal").and_then(Value::as_u64))
+                .is_some_and(|(a, b)| a < b)
+        })
+        .map(|row| {
+            let op = super::operation(row);
+            let size = match super::operation_kind(row) {
+                Some("block") => super::primitive::box_bounds(op).ok().map(|(_, size)| size),
+                Some("extrude") => {
+                    let reference = op.get("profile").map(super::profile::planar);
+                    super::profile::sweep_enclosure(reference, ctx).and_then(|mut points| {
+                        let (id, _) = profile(reference, ctx).ok()?;
+                        let base = ctx.sketches.get(&id)?;
+                        let length = number(op.pointer("/extent/side/termination/length"))?;
+                        let sign = if forward(op.get("direction"), base.normal).ok()? {
+                            1.0
+                        } else {
+                            -1.0
+                        };
+                        let ends: Vec<_> = points
+                            .iter()
+                            .map(|p| {
+                                let mut end = *p;
+                                for (v, n) in end.iter_mut().zip(base.normal) {
+                                    *v += sign * length * n;
+                                }
+                                end
+                            })
+                            .collect();
+                        points.extend(ends);
+                        spans(&points)
+                    })
+                }
+                _ => None,
+            };
+            json!({"builder_kind":cut_probe::kind(&json!({"kind":super::operation_kind(row)})),
+            "bounds_available":size.is_some(),"body_size":size,"profile_size":profile_size,
+            "profile_body_size_ratio":profile_size.zip(size).and_then(|(a,b)| {
+                let a = a.into_iter().fold(0.0_f64,f64::max);
+                let b = b.into_iter().fold(0.0_f64,f64::max);
+                (b>0.0).then_some(a/b)
+            })})
+        })
+        .collect()
 }
