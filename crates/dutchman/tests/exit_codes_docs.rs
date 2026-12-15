@@ -35,6 +35,12 @@ fn command_line_documents_every_exit_code() {
         assert!(!description.is_empty(), "Exit {code} needs a description");
         assert!(documented.insert(code), "Exit {code} is listed twice");
     }
-    assert!(defined.contains(&3), "Keep the partial-conversion exit code");
-    assert_eq!(documented, defined, "Update docs/command-line.md exit table");
+    assert!(
+        defined.contains(&3),
+        "Keep the partial-conversion exit code"
+    );
+    assert_eq!(
+        documented, defined,
+        "Update docs/command-line.md exit table"
+    );
 }
