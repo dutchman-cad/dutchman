@@ -414,7 +414,7 @@ mod tests {
         )
         .unwrap();
         let mut card = Card::new(0, prepared, dir.path().into());
-        card.locale = Locale::De;
+        card.locale = Locale::Pending;
         card.file = Some(dir.path().join("synthetic.onshape-bundle"));
         let report = format!("Report {}", card.prepared.report_id);
         let bundle = format!(
@@ -484,7 +484,7 @@ mod tests {
         let prepared =
             Prepared::new("0123456789abcdef", "f3d", "decode", None, dir.path()).unwrap();
         let mut card = Card::new(0, prepared, dir.path().to_path_buf());
-        card.locale = Locale::De;
+        card.locale = Locale::Pending;
         let mut consent = Consent {
             card: Some(card),
             ..Default::default()
@@ -768,7 +768,7 @@ impl Batch {
                     if !card.prepared.can_send_bundle() {
                         ui.label(crate::i18n::format(
                             crate::i18n::current_locale(),
-                            crate::i18n::Text::UiFormatted7,
+                            crate::i18n::Text::TooLargeUseThisOriginalFileWith,
                             &[("a0", report_send::SIZE_NOTICE)],
                         ));
                     } else if card.sent {

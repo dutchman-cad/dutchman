@@ -24,7 +24,7 @@ class GermanUiTests(unittest.TestCase):
         ui.checkbox(&mut enabled, "Enabled");
         ui.label(format!("Found {} files", count));
         ui.label(i18n::format(locale, Text::Count, &[("count", count)]));
-        ui.label(crate::i18n::ui_text("Translated"));
+        ui.label(crate::i18n::current_text(crate::i18n::Text::Translated));
         ui.label(format!("{path}"));
         '''
         self.assertEqual(
@@ -41,4 +41,17 @@ class GermanUiTests(unittest.TestCase):
         self.assertEqual(
             {value for _, value in audit.literals(source).values()},
             {'English raw text'},
+        )
+
+    def test_widget_keys_need_direct_production_references(self):
+        definitions = 'DownloadFile => "ui.audit_0",'
+        self.assertEqual(
+            audit.unreferenced_widget_keys(definitions, 'ui.label("Download file");'),
+            ['ui.audit_0: Text::DownloadFile has no production call site'],
+        )
+        self.assertEqual(
+            audit.unreferenced_widget_keys(
+                definitions, 'ui.label(i18n::current_text(Text::DownloadFile));'
+            ),
+            [],
         )

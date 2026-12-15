@@ -38,7 +38,7 @@ def literals(s):
                         if macro:head-=1
                         stack.append((ts[head].group() + ('!' if macro else '')) if head>=0 else '')
                     elif token==')' and stack:stack.pop()
-                if any(call in {'text','format','board_text','ui_text','t','cfg','cfg!','metadata','join'} for call in stack):continue
+                if any(call in {'text','format','board_text','current_text','t','cfg','cfg!','metadata','join'} for call in stack):continue
                 if 'format!' in stack and not re.search('[A-Za-z]', re.sub(r'\{[^}]*\}', '', rust_string(v))):continue
                 found[ts[j].start()]=(ts[j].end(),rust_string(v))
     return found
@@ -69,11 +69,23 @@ def production_source(source):
 
 ROOT = Path(__file__).resolve().parents[1]
 
+def unreferenced_widget_keys(definitions, production):
+    """Do not let a reverse English lookup hide dead Text variants from the audit."""
+    keys = re.findall(
+        r'([A-Za-z_][A-Za-z_0-9]*)\s*=>\s*"(ui\.(?:audit|helper|formatted)_\d+)"',
+        definitions,
+    )
+    used = set(re.findall(r'\bText::([A-Za-z_][A-Za-z_0-9]*)', production))
+    return [f'{key}: Text::{variant} has no production call site'
+            for variant, key in keys if variant not in used]
+
+
 def audit(root=ROOT):
     catalogs = root / 'crates/dutchman-gui/locales'
     en = json.loads((catalogs / 'en.json').read_text())
     de = json.loads((catalogs / 'de.json').read_text())
     failures = []
+    production = []
     for key, source in en.items():
         if key not in de or de[key]['source'] != source or not de[key]['text'].strip():
             failures.append(f'{key}: missing current German translation')
@@ -85,10 +97,11 @@ def audit(root=ROOT):
             if value in {'electronics', 'app', '<company>.onshape.com', '{RELEASES}/tag/{}'}:  # Source ids, a host hint, and release URLs are language-neutral.
                 continue
             failures.append(f'{path.relative_to(root)}:{source[:start].count(chr(10))+1}: {value}')
-        for match in re.finditer(r'ui_text\(\s*("(?:\\.|[^"\\])*")', source):
-            value = json.loads(re.sub(r"\\\n\s*", "", match[1]), strict=False)
-            if value not in en.values():
-                failures.append(f'{path.relative_to(root)}: no catalog entry for {value}')
+        if re.search(r'\bui_text\s*\(', source):
+            failures.append(f'{path.relative_to(root)}: use an explicit Text key')
+        production.append(source)
+    definitions = (root / 'crates/dutchman-gui/src/i18n.rs').read_text()
+    failures.extend(unreferenced_widget_keys(definitions, '\n'.join(production)))
     return failures
 
 if __name__ == '__main__':

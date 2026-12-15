@@ -16,8 +16,12 @@ rewrite these values.
 text, including nested labels, tooltips, dialog titles, and formatted labels. The
 script checks that catalog lookups have an English entry and that every English
 entry has a current, nonempty German translation. Its unit tests run with the CI
-script tests. Rust catalog tests additionally walk every `Text` key and verify
-placeholder names. Add new widget text to the catalogs rather than leaving it as
+script tests. Each migrated widget must reference its `Text` variant directly;
+reverse lookups by English text are rejected. Variant names describe the control,
+while existing catalog ids remain stable. Rust catalog tests additionally walk
+every `Text` key and verify placeholder names. Historical fallback tests use a
+synthetic, test-only locale with every entry pending; German UI tests exercise
+the real translated catalog. Add new widget text to the catalogs rather than leaving it as
 a literal. Short labels and wrapping explanations help the 1280×800 window fit.
 
 ## The files
