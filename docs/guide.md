@@ -436,6 +436,10 @@ designs remain empty occurrences with a loss explaining how to include them. Des
 already contain geometry keep their existing placements and report unavailable links.
 Each empty leaf adds a Degraded line naming its anonymous part number, as used by
 `diagnose` and `--part`. An assembly holder of children is not an empty leaf.
+If an Inventor `.ipt` file is truncated or its compound-file header cannot be read,
+Dutchman says the file looks incomplete. Open the original in Inventor, save it again,
+and retry. The message also keeps cadmpeg's original diagnostic for troubleshooting.
+
 An Inventor, SolidWorks, or Solid Edge assembly that ends with no placed component, no body and no
 feature, after the decoder reported a record it could not read (`decode/record.undecoded`), is
 refused with that reason rather than written as an empty design; the conversion fails like any

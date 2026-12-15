@@ -502,3 +502,8 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The incomplete Inventor input regressions in `tests/decode.rs` cut
+`synthetic_cube.ipt` at several lengths and damage its compound-file byte-order
+marker in memory. They use only the generated synthetic fixture listed above;
+no additional native files are stored.
