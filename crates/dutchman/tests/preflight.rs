@@ -398,7 +398,12 @@ fn cli_preflight_budget_options_report_usage_without_writing() {
     for (option, value, reason, measured) in [
         ("--byte-limit", "1", "byte_budget", "1 bytes read"),
         ("--time-limit", "0", "time_budget", "ms elapsed"),
-        ("--feature-limit", "0", "feature_budget", "0 features observed"),
+        (
+            "--feature-limit",
+            "0",
+            "feature_budget",
+            "0 features observed",
+        ),
     ] {
         let output = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman"))
             .arg("preflight")

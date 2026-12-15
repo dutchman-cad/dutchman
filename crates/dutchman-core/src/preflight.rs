@@ -579,7 +579,13 @@ pub fn prepare(path: &Path, budget: Budget, started: Instant) -> Prepared {
         scan.readable = Readability::Unknown;
     }
     if let Some(message) = stop_reason.and_then(|reason| {
-        budget_message(reason, budget, scan.bytes_read, observed_features, started.elapsed())
+        budget_message(
+            reason,
+            budget,
+            scan.bytes_read,
+            observed_features,
+            started.elapsed(),
+        )
     }) {
         detail = Some(match detail {
             Some(detail) => format!("{message} {detail}"),
