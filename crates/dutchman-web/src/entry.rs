@@ -304,9 +304,12 @@ mod tests {
             ("runs", "RUNS", args.runs as u64),
             ("uploads", "UPLOADS", args.uploads as u64),
         ] {
-            assert!(docs.contains(&format!(
-                "| `--{flag}` | `DUTCHMAN_WEB_{variable}` | {value} |"
-            )), "undocumented default for {variable}: {value}");
+            assert!(
+                docs.contains(&format!(
+                    "| `--{flag}` | `DUTCHMAN_WEB_{variable}` | {value} |"
+                )),
+                "undocumented default for {variable}: {value}"
+            );
         }
     }
 

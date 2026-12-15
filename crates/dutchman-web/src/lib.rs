@@ -539,7 +539,9 @@ async fn convert_in(
                     zip_budget = tokio::task::spawn_blocking(move || {
                         upload::unzip(&path, &into, &mut zip_budget).map_err(|message| {
                             if message.contains("unpacks to more than") {
-                                format!("{message} (unpacked upload limit: DUTCHMAN_WEB_MAX_UNZIPPED)")
+                                format!(
+                                    "{message} (unpacked upload limit: DUTCHMAN_WEB_MAX_UNZIPPED)"
+                                )
                             } else {
                                 message
                             }
@@ -890,7 +892,10 @@ mod tests {
             format!("Stopped in the {shown} stage."),
             format!("</span> {shown}: Not supported yet: {shown}</li>"),
         ] {
-            assert!(escaped.contains(&expected), "missing escaped text: {expected}");
+            assert!(
+                escaped.contains(&expected),
+                "missing escaped text: {expected}"
+            );
         }
         // One HTML decode recovers the report text, including Unicode and literal quotes.
         let readable = escaped

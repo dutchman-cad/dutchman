@@ -971,7 +971,10 @@ async fn network_upload_and_storage_limits_name_the_setting() {
                 _ => 400,
             };
             assert_eq!(status, expected, "{message}");
-            assert!(message.contains(&format!("DUTCHMAN_WEB_{variable}")), "{message}");
+            assert!(
+                message.contains(&format!("DUTCHMAN_WEB_{variable}")),
+                "{message}"
+            );
         }
     }
 }
