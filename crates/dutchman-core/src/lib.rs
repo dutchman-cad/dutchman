@@ -27,6 +27,7 @@ pub mod estimate;
 mod export_folder;
 mod format;
 mod fusion_archive;
+mod zip_limits;
 mod hidden;
 mod input_edges;
 #[allow(dead_code)] // Internal port boundary; converters retain their existing readers.
