@@ -2875,6 +2875,11 @@ mod command_line_docs_tests {
         }
         for child in command.get_subcommands() {
             let name = format!("{path} {}", child.get_name());
+            // clap adds a `help` subcommand under any command that has subcommands on this
+            // platform; only the top-level one is documented.
+            if child.get_name() == "help" && path != "dutchman" {
+                continue;
+            }
             commands.insert(name.clone());
             // Pilot's arguments belong to its separately versioned CLI, not cli.rs.
             // clap's generated help command mirrors the tree; do not walk it twice.
