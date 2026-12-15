@@ -165,6 +165,127 @@ async fn an_upload_converts_and_its_designs_download() {
     assert!(page.contains(&format!("href=\"../{link}\"")), "{page}");
 }
 
+// A real worker behind a bounded barrier makes overlap independent of conversion speed.
+#[cfg(unix)]
+#[tokio::test]
+async fn concurrent_uploads_keep_their_results_and_queue_the_third() {
+    use std::os::unix::fs::PermissionsExt as _;
+    use std::time::Duration;
+
+    async fn started(path: &Path) {
+        tokio::time::timeout(Duration::from_secs(30), async {
+            while !path.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+    }
+
+    let data = tempfile::tempdir().unwrap();
+    let control = tempfile::tempdir().unwrap();
+    let worker = control.path().join("worker");
+    // Quote paths for sh, including temporary roots containing apostrophes.
+    let quote = |path: &Path| format!("'{}'", path.display().to_string().replace('\'', "'\"'\"'"));
+    std::fs::write(
+        &worker,
+        format!(
+            "#!/bin/sh\ncd {} || exit 1\nname=${{2##*/}}\n: > \"$name.started\"\nn=0\nwhile [ ! -f \"$name.release\" ]; do\n  n=$((n + 1))\n  [ \"$n\" -lt 1500 ] || exit 1\n  sleep 0.02\ndone\nexec {} \"$@\"\n",
+            quote(control.path()),
+            quote(Path::new(env!("CARGO_BIN_EXE_dutchman-web"))),
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let config = Config {
+        data_dir: data.path().to_path_buf(),
+        worker: Some(worker),
+        ..Config::default()
+    };
+    assert_eq!(config.runs, 2, "exercise the documented default limit");
+    let app = dutchman_web::router(config);
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let launch = |name: &str, target: &str, notes: bool| {
+        let mut files = vec![("files", name, cube.clone())];
+        if notes {
+            files.push(("files", "notes.txt", b"notes".to_vec()));
+        }
+        let request = post("/convert", form(&[("to", target)], &files));
+        let app = app.clone();
+        tokio::spawn(async move { send(&app, request).await })
+    };
+    let first = launch("alpha.f3d", "solidcraft", true);
+    let second = launch("beta.f3d", "freecad", false);
+    started(&control.path().join("alpha.f3d.started")).await;
+    started(&control.path().join("beta.f3d.started")).await;
+    let mut third = launch("gamma.f3d", "solidcraft", false);
+    assert!(tokio::time::timeout(Duration::from_millis(200), &mut third)
+        .await
+        .is_err());
+    assert!(!control.path().join("gamma.f3d.started").exists());
+
+    std::fs::write(control.path().join("alpha.f3d.release"), b"").unwrap();
+    started(&control.path().join("gamma.f3d.started")).await;
+    std::fs::write(control.path().join("beta.f3d.release"), b"").unwrap();
+    std::fs::write(control.path().join("gamma.f3d.release"), b"").unwrap();
+    let mut locations = Vec::new();
+    for (task, name, extension, skipped) in [
+        (first, "alpha", "sc", 1),
+        (second, "beta", "FCMacro", 0),
+        (third, "gamma", "sc", 0),
+    ] {
+        let (status, headers, body) = tokio::time::timeout(Duration::from_secs(60), task)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(status, StatusCode::SEE_OTHER, "{}", text(&body));
+        let location = headers[header::LOCATION].to_str().unwrap();
+        assert!(!locations.iter().any(|other| other == location));
+        locations.push(location.to_owned());
+        let (status, _, page) = send(&app, get(&format!("/{location}"))).await;
+        assert_eq!(status, StatusCode::OK);
+        let page = text(&page);
+        assert!(
+            page.contains(&format!("1 converted, 0 failed, {skipped} skipped")),
+            "{page}"
+        );
+        let (status, _, bytes) = send(&app, get(&format!("/{location}/report.json"))).await;
+        assert_eq!(status, StatusCode::OK);
+        let report: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(report["job"], location.strip_prefix("jobs/").unwrap());
+        assert_eq!(report["converted"], 1);
+        assert_eq!(report["skipped"], skipped);
+        let result = &report["results"][0];
+        assert_eq!(result["input"]["path"], format!("{name}.f3d"));
+        assert_eq!(result["output"]["path"], format!("{name}.{extension}"));
+        let link = result["output"]["download"].as_str().unwrap();
+        assert!(page.contains(&format!("href=\"../{link}\"")), "{page}");
+        for other in ["alpha", "beta", "gamma"] {
+            if other != name {
+                assert!(!page.contains(&format!("{other}.")), "{page}");
+            }
+        }
+        let (status, _, design) = send(&app, get(&format!("/{link}"))).await;
+        assert_eq!(status, StatusCode::OK);
+        if extension == "sc" {
+            assert!(design.starts_with(b"PK"));
+        } else {
+            assert!(text(&design).contains("import FreeCAD"));
+        }
+        let (status, _, archive) = send(&app, get(&format!("/{location}/designs.zip"))).await;
+        assert_eq!(status, StatusCode::OK);
+        let mut zip = zip::ZipArchive::new(std::io::Cursor::new(archive)).unwrap();
+        assert_eq!(zip.len(), 1);
+        let mut saved = Vec::new();
+        std::io::Read::read_to_end(
+            &mut zip.by_name(&format!("{name}.{extension}")).unwrap(),
+            &mut saved,
+        )
+        .unwrap();
+        assert_eq!(saved, design);
+    }
+}
+
 #[tokio::test]
 async fn the_form_redirects_to_its_results_and_failures_are_shown() {
     let data = tempfile::tempdir().unwrap();
