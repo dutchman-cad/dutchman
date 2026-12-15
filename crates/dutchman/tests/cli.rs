@@ -4777,7 +4777,10 @@ fn convert_all_preserves_colliding_outputs_and_reports_the_rename() {
                 .find(|r| r["output"]["note"].is_string())
                 .unwrap();
             let requested = out.join(if case == "case" { "a.sc" } else { "A.sc" });
-            assert_eq!(renamed["output"]["requested_path"], requested.to_str().unwrap());
+            assert_eq!(
+                renamed["output"]["requested_path"],
+                requested.to_str().unwrap()
+            );
             assert!(dutchman::batch::text(&report, false).contains("saved as"));
         }
     }
