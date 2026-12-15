@@ -641,3 +641,60 @@ fn solidworks_synthetic_parts_and_assemblies_report_y_up_convention() {
         assert!(!dutchman_core::Orientation::KeepAxes.stands_up(found));
     }
 }
+
+/// Cut points through the synthetic cube archive: inside the first header, inside each member,
+/// between members, before the directory, inside the directory, and inside the end record.
+fn fusion_cut_points(cube: &[u8]) -> Vec<usize> {
+    let directory = first(cube, b"PK\x01\x02");
+    vec![
+        2,
+        10,
+        29,
+        100,
+        400,
+        613,
+        640,
+        700,
+        1000,
+        1316,
+        1400,
+        5000,
+        directory - 1,
+        directory,
+        directory + 20,
+        cube.len() - 30,
+        cube.len() - 10,
+        cube.len() - 1,
+    ]
+}
+
+#[test]
+fn a_fusion_file_cut_anywhere_says_it_looks_incomplete_and_to_export_again() {
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    for cut in fusion_cut_points(&cube) {
+        let path = scratch(&format!("cut_at_{cut}.f3d"), &cube[..cut]);
+        let outcome =
+            std::panic::catch_unwind(|| read(Format::FusionArchive, &path, &mut Report::default()));
+        let outcome = outcome.unwrap_or_else(|_| panic!("a file cut at {cut} panicked"));
+        let Err(err) = outcome else {
+            // The parts before the cut were whole and converted; the loss says what is missing.
+            continue;
+        };
+        let message = err.to_string();
+        let lower = message.to_lowercase();
+        assert!(
+            lower.contains("incomplete"),
+            "cut at {cut}: no 'incomplete' in: {message}"
+        );
+        assert!(
+            lower.contains("export"),
+            "cut at {cut}: no advice to export again in: {message}"
+        );
+        for word in ["invalid", "corrupt", "panic"] {
+            assert!(
+                !lower.contains(word),
+                "cut at {cut}: '{word}' in: {message}"
+            );
+        }
+    }
+}

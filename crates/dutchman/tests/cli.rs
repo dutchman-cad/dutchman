@@ -4731,3 +4731,32 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+#[test]
+fn a_fusion_file_cut_short_exits_1_and_says_to_export_it_again() {
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    for cut in [10, 400, 640, 1400, 5000, cube.len() - 10] {
+        let input = dir.path().join(format!("cut_{cut}.f3d"));
+        let output = dir.path().join(format!("cut_{cut}.solidcraft"));
+        std::fs::write(&input, &cube[..cut]).unwrap();
+        let out = dutchman(&["convert", input.to_str().unwrap(), output.to_str().unwrap()]);
+        let stderr = String::from_utf8_lossy(&out.stderr).to_lowercase();
+        assert_ne!(
+            out.status.code(),
+            Some(101),
+            "cut at {cut} panicked: {stderr}"
+        );
+        if out.status.code() == Some(0) {
+            // The whole parts converted; the report says the file ends early.
+            continue;
+        }
+        assert_eq!(out.status.code(), Some(1), "cut at {cut}: {stderr}");
+        assert!(stderr.contains("incomplete"), "cut at {cut}: {stderr}");
+        assert!(stderr.contains("export"), "cut at {cut}: {stderr}");
+        for word in ["invalid", "corrupt", "panic"] {
+            assert!(!stderr.contains(word), "cut at {cut}: {word} in {stderr}");
+        }
+        assert!(!output.exists(), "cut at {cut} left an output");
+    }
+}
