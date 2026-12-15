@@ -56,6 +56,55 @@ fn dutchman(args: &[&str]) -> Output {
         .unwrap()
 }
 
+/// Keep discovery output stable without depending on a particular release number.
+#[test]
+fn version_text_and_json_pin_existing_fields() {
+    let output = dutchman(&["version", "--json"]);
+    assert!(output.status.success());
+    assert!(output.stderr.is_empty());
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        value,
+        serde_json::json!({
+            "version": dutchman::BUILD_VERSION,
+            "commit": dutchman::identity::commit(),
+            "report_schemas": [
+                "dutchman.convert/1",
+                "dutchman.inspect/1",
+                "dutchman.contents/1",
+                "dutchman.preflight/1",
+                "dutchman.diagnose/1",
+                "dutchman.narrow/1",
+                "dutchman.same-failure/1",
+                "dutchman.made-report/1",
+                "dutchman.part-trial/1",
+                "dutchman.report-send/1",
+                "dutchman.repro/1",
+                "dutchman.investigate/1",
+                "dutchman.formats/1",
+                "dutchman.convert-all/1",
+                "dutchman.onshape-fetch/1",
+                "dutchman.progress/1"
+            ],
+            "formats": dutchman::formats::json()["formats"]
+        })
+    );
+
+    let version = value["version"].as_str().unwrap();
+    for (args, expected) in [
+        (vec!["--version"], format!("dutchman {version}\n")),
+        (
+            vec!["version"],
+            format!("dutchman {version} ({})\n", value["commit"].as_str().unwrap()),
+        ),
+    ] {
+        let output = dutchman(&args);
+        assert!(output.status.success(), "{args:?}");
+        assert!(output.stderr.is_empty(), "{args:?}");
+        assert_eq!(String::from_utf8(output.stdout).unwrap(), expected);
+    }
+}
+
 /// The synthetic cube plus generated padding: only metadata cost changes, not geometry.
 fn memory_budget_cube(folder: &std::path::Path) -> String {
     use std::io::Write;
