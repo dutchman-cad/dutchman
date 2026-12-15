@@ -1,0 +1,5 @@
+0 assemblies, 3 parts, 0 STEP files
+converted  full.f3d -> full.sc (geometry without history)
+converted  partial.f3d -> partial.sc (partial editable history; the rest is one imported body)
+failed     unsupported.f3d: This synthetic input is not supported yet.
+2 converted, 1 failed

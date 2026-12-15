@@ -1121,6 +1121,13 @@ arguments are converted as named. A numbered save strips exactly one revision su
 before deriving its base output name (`bracket.sc`); existing outputs are kept.
 These report additions retain `dutchman.convert-all/1`; existing fields keep their types.
 
+The summary also carries the common build identity fields (`version`, `commit`,
+`solidcraft_target`, `os`, and `arch`) and the `plan` sentence described above.
+`converted` counts successful per-file reports, including a file with partial editable
+history (`mode: "partial_history"`); it does not mean every feature was carried over.
+`failed` counts reports with `ok: false`, including unsupported inputs named explicitly.
+Consult each entry in `results` for its conversion mode, losses, and reason.
+
 Each file converts in a process of its own. One that runs past `--timeout` or holds more than
 `--max-memory` is stopped and fails alone, its `error.stage` the stage it had reached; so does
 one that crashes the converter. `--report-anon FILE` also writes the anonymous report,

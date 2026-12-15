@@ -390,3 +390,14 @@ codec is merged into cadmpeg's `main` and the pin includes it, or keep it as a d
 5. Write `docs/<format>.md`: what converts, what does not yet, and which upstream gaps stand
    in the way. List the new extension in the README, [docs/guide.md](docs/guide.md),
    [docs/json.md](docs/json.md) (`input.format`) and the MCP tool descriptions.
+
+### Refresh batch summary goldens
+
+`crates/dutchman/tests/batch_summary.rs` runs three synthetic workers through the batch
+converter: full conversion, partial editable history, and an unsupported input. It compares
+both the text summary and the complete JSON report against `tests/batch-summary/summary.*`
+and checks that every JSON field name appears in `docs/json.md`. Build identity and elapsed
+time are normalized; conversion fields stay visible. Native decoding is tested separately.
+On a test runner, set `DUTCHMAN_UPDATE_GOLDEN=1` when running
+`cargo test -p dutchman --test batch_summary` to refresh both goldens. Review their diffs
+before accepting a change; a refresh does not authorize changing default output.
