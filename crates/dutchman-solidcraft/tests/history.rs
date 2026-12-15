@@ -27344,10 +27344,7 @@ fn replay_difference_names_the_second_recorded_step_or_the_whole_history() {
         let (document, report) = convert(&model, &writer);
         let line = history_line(&report);
         if states {
-            assert!(
-                line.contains("Recorded edit 2: body differs"),
-                "{report:?}"
-            );
+            assert!(line.contains("Recorded edit 2: body differs"), "{report:?}");
         } else {
             assert!(
                 line.contains("difference in the whole history; no step identified"),
