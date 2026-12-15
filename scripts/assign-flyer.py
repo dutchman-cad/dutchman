@@ -17,6 +17,7 @@ def wanted(env):
     on = lambda key: env.get(key) == "true"
     full, code, queue, pr = on("FULL"), on("CODE"), event == "merge_group", event == "pull_request"
     jobs = [
+        # PLATFORM includes the Windows label and changed-line selection, even for packaging.
         ("test", code or (pr and on("PLATFORM"))),
         ("clippy", code),
         ("plugin-host", code and (full or on("PLUGIN"))),

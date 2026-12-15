@@ -14,31 +14,40 @@ SPEC.loader.exec_module(SELECTOR)
 
 class PlatformTests(unittest.TestCase):
     def test_test_layouts_and_manifests(self):
-        for path in ('crates/a/tests/http.rs', 'crates/a/src/tests.rs', 'crates/a/src/http_tests.rs',
-                     'scripts/tests/test_guard.py', 'Cargo.toml', 'Cargo.lock', 'crates/a/Cargo.toml'):
-            with self.subTest(path=path):
-                self.assertEqual(SELECTOR.required({path: ('', '')}), (True, False))
+        for path in ('crates/a/tests/http.rs', 'scripts/tests/test_guard.py',
+                     'Cargo.toml', 'Cargo.lock', '.github/workflows/ci.yml'):
+            self.assertEqual(SELECTOR.required({path: ('', '# comment')}), (False, False))
 
     def test_platform_lines_in_either_revision(self):
-        for code in ('#[cfg(target_os = "macos")]', '#[cfg(windows)]', '#[cfg(unix)]',
-                     '#[cfg(any(windows, unix))]', 'use std::fs;', 'std::process::Command',
-                     'use std :: net::TcpStream;', 'use std::{fs, path::Path};',
-                     'std::path::PathBuf', '#[cfg(\n target_os = "windows"\n)]', 'rustix::fs::open()', '#[cfg(test)] mod tests;',
-                     '#[test] fn smoke() {}', '#[cfg(\n test\n)] mod tests;'):
+        for code in ('#[cfg(windows)]', '#[cfg(unix)]', 'std::process::Command',
+                     'use std::fs;', 'std::path::PathBuf', 'path.join("x")'):
             for texts in ((code, ''), ('', code)):
-                with self.subTest(texts=texts):
-                    self.assertEqual(SELECTOR.required({'crates/a/src/lib.rs': texts}), (True, False))
+                self.assertTrue(SELECTOR.required({'crates/a/src/lib.rs': texts})[0])
 
-    def test_network_and_platform_paths(self):
-        for path in ('onshape.rs', 'onshape/http.rs', 'share_links.rs', 'share_links/network.rs',
-                     'share_scratch/tests.rs', 'report_send.rs', 'report_send/client.rs',
-                     'platform.rs', 'platform/windows.rs'):
-            with self.subTest(path=path):
-                self.assertTrue(SELECTOR.required({'crates/dutchman/src/' + path: ('', '')})[0])
+    def test_changed_lines_only(self):
+        before = 'use std::fs;\nfn value() -> u8 { 1 }'
+        self.assertFalse(SELECTOR.required({'crates/a/src/lib.rs':
+                                         (before, before.replace('{ 1 }', '{ 2 }'))})[0])
+
+    def test_platform_modules_and_packaging(self):
+        for path in ('crates/dutchman/src/platform/windows.rs',
+                     'crates/dutchman/src/onshape.rs', 'assets/windows/dutchman.wxs'):
+            self.assertTrue(SELECTOR.required({path: ('old', 'new')})[0])
+
+    def test_platform_dependency_changes(self):
+        for path, text in (('Cargo.toml', '[target.\'cfg(windows)\'.dependencies]\nwinapi = "1"'),
+                           ('Cargo.lock', '[[package]]\nname = "windows-sys"\nversion = "1"')):
+            self.assertTrue(SELECTOR.required({path: ('', text)})[0])
+        self.assertFalse(SELECTOR.required({'Cargo.toml': ('', '[dependencies]\nserde = "1"')})[0])
+
+    def test_windows_label(self):
+        with patch.object(SELECTOR.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)), \
+             patch.object(SELECTOR.subprocess, 'check_output', return_value=b''):
+            self.assertEqual(SELECTOR.select('base', labels=('windows',)), (True, False))
 
     def test_history_and_changed_version_gates_select_floor(self):
         history = 'crates/dutchman-solidcraft/tests/history.rs'
-        self.assertEqual(SELECTOR.required({history: ('', '')}), (True, True))
+        self.assertEqual(SELECTOR.required({history: ('', '')}), (False, True))
         path = 'crates/dutchman-solidcraft/src/document.rs'
         for before, after in (('', 'const FLOOR: Version = V0_18_2;'),
                               ('const FLOOR: Version = V0_18_2;', ''),
@@ -64,10 +73,20 @@ class PlatformTests(unittest.TestCase):
         after = before.replace('{ 1 }', '{ 2 }')
         self.assertEqual(SELECTOR.required({'crates/a/src/math.rs': (before, after)}), (False, False))
         after = before.replace('fn smoke() {}', 'fn smoke() { assert!(true); }')
-        self.assertEqual(SELECTOR.required({'crates/a/src/math.rs': (before, after)}), (True, False))
+        self.assertEqual(SELECTOR.required({'crates/a/src/math.rs': (before, after)}), (False, False))
 
     def test_docs_examples_do_not_select_platform_coverage(self):
         self.assertEqual(SELECTOR.required({'docs/guide.md': ('', 'Use std::fs or #[cfg(windows)]')}), (False, False))
+
+    def test_unreadable_diff_fails_open(self):
+        with patch.object(SELECTOR.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0)), \
+             patch.object(SELECTOR.subprocess, 'check_output', side_effect=subprocess.CalledProcessError(1, 'git')):
+            self.assertEqual(SELECTOR.select('base'), (True, True))
+
+    def test_multiline_cfg_changes(self):
+        before = '#[cfg(\n target_os = "windows"\n)]'
+        after = before.replace('windows', 'linux')
+        self.assertTrue(SELECTOR.required({'crates/a/src/lib.rs': (before, after)})[0])
 
     def test_missing_base_fails_open(self):
         with patch.object(SELECTOR.subprocess, 'run', return_value=subprocess.CompletedProcess([], 1)):
@@ -79,7 +98,7 @@ class PlatformTests(unittest.TestCase):
                 return subprocess.CompletedProcess(args, 0)
             revision = args[-1]
             return subprocess.CompletedProcess(args, 0 if revision.startswith('base:') else 1,
-                                               stdout=b'use std::net;')
+                                               stdout=b'use std::fs;')
         with patch.object(SELECTOR.subprocess, 'run', side_effect=run), \
              patch.object(SELECTOR.subprocess, 'check_output', return_value=b'crates/a/src/old.rs\0') as diff:
             self.assertEqual(SELECTOR.select('base'), (True, False))

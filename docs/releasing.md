@@ -556,3 +556,13 @@ Native intermediate artifacts expire after three days; candidate release files r
 thirty days. Warm dependency caches are required for the latency target; splitting links
 increases cold-cache runner work. Measure job/step timings and cache hits in a green full
 candidate dry run before merging workflow changes.
+
+Windows tests run on every push to `main` and before every release tag. Pull requests
+select Windows from added and removed platform cfg, process, and path or file handling
+lines, changes to the listed platform modules or Windows installer files, or a `windows`
+label. Python, workflows, docs, and test-only changes do not select it on their own;
+manifest and lock changes select it only for platform-specific dependencies. An unreadable
+diff selects Windows. The required `ci-result` and runner assignment use the same
+`platform` output; writer compatibility coverage keeps its separate `floor` output.
+A Windows failure on `main` is tracked by `scripts/ci-main-signal.py` in the main CI issue;
+include the merged pull requests when reporting it to the conversion lead.

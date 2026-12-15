@@ -130,9 +130,12 @@ cargo test --workspace --locked
 Pull requests and merge groups run formatting, Linux Clippy and x86_64 tests (or the
 focused docs tests), release notes, changelog and version gates. Code merge groups also build
 the shared Linux CLI/server programs and run the small railcore and robot-arm placement checks.
-Pull requests also run Windows and macOS tests when they change tests, platform conditions,
-Cargo manifests or locks, filesystem, process or network code, or the Onshape, sharing,
-report submission or platform modules. History replay tests and writer version gates also
+Pull requests run Windows when added or removed lines touch platform conditions, process
+spawning, or Windows-relevant path or file handling, when listed platform modules or Windows
+installer files change, or when labeled `windows`. Test-only, Python, workflow, and docs
+changes do not select Windows on their own. Cargo manifests and locks select it only for
+platform-specific dependency changes. Unreadable diffs select Windows conservatively.
+History replay tests and writer version gates also
 select SolidCraft 0.18.2 round trips. Mock servers use `accept_blocking` from
 `crates/dutchman/tests/support/net.rs`; include that module by path in test targets.
 The helper bounds accepting by a deadline and restores blocking reads on every platform.

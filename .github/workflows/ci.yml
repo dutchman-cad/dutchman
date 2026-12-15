@@ -231,7 +231,11 @@ jobs:
         id: platform
         env:
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
-        run: python3 scripts/ci-platform-tests.py --base "$BASE" >> "$GITHUB_OUTPUT"
+          WINDOWS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'windows') }}
+        run: |
+          args=()
+          if [ "$WINDOWS_LABEL" = true ]; then args+=(--windows-label); fi
+          python3 scripts/ci-platform-tests.py --base "$BASE" "${args[@]}" >> "$GITHUB_OUTPUT"
       - name: Hand out the free flyer slots
         id: assign
         env:
