@@ -29783,3 +29783,124 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
         assert_eq!(extrude["profiles"]["points"].as_array().unwrap().len(), 2);
     }
 }
+
+/// Synthetic SolidWorks mapper regressions: a 30 by 20 by 10 block, with
+/// either a centred outside cut or a hole starting three millimetres above it.
+fn solidworks_outside_datum_model(outside: bool) -> Model {
+    let mut model = holed_cube(4.0, directed_hole);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let m = &mut wire["model"];
+    m["sketch_constraints"] = json!([]);
+    m["parameters"] = json!([]);
+    for entity in m["sketch_entities"].as_array_mut().unwrap().iter_mut() {
+        if entity["sketch"] == SKETCH {
+            for field in ["start", "end"] {
+                if let Some(point) = entity["geometry"].get_mut(field) {
+                    point["u"] = json!(point["u"].as_f64().unwrap() * 3.0);
+                    point["v"] = json!(point["v"].as_f64().unwrap() * 2.0);
+                }
+            }
+        }
+    }
+    if outside {
+        m["sketch_entities"]
+            .as_array_mut()
+            .unwrap()
+            .retain(|entity| entity["sketch"] != HOLES);
+        let corners = [[10.0, 7.0], [20.0, 7.0], [20.0, 13.0], [10.0, 13.0]];
+        let mut boundary = Vec::new();
+        for i in 0..4 {
+            let mut entity = line(20 + i as u32, corners[i], corners[(i + 1) % 4]);
+            entity["sketch"] = json!(HOLES);
+            boundary.push(json!({"entity":entity["id"],"reversed":false}));
+            m["sketch_entities"].as_array_mut().unwrap().push(entity);
+        }
+        m["sketches"][1]["profiles"] = json!([boundary]);
+        m["features"][3]["definition"]["value"] = json!({"kind":"extrude","value":{
+            "profile":{"kind":"planar","value":{"kind":"sketch","value":HOLES}},
+            "direction":{"kind":"reversed_profile_normal"},"start":{"kind":"profile_plane"},
+            "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":4.0}}},
+            "op":"cut"
+        }});
+    } else {
+        let mut datum = m["features"][2].clone();
+        datum["id"] = json!("f3d:model:feature#5");
+        datum["name"] = json!("Hole start plane");
+        datum["ordinal"] = json!(3);
+        datum["definition"]["value"] = json!({"kind":"datum_plane","value":{"frame":{
+            "origin":{"x":0.0,"y":0.0,"z":13.0},
+            "normal":{"x":0.0,"y":0.0,"z":1.0},
+            "u_axis":{"x":1.0,"y":0.0,"z":0.0}
+        }}});
+        m["features"][3]["ordinal"] = json!(4);
+        m["features"][3]["definition"]["value"]["value"]["extent"] =
+            json!({"kind":"blind","length":7.0});
+        m["features"].as_array_mut().unwrap().insert(3, datum);
+    }
+    let ir = common::legacy::from_value(wire).unwrap();
+    let mut wire = serde_json::to_value(ir).unwrap();
+    let operation = &mut wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#4")
+        .unwrap()["definition"]["operation"]["value"];
+    if outside {
+        operation["outside"] = json!({"kind":"literal","value":true});
+    } else {
+        operation["start"] = json!({"at":{"kind":"input"},"picks":{"kind":"named",
+            "value":[{"target":{"kind":"datum","value":{"feature":"f3d:model:feature#5"}}}]}});
+    }
+    model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+    model
+}
+
+#[test]
+fn solidworks_outside_cut_preserves_the_profile_island() {
+    let model = solidworks_outside_datum_model(true);
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let cut = document["features"].as_array().unwrap().last().unwrap();
+    assert_eq!(cut["type"], "extrude");
+    assert_eq!(cut["operation"], "cut");
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|row| row["name"] == "Outside cut region"));
+    if let Some(cli) = solidcraft() {
+        let got = volumes(&cli, &written(&model).0);
+        assert_eq!(got.len(), 1);
+        assert!((got[0] - 3840.0).abs() < 1e-3, "{got:?}");
+    }
+}
+
+#[test]
+fn solidworks_hole_starts_on_the_datum_above_the_block() {
+    let model = solidworks_outside_datum_model(false);
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("4 of 4 features rebuilt"),
+        "{}",
+        history_line(&report)
+    );
+    let hole = document["features"].as_array().unwrap().last().unwrap();
+    assert_eq!(hole["type"], "hole");
+    assert_eq!(hole["position"], json!([5.0, 5.0, 13.0]));
+    if let Some(cli) = solidcraft() {
+        let got = volumes(&cli, &written(&model).0);
+        let expected = 6000.0 - std::f64::consts::PI * 4.0 * 4.0;
+        assert_eq!(got.len(), 1);
+        assert!((got[0] - expected).abs() < 1e-3, "{got:?}");
+    }
+}

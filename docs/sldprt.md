@@ -302,3 +302,9 @@ the fallback.
 An additional root containing body-producing or unknown operations prevents
 projection with a reason naming that root. Root names alone never establish that
 a tree is safe to project alongside the model timeline.
+
+Outside cuts use a padded enclosing rectangle with the profile loops as holes.
+When the planar profile or target bounds cannot be resolved, Dutchman keeps the
+original geometry and names the outside cut in the refusal. Directed hole placements can start from an
+earlier resolved datum plane; an entry face selection takes precedence. Datum
+starts with unresolved planes or sketch-only placements are not supported yet.

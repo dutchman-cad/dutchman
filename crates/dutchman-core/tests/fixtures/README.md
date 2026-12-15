@@ -590,3 +590,9 @@ feature-result target, retaining the same resolved historical edge. Native
 selection locators have a separate schema and are not interchangeable with
 arbitrary codec/text objects. Validation assertions remain strict and put their
 diagnostic rules before the large entity census in CI failure output.
+
+
+The `solidworks_outside_datum_model` helper in
+`dutchman-solidcraft/tests/history.rs` builds synthetic CADIR in code: a 30 × 20 × 10 mm
+block, a centered 10 × 6 mm outside cut 4 mm deep, and, separately, a 4 mm bore
+started on a datum 3 mm above the top face. No native CAD file is used.

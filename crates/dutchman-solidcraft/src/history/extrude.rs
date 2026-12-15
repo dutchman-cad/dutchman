@@ -66,7 +66,7 @@ pub(crate) fn map(
         .and_then(Value::as_str)
         == Some("spatial_sketch_profiles")
         && ctx.target_version >= crate::SolidCraftVersion::V0_44_0;
-    let (sketch_id, profiles) = if let Some((sketch, _)) = &thin {
+    let (sketch_id, mut profiles) = if let Some((sketch, _)) = &thin {
         (sketch.clone(), json!({"type":"all"}))
     } else if spatial_profile {
         super::spatial::profile::map(reference.ok_or("it has no profile")?, ctx)?
@@ -111,7 +111,33 @@ pub(crate) fn map(
         .get(&sketch_id)
         .cloned()
         .ok_or("its sketch is not an earlier mapped sketch")?;
-    let sketch_feature = profile_sketch.unwrap_or(sketch.feature);
+    let mut sketch_feature = profile_sketch.unwrap_or(sketch.feature);
+    if definition.get("outside").is_some_and(|value| {
+        !value.is_null()
+            && value != &json!(false)
+            && value != &json!({"kind":"literal","value":false})
+    }) {
+        if definition.get("outside") != Some(&json!(true))
+            && definition.get("outside") != Some(&json!({"kind":"literal","value":true}))
+        {
+            return Err(
+                "an outside cut with an unresolved outside setting is not supported yet".to_owned(),
+            );
+        }
+        if definition.get("op").and_then(Value::as_str) != Some("cut")
+            || surface
+            || thin.is_some()
+            || face_profile
+            || spatial_profile
+        {
+            return Err(
+                "an outside cut needs a planar solid profile; not supported yet for this profile"
+                    .to_owned(),
+            );
+        }
+        sketch_feature = outside_region(feature, &sketch_id, &profiles, ctx)?;
+        profiles = json!({"type":"all"});
+    }
     let forward = forward(definition.get("direction"), sketch.normal)?;
     if split_extent(definition, forward)
         && crate::VersionGate::SplitTwoSidedExtrude.supported(ctx.target_version)
@@ -1373,4 +1399,148 @@ mod tests {
         }
         assert!(operation(Some(&json!("unresolved"))).is_err());
     }
+}
+
+/// Bound all preceding additive extrusions, then invert the whole planar profile by
+/// adding an enclosing loop. Unsupported builders must never yield an undersized box.
+fn outside_region(
+    feature: &Value,
+    sketch_id: &str,
+    profiles: &Value,
+    ctx: &mut Context,
+) -> Result<u64, String> {
+    let refused = "an outside cut is not supported yet: its planar profile or target bounds cannot be resolved";
+    if profiles.get("type").and_then(Value::as_str) != Some("all") {
+        return Err(refused.to_owned());
+    }
+    let sketch = ctx.sketches.get(sketch_id).cloned().ok_or(refused)?;
+    let ordinal = feature
+        .get("ordinal")
+        .and_then(Value::as_u64)
+        .ok_or(refused)?;
+    let mut points = Vec::new();
+    let rows = ctx.arena("features");
+    if rows.len() > 10_000 {
+        return Err(refused.to_owned());
+    }
+    for row in rows.iter().filter(|row| {
+        row.get("ordinal")
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n < ordinal)
+    }) {
+        if row.get("suppressed").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        if points.len() > 100_000 {
+            return Err(refused.to_owned());
+        }
+        let op = super::operation(row);
+        match super::operation_kind(row) {
+            Some("sketch" | "datum_plane" | "datum_principal_plane" | "datum_offset_plane") => {
+                continue
+            }
+            Some("extrude") if op.get("op").and_then(Value::as_str) == Some("cut") => continue,
+            Some("block") => {
+                let (low, extent) = super::primitive::box_bounds(op)?;
+                let [x, y, z] = low;
+                let [dx, dy, dz] = extent;
+                for px in [x, x + dx] {
+                    for py in [y, y + dy] {
+                        for pz in [z, z + dz] {
+                            points.push([px, py, pz]);
+                        }
+                    }
+                }
+            }
+            Some("extrude") => {
+                if op.pointer("/start/kind").and_then(Value::as_str) != Some("profile_plane")
+                    || op.pointer("/extent/kind").and_then(Value::as_str) != Some("one_sided")
+                    || op
+                        .pointer("/extent/side/termination/kind")
+                        .and_then(Value::as_str)
+                        != Some("blind")
+                    || number(op.pointer("/extent/side/draft")).is_some_and(|v| v != 0.0)
+                {
+                    return Err(refused.to_owned());
+                }
+                let reference = op.get("profile").map(super::profile::planar);
+                let (id, _) = profile(reference, ctx)?;
+                let base = ctx.sketches.get(&id).ok_or(refused)?;
+                let length =
+                    number(op.pointer("/extent/side/termination/length")).ok_or(refused)?;
+                let sign = if forward(op.get("direction"), base.normal)? {
+                    1.0
+                } else {
+                    -1.0
+                };
+                for point in super::profile::sweep_enclosure(reference, ctx).ok_or(refused)? {
+                    points.push(point);
+                    let mut end = point;
+                    for (cell, normal) in end.iter_mut().zip(base.normal) {
+                        *cell += sign * length * normal;
+                    }
+                    points.push(end);
+                }
+            }
+            _ => return Err(refused.to_owned()),
+        }
+    }
+    if points.is_empty() {
+        return Err(refused.to_owned());
+    }
+    points.extend(
+        super::profile::sweep_enclosure(Some(&json!({"kind":"sketch","value":sketch_id})), ctx)
+            .ok_or(refused)?,
+    );
+    let mut low_u = f64::INFINITY;
+    let mut low_v = f64::INFINITY;
+    let mut high_u = f64::NEG_INFINITY;
+    let mut high_v = f64::NEG_INFINITY;
+    for point in points {
+        let [px, py, pz] = point;
+        let [ox, oy, oz] = sketch.origin;
+        let delta = [px - ox, py - oy, pz - oz];
+        let u = dot(delta, sketch.x_dir);
+        let v = dot(delta, sketch.y_dir);
+        low_u = low_u.min(u);
+        high_u = high_u.max(u);
+        low_v = low_v.min(v);
+        high_v = high_v.max(v);
+    }
+    let pad = ((high_u - low_u).max(high_v - low_v) * 0.01).max(1.0);
+    if ![low_u, low_v, high_u, high_v, pad]
+        .iter()
+        .all(|v| v.is_finite())
+    {
+        return Err(refused.to_owned());
+    }
+    let corners = [
+        [low_u - pad, low_v - pad],
+        [high_u + pad, low_v - pad],
+        [high_u + pad, high_v + pad],
+        [low_u - pad, high_v + pad],
+    ];
+    let mut entities: Vec<Value> = ctx
+        .arena("sketch_entities")
+        .iter()
+        .filter(|row| row.get("sketch").and_then(Value::as_str) == Some(sketch_id))
+        .cloned()
+        .collect();
+    if entities.len() > 10_000 {
+        return Err(refused.to_owned());
+    }
+    for (a, b) in corners.iter().zip(corners.iter().cycle().skip(1)).take(4) {
+        let [u, v] = *a;
+        let [end_u, end_v] = *b;
+        entities.push(json!({"id":format!("outside-boundary-{}",entities.len()),"construction":false,"geometry":{"kind":"line","start":{"u":u,"v":v},"end":{"u":end_u,"v":end_v}}}));
+    }
+    let id = ctx.id();
+    let (copy, _) = super::sketch::synthesized(
+        id,
+        "Outside cut region",
+        (sketch.origin, sketch.x_dir, sketch.y_dir),
+        &entities,
+    )?;
+    ctx.extra.push(copy);
+    Ok(id)
 }
