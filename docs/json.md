@@ -1356,6 +1356,40 @@ reports `mapped` or `blocked` from what it can tell without running SolidCraft, 
 one stops the features after it; `contents` names the check and goes on mapping the rest. A failure (an unreadable file, an unknown format) is the usual
 `{"ok": false, "error": …}` report with this schema.
 
+## Sync events: `dutchman.sync-event/1`
+
+`dutchman sync DIR --json` prints newline-delimited JSON, one object per linked
+design checked, with no enclosing array or final summary. `--watch` uses the same
+objects as sources settle or their status changes.
+
+| Field | Meaning |
+|---|---|
+| `schema` | `"dutchman.sync-event/1"` |
+| `event` | `"unchanged"`, `"updated"`, `"failed"`, `"source_missing"`, `"changed"`, or `"onshape"` |
+| `path` | Design output path relative to DIR, using platform path separators; an unreadable link record is named by its own path instead |
+| `elapsed_ms` | Nonnegative integer milliseconds spent checking and, when needed, updating the design |
+| `message` | Empty for unchanged or updated designs; otherwise the reason or action to take |
+| `report` | The full `dutchman.convert/1` object documented above when conversion produced a report; otherwise null |
+
+An unchanged source emits `unchanged` without rewriting the design. Moving the
+source away from every recorded lookup location emits `source_missing` and a
+message saying where to restore it. A changed source successfully converted again
+emits `updated`; its report names the final output. Failed updates keep the previous
+design and link record. `changed` means auto-update is off; `onshape` means fetch
+again explicitly. These events and ordinary local conversion reports contain private
+paths and are not anonymous reports.
+
+```json
+{"schema":"dutchman.sync-event/1","event":"unchanged","path":"part.sc","elapsed_ms":0,"message":"","report":null}
+```
+
+The synthetic linked-design golden in `crates/dutchman/tests/golden/sync.json`
+covers unchanged, moved-away, and changed sources. Refresh it by setting
+`DUTCHMAN_UPDATE_GOLDEN=1` when running `sync_json_shape_matches_golden`.
+It normalizes elapsed time and the temporary source path, and checks the nested
+conversion report's complete JSON shape against a direct conversion before replacing
+it with a schema marker in the event golden.
+
 ## Watch events: `dutchman.watch-event/1`
 
 `dutchman watch INBOX --out-dir DIR --json` streams newline-delimited JSON, one object

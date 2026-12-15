@@ -1,0 +1,26 @@
+[
+  {
+    "elapsed_ms": "<milliseconds>",
+    "event": "unchanged",
+    "message": "",
+    "path": "part.sc",
+    "report": null,
+    "schema": "dutchman.sync-event/1"
+  },
+  {
+    "elapsed_ms": "<milliseconds>",
+    "event": "source_missing",
+    "message": "Source unavailable. Looked for <source>. Restore the source there or convert it again to create a new link record.",
+    "path": "part.sc",
+    "report": null,
+    "schema": "dutchman.sync-event/1"
+  },
+  {
+    "elapsed_ms": "<milliseconds>",
+    "event": "updated",
+    "message": "",
+    "path": "part.sc",
+    "report": "<dutchman.convert/1>",
+    "schema": "dutchman.sync-event/1"
+  }
+]
