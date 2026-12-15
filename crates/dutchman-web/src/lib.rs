@@ -204,9 +204,13 @@ pub use dutchman_serve::hardening::prepare_data_dir;
 fn check_storage(config: &Config) -> Result<(), Problem> {
     hardening::check_storage(&config.data_dir, config.max_data, config.min_free).map_err(|err| {
         match err {
-            hardening::StorageError::Full => Problem::new(
+            hardening::StorageError::MaxData => Problem::new(
                 StatusCode::SERVICE_UNAVAILABLE,
-                "The server has too little storage for a new job. Try again after saved jobs expire.",
+                "The saved data limit (DUTCHMAN_WEB_MAX_DATA) was exceeded; the server has too little storage for a new job. Try again after saved jobs expire.",
+            ),
+            hardening::StorageError::MinFree => Problem::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "The free disk space minimum (DUTCHMAN_WEB_MIN_FREE) was not met; the server has too little storage for a new job. Free disk space and try again.",
             ),
             hardening::StorageError::Io(err) => server_error(&err),
         }
@@ -420,7 +424,7 @@ async fn convert(app: &App, form: Multipart) -> Result<(String, Value), Problem>
     let receiving = app.uploads.try_acquire().map_err(|_| {
         Problem::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "The server is receiving too many uploads. Try again later.",
+            "The server is receiving too many uploads (DUTCHMAN_WEB_UPLOADS). Try again later.",
         )
     })?;
     let config = app.config.clone();
@@ -462,7 +466,7 @@ async fn convert_in(
         Problem::new(
             StatusCode::PAYLOAD_TOO_LARGE,
             format!(
-                "Uploads are limited to {} MB. Convert fewer files at once.",
+                "Uploads are limited to {} MB (DUTCHMAN_WEB_MAX_UPLOAD). Convert fewer files at once.",
                 app.config.max_upload >> 20
             ),
         )
@@ -533,7 +537,13 @@ async fn convert_in(
                 if upload::is_zip(&path) {
                     let into = in_dir.clone();
                     zip_budget = tokio::task::spawn_blocking(move || {
-                        upload::unzip(&path, &into, &mut zip_budget)?;
+                        upload::unzip(&path, &into, &mut zip_budget).map_err(|message| {
+                            if message.contains("unpacks to more than") {
+                                format!("{message} (unpacked upload limit: DUTCHMAN_WEB_MAX_UNZIPPED)")
+                            } else {
+                                message
+                            }
+                        })?;
                         Ok::<_, String>(zip_budget)
                     })
                     .await

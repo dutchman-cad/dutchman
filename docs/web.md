@@ -89,6 +89,14 @@ them.
 At most `--runs` × `--jobs` files convert at once, each holding up to `--max-memory`. Give the
 server or container that much memory, or lower them.
 
+Upload refusals name the setting to adjust: `DUTCHMAN_WEB_MAX_UPLOAD` (HTTP 413),
+`DUTCHMAN_WEB_MAX_UNZIPPED` (HTTP 400), and `DUTCHMAN_WEB_UPLOADS`,
+`DUTCHMAN_WEB_MAX_DATA`, or `DUTCHMAN_WEB_MIN_FREE` (HTTP 503).
+`DUTCHMAN_WEB_RUNS` queues additional conversions rather than refusing them.
+Timeout and memory limits stop individual files; their failure messages name
+`DUTCHMAN_WEB_TIMEOUT` or `DUTCHMAN_WEB_MAX_MEMORY`. The API still returns HTTP 200
+with the batch report, including those failures.
+
 ## Uploads
 
 - Design files are converted as they are. Files Dutchman does not know are skipped and

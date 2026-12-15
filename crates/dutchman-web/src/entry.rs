@@ -263,6 +263,26 @@ mod tests {
     use super::*;
 
     #[test]
+    fn resource_defaults_match_the_documented_settings() {
+        let args = Args::try_parse_from(["dutchman-web"]).unwrap();
+        let docs = include_str!("../../../docs/web.md");
+        for (flag, variable, value) in [
+            ("max-upload", "MAX_UPLOAD", args.max_upload),
+            ("max-unzipped", "MAX_UNZIPPED", args.max_unzipped),
+            ("max-data", "MAX_DATA", args.max_data),
+            ("min-free", "MIN_FREE", args.min_free),
+            ("max-memory", "MAX_MEMORY", args.max_memory),
+            ("timeout", "TIMEOUT", args.timeout),
+            ("runs", "RUNS", args.runs as u64),
+            ("uploads", "UPLOADS", args.uploads as u64),
+        ] {
+            assert!(docs.contains(&format!(
+                "| `--{flag}` | `DUTCHMAN_WEB_{variable}` | {value} |"
+            )), "undocumented default for {variable}: {value}");
+        }
+    }
+
+    #[test]
     fn the_solidcraft_address_parses() {
         let args = Args::try_parse_from(["dutchman-web", "--solidcraft", "/cad/"]).unwrap();
         assert_eq!(args.solidcraft.as_deref(), Some("/cad/"));

@@ -304,7 +304,7 @@ async fn uploads_over_the_limit_are_refused() {
     )
     .await;
     assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{}", text(&body));
-    assert!(text(&body).contains("Uploads are limited to"));
+    assert!(text(&body).contains("DUTCHMAN_WEB_MAX_UPLOAD"));
 }
 
 #[tokio::test]
@@ -413,7 +413,7 @@ async fn saved_data_above_the_limit_refuses_new_jobs() {
     for uri in ["/convert", "/api/convert"] {
         let (status, _, body) = send(&app, post(uri, form(&[], &[]))).await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-        assert!(text(&body).contains("too little storage"));
+        assert!(text(&body).contains("DUTCHMAN_WEB_MAX_DATA"));
         assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 1);
     }
 }
@@ -429,7 +429,7 @@ async fn too_little_free_space_refuses_new_jobs() {
     });
     let (status, _, body) = send(&app, post("/api/convert", form(&[], &[]))).await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(text(&body).contains("too little storage"));
+    assert!(text(&body).contains("DUTCHMAN_WEB_MIN_FREE"));
     assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 0);
 }
 
@@ -473,7 +473,15 @@ async fn excess_uploads_are_refused_without_waiting_for_the_body() {
             .await
             .unwrap();
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
-    assert!(text(&body).contains("too many uploads"));
+    assert!(text(&body).contains("DUTCHMAN_WEB_UPLOADS"));
+    let (status, message) = network_post(
+        app.clone(),
+        "/api/convert",
+        form(&[], &[("files", "part.txt", b"synthetic".to_vec())]),
+    )
+    .await;
+    assert_eq!(status, 503);
+    assert!(message.contains("DUTCHMAN_WEB_UPLOADS"), "{message}");
     first.abort();
     let _ = first.await;
     let (status, _, _) = send(&app, post("/api/convert", form(&[], &[]))).await;
@@ -774,4 +782,160 @@ async fn a_failed_file_offers_the_private_steps_with_its_message() {
     let message = page.split("data-message=\"").nth(1).unwrap();
     let message = message.split('"').next().unwrap();
     assert!(!message.contains("Secret"), "{message}");
+}
+
+/// Exercise HTTP framing and extraction through a loopback listener, with a bounded read.
+async fn network_post(app: Router, uri: &str, body: Vec<u8>) -> (u16, String) {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let response = tokio::time::timeout(std::time::Duration::from_secs(10), async {
+        let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
+        let head = format!(
+            "POST {uri} HTTP/1.1\r\nHost: {address}\r\nConnection: close\r\nContent-Type: multipart/form-data; boundary={BOUNDARY}\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        );
+        stream.write_all(head.as_bytes()).await.unwrap();
+        stream.write_all(&body).await.unwrap();
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).await.unwrap();
+        text(&response)
+    })
+    .await;
+    task.abort();
+    let response = response.unwrap();
+    let (head, body) = response.split_once("\r\n\r\n").unwrap();
+    let status = head.split_whitespace().nth(1).unwrap().parse().unwrap();
+    (status, body.to_owned())
+}
+
+#[tokio::test]
+async fn network_upload_and_storage_limits_name_the_setting() {
+    for uri in ["/convert", "/api/convert"] {
+        for variable in ["MAX_UPLOAD", "MAX_DATA", "MAX_UNZIPPED"] {
+            let data = tempfile::tempdir().unwrap();
+            let mut config = Config {
+                data_dir: data.path().to_path_buf(),
+                min_free: 0,
+                ..Config::default()
+            };
+            let mut bytes = vec![0; 4096];
+            let mut name = "large.txt";
+            match variable {
+                "MAX_UPLOAD" => config.max_upload = 1024,
+                "MAX_DATA" => {
+                    config.max_data = 1;
+                    std::fs::write(data.path().join("saved"), b"12").unwrap();
+                }
+                _ => {
+                    config.zip.bytes = 1;
+                    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+                    zip.start_file("part.txt", zip::write::SimpleFileOptions::default())
+                        .unwrap();
+                    zip.write_all(b"12").unwrap();
+                    bytes = zip.finish().unwrap().into_inner();
+                    name = "project.zip";
+                }
+            }
+            let (status, message) = network_post(
+                dutchman_web::router(config),
+                uri,
+                form(&[], &[("files", name, bytes)]),
+            )
+            .await;
+            let expected = match variable {
+                "MAX_UPLOAD" => 413,
+                "MAX_DATA" => 503,
+                _ => 400,
+            };
+            assert_eq!(status, expected, "{message}");
+            assert!(message.contains(&format!("DUTCHMAN_WEB_{variable}")), "{message}");
+        }
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn network_worker_limits_fail_the_file_and_name_the_setting() {
+    use std::os::unix::fs::PermissionsExt as _;
+    for memory in [false, true] {
+        let data = tempfile::tempdir().unwrap();
+        let worker = data.path().join("worker");
+        // A synthetic worker waits without producing output until supervision stops it.
+        std::fs::write(&worker, b"#!/bin/sh\nexec sleep 30\n").unwrap();
+        std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let config = Config {
+            data_dir: data.path().to_path_buf(),
+            min_free: 0,
+            worker: Some(worker),
+            limits: dutchman::worker::Limits {
+                timeout: std::time::Duration::from_millis(if memory { 5000 } else { 0 }),
+                max_memory: memory.then_some(1),
+                design: None,
+            },
+            ..Config::default()
+        };
+        let bytes = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+        let (status, body) = network_post(
+            dutchman_web::router(config),
+            "/api/convert",
+            form(&[], &[("files", "cube.f3d", bytes)]),
+        )
+        .await;
+        assert_eq!(status, 200, "{body}");
+        assert!(body.contains("\"failed\":1"), "{body}");
+        let variable = if memory { "MAX_MEMORY" } else { "TIMEOUT" };
+        assert!(body.contains(&format!("DUTCHMAN_WEB_{variable}")), "{body}");
+    }
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn network_minimum_free_space_names_the_setting() {
+    let data = tempfile::tempdir().unwrap();
+    let config = Config {
+        data_dir: data.path().to_path_buf(),
+        min_free: u64::MAX,
+        ..Config::default()
+    };
+    let (status, body) = network_post(
+        dutchman_web::router(config),
+        "/api/convert",
+        form(&[], &[("files", "part.txt", b"synthetic".to_vec())]),
+    )
+    .await;
+    assert_eq!(status, 503);
+    assert!(body.contains("DUTCHMAN_WEB_MIN_FREE"), "{body}");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn network_runs_limit_queues_without_changing_the_response() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let data = tempfile::tempdir().unwrap();
+    let worker = data.path().join("worker");
+    // Work in the script's directory; simultaneous workers leave an overlap marker.
+    std::fs::write(
+        &worker,
+        b"#!/bin/sh\ncd -- \"$(dirname -- \"$0\")\"\nmkdir active || touch overlap\nsleep 0.2\nrmdir active\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let app = dutchman_web::router(Config {
+        data_dir: data.path().to_path_buf(),
+        min_free: 0,
+        runs: 1,
+        worker: Some(worker),
+        ..Config::default()
+    });
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let upload = form(&[], &[("files", "cube.f3d", cube)]);
+    let (first, second) = tokio::join!(
+        network_post(app.clone(), "/api/convert", upload.clone()),
+        network_post(app, "/api/convert", upload),
+    );
+    assert_eq!(first.0, 200, "{}", first.1);
+    assert_eq!(second.0, 200, "{}", second.1);
+    assert!(!data.path().join("overlap").exists());
 }
