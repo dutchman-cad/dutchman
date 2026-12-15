@@ -1622,6 +1622,24 @@ with `--layer "NAME=plated-holes"` or `"NAME=unplated-holes"`. Use
 JSON, including purposes and counts, for scripts. For an Altium project,
 `--board NAME` chooses its board.
 
+The default drawing column uses these labels (JSON `drawn_as` names in parentheses):
+
+| Default drawing | JSON role | Meaning |
+| --- | --- | --- |
+| Copper (1), Copper (2) | `copper-1`, `copper-2` | Numbered copper layers, starting at the top. |
+| Copper, every layer | `copper-all` | Artwork shared by all copper layers. |
+| Silkscreen top, Silkscreen bottom | `silkscreen-top`, `silkscreen-bottom` | Component markings on either face. |
+| Solder mask top, Solder mask bottom | `mask-top`, `mask-bottom` | Solder mask on either face. |
+| Paste top, Paste bottom | `paste-top`, `paste-bottom` | Solder paste artwork on either face. |
+| Mechanical | `mechanical` | Mechanical artwork. |
+| Board outline | `outline` | The board boundary. |
+| Plated holes, Unplated holes | `plated-holes`, `unplated-holes` | Drill holes with or without plating. |
+| Left out | `left-out`, `none` | Artwork omitted from the default drawing. |
+| Via Part bodies | `left-out`, `none` | Only 3D bodies are present; the Part bodies setting controls them. |
+| Left out; bodies via Part bodies | `left-out`, `none` | Artwork is omitted, while the Part bodies setting controls the bodies. |
+
+These describe the listing; the mapping options below select conversion roles.
+
 Use repeatable conversion options such as
 `--layer "Mechanical 10=silkscreen-top"` or
 `--layer "purpose:CourtyardTop=none"`. We accept `silkscreen-top`,

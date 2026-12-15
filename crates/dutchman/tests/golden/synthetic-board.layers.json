@@ -1,0 +1,159 @@
+{
+  "format": "synthetic",
+  "layers": [
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "copper-1",
+      "kind": null,
+      "name": "Layer 1",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "copper-2",
+      "kind": null,
+      "name": "Layer 2",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "copper-all",
+      "kind": null,
+      "name": "Layer 3",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "silkscreen-top",
+      "kind": null,
+      "name": "Layer 4",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "silkscreen-bottom",
+      "kind": null,
+      "name": "Layer 5",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "mask-top",
+      "kind": null,
+      "name": "Layer 6",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "mask-bottom",
+      "kind": null,
+      "name": "Layer 7",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "paste-top",
+      "kind": null,
+      "name": "Layer 8",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "paste-bottom",
+      "kind": null,
+      "name": "Layer 9",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "mechanical",
+      "kind": null,
+      "name": "Layer 10",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "outline",
+      "kind": null,
+      "name": "Layer 11",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "plated-holes",
+      "kind": null,
+      "name": "Layer 12",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "unplated-holes",
+      "kind": null,
+      "name": "Layer 13",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "left-out",
+      "kind": null,
+      "name": "Layer 14",
+      "side": null
+    },
+    {
+      "counts": {
+        "lines": 1
+      },
+      "drawn_as": "none",
+      "kind": null,
+      "name": "Layer 15",
+      "side": null
+    },
+    {
+      "counts": {
+        "bodies": 1
+      },
+      "drawn_as": "left-out",
+      "kind": "3D body",
+      "name": "Body"
+    },
+    {
+      "counts": {
+        "bodies": 1,
+        "lines": 2
+      },
+      "drawn_as": "left-out",
+      "kind": "mechanical",
+      "name": "Mixed"
+    }
+  ],
+  "ok": true,
+  "schema": "dutchman.module-layers/1"
+}
