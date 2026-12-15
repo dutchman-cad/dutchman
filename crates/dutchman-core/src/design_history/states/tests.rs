@@ -461,3 +461,16 @@ fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
     future["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
     assert_eq!(projected_blend(future)["kind"], "native");
 }
+
+#[test]
+fn bounded_state_cache_preserves_records_after_eviction() {
+    let ir = history(|earlier, _| (1..=20).map(|n| state(n, 1, earlier)).collect());
+    let index = super::StateIndex::new(&ir);
+    let first = ir.design.evaluations.first().unwrap();
+    let expected = index.records(first.id.as_str()).unwrap();
+    for evaluation in &ir.design.evaluations {
+        assert_eq!(index.records(evaluation.id.as_str()).unwrap(), expected);
+        assert!(index.resolved.borrow().len() <= super::MAX_CACHED_STATES);
+    }
+    assert_eq!(index.records(first.id.as_str()).unwrap(), expected);
+}

@@ -47,6 +47,7 @@ mod thin;
 mod thread;
 mod wire;
 
+use dutchman_core::design_history::states::StateIndex;
 use std::cell::OnceCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -259,7 +260,10 @@ fn captured_centers(feature: &Value, ctx: &Context) -> Option<Vec<crate::verify:
     ) {
         return None;
     }
-    let state = ir.resolved_evaluation_state(&evaluation.id, &limits).ok()?;
+    let state = ctx
+        .states()?
+        .resolve_evaluation(&evaluation.id, &limits)
+        .ok()?;
     let topology = state.records();
     if [
         topology.points.len(),
@@ -2013,21 +2017,27 @@ fn map_into(
     check_version(&document)?;
     restore_sketch_feature_profiles(&mut document, &model.ir);
     let source_ir = &model.ir;
+    let resolver = std::rc::Rc::new(StateIndex::new(source_ir));
     if let Some(model) = document.get_mut("model") {
         blocks::expand(model);
-        bind_captured_face_outputs(model, source_ir);
-        prove_captured_transitions(model, source_ir);
+        bind_captured_face_outputs(model, source_ir, &resolver);
+        prove_captured_transitions(model, source_ir, &resolver);
         profile::resolve_sketch_features(model, target_version);
     }
     let wire = document.get("model").unwrap_or(&Value::Null);
-    let base_source = captured_base_source(model, wire);
+    let base_source = captured_base_source(model, wire, &resolver);
     let (params, param_names) = params::map(model, report);
     references.params = params.clone();
     let mut ctx =
         Context::new(wire).with_geometry(document.get("geometry").unwrap_or(&Value::Null));
     // Base imports use their explicit tool output; face-selection proofs continue
     // to read the original sampled input rows in `wire`.
-    ctx.set_source(base_source.as_ref().unwrap_or(model));
+    if let Some(base_source) = base_source.as_ref() {
+        ctx.set_source(base_source);
+    } else {
+        ctx.source = Some(model);
+        ctx.states = Some(resolver);
+    }
     ctx.design = document.get("design").unwrap_or(&Value::Null);
     ctx.target_version = target_version;
     ctx.confirming_consumed_bodies = confirming_consumed_bodies;
@@ -3966,7 +3976,11 @@ fn whole_linear_profile(sketch: &str, entities: &[Value]) -> Option<Value> {
 /// Compare captured input and output topology before allowing the existing
 /// unchanged-transition omission. A missing, ambiguous, posed or inherited cache
 /// proves nothing; legacy properties are not used as evidence.
-fn prove_captured_transitions(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
+fn prove_captured_transitions(
+    model: &mut Value,
+    ir: &cadmpeg_ir::CadIr,
+    resolver: &StateIndex<'_>,
+) {
     use cadmpeg_ir::design::container::Container;
     use cadmpeg_ir::design::evaluation::{EvaluationStatus, StateBase};
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
@@ -4069,10 +4083,11 @@ fn prove_captured_transitions(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
         if !complete {
             continue;
         }
-        let (Ok(input), Ok(output)) = (
-            ir.resolved_evaluation_state(&input.id, &limits),
-            ir.resolved_evaluation_state(&output.id, &limits),
-        ) else {
+        let input_id = &input.id;
+        let Ok(input) = resolver.resolve_evaluation(input_id, &limits) else {
+            continue;
+        };
+        let Ok(output) = resolver.resolve_with_parent(input_id, &input, &output.id, &limits) else {
             continue;
         };
         let (Ok(input), Ok(output)) = (
@@ -4113,7 +4128,7 @@ fn bounded_checkpoint(topology: &cadmpeg_ir::document::Topology) -> bool {
 /// Keep a base's captured tool output distinct from a sampled input cache at
 /// the same position. Only exact final topology and a single output body prove
 /// that a later face sweep is being applied to a base already stored as it ends.
-fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
+fn captured_base_source(source: &Model, model: &Value, resolver: &StateIndex<'_>) -> Option<Model> {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     if source.assembly.is_some() {
         return None;
@@ -4231,7 +4246,7 @@ fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
         {
             continue;
         }
-        let Ok(state) = ir.resolved_evaluation_state(&cache.id, &limits) else {
+        let Ok(state) = resolver.resolve_evaluation(&cache.id, &limits) else {
             continue;
         };
         if !serde_json::to_value(state.records()).is_ok_and(|records| records == final_geometry) {
@@ -4294,7 +4309,11 @@ fn captured_base_source(source: &Model, model: &Value) -> Option<Model> {
 
 /// A face sweep can modify a body without introducing a new identity. Preserve
 /// its single captured output binding so base imports can detect reapplication.
-fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
+fn bind_captured_face_outputs(
+    model: &mut Value,
+    ir: &cadmpeg_ir::CadIr,
+    resolver: &StateIndex<'_>,
+) {
     use cadmpeg_ir::design::refs::{Evaluated, Member, Position};
     let limits = cadmpeg_core::decode::ResourceLimits::default();
     if ir.design.evaluations.len() > 100_000 {
@@ -4337,7 +4356,7 @@ fn bind_captured_face_outputs(model: &mut Value, ir: &cadmpeg_ir::CadIr) {
         {
             continue;
         }
-        let Ok(state) = ir.resolved_evaluation_state(&evaluation.id, &limits) else {
+        let Ok(state) = resolver.resolve_evaluation(&evaluation.id, &limits) else {
             continue;
         };
         if let [body] = state.records().bodies.as_slice() {

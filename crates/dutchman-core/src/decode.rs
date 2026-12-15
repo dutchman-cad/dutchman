@@ -1725,6 +1725,7 @@ pub(crate) fn active_configuration(
 fn stored_state(
     ir: &cadmpeg_ir::CadIr,
     configuration: &cadmpeg_ir::design::ids::ConfigurationId,
+    resolver: &mut crate::design_history::states::StateResolver<'_>,
 ) -> Option<cadmpeg_ir::design::edit::state_view::ResolvedState> {
     let mut stored = ir.design.evaluations.iter().filter(|evaluation| {
         evaluation.configuration.as_ref() == Some(configuration)
@@ -1735,7 +1736,8 @@ fn stored_state(
     if stored.next().is_some() {
         return None;
     }
-    ir.resolved_evaluation_state(&evaluation.id, &ResourceLimits::desktop())
+    resolver
+        .resolve(&evaluation.id, &ResourceLimits::desktop())
         .ok()
 }
 
@@ -1747,6 +1749,7 @@ fn stored_state(
 pub(crate) fn retain_configuration_geometry(
     ir: &cadmpeg_ir::CadIr,
 ) -> std::collections::BTreeMap<String, std::sync::Arc<cadmpeg_ir::CadIr>> {
+    let mut resolver = crate::design_history::states::StateResolver::new(ir);
     let active = active_configuration(ir).map(|configuration| &configuration.id);
     let mut base = None;
     let mut out = std::collections::BTreeMap::new();
@@ -1767,7 +1770,7 @@ pub(crate) fn retain_configuration_geometry(
         let state = if Some(&configuration.id) == active {
             None
         } else {
-            match stored_state(ir, &configuration.id) {
+            match stored_state(ir, &configuration.id, &mut resolver) {
                 Some(state) => Some(state),
                 None => continue,
             }
@@ -1810,6 +1813,7 @@ fn report_left_out_configurations(ir: &cadmpeg_ir::CadIr, report: &mut Report) {
     let Some(active) = active_configuration(ir) else {
         return;
     };
+    let mut resolver = crate::design_history::states::StateResolver::new(ir);
     let current: BTreeSet<_> = ir.geometry.bodies.iter().map(|body| &body.id).collect();
     let mut left = BTreeSet::new();
     for configuration in ir
@@ -1818,7 +1822,7 @@ fn report_left_out_configurations(ir: &cadmpeg_ir::CadIr, report: &mut Report) {
         .iter()
         .filter(|configuration| configuration.id != active.id)
     {
-        if let Some(state) = stored_state(ir, &configuration.id) {
+        if let Some(state) = stored_state(ir, &configuration.id, &mut resolver) {
             left.extend(
                 state
                     .records()

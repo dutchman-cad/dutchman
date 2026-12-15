@@ -15,8 +15,11 @@ use std::rc::Rc;
 
 use cadmpeg_core::decode::ResourceLimits;
 use cadmpeg_ir::design::container::Container;
+use cadmpeg_ir::design::edit::state_view::{
+    EvaluationResolver, ResolvedState, StateResolutionError,
+};
 use cadmpeg_ir::design::evaluation::Evaluation;
-use cadmpeg_ir::design::ids::{ContainerId, FeatureId};
+use cadmpeg_ir::design::ids::{ContainerId, EvaluationId, FeatureId};
 use cadmpeg_ir::design::names::{GenerationRole, NameKind, TopoName};
 use cadmpeg_ir::design::refs::{EntityRef, Evaluated, Member, Position};
 use cadmpeg_ir::design::scope::DesignScope;
@@ -218,10 +221,50 @@ impl<'a> Evaluations<'a> {
     }
 }
 
-/// Stored evaluation records shared by all feature and body reads of one immutable document.
-/// Failed resolutions are cached too; no cache survives the caller's conversion.
+// Keep only a small working set: large Fusion histories must not retain every full snapshot.
+const MAX_CACHED_STATES: usize = 8;
+
+/// Bounded resolver session for one immutable document.
+pub struct StateResolver<'a> {
+    resolver: EvaluationResolver<'a>,
+}
+
+impl<'a> StateResolver<'a> {
+    /// Index a document once and bound the snapshot working set.
+    pub fn new(ir: &'a CadIr) -> Self {
+        Self {
+            resolver: ir
+                .evaluation_resolver()
+                .with_max_cached_states(MAX_CACHED_STATES),
+        }
+    }
+
+    /// Resolve a state through the indexed session.
+    pub fn resolve(
+        &mut self,
+        id: &EvaluationId,
+        limits: &ResourceLimits,
+    ) -> Result<ResolvedState, StateResolutionError> {
+        self.resolver.resolve(id, limits)
+    }
+
+    /// Resolve a consecutive state while the caller still holds its parent.
+    pub fn resolve_with_parent(
+        &mut self,
+        parent_id: &EvaluationId,
+        parent: &ResolvedState,
+        id: &EvaluationId,
+        limits: &ResourceLimits,
+    ) -> Result<ResolvedState, StateResolutionError> {
+        self.resolver
+            .resolve_with_parent(parent_id, parent, id, limits)
+    }
+}
+
+/// Stored evaluation records shared by reads of one document, with bounded snapshots.
 pub struct StateIndex<'a> {
     ir: &'a CadIr,
+    resolver: RefCell<StateResolver<'a>>,
     outputs: OutputIndex<'a>,
     evaluations: Evaluations<'a>,
     resolved: RefCell<BTreeMap<String, Option<Rc<StoredState>>>>,
@@ -236,7 +279,7 @@ struct StoredState {
 }
 
 impl<'a> StateIndex<'a> {
-    /// Index the timeline once, resolving each evaluation only on its first use.
+    /// Index the timeline once with a bounded snapshot working set.
     pub fn new(ir: &'a CadIr) -> Self {
         let outputs = OutputIndex::new(ir);
         let mut input_evaluations = BTreeMap::new();
@@ -271,6 +314,7 @@ impl<'a> StateIndex<'a> {
         }
         Self {
             ir,
+            resolver: RefCell::new(StateResolver::new(ir)),
             outputs,
             evaluations: Evaluations::new(&ir.design.evaluations),
             resolved: RefCell::new(BTreeMap::new()),
@@ -279,17 +323,42 @@ impl<'a> StateIndex<'a> {
         }
     }
 
+    /// Resolve through this document's shared resolver session.
+    pub fn resolve_evaluation(
+        &self,
+        id: &EvaluationId,
+        limits: &ResourceLimits,
+    ) -> Result<ResolvedState, StateResolutionError> {
+        self.resolver.borrow_mut().resolve(id, limits)
+    }
+
+    /// Resolve a consecutive state while the caller holds its parent.
+    pub fn resolve_with_parent(
+        &self,
+        parent_id: &EvaluationId,
+        parent: &ResolvedState,
+        id: &EvaluationId,
+        limits: &ResourceLimits,
+    ) -> Result<ResolvedState, StateResolutionError> {
+        self.resolver
+            .borrow_mut()
+            .resolve_with_parent(parent_id, parent, id, limits)
+    }
+
     fn resolve(&self, evaluation: &Evaluation) -> Option<Rc<StoredState>> {
         let mut resolved = self.resolved.borrow_mut();
+        if resolved.len() >= MAX_CACHED_STATES && !resolved.contains_key(evaluation.id.as_str()) {
+            resolved.clear();
+        }
         resolved
             .entry(evaluation.id.as_str().to_owned())
             .or_insert_with(|| {
                 let state = self
-                    .ir
-                    .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
+                    .resolver
+                    .borrow_mut()
+                    .resolve(&evaluation.id, &ResourceLimits::default())
                     .ok()?;
                 Some(Rc::new(StoredState {
-                    records: Rc::new(state.records().clone()),
                     name_count: state.names().len(),
                     names: state
                         .names()
@@ -303,6 +372,7 @@ impl<'a> StateIndex<'a> {
                             Some(json!({"entity": entity, "name": entry.name.as_ref()?}))
                         })
                         .collect(),
+                    records: Rc::new(state.into_records()),
                 }))
             })
             .clone()
@@ -397,7 +467,7 @@ impl<'a> StateIndex<'a> {
     pub fn consumed_by(&self, feature: &str) -> Vec<StateBody> {
         consumed_by_in(self, feature)
     }
-    /// Records of a stored evaluation, resolved once for this index.
+    /// Records of a stored evaluation, using the bounded working set.
     pub fn records(&self, id: &str) -> Option<Rc<Topology>> {
         let evaluation = self.evaluations.ids.get(id)?;
         Some(self.resolve(evaluation)?.records.clone())
