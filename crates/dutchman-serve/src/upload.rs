@@ -1,7 +1,7 @@
 //! Uploaded files: safe names on disk, and project zips unpacked within limits. Every name and
 //! size here comes from the browser, so all of it is treated as hostile.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Component, Path, PathBuf};
@@ -181,7 +181,6 @@ pub fn unzip(archive: &Path, dest: &Path, limits: &mut ZipLimits) -> Result<(), 
     })?;
     limits.entries -= entries;
     let mut names = Vec::with_capacity(zip.len());
-    let mut paths: BTreeMap<String, (String, bool)> = BTreeMap::new();
     for index in 0..zip.len() {
         let entry = zip
             .by_index(index)
@@ -189,37 +188,17 @@ pub fn unzip(archive: &Path, dest: &Path, limits: &mut ZipLimits) -> Result<(), 
         let raw = entry
             .name()
             .map_err(|_| format!("{label} holds an unreadable entry name; zip the project folder itself"))?;
-        if raw.contains('\\') || raw.contains(':') {
+        let normalized = raw.replace('\\', "/");
+        if normalized.contains(':') {
             return Err(format!(
                 "{label} holds a path that is not portable ({raw}); zip the project folder itself"
             ));
         }
-        let Some(name) = entry
-            .enclosed_name()
-            .filter(|_| !raw.split('/').any(|p| p == ".."))
-        else {
+        let name = PathBuf::from(&normalized);
+        if normalized.starts_with('/') || normalized.split('/').any(|p| p == "..") {
             return Err(format!(
                 "{label} holds a path outside its own folder ({raw}); zip the project folder itself"
             ));
-        };
-        // Check every prefix too: Parts/a and parts/b alias the same directory on
-        // case-insensitive systems. Do this before writing any archive member.
-        let mut prefix = PathBuf::new();
-        let count = name.components().count();
-        for (position, component) in name.components().enumerate() {
-            prefix.push(component);
-            let spelling = prefix.to_string_lossy().into_owned();
-            let directory = position + 1 < count || entry.is_dir();
-            let key = spelling.to_lowercase();
-            if let Some((previous, was_directory)) = paths.get(&key) {
-                if previous != &spelling || !directory || !was_directory {
-                    return Err(format!(
-                        "{label} holds an entry that conflicts with another path ({raw}); rename the entries and zip the project folder again"
-                    ));
-                }
-            } else {
-                paths.insert(key, (spelling, directory));
-            }
         }
         names.push((index, name, entry.is_dir(), entry.is_symlink()));
     }
@@ -259,7 +238,14 @@ pub fn unzip(archive: &Path, dest: &Path, limits: &mut ZipLimits) -> Result<(), 
         let entry = zip
             .by_index(index)
             .map_err(|_| format!("{label} could not be read"))?;
-        let mut out = File::create_new(&target).map_err(|err| format!("{label}: {err}"))?;
+        let mut out = File::create_new(&target).map_err(|err| {
+            let name = entry.name().unwrap_or_default();
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                format!("{label} cannot unpack entry ({name}) because its output already exists; rename the entries and zip the project folder again")
+            } else {
+                format!("{label} could not unpack entry ({name}): {err}")
+            }
+        })?;
         let copied = io::copy(&mut entry.take(left.saturating_add(1)), &mut out)
             .map_err(|_| format!("{label} could not be unpacked"))?;
         left = left.checked_sub(copied).ok_or_else(|| {

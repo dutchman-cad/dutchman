@@ -220,9 +220,10 @@ and excluded from job, failure, and skipped-file counts.
 
 ZIP directory data and ZIP64 extensible records are limited to 16 MiB each before
 the ZIP directory is allocated; entry budgets count every declared entry.
-Project ZIPs refuse parent paths (`..`), absolute paths, backslashes, drive letters,
-and conflicting entry names, including names that differ only in case. The message
-names the refused entry. These checks happen before any entries are extracted.
+Project ZIPs normalize backslashes to folder separators, then refuse parent paths (`..`),
+absolute paths, and drive letters before extracting any entries. Names that differ only
+in case are preserved when the filesystem supports them. If an entry's output file already
+exists, extraction stops without overwriting it. Refusal messages name the entry.
 
 When an installed electronics module recognizes a ZIP as a Gerber fabrication set,
 we send it directly to that module in the desktop app and CLI. We keep the project
