@@ -137,6 +137,11 @@ bodies. It does not establish that the source design repeats nothing. The decode
 needs to resolve those operands before Dutchman can rebuild the pattern. Dutchman keeps the
 original shape and does not substitute the preceding feature as a seed.
 
+Linear pattern directions without a cached result can use a fully stated axis,
+line segment, planar face normal, two ordered point witnesses, or a picked direction
+witness. Extra construction constraints, post-steps, and incomplete references keep
+the named “it states no resolved direction” refusal. Cached directions stay unchanged.
+
 Each needs the decoder to supply the missing reference, profile, or feature type first; Dutchman
 never selects a nearby sketch, infers contours from final faces, or picks edges and faces by
 guesswork. Geometry fidelity of the imported shape is tracked in
