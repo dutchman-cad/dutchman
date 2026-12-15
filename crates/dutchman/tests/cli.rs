@@ -509,7 +509,10 @@ fn missing_openscad_include_or_use_writes_no_output() {
         assert!(!out.status.success(), "{message}");
         assert!(message.contains("missing.scad"), "{message}");
         assert!(message.contains("line 3,"), "{message}");
-        assert!(!output.exists(), "a failed conversion must not write a design");
+        assert!(
+            !output.exists(),
+            "a failed conversion must not write a design"
+        );
     }
 }
 
