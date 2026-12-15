@@ -308,7 +308,19 @@ fn write_with_mode(
 ) -> std::io::Result<()> {
     // Only looked at while the activity log records, so the usual write is unchanged.
     let replacing = replace && crate::activity::recording() && path.try_exists().unwrap_or(false);
-    write_unrecorded(path, replace, retire_old, private, fill)?;
+    write_unrecorded(path, replace, retire_old, private, fill).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::StorageFull {
+            std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                format!(
+                    "The disk is full while writing {}. Free space on that disk and try again.",
+                    path.display()
+                ),
+            )
+        } else {
+            error
+        }
+    })?;
     crate::activity::record(&if replacing {
         crate::activity::Event::Replace { path }
     } else {
@@ -384,23 +396,63 @@ fn write_unrecorded(
         .map_err(|e| e.error)
 }
 
+// Test-only fault injection is scoped to one thread and one output path.
+#[cfg(feature = "write-failure-tests")]
+thread_local! {
+    static WRITE_FAILURE: std::cell::RefCell<Option<(PathBuf, usize)>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Runs a cross-crate regression test with a disk-full failure after `bytes` bytes.
+#[cfg(feature = "write-failure-tests")]
+pub fn with_write_failure<T>(path: &Path, bytes: usize, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<(PathBuf, usize)>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            WRITE_FAILURE.with(|slot| slot.replace(self.0.take()));
+        }
+    }
+    let _restore = Restore(WRITE_FAILURE.with(|slot| slot.replace(Some((path.to_owned(), bytes)))));
+    run()
+}
+
+fn write_bytes(file: &mut std::fs::File, _path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write as _;
+    #[cfg(feature = "write-failure-tests")]
+    if let Some(limit) = WRITE_FAILURE.with(|slot| {
+        slot.borrow()
+            .as_ref()
+            .filter(|(path, _)| path == _path)
+            .map(|(_, limit)| *limit)
+    }) {
+        if let Some(prefix) = bytes.get(..limit) {
+            file.write_all(prefix)?;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "simulated disk full",
+            ));
+        }
+    }
+    file.write_all(bytes)
+}
+
 /// For a file Dutchman owns outright (a report it regenerates): replaced in one atomic step, with
 /// no retired copy.
 pub fn write_own(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    write_with_mode(path, true, false, None, |file| file.write_all(bytes))
+    write_with_mode(path, true, false, None, |file| {
+        write_bytes(file, path, bytes)
+    })
 }
 
 /// [`write_own`], readable by its owner only (a private report or key file).
 pub fn write_own_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write as _;
-    write_with_mode(path, true, false, Some(0o600), |file| file.write_all(bytes))
+    write_with_mode(path, true, false, Some(0o600), |file| {
+        write_bytes(file, path, bytes)
+    })
 }
 
 /// Writes `bytes` to exactly `path`, atomically (see [`write_with`]).
 pub fn write(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<()> {
-    use std::io::Write as _;
-    write_with(path, replace, |file| file.write_all(bytes))
+    write_with(path, replace, |file| write_bytes(file, path, bytes))
 }
 
 /// Writes `bytes` to `path`, which is replaced only when `replace` is set; otherwise to the

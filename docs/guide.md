@@ -1706,3 +1706,9 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+When the disk fills while `convert` or `convert-all` writes a design, report, or
+log, the error names the output path and asks you to free space on that disk.
+The command returns exit code 1, including when a design was saved but its log
+could not be written. A failed write leaves no partial file under the final
+name and preserves any existing file there. Free space and run the command again.

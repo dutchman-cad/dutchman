@@ -643,7 +643,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         }
         Command::BatchReport { folder } => match dutchman::batch_report::write_folder(&folder) {
             Ok(count) => {
-                println!("Batch report: {count} files. Written dutchman-batch-report.md and dutchman-batch-report.csv.");
+                println!(
+                    "Batch report: {count} files. Written dutchman-batch-report.md and dutchman-batch-report.csv."
+                );
                 ExitCode::SUCCESS
             }
             Err(error) => {
@@ -1252,7 +1254,10 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         .zip(std::fs::canonicalize(&output).ok())
                         .is_some_and(|(input, output)| input == output))
             {
-                eprintln!("dutchman: default output {} is the input file; choose another output with -o PATH", output.display());
+                eprintln!(
+                    "dutchman: default output {} is the input file; choose another output with -o PATH",
+                    output.display()
+                );
                 return ExitCode::from(2);
             }
             let (output, replaces) = dutchman::mark::place(&input, &output, options.replace);
@@ -1400,7 +1405,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             match written {
                 Ok(log) if !json => eprintln!("dutchman: every loss, in full: {}", log.display()),
                 Ok(_) => {}
-                Err(err) => eprintln!("dutchman: cannot write {}: {err}", log.display()),
+                Err(err) => return log_failure(&log, &err),
             }
             if let Some(request) = anon {
                 let written =
@@ -1842,6 +1847,11 @@ fn share_failure(message: &str, as_json: bool) -> ExitCode {
     ExitCode::FAILURE
 }
 
+fn log_failure(path: &Path, error: &std::io::Error) -> ExitCode {
+    eprintln!("dutchman: cannot write {}: {error}", path.display());
+    ExitCode::FAILURE
+}
+
 fn convert(
     input: &Path,
     output: &Path,
@@ -1885,7 +1895,7 @@ fn convert(
     if let Some(log) = log {
         let text = json::full_log(&report, &batch::line(&report));
         if let Err(err) = dutchman::write_file(log, text.as_bytes(), options.replace) {
-            eprintln!("dutchman: cannot write {}: {err}", log.display());
+            return log_failure(log, &err);
         }
     }
     if let Some(request) = anon {
@@ -2217,7 +2227,9 @@ fn onshape_login(host: Option<&str>) -> ExitCode {
         Ok((user, source)) => {
             println!("Connected as {user}. Keys saved in {}.", source.label());
             if store.environment_overrides() {
-                println!("ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are set and take precedence over saved keys.");
+                println!(
+                    "ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are set and take precedence over saved keys."
+                );
             }
             ExitCode::SUCCESS
         }
@@ -2234,7 +2246,9 @@ fn onshape_logout() -> ExitCode {
         Ok(()) => {
             println!("Saved Onshape keys removed.");
             if store.environment_overrides() {
-                println!("ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are still set in your environment; remove them to disconnect fully.");
+                println!(
+                    "ONSHAPE_ACCESS_KEY and ONSHAPE_SECRET_KEY are still set in your environment; remove them to disconnect fully."
+                );
             }
             ExitCode::SUCCESS
         }
@@ -2285,6 +2299,133 @@ fn onshape_status() -> ExitCode {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn disk_full_during_convert_and_convert_all_design_writes() {
+        use dutchman_core::safe_output::with_write_failure;
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+        let writer = dutchman_solidcraft::SolidCraftWriter::default();
+        for batch in [false, true] {
+            for existing in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let output = dir.path().join("design.sc");
+                if existing {
+                    std::fs::write(&output, b"previous design").unwrap();
+                }
+                let report = with_write_failure(&output, 17, || {
+                    if batch {
+                        dutchman::batch::convert_job(
+                            &dutchman::batch::Job {
+                                checked_output: None,
+                                project_files: None,
+                                fallback: None,
+                                input: input.clone(),
+                                output: output.clone(),
+                                replace: existing,
+                                requested: None,
+                                search: dutchman::PartSearch::default(),
+                            },
+                            &writer,
+                        )
+                    } else {
+                        dutchman::convert(
+                            &input,
+                            &output,
+                            &writer,
+                            existing,
+                            &dutchman::PartSearch::default(),
+                        )
+                    }
+                });
+                let message = report
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .unwrap();
+                assert!(message.contains("disk is full"), "{report}");
+                assert!(message.contains(&*output.to_string_lossy()), "{report}");
+                assert_eq!(exit(&report), ExitCode::FAILURE);
+                if batch {
+                    assert_eq!(
+                        exit(&serde_json::json!({"ok": false, "results": [report]})),
+                        ExitCode::FAILURE
+                    );
+                }
+                if existing {
+                    assert_eq!(std::fs::read(&output).unwrap(), b"previous design");
+                } else {
+                    assert!(!output.exists());
+                }
+                assert_eq!(
+                    std::fs::read_dir(dir.path()).unwrap().count(),
+                    usize::from(existing)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn disk_full_during_convert_and_convert_all_report_writes() {
+        for name in ["convert.log", dutchman::batch::LOG_NAME] {
+            for existing in [false, true] {
+                let dir = tempfile::tempdir().unwrap();
+                let output = dir.path().join(name);
+                if existing {
+                    std::fs::write(&output, b"previous report").unwrap();
+                }
+                let error = dutchman_core::safe_output::with_write_failure(&output, 7, || {
+                    dutchman::write_file(&output, b"a complete conversion report", existing)
+                })
+                .unwrap_err();
+                assert_eq!(error.kind(), std::io::ErrorKind::StorageFull);
+                assert!(error.to_string().contains("disk is full"));
+                assert!(error.to_string().contains(&*output.to_string_lossy()));
+                assert_eq!(log_failure(&output, &error), ExitCode::FAILURE);
+                if existing {
+                    assert_eq!(std::fs::read(&output).unwrap(), b"previous report");
+                } else {
+                    assert!(!output.exists());
+                }
+                assert_eq!(
+                    std::fs::read_dir(dir.path()).unwrap().count(),
+                    usize::from(existing)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn disk_full_during_convert_log_returns_failure_after_saving_design() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/generated_unit_cube.f3d");
+        let output = dir.path().join("design.sc");
+        let log = dir.path().join("convert.log");
+        let options = ConvertOptions {
+            no_memory_check: true,
+            no_verify: true,
+            ..ConvertOptions::default()
+        };
+        let code = dutchman_core::safe_output::with_write_failure(&log, 7, || {
+            convert(
+                &input,
+                &output,
+                &options,
+                false,
+                Some(&log),
+                None,
+                Output {
+                    json: false,
+                    verbose: false,
+                    quiet: true,
+                },
+            )
+        });
+        assert_eq!(code, ExitCode::FAILURE);
+        assert!(output.exists());
+        assert!(!log.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
 
     #[test]
     fn from_solidcraft_parses_one_design_path() {
