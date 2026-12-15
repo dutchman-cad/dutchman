@@ -2,7 +2,41 @@
 //! tool list, and each tool called on a synthetic fixture.
 // Tests run their programs directly.
 #![allow(clippy::disallowed_methods)]
-// Test helpers outside `#[test]` functions are not covered by clippy.toml's test allowances.
+// Test helpers outside `/// Pin the public discovery contract, including descriptions, schemas, and annotations.
+/// Only the build version varies between releases; tool and schema versions stay pinned.
+#[test]
+fn tools_list_matches_golden() {
+    let mut client = Client::start();
+    let init = client.request(
+        "initialize",
+        json!({"protocolVersion": "2025-06-18", "capabilities": {},
+               "clientInfo": {"name": "test", "version": "0"}}),
+    );
+    let mut server_info = init["result"]["serverInfo"].clone();
+    assert!(server_info["version"].as_str().is_some_and(|v| !v.is_empty()));
+    server_info["version"] = json!("<version>");
+    client.send(&json!({"jsonrpc": "2.0", "method": "notifications/initialized"}));
+    let listed = client.request("tools/list", json!({}));
+    client.finish();
+
+    let actual = json!({"serverInfo": server_info, "tools": listed["result"]["tools"]});
+    let expected: Value = serde_json::from_str(include_str!("golden/mcp-tools-list.json")).unwrap();
+    assert_eq!(
+        actual, expected,
+        "Review public tool changes and update the golden intentionally"
+    );
+
+    let docs = include_str!("../../../docs/mcp.md");
+    for tool in expected["tools"].as_array().unwrap() {
+        let name = tool["name"].as_str().unwrap();
+        assert!(
+            docs.contains(&format!("`{name}`")),
+            "Document {name} in docs/mcp.md"
+        );
+    }
+}
+
+#[test]` functions are not covered by clippy.toml's test allowances.
 #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
 
 use std::io::{BufRead, BufReader, Write};
