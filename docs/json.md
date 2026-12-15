@@ -1925,6 +1925,19 @@ keeps its results. An existing `diagnose` folder is refused. Every field is a nu
 category or a code; the report holds no name, path, identity, message, or geometry, and is safe
 to share. See [Find what breaks in a large private file](diagnose.md).
 
+Ordinary diagnosis keeps its files under the requested `FOLDER/diagnose/`:
+
+| File | Contents and sharing |
+|---|---|
+| `report.json` | The structured diagnosis described below, updated as parts finish. Safe to share. |
+| `report.txt` | A readable version of the diagnosis, including the part to try next. Safe to share. |
+| `local-key.json` | Private mapping of part numbers to names and the input path. Never share it. Written after the design is read successfully. |
+
+Keep the diagnosis folder private as a whole; share only the reports above. A read
+failure can leave only the reports, without a local key. Optional narrowing, STEP
+comparisons, previews, and proven reproduction bundles can add the files described
+in their sections below and in the [guide](guide.md).
+
 | Field | Meaning |
 |---|---|
 | `schema` | `dutchman.diagnose/1`. |
