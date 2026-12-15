@@ -25,16 +25,16 @@ def copied():
 class FinalReleaseBuild(unittest.TestCase):
     """A release ships its own tag's build, and its programs must print exactly X.Y.Z."""
 
-    def test_release_uses_its_own_tags_build(self):
-        find = RELEASE.read_text().split("      - id: find\n", 1)[1].split("\n  plugin:\n", 1)[0]
-        real = find.split('if [[ "$DRY" != true ]]; then', 1)[1].split("\n          fi\n", 1)[0]
-        self.assertIn('find-release-run.sh "$SHA" "$VERSION" "$TAG"', real)
-        self.assertNotIn("-rc.", real.replace("X.Y.Z-rc.N", ""))
-
-    def test_find_matches_only_the_exact_release_tag(self):
-        script = (ROOT / "scripts/find-release-run.sh").read_text()
-        self.assertIn('if [[ $prefix == "v$version" ]]; then', script)
-        self.assertIn('select(.head_branch == \\"$prefix\\")', script)
+    def test_release_promotes_candidate_without_compiling(self):
+        text = RELEASE.read_text()
+        self.assertIn('prefix="v$VERSION-rc."', text)
+        self.assertNotIn('cargo build', text)
+        self.assertNotIn('cargo install', text)
+        self.assertIn('run-id: ${{ needs.find.outputs.run_id }}', text)
+        build = (ROOT / ".github/workflows/release-build.yml").read_text()
+        self.assertIn('tags: ["v*-rc.*"]', build)
+        self.assertNotIn('echo "DUTCHMAN_PRERELEASE=', build)
+        self.assertIn('  plugin:', build)
 
     def test_version_check_is_exact(self):
         text = RELEASE.read_text()

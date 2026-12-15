@@ -380,6 +380,13 @@ Previously mapped straight-cap holes keep their existing output.
 This extension requires a target of SolidCraft 0.40.0 or newer; older targets retain the
 original geometry with a named reason.
 
+A straight-edged entry face that is no earlier extrusion cap, such as an extrusion's side
+wall, or a cap with another feature in between, is proven the same way: SolidCraft must
+rebuild exactly that face before the hole.
+
+Sketch ends that miss each other by no more than 0.0001 mm, such as an arc's end computed
+from its angles and the line that meets it, are written as one point, so the profile closes.
+
 When every active feature using a sketch selects explicit whole-loop regions, unused lines
 crossing selected whole circles are kept as construction geometry. This preserves
 layout lines through hole centers without splitting the circular holes during replay. If
@@ -1215,3 +1222,16 @@ Whole selected design-layer profile boundaries read only their named carriers.
 An unrelated curve does not block that boundary's projection. Fragment selections
 still require the sketch's complete nonconstruction arrangement to prove their
 cut counts; unsupported intersections and ambiguous chains remain unsupported.
+
+Sketch mapping now refuses duplicate resolved entity identities and arcs with zero or
+multiple-turn sweeps (including full turns that need a circle). Nonpositive circle and
+arc radii are refused too. Reports name endpoint sharing that moves defining points,
+and datum-anchor placement corrections; check
+those sketches' closed regions and placement before editing. Resolved projected, included,
+intersected, linked, and offset curves use their solved neutral sketch-space geometry;
+unsupported references remain reported. Closed-region count and area equivalence is not
+yet independently verified for every sketch.
+
+Infinite reference lines and retained construction curves remain available as dimension
+anchors and do not count as lost profile curves. Unresolved curves that are actually
+left out still report a loss, or stop profile mapping.
