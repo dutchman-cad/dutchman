@@ -959,20 +959,13 @@ fn typed_one_side_wall_does_not_depend_on_the_model_projection() {
             .unwrap()
             .iter()
             .find(|f| f["type"] == "extrude");
-        if side == "left" {
-            assert!(extrude.is_none());
-            assert!(report.outcome().unwrap().features.iter().any(|f| f
-                .reason
-                .as_deref()
-                .is_some_and(|r| r.contains("directional left/right"))));
-        } else {
-            // The typed record alone decides: a model row that disagrees on the
-            // direction does not block the thin feature.
-            let thin = &extrude.unwrap()["thin"];
-            assert_eq!(thin["side"], side);
-            assert_eq!(thin["thickness"], "1 mm");
-            assert_eq!(thin["curves"].as_array().unwrap().len(), 4);
-        }
+        // The typed record alone decides: a model row that disagrees on the
+        // direction does not block the thin feature. A left wall along the chain is
+        // SolidCraft's inside wall.
+        let thin = &extrude.unwrap()["thin"];
+        assert_eq!(thin["side"], if side == "left" { "inside" } else { side });
+        assert_eq!(thin["thickness"], "1 mm");
+        assert_eq!(thin["curves"].as_array().unwrap().len(), 4);
     }
 }
 
