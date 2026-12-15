@@ -512,3 +512,6 @@ No native design file is used.
 The `convert_all_keeps_flattened_duplicate_names_and_reports_each_output` CLI test
 copies `generated_unit_cube.f3d` above unchanged into two temporary subfolders
 to exercise colliding output names. No additional CAD fixture is stored.
+The convert-all selection examples in `docs/guide.md` are tested in
+`crates/dutchman/src/batch.rs` with temporary folders and empty files created
+in code. These synthetic path-only inputs are never decoded as CAD files.
