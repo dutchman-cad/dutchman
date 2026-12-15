@@ -594,11 +594,10 @@ the target body. Curved or noncoplanar tools, incomplete input selections, and f
 face selections receive specific refusal reasons; conversion keeps the original geometry.
 A body kept only earlier in the timeline is imported from the source's history body before
 the Split. When a Base Feature already imported that same body, the Split reuses it.
-A body split with unread native options can retain editable history only when SolidCraft's
-replay immediately after it uniquely matches the recorded body count, volumes, boxes, and
+On SolidCraft 0.60 or newer, a body split with unread native options can retain editable
+history only when SolidCraft's replay immediately after it uniquely matches the recorded body count, volumes, boxes, and
 centers. If it is the last geometry-changing step, the final stored solids can supply that
-state. A one-piece recorded state tests both retained sides on targets that support body
-removal (SolidCraft 0.40 or newer); exactly one must match. A successful check adds an Info
+state. A one-piece recorded state tests both retained sides; exactly one must match. A successful check adds an Info
 note that the options were not read. Missing or ambiguous evidence, a mismatch, an unavailable
 replay, and `--no-verify` retain the named refusal and original geometry. Splits without unread
 options keep their existing mapping and verification behavior.
