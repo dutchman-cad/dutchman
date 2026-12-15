@@ -19367,9 +19367,17 @@ fn a_later_sketch_with_a_mismatching_parameter_keeps_its_measured_dimension() {
             assert_partial(&document, &report, 2);
         }
         assert_eq!(document["features"][1]["type"], "extrude");
-        let constraints = document["features"][2]["sketch"]["constraints"]
+        // The later sketch is the one the extrude is not built on. A stopped history keeps it in
+        // the folder after the import, so find it by that and not by its place.
+        let used = &document["features"][1]["sketch"];
+        let later: Vec<_> = document["features"]
             .as_array()
-            .unwrap();
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "sketch" && &f["id"] != used)
+            .collect();
+        assert_eq!(later.len(), 1);
+        let constraints = later[0]["sketch"]["constraints"].as_array().unwrap();
         assert_eq!(constraints.len(), 1);
         assert_eq!(constraints[0]["value"], 10.0);
         assert!(constraints[0].get("param").is_none());

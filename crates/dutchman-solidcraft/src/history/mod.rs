@@ -1566,7 +1566,6 @@ fn cuts_a_body(feature: &Value) -> bool {
     ) && feature.get("type").and_then(Value::as_str) != Some("sketch")
 }
 
-/// The names of the bodies the history builds whose source body is hidden, once each.
 /// Records what a source sketch row states about its display: hidden, shown, or nothing.
 fn note_visibility(history: &mut History, source: &Value, id: u64) {
     match source.get("visible").and_then(Value::as_bool) {
@@ -1595,6 +1594,7 @@ fn format_hides_absorbed_sketches(format: &str) -> bool {
     )
 }
 
+/// The names of the bodies the history builds whose source body is hidden, once each.
 fn hidden_bodies(ctx: &Context) -> Vec<String> {
     let mut names = Vec::new();
     for (id, name) in &ctx.named_bodies {
