@@ -37,13 +37,29 @@ fn operand(doc: &Value) -> Result<Value, String> {
     )
 }
 #[test]
-fn projects_source_operands_and_refuses_unknown_options() {
+fn projects_source_operands_and_leaves_an_option_map_unread() {
     let doc = document("pitch_height", "left");
     let row = operand(&doc).unwrap();
     assert!(row.is_object());
     let mut doc = doc;
     doc["design"]["features"][1]["definition"]["operation"]["value"]["native_options"] =
         json!({"unknown":true});
+    let with_options = operand(&doc).unwrap();
+    assert_eq!(with_options, row);
+}
+
+#[test]
+fn source_settings_and_malformed_option_maps_stay_refused() {
+    let mut doc = document("pitch_height", "left");
+    let operation = &mut doc["design"]["features"][1]["definition"]["operation"]["value"];
+    operation["source_settings"] = json!({"unknown":true});
+    assert_eq!(
+        operand(&doc).unwrap_err(),
+        "helix source_settings are not supported yet"
+    );
+    let mut doc = document("pitch_height", "left");
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["native_options"] =
+        json!([]);
     assert!(operand(&doc).is_err());
 }
 

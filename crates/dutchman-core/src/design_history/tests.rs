@@ -3174,3 +3174,59 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
     assert!(error.contains("cut-list"), "{error}");
     assert!(error.contains("body-producing"), "{error}");
 }
+
+fn helix_after_a_block(options: Value) -> CadIr {
+    let helix = json!({"kind": "helical_sweep", "value": {
+        "section": {"kind": "profile", "at": {"kind": "input"}, "picks": {"kind": "named",
+            "value": [{"target": {"kind": "sketch", "value": sketch_id(1)}}]}},
+        "helix": {
+            "placement": {"inputs": [], "after": [], "resolved_in": {}, "resolved": {
+                "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+                "x_axis": {"x": 1.0, "y": 0.0, "z": 0.0},
+                "y_axis": {"x": 0.0, "y": 1.0, "z": 0.0},
+                "z_axis": {"x": 0.0, "y": 0.0, "z": 1.0}}},
+            "shape": {"kind": "helix", "value": {"law": {"kind": "pitch_height", "value": {
+                "pitch": lit(json!(5.0)), "height": lit(json!(20.0))}}}},
+            "hand": lit(json!("right"))},
+        "output": {"boolean": new_body()},
+        "native_options": options, "source_settings": {}}});
+    design_only(
+        vec![
+            feature(1, "Block", extrude(1, Some(blind(5.0)), new_body())),
+            feature(2, "Coil", helix),
+        ],
+        vec![square_sketch(1, 1)],
+        None,
+    )
+}
+
+#[test]
+fn a_helix_option_map_is_left_unread_with_an_info_note() {
+    let options = json!({"test:flag": {"kind": "integer", "value": {"kind": "literal", "value": 3}}});
+    let mut ir = helix_after_a_block(options);
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{report:?}");
+    let projected = rows(&ir);
+    assert_eq!(operation(&projected[3])["kind"], "helical_sweep");
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some("design-history/native-options-unread"))
+        .collect();
+    assert_eq!(notes.len(), 1, "{report:?}");
+    assert_eq!(notes[0].severity, crate::Severity::Info);
+    assert_eq!(notes[0].subject, "Coil");
+    assert!(notes[0].detail.contains("test:flag"));
+}
+
+#[test]
+fn a_helix_with_no_options_gets_no_note() {
+    let mut ir = helix_after_a_block(json!({}));
+    let mut report = Report::default();
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!(written.unprojected, 0, "{report:?}");
+    assert!(!codes(&report)
+        .iter()
+        .any(|code| code == "design-history/native-options-unread"));
+}

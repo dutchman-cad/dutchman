@@ -46,14 +46,22 @@ fn normalize(
     // reading its resolved values. Bounded before serde traverses constructions.
     let _: cadmpeg_ir::design::ops::swept::HelicalSweep = serde_json::from_value(operation.clone())
         .map_err(|e| format!("the helical construction is not completely readable: {e}"))?;
-    for field in ["native_options", "source_settings"] {
-        if operation
-            .get(field)
-            .and_then(Value::as_object)
-            .is_none_or(|m| !m.is_empty())
-        {
-            return Err(format!("helix {field} are not supported yet"));
-        }
+    // The source's option map is not read: the rebuilt coil is checked against the
+    // source geometry afterwards, and a rebuild that differs is not kept. Only an object
+    // map is accepted; the source settings still have to be empty.
+    if operation
+        .get("native_options")
+        .and_then(Value::as_object)
+        .is_none()
+    {
+        return Err("helix native_options are not supported yet".into());
+    }
+    if operation
+        .get("source_settings")
+        .and_then(Value::as_object)
+        .is_none_or(|m| !m.is_empty())
+    {
+        return Err("helix source_settings are not supported yet".into());
     }
     let section = operation
         .get("section")

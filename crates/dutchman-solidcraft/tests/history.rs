@@ -3017,6 +3017,25 @@ fn helical_sweeps_keep_the_profile_axis_law_hand_and_operation() {
 }
 
 #[test]
+fn a_helical_sweep_whose_replay_differs_is_not_kept() {
+    let host = std::sync::Arc::new(RecordedEvaluator {
+        different_history: true,
+        ..RecordedEvaluator::default()
+    });
+    let writer = SolidCraftWriter::new()
+        .evaluator(host)
+        .target_version(Some(dutchman_solidcraft::SolidCraftVersion::default()));
+    let model = helical_history(|_| {});
+    let (document, report) = convert(&model, &writer);
+    assert_eq!(report.outcome().unwrap().mode, Mode::Import);
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .all(|feature| feature["type"] != "coil"));
+}
+
+#[test]
 fn conical_helical_sweeps_name_the_missing_solidcraft_option() {
     let model = helical_history(|d| {
         d["construction"]["cone_angle"] = json!(0.1);

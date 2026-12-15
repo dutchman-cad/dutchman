@@ -1725,6 +1725,11 @@ negative contour span by reversing its travel axis. Attached plates supplied onl
 as a native kind are refused with the missing attachment and paired-bend operands
 named; a neutral sheet bend does not establish that correspondence.
 
+A helical sweep whose source states a native option map converts with the options left
+unread: the Info loss `design-history/native-options-unread` names the option keys, and
+the written history is checked against the source geometry. A rebuild that differs is not
+kept. Source settings on a helical sweep are still refused.
+
 Explicit loft section profile selections retain their named sketch boundaries during
 history conversion. Sections that mix sketches, or regions with holes, are not supported yet.
 
