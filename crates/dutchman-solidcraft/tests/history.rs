@@ -1872,7 +1872,11 @@ fn leading_non_geometric_items_do_not_stop_sketch_and_extrude_history() {
     let (document, report) = convert(&model, &writer);
     let outcome = report.outcome().unwrap();
     assert_eq!(
-        outcome.features.iter().map(|f| f.status).collect::<Vec<_>>(),
+        outcome
+            .features
+            .iter()
+            .map(|f| f.status)
+            .collect::<Vec<_>>(),
         [NotNeeded, NotNeeded, Mapped, Mapped]
     );
     assert_eq!(outcome.features[2].kind, "sketch");
