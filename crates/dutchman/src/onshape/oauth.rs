@@ -551,7 +551,9 @@ pub fn open_browser(url: &str) -> Result<()> {
         .args(["url.dll,FileProtocolHandler", url])
         .spawn();
     #[cfg(not(any(windows, target_os = "macos")))]
-    let result = dutchman_launcher::visible_command("xdg-open").arg(url).spawn();
+    let result = dutchman_launcher::visible_command("xdg-open")
+        .arg(url)
+        .spawn();
     result
         .map(|mut child| {
             std::thread::spawn(move || {
