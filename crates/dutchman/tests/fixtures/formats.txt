@@ -1,0 +1,35 @@
+Fusion archive (.f3d)  reads geometry  L5  converts: geometry; feature history when every feature maps; components and mapped joints
+Fusion multi-document archive (.f3z)  reads geometry  L5  converts: as a Fusion archive, with referenced designs merged in by cadmpeg
+Inventor part (.ipt)  reads geometry  L3  converts: geometry; feature history when every feature maps
+Inventor assembly (.iam)  reads geometry  L3  converts: placed parts and sub-assemblies, read from their files in the project
+SolidWorks part (.sldprt)  reads geometry  L3  converts: geometry; feature history editable up to the first feature that doesn't map yet
+SolidWorks assembly (.sldasm)  reads geometry  L3  converts: placed parts and sub-assemblies, read from their files in the project
+FreeCAD document (.FCStd)  reads geometry  L5  <build-dependent>
+CATIA part (.CATPart)  reads geometry  L3  converts: geometry through STEP; solids and surfaces SolidCraft can import
+Creo part (.prt, .prt.N)  reads geometry  L1  converts: geometry; solids and surfaces SolidCraft can import
+NX part (.prt)  reads geometry  L1  converts: geometry through STEP; solids and surfaces SolidCraft can import
+Creo View (.pvz)  reads geometry  L3  converts: geometry through STEP; solids and surfaces SolidCraft can import
+Alibre Design part (.AD_PRT, .AD_SMP)  reads geometry  L3  converts: geometry through STEP; solids and surfaces SolidCraft can import
+Rhino (.3dm)  reads geometry  L2  converts: geometry through STEP; solids and surfaces SolidCraft can import
+ACIS (.sat, .sab, .smt, .smb)  reads geometry  L3  converts: geometry through STEP; solids and surfaces SolidCraft can import
+STEP (.step, .stp)  reads geometry  L8  converts: geometry through STEP; solids and surfaces SolidCraft can import
+Onshape bundle (.onshape-bundle)  reads geometry  <build-dependent>
+IGES (.igs, .iges)  open it in SolidCraft directly  L9  not yet: SolidCraft imports IGES itself (File > Import)
+OpenSCAD script (.scad)  reads geometry  converts: top-level variables as parameters and the solids as editable history: boxes, cylinders, cones, spheres, extrusions, revolves, patterns, and booleans, with true circles; constructs SolidCraft has no feature for are named in the report
+Circuit board (.PcbDoc, .PrjPcb, .kicad_pcb, .circuit.json, .tsx)  reads geometry with the electronics module  <build-dependent>: placed parts and flat board layers, through the bundled electronics module (`dutchman-electronics`, bundled with the app and command-line packages; Altium boards and projects, KiCad 9 and 10 boards, file version 20241229 or later; tscircuit boards, `.tsx` built with the tscircuit CLI (`tsci`) when no saved export is available; recognized Gerber fabrication ZIPs)
+Creo or NX part (.prt)  recognized, not read yet  not yet: nothing yet; reading geometry is not supported yet
+Inventor drawing (.idw)  recognized, but reading its sheets isn't supported yet. The report lists what was found.  reports: a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written
+SolidWorks drawing (.slddrw)  recognized, but reading its sheets isn't supported yet. The report lists what was found.  reports: a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written
+Fusion drawing (.f2d)  recognized, but reading its sheets isn't supported yet. The report lists what was found.  reports: a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written
+DWG drawing (.dwg)  recognized, but reading its sheets isn't supported yet. The report lists what was found.  reports: a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written
+DXF drawing (.dxf)  recognized, but reading its sheets isn't supported yet. The report lists what was found.  reports: a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written
+Solid Edge drawing (.dft)  recognized, but reading its sheets isn't supported yet. The report lists what was found.  reports: a report of what was found; reading the sheets and views isn't supported yet, so no drawing is written
+Solid Edge part (.par)  reads geometry  L2  converts: geometry; the feature history isn't read yet, so no history is written
+Solid Edge sheet-metal part (.psm)  reads geometry  L2  converts: geometry; the feature history isn't read yet, so no history is written
+Solid Edge assembly (.asm)  reads geometry  L2  converts: the bodies the file holds; component placements aren't read yet, so none are written
+
+FreeCAD TechDraw → SolidCraft drawing (inside the converted .sc: sheets and views) and → DXF (--to dxf): page curves, dimension labels, annotations, and templates; unsupported content reported as Dropped
+
+Fusion tool libraries (.tools, .json) convert to CamCraft's .camtools: tool geometry, holder, and cutting data; tools and fields CamCraft has no place for are named in the report
+
+Written as a SolidCraft design (.sc), or, experimental, as a FreeCAD rebuild macro (.FCMacro, --to freecad)
