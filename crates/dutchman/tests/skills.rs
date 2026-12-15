@@ -63,10 +63,7 @@ fn skills_name_existing_commands_and_options() {
                         if let Some(sub) = current.find_subcommand(word) {
                             current = sub;
                         } else if current.get_name() == "dutchman" {
-                            failures.push(format!(
-                                "{path}:{}: unknown command {word}",
-                                line + 1
-                            ));
+                            failures.push(format!("{path}:{}: unknown command {word}", line + 1));
                             break;
                         } else {
                             break;
