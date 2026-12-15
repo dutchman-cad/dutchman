@@ -4640,7 +4640,9 @@ fn a_design_without_a_mark_is_kept_and_the_note_says_why() {
     assert!(dir.path().join("cube (2).sc").is_file());
     assert!(
         String::from_utf8_lossy(&out.stderr).contains(
-            "cube.sc already existed and wasn't made from this file, so saved as cube (2).sc"
+            "cube.sc already existed and wasn't made from this file, so saved as cube (2).sc. \
+             cube.sc was left untouched; to replace it, run again with --force, or write \
+             elsewhere with -o PATH"
         ),
         "{}",
         String::from_utf8_lossy(&out.stderr)
