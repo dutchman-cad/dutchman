@@ -351,6 +351,8 @@ its designs when a pre-read exceeds the budget; it also includes that file's ref
 
 ## `dutchman.convert/1`
 
+Conversion results, including each entry in `dutchman.convert-all/1`'s `results` array, do not record a content hash of the input file.
+
 Repeated stderr notes of the same kind are grouped with a count. `--verbose`, `--log`,
 and JSON retain each individual loss. Fusion’s material warning can also appear for a
 default material: the decoded model does not establish that no source appearance was lost.
