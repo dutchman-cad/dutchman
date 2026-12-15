@@ -134,6 +134,24 @@ Every English id is in exactly one of a language's two files. The app shows Engl
 pending id and for a translation whose `source` no longer matches the English, so a reworded
 string never shows an out-of-date translation.
 
+## Checking catalog coverage
+
+Run `python3 scripts/check-german-ui.py` for a strict audit of desktop UI literals and
+German catalog coverage. It reports direct text in common egui controls and file dialog
+titles, including multiline calls, nested rich text, and formatted labels. It also checks
+that German translations are current, nonempty, and preserve English placeholders.
+Comments, test modules, punctuation, and catalog lookups are excluded.
+
+CI runs `python3 scripts/check-german-ui.py --base <base revision>` to reject new
+violations while the older windows listed above are translated. Existing violations are
+compared by file and literal, including occurrence counts; moving lines does not hide a
+new occurrence. A completed translation cannot become pending again without failing this
+check. The strict audit still reports every existing gap it recognizes.
+
+This source check is a heuristic. Review text passed through variables, custom drawing
+helpers, and converter messages as well; a clean check does not prove that every visible
+string is translated. Keep the Rust catalog tests for stable ids and catalog structure.
+
 ## Adding or changing an English string
 
 1. Add the id to `texts!` in `crates/dutchman-gui/src/i18n.rs` and draw it with

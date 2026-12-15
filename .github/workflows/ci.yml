@@ -284,7 +284,7 @@ jobs:
         with:
           python-version: '3.x'
       - run: python3 -m unittest discover -s scripts/tests -v
-      - name: Check SolidCraft version gates
+      - name: Check SolidCraft version gates and German UI coverage
         env:
           GITHUB_TOKEN: ${{ github.token }}
           BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
@@ -297,6 +297,7 @@ jobs:
             BASE=HEAD
           fi
           python3 scripts/check-version-gates.py --base "$BASE"
+          python3 scripts/check-german-ui.py --base "$BASE"
       - run: python3 scripts/check-test-accept.py
       - run: python3 scripts/changelog.py check
       - run: python3 scripts/check-safe-output.py
