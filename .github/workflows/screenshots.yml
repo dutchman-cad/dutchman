@@ -35,10 +35,36 @@ env:
   RUSTFLAGS: -D warnings
 
 jobs:
+  # Our self-hosted flyer runners supplement GitHub's (scripts/pick-runners.sh): a hand-started run
+  # uses flyer while a slot is free, a labelled pull request from this repository only while
+  # flyer has spare slots. FLYER=off sends everything to GitHub. The picker itself runs on the
+  # light flyer pool when FLYER_LIGHT is 1, so it never waits behind GitHub's queue.
+  route:
+    if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'needs-screenshots')
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # pick-runners.sh reads the repository's queued and running jobs.
+      actions: read
+    outputs:
+      flyer: ${{ vars.FLYER != 'off' && ((github.event_name == 'workflow_dispatch' && steps.runners.outputs.flyer == 'true') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot' && steps.runners.outputs.flyer_spare == 'true')) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: scripts/pick-runners.sh
+      - id: runners
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
+        run: bash scripts/pick-runners.sh
+
   screenshots:
+    needs: route
     # A pull request runs only while it carries the label; its own label event counts too.
     if: github.event_name == 'workflow_dispatch' || contains(github.event.pull_request.labels.*.name, 'needs-screenshots')
-    runs-on: ubuntu-latest
+    runs-on: ${{ needs.route.outputs.flyer == 'true' && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 60
     env:
       FILTER: ${{ github.event.inputs.filter || 'screenshot' }}
@@ -56,7 +82,9 @@ jobs:
         run: echo "DUTCHMAN_USER_DIR=$RUNNER_TEMP/dutchman-user" >> "$GITHUB_ENV"
       # The tests draw with wgpu, which needs a Vulkan driver. A hosted runner has no GPU, so
       # Mesa's software Vulkan (lavapipe) stands in; xvfb gives the window system a display.
+      # Flyer runners have both installed already.
       - name: Install the software renderer
+        if: runner.environment == 'github-hosted'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 vulkan-tools xvfb lld
