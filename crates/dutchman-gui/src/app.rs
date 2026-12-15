@@ -5282,7 +5282,13 @@ impl App {
         if own_scroll && self.rows.is_empty() {
             panel(ui, &p, false, |ui| {
                 ui.set_min_height(theme::SPACE_8 * 3.0);
-                ui.label(RichText::new("Converted designs appear here.").color(p.tide));
+                ui.label(
+                    RichText::new(crate::i18n::text(
+                        crate::i18n::current_locale(),
+                        crate::i18n::Text::ResultsEmpty,
+                    ))
+                    .color(p.tide),
+                );
             });
         }
         let mut cards = |ui: &mut egui::Ui| {

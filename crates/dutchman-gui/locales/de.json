@@ -562,5 +562,13 @@
   "batch.problems_action_one": {
     "source": "Send it so Dutchman can fix it",
     "text": "Senden Sie die Datei, damit Dutchman sie beheben kann"
+  },
+  "fusion_window.no_match": {
+    "source": "Nothing matches your search. Clear it or try a shorter part of the name.",
+    "text": "Nichts passt zu Ihrer Suche. Löschen Sie sie oder versuchen Sie einen kürzeren Teil des Namens."
+  },
+  "results.empty": {
+    "source": "Converted designs appear here. Add a design, then press Convert.",
+    "text": "Konvertierte Konstruktionen erscheinen hier. Fügen Sie eine Konstruktion hinzu und klicken Sie dann auf „Convert“."
   }
 }

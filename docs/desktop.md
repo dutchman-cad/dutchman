@@ -281,6 +281,10 @@ files are not found, its card names them: **Search a folder…** or **Find a fil
 again, searching there too. The app follows the system's light or dark setting, or can be set to
 Day or Night, and its **Output format** choice also offers a FreeCAD macro.
 
+Before anything has converted, the results area says to add a design and press **Convert**. In
+the Fusion export window, a search that matches no design says so and suggests clearing it.
+Both hints are in English and German.
+
 ## SolidCraft version
 
 The header’s SolidCraft status pill opens a small panel with **Target SolidCraft** and a
