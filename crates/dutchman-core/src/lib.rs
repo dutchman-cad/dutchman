@@ -1381,6 +1381,44 @@ mod output_checks {
     use std::cell::Cell;
 
     #[test]
+    fn design_is_absent_until_atomic_publication() {
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("synthetic.sc");
+        let bytes = b"synthetic design bytes";
+        let (paused, reached) = std::sync::mpsc::channel();
+        let (resume, proceed) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let output = &output;
+            let worker = scope.spawn(move || {
+                safe_output::MID_WRITE.with(|slot| {
+                    slot.replace(Some(Box::new(move || {
+                        paused.send(()).unwrap();
+                        proceed
+                            .recv_timeout(std::time::Duration::from_secs(10))
+                            .unwrap();
+                    })));
+                });
+                write_output(output, bytes, false)
+            });
+            reached
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+            // Release the writer even if an assertion below fails.
+            let absent = !output.exists();
+            let staged: Vec<_> = std::fs::read_dir(dir.path()).unwrap().collect();
+            let partial =
+                std::fs::read(staged.first().unwrap().as_ref().unwrap().path()).unwrap();
+            resume.send(()).unwrap();
+            worker.join().unwrap().unwrap();
+            assert!(absent, "the final name must stay absent during the write");
+            assert_eq!(staged.len(), 1, "stage beside the destination");
+            assert_eq!(partial, bytes.get(..bytes.len() / 2).unwrap());
+        });
+        assert_eq!(std::fs::read(&output).unwrap(), bytes);
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
     fn a_file_appearing_after_precheck_is_preserved_until_replacement_is_chosen() {
         let dir = tempfile::tempdir().unwrap();
         let output = dir.path().join("synthetic.sc");

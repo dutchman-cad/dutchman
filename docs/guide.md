@@ -312,7 +312,12 @@ or `editable history, unverified`). After progress updates, the lines on stderr 
 [below](#reading-the-loss-report). Long notes are cut to their first sentence, marked `…`;
 `--verbose` prints them whole. An existing file at the output is never
 replaced: the design is written to the next free name (`part (2).sc`), and its reports
-beside it carry the same number. `--replace` replaces it. Nothing is written when the
+beside it carry the same number. `--replace` replaces it. If writing fails because the
+output is read-only, the error names the file and suggests making it writable or
+choosing another output. On Linux and macOS, `--replace` can still replace a
+read-only file when the folder permits it. Designs are staged beside their destination;
+the final name appears only after the complete file has been written and synced.
+Nothing is written when the
 conversion fails.
 
 Inventor attached sheet-metal plates and their bends can keep editable history on an unchanged

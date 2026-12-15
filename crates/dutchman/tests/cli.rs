@@ -1239,6 +1239,32 @@ fn convert_says_what_it_wrote_and_cuts_long_notes_short() {
     assert!(!stderr.contains("--verbose prints"), "{stderr}");
 }
 
+#[cfg(unix)]
+#[test]
+fn replacing_a_readonly_output_still_succeeds() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("readonly.sc");
+    std::fs::write(&output, b"SENTINEL").unwrap();
+    std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o444)).unwrap();
+    let cube = fixture("synthetic_cube.ipt");
+    let out = dutchman(&[
+        "convert",
+        "--no-verify",
+        &cube,
+        output.to_str().unwrap(),
+        "--replace",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(std::fs::read(&output).unwrap().starts_with(b"PK"));
+    assert_eq!(
+        std::fs::metadata(&output).unwrap().permissions().mode() & 0o777,
+        0o444
+    );
+    std::fs::set_permissions(&output, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
 #[test]
 fn an_existing_design_is_never_replaced() {
     let dir = std::env::temp_dir().join(format!("dutchman-noclobber-{}", std::process::id()));
