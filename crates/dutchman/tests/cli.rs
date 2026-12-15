@@ -302,6 +302,43 @@ fn convert_rejects_unknown_input() {
 }
 
 #[test]
+fn convert_dash_reports_unsupported_streams() {
+    let dir = tempfile::tempdir().unwrap();
+    let output = dir.path().join("design.sc");
+    let input = fixture("generated_unit_cube.f3d");
+    for (source, target, stream, alternative) in [
+        (
+            "-",
+            output.to_str().unwrap(),
+            "stdin",
+            "original extension",
+        ),
+        (input.as_str(), "-", "stdout", "design.sc"),
+    ] {
+        for json in [false, true] {
+            let mut args = vec!["convert", source, target];
+            if json {
+                args.push("--json");
+            }
+            let out = dutchman(&args);
+            assert_eq!(out.status.code(), Some(1));
+            let report;
+            let message = if json {
+                report = json_of(&out);
+                report["error"]["message"].as_str().unwrap()
+            } else {
+                assert!(out.stdout.is_empty(), "{:?}", out.stdout);
+                std::str::from_utf8(&out.stderr).unwrap()
+            };
+            assert!(message.contains(stream), "{message}");
+            assert!(message.contains("not supported yet"), "{message}");
+            assert!(message.contains(alternative), "{message}");
+            assert!(!output.exists());
+        }
+    }
+}
+
+#[test]
 fn convert_reports_missing_input() {
     let out = dutchman(&["convert", "/nonexistent/part.f3d", "x.solidcraft"]);
     assert_eq!(out.status.code(), Some(1));

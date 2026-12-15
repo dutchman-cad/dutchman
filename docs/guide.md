@@ -292,6 +292,10 @@ curl -fLO "$fixtures/synthetic_cube.ipt"
 dutchman convert solidworks_cube.sldprt cube.sc
 ```
 
+`convert` needs file paths: `-` for stdin or stdout is not supported yet.
+Save the input with its original extension and choose an output file such as `cube.sc`.
+
+
 ```text
 SolidWorks .sldprt: reads geometry
 converted  solidworks_cube.sldprt -> cube.sc (geometry without history)
