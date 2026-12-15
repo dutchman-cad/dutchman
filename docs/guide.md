@@ -748,6 +748,16 @@ available, with one unit for a design without a feature count.
 
 ### Convert a whole folder: convert-all
 
+On Windows, batch output names use a stable safe spelling: replace `: * ? " < > |`
+and control characters with `_`, remove trailing dots and spaces from the stem,
+and insert `_` after a reserved device name (`CON.sc` becomes `CON_.sc`, including
+names such as `NUL` and `COM1`). An empty stem becomes `_`. Safe names keep their
+spelling. On Linux and macOS, input-derived names keep their original spelling.
+Collisions use the existing numbered-name policy. Each affected batch
+conversion report records the original path in `output.requested_path` and explains
+the change in `output.note`, alongside the actual `output.path`.
+
+
 Folder runs in the desktop app and CLI keep paths relative to the input folder:
 `in/ProjectA/part.f3d` becomes `out/ProjectA/part.sc`. Designs with the same name in
 other subfolders stay separate. Linked design companions and desktop reports stay

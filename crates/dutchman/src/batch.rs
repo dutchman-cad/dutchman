@@ -48,8 +48,7 @@ pub struct Job {
     pub output: PathBuf,
     /// Whether an existing design at `output` is replaced.
     pub replace: bool,
-    /// The name the design was planned under, when a design already there that Dutchman did not
-    /// make from this file kept it, and `output` is the numbered name used instead.
+    /// The original output path when Windows safety rules or an existing file changed it.
     pub requested: Option<PathBuf>,
     /// Where an assembly's part files are looked for: in the folder given that holds the
     /// file as its project, unless the options name one.
@@ -232,7 +231,7 @@ fn assign_free_names(jobs: &mut [Job], skip: &[usize]) {
         // normal re-convert; anything else keeps its name and this one is numbered.
         job.replace = crate::mark::slot(&free, &input) == crate::mark::Slot::Ours;
         if free != planned {
-            job.requested = Some(planned);
+            job.requested.get_or_insert(planned);
         }
         job.output = free;
     }
@@ -281,7 +280,7 @@ pub fn prepare_choices(jobs: &mut [Job], options: &ConvertOptions, choices: &[Co
             if !choice.replace {
                 let original = job.output.clone();
                 job.output = dutchman_core::safe_output::free_slot(&original);
-                job.requested = Some(original);
+                job.requested.get_or_insert(original);
             }
         }
     }
@@ -962,19 +961,18 @@ fn plan_with_zip_detection(
             } else {
                 relative.clone()
             };
-            let output = unique(
-                out_dir
-                    .join(
-                        Format::part_revision(&relative_named)
-                            .map_or_else(|| relative_named.clone(), |(part, _)| part),
-                    )
-                    .with_extension(if crate::tool_library::is_library(&path) {
-                        dutchman_core::camtools::EXTENSION
-                    } else {
-                        crate::OutputFormat::Solidcraft.extension()
-                    }),
-                &mut outputs,
-            );
+            let requested = out_dir
+                .join(
+                    Format::part_revision(&relative_named)
+                        .map_or_else(|| relative_named.clone(), |(part, _)| part),
+                )
+                .with_extension(if crate::tool_library::is_library(&path) {
+                    dutchman_core::camtools::EXTENSION
+                } else {
+                    crate::OutputFormat::Solidcraft.extension()
+                });
+            let changed = portable_name(&requested) != requested;
+            let output = unique(requested.clone(), &mut outputs);
             let replace = false;
             jobs.push(Job {
                 checked_output: None,
@@ -985,7 +983,7 @@ fn plan_with_zip_detection(
                 input: path,
                 output,
                 replace,
-                requested: None,
+                requested: changed.then_some(requested),
                 search: PartSearch {
                     threads: 0,
                     part_positions: dutchman_core::PartPositions::Smart,
@@ -1380,19 +1378,31 @@ fn search(
 }
 
 /// Names Windows keeps for devices: a file called one of these, with any extension, cannot be made.
+#[cfg(windows)]
 const RESERVED: [&str; 22] = [
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
     "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
-/// `path` with a file name every system can make: no trailing dots or spaces in the stem
-/// (Windows drops them, so `a.sc` and `a .sc` would be one file) and no device name (`con.sc`
-/// becomes `con_.sc`).
+/// On Windows, remove trailing dots or spaces from the stem and escape device names
+/// (`con.sc` becomes `con_.sc`). Forbidden characters and control characters become
+/// underscores. Other platforms retain the requested spelling.
+#[cfg(windows)]
 fn portable_name(path: &Path) -> PathBuf {
     let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
         return path.to_path_buf();
     };
-    let mut clean = stem.trim_end_matches(['.', ' ']).to_owned();
+    let replaced: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let mut clean = replaced.trim_end_matches(['.', ' ']).to_owned();
     if clean.is_empty() {
         clean = "_".to_owned();
     }
@@ -1409,6 +1419,11 @@ fn portable_name(path: &Path) -> PathBuf {
         name.push(extension);
     }
     path.with_file_name(name)
+}
+
+#[cfg(not(windows))]
+fn portable_name(path: &Path) -> PathBuf {
+    path.to_path_buf()
 }
 
 /// `path`, numbered (`part-2.sc`) when an earlier file already writes there.
@@ -1759,14 +1774,15 @@ fn identity(job: &Job) -> Option<String> {
 
 /// One file converted, its output folder made first, as its convert report.
 pub fn convert_job(job: &Job, writer: &(dyn Writer + Sync)) -> Value {
-    match make_folder(job) {
+    let mut report = match make_folder(job) {
         Some(failure) => failure,
         None => crate::convert(&job.input, &job.output, writer, job.replace, &job.search),
-    }
+    };
+    note_numbered(job, &mut report);
+    report
 }
 
-/// Says in the report of `job` that its design was saved under a numbered name because the one
-/// planned held a file Dutchman did not make from this input.
+/// Explain a Windows-safe or numbered output name in the conversion report.
 fn note_numbered(job: &Job, report: &mut Value) {
     let Some(requested) = &job.requested else {
         return;
@@ -1778,7 +1794,14 @@ fn note_numbered(job: &Job, report: &mut Value) {
         );
         output.insert(
             "note".into(),
-            json!(crate::mark::numbered_note(requested, &job.output)),
+            json!(if portable_name(requested) != *requested {
+                format!(
+                    "Changed the output name to be safe on Windows; saved as {}",
+                    job.output.display()
+                )
+            } else {
+                crate::mark::numbered_note(requested, &job.output)
+            }),
         );
     }
 }
@@ -3091,6 +3114,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn output_names_are_ones_every_system_can_make() {
         let mut taken = BTreeSet::new();
@@ -3107,6 +3131,70 @@ mod tests {
         // Windows drops a trailing dot or space, so these are one file.
         assert_eq!(name("out/part .sc", &mut taken), "part-2.sc");
         assert_eq!(name("out/Part..sc", &mut taken), "Part-3.sc");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn unsafe_output_names_are_stable_and_reported() {
+        let dir = tempfile::tempdir().unwrap();
+        for (input, expected) in [
+            ("a:b*c?d\"e<f>g|h.step", "a_b_c_d_e_f_g_h.sc"),
+            ("part. .step", "part.sc"),
+            ("CON.step", "CON_.sc"),
+            ("NUL.step", "NUL_.sc"),
+            ("com1.step", "com1_.sc"),
+            ("Bracket v2.step", "Bracket v2.sc"),
+        ] {
+            // Planning only: these synthetic paths need not exist on Windows.
+            let requested = dir.path().join(input).with_extension("sc");
+            let output = unique(requested.clone(), &mut BTreeSet::new());
+            assert_eq!(output, dir.path().join(expected));
+            assert_eq!(portable_name(&output), output);
+            let job = Job {
+                input: dir.path().join(input),
+                output: output.clone(),
+                requested: (requested != output).then_some(requested.clone()),
+                checked_output: None,
+                project_files: None,
+                fallback: None,
+                replace: false,
+                search: PartSearch::default(),
+            };
+            let mut report = json!({"output": {"path": output}});
+            note_numbered(&job, &mut report);
+            if requested != output {
+                assert_eq!(
+                    report["output"]["requested_path"],
+                    requested.display().to_string()
+                );
+                assert!(report["output"]["note"]
+                    .as_str()
+                    .unwrap()
+                    .contains("safe on Windows"));
+            } else {
+                assert!(report["output"].get("note").is_none());
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_output_names_keep_the_requested_spelling() {
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("out");
+        for name in ["a:b", "CON", "part. "] {
+            let input = dir.path().join(format!("{name}.step"));
+            std::fs::write(&input, []).unwrap();
+            let jobs = plan(&[input], &out).jobs;
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].output, out.join(format!("{name}.sc")));
+            assert_eq!(jobs[0].requested, None);
+            assert_eq!(portable_name(&jobs[0].output), jobs[0].output);
+            let mut report = json!({"output": {"path": jobs[0].output}});
+            note_numbered(&jobs[0], &mut report);
+            assert!(report["output"].get("requested_path").is_none());
+            assert!(report["output"].get("note").is_none());
+        }
     }
 
     #[test]
