@@ -2249,6 +2249,77 @@ fn conversion_progress_stays_on_stderr_and_quiet_suppresses_it() {
     }
 }
 
+/// A regular file must get the same non-terminal policy as a pipe.
+#[test]
+fn conversion_progress_with_stderr_redirected_to_a_file() {
+    for batch in [false, true] {
+        for mode in [None, Some("--verbose"), Some("--json"), Some("--quiet")] {
+            let dir = tempfile::tempdir().unwrap();
+            let stderr_path = dir.path().join("stderr.log");
+            let output_path = dir.path().join("cube.sc");
+            let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman"));
+            command
+                .env("DUTCHMAN_NO_TRASH", "1")
+                .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+                .arg(if batch { "convert-all" } else { "convert" })
+                .arg("--no-verify");
+            if let Some(mode) = mode {
+                command.arg(mode);
+            }
+            command.arg(fixture("generated_unit_cube.f3d"));
+            if batch {
+                command.arg("--out-dir").arg(dir.path());
+            } else {
+                command.arg(&output_path);
+            }
+            let out = command
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(std::fs::File::create(&stderr_path).unwrap())
+                .test_spawn()
+                .unwrap()
+                .wait_with_output()
+                .unwrap();
+            let stderr = std::fs::read(&stderr_path).unwrap();
+            assert!(out.status.success(), "{}", String::from_utf8_lossy(&stderr));
+            assert!(!stderr.contains(&b'\r'));
+            assert!(!stderr.contains(&0x1b));
+            let stdout = String::from_utf8(out.stdout.clone()).unwrap();
+            assert!(!stdout.contains("dutchman.progress/1"));
+            assert!(!stdout.contains("s elapsed"));
+            assert!(!stdout.contains("Building history for"));
+            if mode == Some("--json") {
+                // Parsing the whole stream rejects progress before or after the result.
+                let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+                assert_eq!(report["ok"], true);
+                assert_eq!(
+                    report["schema"],
+                    if batch {
+                        "dutchman.convert-all/1"
+                    } else {
+                        "dutchman.convert/1"
+                    }
+                );
+                let events = assert_progress_json(&Output { stderr, ..out });
+                assert!(events.iter().any(|event| event["stage"] == "decode"));
+            } else {
+                assert!(stdout.contains(if batch {
+                    "generated_unit_cube.sc"
+                } else {
+                    "cube.sc"
+                }));
+                let stderr = String::from_utf8(stderr).unwrap();
+                if mode == Some("--verbose") {
+                    assert!(stderr.contains("Building history for"));
+                } else {
+                    assert!(!stderr.contains("s elapsed"));
+                    assert!(!stderr.contains("Building history for"));
+                }
+            }
+        }
+    }
+}
+
 #[test]
 fn inspection_progress_leaves_the_final_json_report_on_stdout() {
     for quiet in [false, true] {

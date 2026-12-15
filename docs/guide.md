@@ -307,7 +307,9 @@ editable feature history. Check the result in SolidCraft as [below](#open-the-re
 
 The exit code is 0, and the first line, on stdout, says what was written where: here the
 geometry, as this file has no feature history (else `editable history, verified in SolidCraft`
-or `editable history, unverified`). After progress updates, the lines on stderr are the loss report, explained
+or `editable history, unverified`). Progress goes only to stderr and stops when stderr is
+redirected to a file or pipe, unless `--verbose` or `--json` requests it. Explicit progress
+uses plain lines or JSON without terminal control codes when redirected. After progress updates, the lines on stderr are the loss report, explained
 [below](#reading-the-loss-report). Long notes are cut to their first sentence, marked `…`;
 `--verbose` prints them whole. An existing file at the output is never
 replaced: the design is written to the next free name (`part (2).sc`), and its reports
