@@ -1661,9 +1661,9 @@ fn basic_sketch_constraint_kinds_keep_their_neutral_relations() {
             {"constraintType":"COINCIDENT","entityId":"corner","parameters":[
                 {"parameterId":"localFirst","value":"line0.end"},{"parameterId":"localSecond","value":"line1.start"}]},
             {"constraintType":"LENGTH","entityId":"length","parameters":[
-                {"parameterId":"localFirst","value":"outline.side0"},{"parameterId":"length","expression":"20 mm"}]},
+                {"parameterId":"localFirst","value":"outline.side0"},{"parameterId":"length","expression":"20 mm","value":20.0,"units":"mm"}]},
             {"constraintType":"DIAMETER","entityId":"diameter","parameters":[
-                {"parameterId":"localFirst","value":"round"},{"parameterId":"length","expression":"14 mm"}]},
+                {"parameterId":"localFirst","value":"round"},{"parameterId":"length","expression":"14 mm","value":14.0,"units":"mm"}]},
             {"constraintType":"MIDPOINT","entityId":"middle-relation","parameters":[
                 {"parameterId":"localMidpoint","value":"middle"},{"parameterId":"localEntity1","value":"line0.start"},{"parameterId":"localEntity2","value":"line0.end"}]}
         ]);

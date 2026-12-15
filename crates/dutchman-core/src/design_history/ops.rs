@@ -37,6 +37,7 @@ pub(super) fn project(
             .to_owned());
     }
     match kind(operation) {
+        Some("curve") => Err(curve_refusal(payload(operation))),
         Some("sweep") => super::sweep::project(payload(operation), feature, plan, sketches, binder),
         Some("loft") => super::loft::project(payload(operation), feature, plan, sketches, binder),
         Some("helical_sweep") => {
@@ -68,7 +69,50 @@ pub(super) fn project(
             plan.unevaluated_blends.contains(feature),
             binder,
         ),
-        Some("hole") => super::hole::project(payload(operation), feature, plan, sketches, binder),
+        Some("hole") => {
+            let operation = payload(operation);
+            let datum = operation
+                .get("start")
+                .filter(|start| {
+                    start.pointer("/at/kind").and_then(Value::as_str) == Some("input")
+                        && start.get("native").is_none()
+                        && start.pointer("/picks/kind").and_then(Value::as_str) == Some("named")
+                })
+                .and_then(|start| start.pointer("/picks/value"))
+                .and_then(Value::as_array)
+                .filter(|picks| picks.len() == 1)
+                .and_then(|picks| picks.first())
+                .filter(|pick| pick.as_object().is_some_and(|fields| fields.len() == 1))
+                .and_then(|pick| pick.get("target"))
+                .filter(|target| kind(target) == Some("datum"));
+            if let Some(datum) = datum {
+                let source = datum
+                    .pointer("/value/feature")
+                    .and_then(Value::as_str)
+                    .ok_or("its hole start datum has no feature identity")?;
+                if !plan
+                    .positions
+                    .get(source)
+                    .zip(plan.positions.get(feature))
+                    .is_some_and(|(before, current)| before < current)
+                {
+                    return Err("its hole start datum is not an earlier resolved plane".into());
+                }
+                let mut operands = operation.clone();
+                if let Some(fields) = operands.as_object_mut() {
+                    fields.remove("start");
+                }
+                let (mut row, mut dependencies) =
+                    super::hole::project(&operands, feature, plan, sketches, binder)?;
+                if let Some(fields) = row.get_mut("value").and_then(Value::as_object_mut) {
+                    fields.insert("start".into(), datum.clone());
+                }
+                dependencies.push(source.to_owned());
+                Ok((row, dependencies))
+            } else {
+                super::hole::project(operation, feature, plan, sketches, binder)
+            }
+        }
         Some("thread") => super::hole::thread(payload(operation), feature),
         Some("pattern") => {
             super::pattern::project(payload(operation), feature, plan, sketches, binder)
@@ -125,7 +169,10 @@ pub(super) fn project(
             | "combine",
         ) => super::body::project(operation, feature, plan, sketches, binder),
         Some("unresolved") if text(payload(operation), "family") == Some("thread") => Err("threads whose construction is unresolved are not supported yet: the source's thread record was not decoded, so its designation, size, faces, and whether it is cosmetic or modeled are unknown".into()),
-        Some("unresolved") => Err("the source states only its family".to_owned()),
+        Some("unresolved") => Err(super::json::kind_reason(
+            "the source states only its family",
+            text(payload(operation), "family"),
+        )),
         // Readers retain tree structure as a native operation in design. It has no
         // geometry recipe; parameters are read independently from the design arena.
         Some("native")
@@ -167,12 +214,27 @@ pub(super) fn project(
                 .ok_or("its native record class is missing")?;
             Err(format!("InventorClass:{class} is not supported yet: cadmpeg retained its native construction; keep the original geometry and report this record class with the feature ID"))
         }
-        // The enclosing diagnostic already names the feature. Keep the reason
-        // readable rather than prefixing it with a raw format-specific kind tag.
-        Some("native") => Err("the source states only its own kind".to_owned()),
+        // Report the typed kind, never the editable feature name.
+        Some("native") => Err(super::json::kind_reason(
+            "the source states only its own kind",
+            text(payload(operation), "kind"),
+        )),
         Some(other) => Err(format!("a {other} is not projected yet")),
         None => Err("its operation is malformed".to_owned()),
     }
+}
+
+/// Name the typed recipe without assigning semantics to a native label.
+fn curve_refusal(curve: &Value) -> String {
+    let definition = curve.get("definition").unwrap_or(&Value::Null);
+    let family = kind(definition).unwrap_or("unstated");
+    if family == "native" {
+        let name = payload(definition).as_str().unwrap_or("unstated");
+        return format!(
+            "a native {name} curve is not supported yet: its typed definition does not establish its construction or whether it changes body topology"
+        );
+    }
+    format!("a {family} curve operation is not projected yet; keep the original geometry")
 }
 
 /// The whole sketch a profile names, and the feature row that carries it.
@@ -403,7 +465,11 @@ pub(super) fn all_input_bodies(targets: &Value, feature: &str, plan: &Plan) -> R
 /// An unread join is unambiguous only before any possible body-producing feature.
 /// Unknown earlier operations count as possible bodies; never infer emptiness from
 /// a failed projection or from missing topology caches.
-fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str, String> {
+pub(super) fn extrude_op(
+    output: &Value,
+    feature: &str,
+    plan: &Plan,
+) -> Result<&'static str, String> {
     let Some(boolean) = output.get("boolean") else {
         return required_op(output);
     };
@@ -459,6 +525,14 @@ fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str
             != Some("unread")
     {
         return required_op(output);
+    }
+    if output
+        == &json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+        "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
+        "picks":{"kind":"unread"}}}})
+        && plan.proven_joins.contains_key(feature)
+    {
+        return Ok("join");
     }
     let refusal = "unread join targets are not supported yet when an earlier body may exist";
     let position = plan.positions.get(feature).ok_or(refusal)?;
@@ -548,6 +622,7 @@ pub(super) const EXTRUDE_KEYS: &[&str] = &[
     "output",
     "native_options",
     "source_settings",
+    "outside",
 ];
 
 /// The operand keys of a revolution that the projection reads or ignores by design.
@@ -576,18 +651,16 @@ fn native_profile(selection: &Value) -> Option<Value> {
         return None;
     }
     let pick = picks.first()?;
-    if pick.as_object()?.len() != 1 {
+    // Only the target and the source's name for it: resolved identities, contexts and
+    // domains are other operands, which a bare native profile would lose.
+    if pick
+        .as_object()?
+        .keys()
+        .any(|key| !matches!(key.as_str(), "target" | "native"))
+    {
         return None;
     }
-    let target = pick.get("target")?;
-    if kind(target) != Some("native") {
-        return None;
-    }
-    let name = payload(target).get("value")?;
-    if kind(name) != Some("text") {
-        return None;
-    }
-    let text = payload(name).as_str()?;
+    let text = super::json::native_pick_text(pick)?;
     // Some readers retain the complete historical operand in a native pick.
     // Keep its stored state and fallback names rather than substituting input topology.
     if text.len() <= 100_000 {
@@ -838,7 +911,6 @@ fn extrude(
         &[
             ("loops", "a loop nesting"),
             ("fit", "a profile fit"),
-            ("outside", "an outside setting"),
             ("sheet_cut", "a sheet cut"),
         ],
     )?;
@@ -846,6 +918,9 @@ fn extrude(
         swept_profile(operation.get("profile"), feature, plan, sketches)?;
     let output = operation.get("output").unwrap_or(&Value::Null);
     let mut row = Map::new();
+    if let Some(outside) = operation.get("outside") {
+        row.insert("outside".to_owned(), outside.clone());
+    }
     row.insert(
         "profile".to_owned(),
         json!({"kind": "planar", "value": selected}),
@@ -1167,7 +1242,12 @@ fn blend(
             &[],
         )?;
         if let Some(controls) = operation.get("controls") {
-            refuse_blend_stated(kind, controls, &["corners", "limits", "transitions"], &[])?;
+            let mut known = vec!["corners", "limits", "transitions"];
+            // The source's default edge overflow is what SolidCraft's ordinary fillet does.
+            if controls.get("overflow").and_then(super::json::kind) == Some("default") {
+                known.push("overflow");
+            }
+            refuse_blend_stated(kind, controls, &known, &[])?;
             for field in ["corners", "limits", "transitions"] {
                 if controls
                     .get(field)
@@ -1232,8 +1312,10 @@ fn blend(
                 Some("distance_angle") => {
                     json!({"kind":"distance_angle","distance":payload(size).get("distance"),"angle":payload(size).get("angle")})
                 }
-                Some("native") if kind == "fillet" => return Err(
-                    "fillets other than constant-radius or chord-length are not supported yet".into()),
+                Some("native") if kind == "fillet" => return Err(super::json::kind_reason(
+                    "fillets other than constant-radius or chord-length are not supported yet",
+                    payload(size).as_str(),
+                )),
                 Some("offsets") => {
                     return Err(
                         "fillets other than constant-radius or chord-length are not supported yet"
@@ -1393,10 +1475,23 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
                 state.get("selection_at").is_none()
             }
     };
-    // Keep the source topology proof when available. Otherwise preserve bounded
-    // face identities for proof against the writer's replayed input body.
-    if !topologies.iter().any(|state| matches_input(&state))
-        && selection.pointer("/at/kind").and_then(Value::as_str) == Some("input")
+    if topologies.len() > 10_000 {
+        return Err("its input topology exceeds the blend resolution limit".to_owned());
+    }
+    let mut inputs = topologies.iter().filter(matches_input);
+    let input = inputs.next();
+    if inputs.next().is_some() {
+        return Err("its historical input topology is ambiguous".to_owned());
+    }
+    // Evaluation deltas can retain input membership and symbolic names without
+    // legacy edge samples. Preserve bounded face picks for proof on the rebuilt
+    // body before this blend, rather than demanding absent legacy geometry.
+    if input.is_none_or(|state| {
+        state
+            .get("edge_geometry")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+    }) && selection.pointer("/at/kind").and_then(Value::as_str) == Some("input")
     {
         let bounded: Option<Vec<&Value>> = picks
             .iter()
@@ -1413,16 +1508,7 @@ fn blend_edges(selection: &Value, feature: &str, topologies: &[Value]) -> Result
             return Ok(json!({"kind":"faces_edge","value":{"edges":edges}}));
         }
     }
-    if topologies.len() > 10_000 {
-        return Err("its input topology exceeds the blend resolution limit".to_owned());
-    }
-    let mut states = topologies.iter().filter(matches_input);
-    let state = states
-        .next()
-        .ok_or("its resolved historical input topology is missing")?;
-    if states.next().is_some() {
-        return Err("its historical input topology is ambiguous".to_owned());
-    }
+    let state = input.ok_or("its resolved historical input topology is missing")?;
     let members = state
         .get("edges")
         .and_then(Value::as_array)
@@ -1518,15 +1604,6 @@ pub(super) fn resolve_blend_edge<'a>(
         return Err(refusal.into());
     }
     let target = pick.get("target").ok_or(refusal)?;
-    let names = state.get("entity_names").and_then(Value::as_array);
-    let named = |id: &str, name: &Value| {
-        names.is_some_and(|rows| {
-            rows.iter().any(|row| {
-                row.pointer("/entity/value").and_then(Value::as_str) == Some(id)
-                    && row.get("name") == Some(name)
-            })
-        })
-    };
     let resolved = pick.get("resolved").and_then(Value::as_array);
     if let Some(rows) = resolved {
         if rows.len() > 256 {
@@ -1549,8 +1626,55 @@ pub(super) fn resolve_blend_edge<'a>(
             return Err("its whole-edge pick resolves to multiple edges".into());
         }
     }
-    if kind(target) == Some("native") && pick.get("witness").is_none_or(Value::is_null) {
-        return Err("its native or generated edge identity has no resolved source geometry, which is not supported yet; its edge pick has no resolved input edge or witness".into());
+    let names = state.get("entity_names").and_then(Value::as_array);
+    let named = |id: &str, name: &Value| {
+        names.is_some_and(|rows| {
+            rows.iter().any(|row| {
+                row.pointer("/entity/value").and_then(Value::as_str) == Some(id)
+                    && row.get("name") == Some(name)
+            })
+        })
+    };
+    if matches!(kind(target), Some("edge" | "entity")) {
+        let exact: Vec<_> = members
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|id| {
+                if kind(target) == Some("edge") {
+                    payload(target).as_str() == Some(*id)
+                } else {
+                    named(id, payload(target))
+                }
+            })
+            .collect();
+        match exact.as_slice() {
+            [id] => return Ok(*id),
+            [] => {}
+            _ => return Err("its historical input topology is ambiguous".into()),
+        }
+    }
+    // Exact stored native names take precedence over geometric witnesses.
+    if kind(target) == Some("native") {
+        if let Some(native) = pick.get("native").filter(|name| !name.is_null()) {
+            let matches: Vec<_> = members
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|id| {
+                    names.is_some_and(|rows| {
+                        rows.iter().any(|row| {
+                            row.pointer("/entity/kind").and_then(Value::as_str) == Some("edge")
+                                && row.pointer("/entity/value").and_then(Value::as_str) == Some(*id)
+                                && row.get("native") == Some(native)
+                        })
+                    })
+                })
+                .collect();
+            match matches.as_slice() {
+                [id] => return Ok(*id),
+                [] => {}
+                _ => return Err("its historical input topology is ambiguous".into()),
+            }
+        }
     }
     if members.is_empty() {
         return Err("its selected edges are not in its historical input topology".into());
@@ -1631,6 +1755,12 @@ pub(super) fn resolve_blend_edge<'a>(
             candidates.push(id);
         }
     }
+    if candidates.is_empty()
+        && kind(target) == Some("native")
+        && pick.get("witness").is_none_or(Value::is_null)
+    {
+        return Err("its native or generated edge identity has no resolved source geometry, which is not supported yet; its edge pick has no resolved input edge or witness".into());
+    }
     match candidates.as_slice() {
         [id] => Ok(*id),
         [] if kind(target) == Some("native") => Err("its witness differs from the input edge endpoints, point, direction, or curve kind (or that geometry is missing)".into()),
@@ -1707,6 +1837,62 @@ fn blend_witness_matches(witness: &Value, sample: &Value) -> bool {
         && ((close(a, start) && close(b, end)) || (close(a, end) && close(b, start)))
 }
 
+/// Remove only typed operands whose documented meaning leaves the profile unchanged.
+/// Native maps have no universal default: never infer one from a false or zero value.
+pub(super) fn without_no_effect_options(operation: &Value) -> (Value, Vec<&'static str>) {
+    let mut result = operation.clone();
+    let mut ignored = Vec::new();
+    let name = kind(operation);
+    if !matches!(name, Some("extrude" | "revolve")) {
+        return (result, ignored);
+    }
+    let Some(data) = result.get_mut("value").and_then(Value::as_object_mut) else {
+        return (result, ignored);
+    };
+    if name == Some("extrude") && data.get("outside").and_then(literal) == Some(&Value::Bool(false))
+    {
+        data.remove("outside");
+        ignored.push("outside=false");
+    }
+    if data
+        .get("fit")
+        .and_then(Value::as_object)
+        .is_some_and(|fit| {
+            ["outer", "inner"]
+                .iter()
+                .all(|key| fit.get(*key).and_then(literal).and_then(Value::as_f64) == Some(0.0))
+                && fit.iter().all(|(key, value)| match key.as_str() {
+                    "outer" | "inner" => literal(value).and_then(Value::as_f64) == Some(0.0),
+                    // Join laws have no corners to join when neither loop is offset.
+                    "outer_join" | "inner_join" => true,
+                    _ => false,
+                })
+        })
+    {
+        data.remove("fit");
+        ignored.push("zero profile fit");
+    }
+    if name == Some("extrude")
+        && data
+            .get("draft")
+            .and_then(Value::as_object)
+            .is_some_and(|draft| {
+                ["start", "end"].iter().all(|key| {
+                    draft.get(*key).and_then(literal).and_then(Value::as_f64) == Some(0.0)
+                }) && draft.iter().all(|(key, value)| match key.as_str() {
+                    "start" | "end" => literal(value).and_then(Value::as_f64) == Some(0.0),
+                    "neutral" => matches!(value.as_str(), Some("origin" | "start")),
+                    "holes" => matches!(kind(value), Some("with_region" | "with_outer")),
+                    _ => false,
+                })
+            })
+    {
+        data.remove("draft");
+        ignored.push("zero draft");
+    }
+    (result, ignored)
+}
+
 #[cfg(test)]
 mod blend_tests {
     use super::*;
@@ -1764,6 +1950,81 @@ mod blend_tests {
         assert!(blend_edges(&native, "f", &[]).is_err());
         let current = json!({"at":{"kind":"current"},"picks":{"kind":"unread"}});
         assert!(blend_edges(&current, "f", &[]).is_err());
+    }
+
+    #[test]
+    fn exact_blend_names_do_not_bypass_recorded_resolution() {
+        let native = json!({"codec":"synthetic","value":{"kind":"text","value":"edge"}});
+        let state = json!({"edges":["synthetic:design:edge#a","synthetic:design:edge#b"],
+            "entity_names":[{"entity":{"kind":"edge","value":"synthetic:design:edge#a"},"native":native}]});
+        for target in [
+            json!({"kind":"native","value":{}}),
+            json!({"kind":"entity","value":{"kind":"generated","value":{"kind":"edge","feature":"synthetic:design:feature#1"}}}),
+        ] {
+            let mut pick = json!({"target":target,"native":native,"resolved":[
+                {"kind":"edge","value":"synthetic:design:edge#a"},
+                {"kind":"edge","value":"synthetic:design:edge#b"}]});
+            let _: cadmpeg_ir::design::selection::Picked =
+                serde_json::from_value(pick.clone()).unwrap();
+            assert!(
+                resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
+                    .unwrap_err()
+                    .contains("multiple edges")
+            );
+            pick["resolved"] = json!([{"kind":"edge","value":"synthetic:design:edge#b"}]);
+            assert_eq!(
+                resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+                "synthetic:design:edge#b"
+            );
+        }
+    }
+
+    #[test]
+    fn native_blend_names_resolve_only_one_input_edge() {
+        // Synthetic CADIR input-state names; no native CAD bytes are read.
+        let native = json!({"codec":"synthetic","value":{"kind":"text","value":"edge pick"}});
+        let pick = json!({"target":{"kind":"native","value":{}},"native":native});
+        for count in 0..=2 {
+            let rows: Vec<_> = ["a", "b"]
+                .into_iter()
+                .take(count)
+                .map(|id| json!({"entity":{"kind":"edge","value":id},"native":native}))
+                .collect();
+            let state = json!({"edges":["a","b"],"entity_names":rows});
+            let result = resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap());
+            match count {
+                1 => assert_eq!(result.unwrap(), "a"),
+                2 => assert!(result.unwrap_err().contains("ambiguous")),
+                _ => assert!(result.unwrap_err().contains("no resolved source geometry")),
+            }
+            let mut other_codec = pick.clone();
+            other_codec["native"]["codec"] = json!("other");
+            assert!(
+                resolve_blend_edge(&other_codec, &state, state["edges"].as_array().unwrap())
+                    .is_err()
+            );
+            assert!(resolve_blend_edge(&pick, &state, &[]).is_err());
+        }
+    }
+
+    #[test]
+    fn exact_native_name_precedes_ambiguous_geometric_witnesses() {
+        let native = json!({"codec":"synthetic","value":{"kind":"text","value":"edge"}});
+        let sample = |id| json!({"edge":id,"start":{"x":0.,"y":0.,"z":0.},"end":{"x":2.,"y":0.,"z":0.},"interior":{"x":1.,"y":0.,"z":0.}});
+        let a = sample("a");
+        let state = json!({"edges":["a","b"],"edge_geometry":[a,sample("b")],"entity_names":[{"entity":{"kind":"edge","value":"a"},"native":native}]});
+        let pick = json!({"target":{"kind":"native"},"native":native,"witness":{"endpoints":[a["start"],a["end"]],"point":a["interior"],"curves":[]}});
+        assert_eq!(
+            resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+            "a"
+        );
+        let mut unnamed = state.clone();
+        unnamed["entity_names"] = json!([]);
+        assert!(
+            resolve_blend_edge(&pick, &unnamed, unnamed["edges"].as_array().unwrap())
+                .unwrap_err()
+                .contains("ambiguous")
+        );
     }
 
     #[test]
@@ -1829,6 +2090,40 @@ mod blend_tests {
             &json!({"endpoints":witness["endpoints"]}),
             &sample
         ));
+    }
+
+    #[test]
+    fn bounded_blend_picks_survive_input_states_without_legacy_geometry() {
+        let face = |role| {
+            json!({"kind":"generated","value":{
+            "kind":"face","feature":"boss","role":{"kind":role}}})
+        };
+        let bounded = json!({"kind":"bounded","value":{
+            "faces":[face("start"),face("side")],"ends":[]}});
+        let pick = json!({"target":{"kind":"entity","value":bounded}});
+        let selection = json!({"at":{"kind":"input"},
+            "picks":{"kind":"named","value":[pick]}});
+        let mut state = json!({"id":"before","input_of":"blend","edges":["e"]});
+        for geometry in [Value::Null, json!([])] {
+            state["edge_geometry"] = geometry;
+            let projected = blend_edges(&selection, "blend", &[state.clone()]).unwrap();
+            assert_eq!(projected["kind"], "faces_edge");
+            assert_eq!(projected["value"]["edges"], json!([bounded["value"]]));
+        }
+        assert!(
+            blend_edges(&selection, "blend", &[state.clone(), state.clone()])
+                .unwrap_err()
+                .contains("ambiguous")
+        );
+        // Stored samples remain authoritative when available.
+        state["edge_geometry"] = json!([{"edge":"e"}]);
+        assert!(blend_edges(&selection, "blend", &[state]).is_err());
+        let mut pinned = selection.clone();
+        pinned["at"] = json!({"kind":"pinned","value":"earlier"});
+        assert!(blend_edges(&pinned, "blend", &[]).is_err());
+        let mut scoped = selection;
+        scoped["picks"]["value"][0]["domain"] = json!({});
+        assert!(blend_edges(&scoped, "blend", &[]).is_err());
     }
 
     #[test]
@@ -2303,9 +2598,14 @@ mod native_profile_tests {
         let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
             "target":{"kind":"native","value":{"codec":"synthetic","value":{
                 "kind":"text","value":original.to_string()}}}}]}});
-        assert_eq!(native_profile(&selection), Some(original));
+        assert_eq!(native_profile(&selection), Some(original.clone()));
         selection["at"]["kind"] = json!("output");
         assert!(native_profile(&selection).is_none());
+        // The design wire states the source's name beside the target.
+        let beside = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"synthetic","value":{"kind":"text","value":original.to_string()}}}]}});
+        assert_eq!(native_profile(&beside), Some(original));
     }
 
     #[test]
@@ -2488,7 +2788,7 @@ mod revolve_axis_boundary_tests {
                     &Binder::new(&Value::Null)
                 )
                 .unwrap_err()
-                .contains("does not close"));
+                .contains("is not uniquely closed"));
             }
         }
     }
@@ -2538,6 +2838,8 @@ mod profile_endpoint_point_tests {
                     if family == "extrude" {
                         operation.as_object_mut().unwrap().remove("axis");
                     }
+                    // A sweep without a stated extent is refused, so state one.
+                    operation["span"] = super::super::tests::blind(2.0);
                     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
                         "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
                             {"kind":"feature","value":feature_id(1)},{"kind":"feature","value":feature_id(2)}]}}],
@@ -2596,5 +2898,40 @@ mod chamfer_reference_tests {
                 "{error}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod curve_tests {
+    use super::*;
+
+    #[test]
+    fn refusals_name_the_typed_recipe_and_native_label() {
+        for family in [
+            "spline",
+            "helix",
+            "projection",
+            "intersection",
+            "bridge",
+            "text",
+            "constructed",
+            "corner",
+            "polygon",
+            "point",
+            "equation",
+            "combined",
+            "offset",
+            "smoothed",
+        ] {
+            let reason = curve_refusal(&json!({"definition":{"kind":family}}));
+            assert!(reason.contains(family), "{reason}");
+            assert!(reason.contains("not projected yet"), "{reason}");
+        }
+        for name in ["synthetic_composite", "synthetic_split_line"] {
+            let reason = curve_refusal(&json!({"definition":{"kind":"native","value":name}}));
+            assert!(reason.contains(name), "{reason}");
+            assert!(reason.contains("body topology"), "{reason}");
+        }
+        assert!(curve_refusal(&json!({})).contains("unstated"));
     }
 }

@@ -23,7 +23,7 @@ fn hole_sketch() -> (Value, Vec<Value>) {
         "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {},
             "resolved": {"origin": xyz([0.0, 0.0, 10.0]), "x_axis": xyz([1.0, 0.0, 0.0]),
                 "y_axis": xyz([0.0, 1.0, 0.0]), "z_axis": xyz([0.0, 0.0, 1.0])}},
-        "solve": {"status": "current"}, "native_options": {}, "source_settings": {}});
+        "solve": {"status": "current"}, "loops": [], "native_options": {}, "source_settings": {}});
     let entities = vec![
         json!({"id": "test:design:sketch-entity#21", "sketch": sketch_id(2),
             "definition": {"kind": "free", "value": {"kind": "point", "value": {"u": 5.0, "v": 5.0}}},

@@ -16,6 +16,8 @@ pub(crate) fn map(
     ctx: &mut Context,
     report: &mut Report,
 ) -> Result<Value, String> {
+    let normalized = datum_start(definition, ctx)?;
+    let definition = &normalized;
     let (position, direction, points) = placement(feature, definition, ctx)?;
     if definition.get("infer_target_body").and_then(Value::as_bool) == Some(true) {
         ctx.blends.push(super::face_profile::inferred_hole_body(
@@ -225,8 +227,76 @@ pub(crate) fn map(
             fields.insert("to".to_owned(), json!(to));
         }
     }
+    if through_all && out.pointer("/points/flip").and_then(Value::as_bool) == Some(true) {
+        report.push(
+            Severity::Info,
+            describe(feature),
+            "This hole points away from the material and changes nothing",
+        );
+    }
     if let Some(note) = thread_note {
         report.push(Severity::Degraded, describe(feature), note);
+    }
+    Ok(out)
+}
+
+/// A datum supplies the start plane only when no entry face was selected.
+fn datum_start(definition: &Value, ctx: &Context) -> Result<Value, String> {
+    let mut out = definition.clone();
+    let is_datum = |value: &Value| value.get("kind").and_then(Value::as_str) == Some("datum");
+    if definition
+        .get("face")
+        .is_some_and(|face| !face.is_null() && !is_datum(face))
+    {
+        return Ok(out);
+    }
+    let Some(target) = definition
+        .get("start")
+        .or_else(|| definition.get("face"))
+        .map(|start| start.get("target").unwrap_or(start))
+        .filter(|start| is_datum(start))
+    else {
+        return Ok(out);
+    };
+    let target = target.get("value").unwrap_or(target);
+    if target.get("part").is_some_and(|part| !part.is_null()) {
+        return Err("a hole started from a datum in another part is not supported yet".to_owned());
+    }
+    let frame = target
+        .get("feature")
+        .and_then(Value::as_str)
+        .and_then(|id| ctx.planes.get(id))
+        .ok_or("its hole start datum is not an earlier resolved plane")?;
+    if let Some(fields) = out.as_object_mut() {
+        fields.remove("face");
+    }
+    let placements = out.get_mut("placements").and_then(Value::as_array_mut)
+        .filter(|placements| !placements.is_empty() && placements.len() <= 4096)
+        .ok_or("a hole started from a datum needs resolved spatial placements; not supported yet for sketch locations")?;
+    for placement in placements {
+        if placement.get("kind").and_then(Value::as_str) != Some("directed") {
+            return Err("a hole started from a datum needs a directed placement; not supported yet for this placement".to_owned());
+        }
+        let position = v3(placement.get("position")).ok_or("its position is not given")?;
+        let direction = v3(placement.get("direction"))
+            .and_then(unit)
+            .ok_or("its direction is zero")?;
+        let cos = dot(direction, frame.normal);
+        if cos.abs() < 1e-9 {
+            return Err("its hole direction is parallel to its start datum".to_owned());
+        }
+        let position = add(
+            position,
+            direction,
+            dot(sub(frame.origin, position), frame.normal) / cos,
+        );
+        if !position.iter().all(|coordinate| coordinate.is_finite()) {
+            return Err("its hole start datum intersection cannot be resolved".to_owned());
+        }
+        if let Some(fields) = placement.as_object_mut() {
+            let [x, y, z] = position;
+            fields.insert("position".to_owned(), json!({"x": x, "y": y, "z": z}));
+        }
     }
     Ok(out)
 }
@@ -556,7 +626,23 @@ fn placement(
                     return Ok((position, direction, None));
                 }
                 if definition.get("face").is_some_and(|face| !face.is_null()) {
-                    let mut face = entry_face(feature, definition.get("face"), ctx)?;
+                    let mut face = match entry_face(feature, definition.get("face"), ctx) {
+                        Ok(face) => face,
+                        Err(reason) => {
+                            let (point, normal) =
+                                super::faces::start_plane(ctx, feature, definition.get("face"))
+                                    .map_err(|_| reason)?;
+                            if dot(sub(position, point), normal).abs() > 1e-7
+                                || dot(direction, normal) >= 0.0
+                            {
+                                return Err(
+                                    "its placement does not drill into its start face plane"
+                                        .to_owned(),
+                                );
+                            }
+                            return Ok((position, direction, None));
+                        }
+                    };
                     if dot(sub(position, face.point), face.normal).abs() > 1e-7
                         || !face.contains(position)
                         || (face.entry.is_none() && dot(direction, face.normal) >= 0.0)
@@ -565,6 +651,38 @@ fn placement(
                     }
                     if let Some(entry) = face.entry.take() {
                         ctx.blends.push(entry.pending_at(direction, true, position));
+                    }
+                }
+                // A single spatial hole is loaded through SolidCraft's legacy Single
+                // placement, which mirrors an outward direction into the body. Use the
+                // sketch-point side control when the preceding body proves this is a no-op.
+                if definition.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
+                    && crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version)
+                {
+                    let normal = direction.map(|c| -c);
+                    let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+                        .into_iter()
+                        .min_by(|a, b| dot(*a, normal).abs().total_cmp(&dot(*b, normal).abs()))
+                        .ok_or("its direction is zero")?;
+                    let x = unit(cross(helper, normal)).ok_or("its direction is zero")?;
+                    let y = unit(cross(normal, x)).ok_or("its direction is zero")?;
+                    let entities = [json!({"id": "location", "construction": false,
+                        "geometry": {"kind": "point", "position": {"u": 0.0, "v": 0.0}}})];
+                    let (_, mapped) =
+                        synthesized(0, "Hole locations", (position, x, y), &entities)?;
+                    if material_side(feature, &mapped, ctx)
+                        .is_some_and(|toward| dot(direction, toward) < -1e-9)
+                    {
+                        let id = ctx.id();
+                        let (sketch, mapped) =
+                            synthesized(id, "Hole locations", (position, x, y), &entities)?;
+                        let ids: Vec<_> = mapped.points.iter().skip(1).map(|(id, _)| id).collect();
+                        ctx.extra.push(sketch);
+                        return Ok((
+                            position,
+                            direction,
+                            Some(json!({"sketch": id, "ids": ids, "flip": true})),
+                        ));
                     }
                 }
                 Ok((position, direction, None))
@@ -829,7 +947,9 @@ fn material_side(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<V3> 
     const NEAR: f64 = 1e-7;
     let ordinal = feature.get("ordinal").and_then(Value::as_u64)?;
     let mut earlier = ctx.arena("features").iter().filter(|row| {
-        super::operation_kind(row) != Some("sketch")
+        // Reference geometry makes no body: an Inventor part lists its three origin planes first.
+        super::operation_kind(row)
+            .is_none_or(|kind| kind != "sketch" && !kind.starts_with("datum_"))
             && row
                 .get("ordinal")
                 .and_then(Value::as_u64)
@@ -995,7 +1115,9 @@ fn round_face(
         return Ok(None);
     };
     let value = selection.get("value").unwrap_or(&Value::Null);
-    if super::face_profile::planar_normal(feature, value, ctx).is_ok() {
+    if super::faces::historical_surface(ctx, feature, Some(value)) == Some("plane")
+        || super::face_profile::planar_normal(feature, value, ctx).is_ok()
+    {
         return Ok(None);
     }
     let (origin, axis, radius, (low, high)) =
@@ -1670,6 +1792,39 @@ mod tests {
     }
 
     #[test]
+    fn datum_start_projects_onto_the_plane_and_keeps_face_precedence() {
+        let model = json!({});
+        let mut ctx = Context::testing(&model);
+        ctx.planes.insert(
+            "plane".to_owned(),
+            super::super::datum::Frame {
+                origin: [0.0, 0.0, 13.0],
+                normal: [0.0, 0.0, 1.0],
+                x: [1.0, 0.0, 0.0],
+            },
+        );
+        let mut definition = hole(json!({
+            "start":{"kind":"datum", "feature":"plane", "part":null},
+            "placements":[{"kind":"directed", "position":{"x":3.0,"y":4.0,"z":10.0}, "direction":{"x":0.0,"y":0.0,"z":-1.0}}]
+        }));
+        let mapped = map(
+            &json!({"name":"Hole"}),
+            &definition,
+            &mut ctx,
+            &mut Report::default(),
+        )
+        .unwrap();
+        assert_eq!(mapped["position"], json!([3.0, 4.0, 13.0]));
+        assert_eq!(mapped["direction"], json!([0.0, 0.0, -1.0]));
+        definition["start"]["feature"] = json!("missing");
+        assert!(datum_start(&definition, &ctx)
+            .unwrap_err()
+            .contains("start datum"));
+        definition["face"] = json!({"kind":"faces", "value":["entry"]});
+        assert_eq!(datum_start(&definition, &ctx).unwrap(), definition);
+    }
+
+    #[test]
     fn missing_source_facts_do_not_become_through_all_holes() {
         assert_eq!(
             mapped(&hole(json!({"extent": null}))).unwrap_err(),
@@ -1699,13 +1854,17 @@ mod tests {
 
     /// `mapped`, after a 10 mm box from the origin: its top face is the sketch's plane.
     fn mapped_on_box(definition: &Value) -> Value {
+        mapped_on(definition, &json!({"kind": "sketch", "value": {}}))
+    }
+
+    /// The hole mapped after a 10 mm box and one other earlier operation.
+    fn mapped_on(definition: &Value, other: &Value) -> Value {
         let model = json!({"features": [
             {"id": "box", "ordinal": 0, "definition": {"kind": "operation", "value": {
                 "kind": "block", "value": {"op": "new_body", "dimensions": [10.0, 10.0, 10.0],
                     "placement": [[1.0, 0.0, 0.0, 0.0], [0.0, 1.0, 0.0, 0.0],
                                   [0.0, 0.0, 1.0, 0.0]]}}}},
-            {"id": "other", "ordinal": 1, "definition": {"kind": "operation", "value": {
-                "kind": "sketch", "value": {}}}},
+            {"id": "other", "ordinal": 1, "definition": {"kind": "operation", "value": other}},
         ]});
         let mut ctx = Context::testing(&model);
         // The outward forms need SolidCraft 0.54.0; never depend on the test machine's default.
@@ -1731,6 +1890,41 @@ mod tests {
             out["points"],
             json!({"sketch": 7, "ids": ["p1"], "flip": true})
         );
+    }
+
+    #[test]
+    fn a_directed_through_all_hole_preserves_the_open_side() {
+        for (z, outward) in [(1.0, true), (-1.0, false)] {
+            let directed = hole(json!({"placements": [{"kind": "directed",
+                "position": {"x": 3.0, "y": 4.0, "z": 10.0},
+                "direction": {"x": 0.0, "y": 0.0, "z": z}}]}));
+            let out = mapped_on_box(&directed);
+            assert_eq!(out["direction"], json!([0.0, 0.0, z]));
+            if outward {
+                assert_eq!(out["points"]["flip"], true);
+            } else {
+                assert!(out.get("points").is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn reference_geometry_before_a_hole_does_not_hide_the_open_side() {
+        let directed = hole(json!({"placements": [{"kind": "directed",
+            "position": {"x": 3.0, "y": 4.0, "z": 10.0},
+            "direction": {"x": 0.0, "y": 0.0, "z": 1.0}}]}));
+        for kind in [
+            "datum_plane",
+            "datum_principal_plane",
+            "datum_axis",
+            "datum_point",
+        ] {
+            let out = mapped_on(&directed, &json!({"kind": kind, "value": {}}));
+            assert_eq!(out["points"]["flip"], true, "{kind}");
+        }
+        // Any other operation could change the body, so nothing is proven after one.
+        let out = mapped_on(&directed, &json!({"kind": "fillet", "value": {}}));
+        assert!(out.get("points").is_none());
     }
 
     #[test]
