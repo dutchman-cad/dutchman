@@ -90,9 +90,14 @@ impl KeyedQuery for Harness<'_, App> {
 mod loss_fixture;
 
 fn catalog_text(key: &str) -> String {
-    let english: serde_json::Value = serde_json::from_str(include_str!("../locales/en.json")).unwrap();
-    if matches!(std::env::var("DUTCHMAN_LANGUAGE").as_deref(), Ok("de" | "de-DE")) {
-        let german: serde_json::Value = serde_json::from_str(include_str!("../locales/de.json")).unwrap();
+    let english: serde_json::Value =
+        serde_json::from_str(include_str!("../locales/en.json")).unwrap();
+    if matches!(
+        std::env::var("DUTCHMAN_LANGUAGE").as_deref(),
+        Ok("de" | "de-DE")
+    ) {
+        let german: serde_json::Value =
+            serde_json::from_str(include_str!("../locales/de.json")).unwrap();
         german[key]["text"].as_str().unwrap().to_owned()
     } else {
         english[key].as_str().unwrap().to_owned()
@@ -1028,9 +1033,7 @@ fn failed_card(name: &str, bytes: usize, width: f32) -> (Harness<'static, App>, 
 const CLOUD: &str = dutchman_gui::report_panel::CLOUD_REPORT_BUTTON;
 
 fn open_more(harness: &mut Harness<'static, App>) {
-    harness
-        .get_by_key("report_panel.more")
-        .click_accesskit();
+    harness.get_by_key("report_panel.more").click_accesskit();
     harness.run_steps(8);
 }
 
@@ -1680,7 +1683,9 @@ fn screenshots() {
         harness
             .state_mut()
             .set_out_dir(work.path().join(format!("Converted-{name}")));
-        harness.state_mut().preview_unfinished_run(unfinished.clone());
+        harness
+            .state_mut()
+            .preview_unfinished_run(unfinished.clone());
         harness.run_steps(8);
         harness.get_by_key("ui.audit_3");
         shot(
@@ -2633,7 +2638,9 @@ mod consent_e2e {
         if capture_walkthrough {
             walkthrough(&mut harness, "01-failed-card");
         }
-        harness.get_by_key("report_panel.cloud_report").click_accesskit();
+        harness
+            .get_by_key("report_panel.cloud_report")
+            .click_accesskit();
         harness.run_steps(8);
         harness
             .get_by_key("report_consent.send_file_privately")
@@ -2647,7 +2654,9 @@ mod consent_e2e {
         if capture_walkthrough {
             walkthrough(&mut harness, "02-private-send-card");
         }
-        harness.get_by_key("report_panel.cloud_report").click_accesskit();
+        harness
+            .get_by_key("report_panel.cloud_report")
+            .click_accesskit();
         harness.run_steps(8);
         assert!(harness.query_by_key("report_consent.title").is_some());
         assert!(harness.query_by_label(SENT).is_none());
@@ -2757,7 +2766,9 @@ mod consent_e2e {
             });
         harness.run_steps(8);
         open_more(&mut harness);
-        harness.get_by_key("report_panel.cloud_report").click_accesskit();
+        harness
+            .get_by_key("report_panel.cloud_report")
+            .click_accesskit();
         harness.run_steps(8);
         harness
             .get_by_key("report_consent.summary_only")
@@ -3145,7 +3156,9 @@ fn run_log_buttons_share_the_batch_log_and_review_names_it() {
     );
     assert!(log.is_file()); // Explicit paths remain exactly as supplied, even result-like names.
     open_more(&mut harness);
-    harness.get_by_key("report_panel.cloud_report").click_accesskit();
+    harness
+        .get_by_key("report_panel.cloud_report")
+        .click_accesskit();
     harness.run_steps(8);
     // The review, in the panel, names the same log as the two cards.
     harness.get_by_label(dutchman_gui::report_consent::REVIEW_TITLE);
@@ -3260,7 +3273,6 @@ fn ai_result_card_at(
 fn ai_result_card(theme: ThemePreference) -> (Harness<'static, App>, tempfile::TempDir) {
     ai_result_card_at(theme, 1100.0)
 }
-
 
 fn copied_texts(harness: &Harness<'static, App>) -> Vec<String> {
     harness
@@ -5257,7 +5269,9 @@ fn solidcraft_window_screenshots() {
         for text in texts {
             let rect = match *text {
                 "SolidCraft not found." => h.get_by_key("solidcraft_panel.missing").rect(),
-                "Looked in:\n• SOLIDCRAFT_CLI: not set" => h.get_by_key("solidcraft.search_places").rect(),
+                "Looked in:\n• SOLIDCRAFT_CLI: not set" => {
+                    h.get_by_key("solidcraft.search_places").rect()
+                }
                 _ => h.get_by_label_contains(text).rect(),
             };
             assert!(
@@ -5332,13 +5346,9 @@ fn update_dialog_screenshots() {
             );
         }
         match state {
-            "checking" => assert!(harness
-                .query_by_key("update_window.checking")
-                .is_some()),
+            "checking" => assert!(harness.query_by_key("update_window.checking").is_some()),
             "available" => {
-                assert!(harness
-                    .query_by_key("update_window.available")
-                    .is_some());
+                assert!(harness.query_by_key("update_window.available").is_some());
                 assert!(harness.query_by_label_contains("What's new").is_some());
             }
             _ => assert!(harness.query_by_key("report_consent.retry").is_some()),
@@ -5435,9 +5445,7 @@ fn update_unreachable_screenshots() {
             });
         harness.state_mut().updater.preview_download_unreachable();
         harness.run_steps(8);
-        assert!(harness
-            .query_by_key("update_window.available")
-            .is_some());
+        assert!(harness.query_by_key("update_window.available").is_some());
         assert!(harness.query_by_key("fusion_window.try_again").is_some());
         assert!(harness
             .query_by_key("update_window.download_manually")
@@ -7842,10 +7850,7 @@ fn converted_pair_named(
 /// Waits until the window has looked at the output folder, and shows the list's heading.
 fn wait_for_sync_list(harness: &mut Harness<'static, App>) {
     let started = Instant::now();
-    while harness
-        .query_by_key("ui.helper_11")
-        .is_none()
-    {
+    while harness.query_by_key("ui.helper_11").is_none() {
         assert!(
             started.elapsed() < Duration::from_secs(30),
             "the list did not appear"
@@ -8016,9 +8021,7 @@ fn the_list_looks_again_when_the_output_folder_changes() {
     harness.state_mut().set_out_dir(elsewhere);
     harness.run_steps(20);
     // No designs there: the list is gone, not stale.
-    assert!(harness
-        .query_by_key("ui.helper_11")
-        .is_none());
+    assert!(harness.query_by_key("ui.helper_11").is_none());
     harness.state_mut().set_out_dir(dir.path().join("out"));
     wait_for_sync_list(&mut harness);
     assert!(harness.query_by_label("Source changed").is_some());
@@ -8317,10 +8320,15 @@ fn cloud_report_button_is_disabled_while_the_file_is_converting() {
             progress: None,
         });
     harness.run_steps(8);
-    assert!(harness.get_by_key("report_panel.cloud_report").accesskit_node().is_disabled());
+    assert!(harness
+        .get_by_key("report_panel.cloud_report")
+        .accesskit_node()
+        .is_disabled());
     harness.get_by_label(dutchman_gui::report_panel::CLOUD_REPORT_WAIT);
     // Clicking a disabled button opens nothing.
-    harness.get_by_key("report_panel.cloud_report").click_accesskit();
+    harness
+        .get_by_key("report_panel.cloud_report")
+        .click_accesskit();
     harness.run_steps(8);
     assert!(harness
         .query_by_label(dutchman_gui::report_consent::REVIEW_TITLE)
@@ -8335,7 +8343,9 @@ fn cloud_report_button_opens_the_review_screen_without_opening_more() {
     assert!(harness
         .query_by_label(dutchman_gui::report_consent::REVIEW_TITLE)
         .is_none());
-    harness.get_by_key("report_panel.cloud_report").click_accesskit();
+    harness
+        .get_by_key("report_panel.cloud_report")
+        .click_accesskit();
     harness.run_steps(8);
     harness.get_by_label(dutchman_gui::report_consent::REVIEW_TITLE);
     harness.get_by_key("report_consent.summary_only");
@@ -8405,7 +8415,9 @@ fn step_cards_screenshots() {
                 }
                 harness.run_steps(8);
                 harness.run_steps(8);
-                harness.get_by_key("report_panel.cloud_report").scroll_to_me();
+                harness
+                    .get_by_key("report_panel.cloud_report")
+                    .scroll_to_me();
                 harness.run_steps(8);
                 let invite = harness.get_by_key("report.step.join").rect().top();
                 let dm = harness.get_by_key("report.step.dm").rect().top();
@@ -8471,7 +8483,9 @@ fn report_buttons_screenshots() {
             name,
             "Top of the left column: Designs and Output folder at their natural height.",
         );
-        harness.get_by_key("report_panel.cloud_report").scroll_to_me();
+        harness
+            .get_by_key("report_panel.cloud_report")
+            .scroll_to_me();
         harness.run_steps(8);
         shot(
             &mut harness,
@@ -8503,7 +8517,9 @@ fn report_buttons_screenshots() {
                 progress: None,
             });
         harness.run_steps(8);
-        harness.get_by_key("report_panel.cloud_report").scroll_to_me();
+        harness
+            .get_by_key("report_panel.cloud_report")
+            .scroll_to_me();
         harness.run_steps(8);
         shot(
             &mut harness,
@@ -9800,7 +9816,17 @@ fn dropzone_screenshots() {
             "the fixed SolidCraft preview should be visible"
         );
         assert!(h
-            .query_by_label(&catalog_text("drop_zone.boards").replace("{programs}", if matches!(std::env::var("DUTCHMAN_LANGUAGE").as_deref(), Ok("de" | "de-DE")) { "Altium, KiCad, tscircuit und Gerber" } else { "Altium, KiCad, tscircuit and Gerber" }))
+            .query_by_label(&catalog_text("drop_zone.boards").replace(
+                "{programs}",
+                if matches!(
+                    std::env::var("DUTCHMAN_LANGUAGE").as_deref(),
+                    Ok("de" | "de-DE")
+                ) {
+                    "Altium, KiCad, tscircuit und Gerber"
+                } else {
+                    "Altium, KiCad, tscircuit and Gerber"
+                }
+            ))
             .is_some());
         h.render()
             .unwrap()

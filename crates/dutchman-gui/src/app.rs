@@ -5695,11 +5695,8 @@ impl App {
             ui.horizontal(|ui| {
                 ui.label(file_name(&row.input));
                 if let Some(output) = &row.output {
-                    if crate::ui_key::tag(
-                        ui.button(text(locale, Text::BatchOpen)),
-                        "batch.open",
-                    )
-                    .clicked()
+                    if crate::ui_key::tag(ui.button(text(locale, Text::BatchOpen)), "batch.open")
+                        .clicked()
                     {
                         open = Some(output.clone());
                     }
