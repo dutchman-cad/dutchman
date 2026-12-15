@@ -293,7 +293,10 @@ fn generated_flange_edge_targets_still_require_their_own_input_state() {
     );
     value["kind"]["value"]["edges"]["picks"]["value"][1]["resolved"][0]["value"] =
         json!("test:geometry:edge#final-edge");
-    assert!(project_row(&value).unwrap_err().contains("do not belong"));
+    // The refusal names the one selected edge ("does not belong").
+    assert!(project_row(&value)
+        .unwrap_err()
+        .contains("does not belong to its input body"));
     value["kind"]["value"]["edges"]["picks"]["value"][1]["resolved"][0]["value"] =
         json!("test:geometry:edge#edge-a");
     assert!(project_row(&value).unwrap_err().contains("repeated"));

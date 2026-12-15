@@ -576,18 +576,16 @@ fn native_profile(selection: &Value) -> Option<Value> {
         return None;
     }
     let pick = picks.first()?;
-    if pick.as_object()?.len() != 1 {
+    // Only the target and the source's name for it: resolved identities, contexts and
+    // domains are other operands, which a bare native profile would lose.
+    if pick
+        .as_object()?
+        .keys()
+        .any(|key| !matches!(key.as_str(), "target" | "native"))
+    {
         return None;
     }
-    let target = pick.get("target")?;
-    if kind(target) != Some("native") {
-        return None;
-    }
-    let name = payload(target).get("value")?;
-    if kind(name) != Some("text") {
-        return None;
-    }
-    let text = payload(name).as_str()?;
+    let text = super::json::native_pick_text(pick)?;
     // Some readers retain the complete historical operand in a native pick.
     // Keep its stored state and fallback names rather than substituting input topology.
     if text.len() <= 100_000 {
@@ -2303,9 +2301,14 @@ mod native_profile_tests {
         let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
             "target":{"kind":"native","value":{"codec":"synthetic","value":{
                 "kind":"text","value":original.to_string()}}}}]}});
-        assert_eq!(native_profile(&selection), Some(original));
+        assert_eq!(native_profile(&selection), Some(original.clone()));
         selection["at"]["kind"] = json!("output");
         assert!(native_profile(&selection).is_none());
+        // The design wire states the source's name beside the target.
+        let beside = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"native","value":{}},
+            "native":{"codec":"synthetic","value":{"kind":"text","value":original.to_string()}}}]}});
+        assert_eq!(native_profile(&beside), Some(original));
     }
 
     #[test]
@@ -2538,6 +2541,8 @@ mod profile_endpoint_point_tests {
                     if family == "extrude" {
                         operation.as_object_mut().unwrap().remove("axis");
                     }
+                    // A sweep without a stated extent is refused, so state one.
+                    operation["span"] = super::super::tests::blind(2.0);
                     let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
                         "containers":[{"kind":"ordered","value":{"id":"root","kind":"timeline","members":[
                             {"kind":"feature","value":feature_id(1)},{"kind":"feature","value":feature_id(2)}]}}],

@@ -50,7 +50,8 @@ fn frame(origin: [f64; 3], normal: [f64; 3], x: [f64; 3]) -> Value {
 pub(crate) fn square_sketch(n: u32, owner: u32) -> (Value, Vec<Value>) {
     let sketch = json!({"id": sketch_id(n), "owner": feature_id(owner), "name": format!("Sketch {n}"),
         "plane": frame([0.0; 3], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
-        "solve": {"status": "current"}, "native_options": {}, "source_settings": {}});
+        // The design wire requires the loop arena; picks state their boundaries themselves.
+        "loops": [], "solve": {"status": "current"}, "native_options": {}, "source_settings": {}});
     let corners = [[0.0, 0.0], [10.0, 0.0], [10.0, 10.0], [0.0, 10.0]];
     let entities = (0..4)
         .map(|k| {
@@ -270,7 +271,8 @@ fn a_sketch_and_a_blind_extrude_become_two_rows_in_order() {
 
 #[test]
 fn symmetric_measure_spellings_preserve_the_resolved_total() {
-    for (measure, amount) in [("whole", 8.0), ("half", 4.0)] {
+    // The design wire spells the two measures `total` and `per_side` only.
+    for (measure, amount) in [("total", 8.0), ("per_side", 4.0)] {
         let mut ir = block(Some(json!({
             "kind":"symmetric", "measure":measure, "amount":lit(json!(amount))
         })));
@@ -834,7 +836,8 @@ fn only_a_group_of_sketches_inside_a_timeline_is_projected() {
     let mut report = Report::default();
     let (rows, projected) = super::project_design(
         &design_only(
-            vec![feature(1, "History", native("unknown"))],
+            // Native kinds require the codec:name spelling in the design wire.
+            vec![feature(1, "History", native("test:unknown"))],
             Vec::new(),
             None,
         ),
@@ -1250,7 +1253,7 @@ fn an_unordered_group_at_the_root_projects_its_features_in_listed_order() {
 }
 
 #[test]
-fn an_unordered_group_that_is_not_the_root_is_still_declined() {
+fn an_unordered_group_that_is_not_the_root_refuses_its_dependent_members() {
     let ir = design_only(vec![feature(1, "First", native("test:a"))], vec![], None);
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["containers"] = json!([
@@ -1261,8 +1264,15 @@ fn an_unordered_group_that_is_not_the_root_is_still_declined() {
             "members": [{"kind": "feature", "value": feature_id(1)}]}}]);
     let mut ir = crate::ir_wire::from_str(&wire.to_string()).unwrap();
     let mut report = Report::default();
-    assert!(project(&mut ir, &mut report).is_none());
-    assert!(codes(&report).contains(&CODE_DECLINED.to_owned()));
+    // The history is no longer declined whole: the group's members are refused by name and
+    // whatever precedes them is kept.
+    let written = project(&mut ir, &mut report).unwrap();
+    assert_eq!((written.features, written.unprojected), (1, 1));
+    assert!(!codes(&report).contains(&CODE_DECLINED.to_owned()));
+    assert!(report
+        .losses()
+        .iter()
+        .any(|loss| loss.detail.contains("unordered group")));
 }
 const OTHER_SCOPE: &str = "test:design:product-definition#2";
 
@@ -2550,10 +2560,6 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
     for (style, reason) in [
         (None, "its resolved historical input topology is missing"),
         (
-            Some(Value::Null),
-            "its resolved historical input topology is missing",
-        ),
-        (
             Some(json!({"kind":"rolling_ball"})),
             "its resolved historical input topology is missing",
         ),
@@ -2566,17 +2572,23 @@ fn fillet_corner_styles_reach_edge_resolution_through_full_projection() {
             "its corner style is not supported yet",
         ),
     ] {
+        // Typed sets, with the corner style among the shared controls. An absent style is
+        // omitted: the wire has no null spelling for it.
         let mut operands = json!({
-            "groups": [{
+            "sets": [{
+                "kind": "edges",
                 "edges": {"at":{"kind":"input"},"picks":{"kind":"named","value":[
-                    {"target":{"kind":"edge","value":"test:geometry:edge#1"}}
+                    {"target":{"kind":"entity","value":{"kind":"generated","value":{
+                        "kind":"edge","feature":feature_id(1)}}}}
                 ]}},
-                "radius": {"kind":"constant","radius":lit(json!(2.0))}
+                "section": {"size":{"kind":"radius","value":lit(json!(2.0))}},
+                "hold": [null, null]
             }],
+            "controls": {"corners":[],"limits":[],"transitions":[]},
             "native_options":{}, "source_settings":{}
         });
         if let Some(style) = style {
-            operands["corner_style"] = style;
+            operands["controls"]["corner_style"] = style;
         }
         let ir = design_only(
             vec![feature(

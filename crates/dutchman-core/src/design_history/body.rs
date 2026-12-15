@@ -472,8 +472,15 @@ fn named_with_resolved_native(
     let mut out = Vec::new();
     let mut seen = BTreeSet::new();
     for pick in picks {
-        super::ops::refuse_stated(pick, &["target", "resolved"], &[])?;
         let target = pick.get("target").ok_or("its body target is missing")?;
+        // A native target's source name sits beside it. It is provenance: the resolved
+        // identity alone binds the body.
+        let known: &[&str] = if allow_native && kind(target) == Some("native") {
+            &["target", "resolved", "native"]
+        } else {
+            &["target", "resolved"]
+        };
+        super::ops::refuse_stated(pick, known, &[])?;
         if kind(target) == Some("native") && !(allow_native && pick.get("resolved").is_some()) {
             return Err(format!(
                 "a native {expected} reference is not supported yet"

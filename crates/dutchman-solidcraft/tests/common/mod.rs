@@ -86,6 +86,7 @@ pub fn sketch_on(
     json!({"id": sketch_id(n), "owner": feature_id(owner), "name": name,
         "plane": {"kind": "placed", "inputs": [], "after": [], "resolved_in": {},
             "resolved": {"origin": xyz(origin), "x_axis": xyz(x), "y_axis": xyz(y), "z_axis": xyz(normal)}},
+        "loops": [],
         "solve": {"status": "current"}, "native_options": {}, "source_settings": {}})
 }
 
