@@ -702,3 +702,58 @@ mod missing_first_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod print_tests {
+    #[test]
+    fn html_print_styles_hide_controls_and_keep_table_rows_together() {
+        let template = include_str!("../templates/base.html");
+        let style = template
+            .split_once("<style>")
+            .unwrap()
+            .1
+            .split_once("</style>")
+            .unwrap()
+            .0;
+        let print = style.split_once("@media print {").unwrap().1;
+        // Balance braces so screen rules cannot satisfy these assertions.
+        let mut depth = 1;
+        let end = print
+            .char_indices()
+            .find_map(|(index, ch)| {
+                match ch {
+                    '{' => depth += 1,
+                    '}' => depth -= 1,
+                    _ => {}
+                }
+                (depth == 0).then_some(index)
+            })
+            .unwrap();
+        let rules: Vec<_> = print[..end]
+            .split('}')
+            .filter_map(|rule| rule.split_once('{'))
+            .collect();
+        for selector in [
+            "button",
+            "input",
+            "select",
+            "textarea",
+            "a.button",
+            ".download",
+            ".summary a",
+        ] {
+            assert!(
+                rules.iter().any(|(selectors, declarations)| {
+                    selectors.split(',').any(|s| s.trim() == selector)
+                        && declarations.contains("display: none !important;")
+                }),
+                "Print styles must hide {selector}"
+            );
+        }
+        assert!(rules.iter().any(|(selectors, declarations)| {
+            selectors.trim() == "tr"
+                && declarations.contains("break-inside: avoid;")
+                && declarations.contains("page-break-inside: avoid;")
+        }));
+    }
+}
