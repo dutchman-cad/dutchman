@@ -461,3 +461,80 @@ fn blend_input_refuses_ambiguous_boundaries_and_future_pins() {
     future["design"]["evaluations"][0]["scope"] = json!("test:design:product-definition#2");
     assert_eq!(projected_blend(future)["kind"], "native");
 }
+
+#[test]
+fn every_input_topology_consumer_requests_the_recorded_previous_state() {
+    // Synthetic CADIR supplies the same recorded cube to each consumer. Operation
+    // payloads are irrelevant to admission, so vary only the projected kind here.
+    let ir = history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+    for kind in [
+        "datum",
+        "extrude",
+        "sweep",
+        "loft",
+        "revolve",
+        "hole",
+        "fillet",
+        "chamfer",
+        "shell",
+        "draft",
+        "offset",
+        "sheet_metal",
+        "move_faces",
+        "delete_faces",
+        "replace_faces",
+        "split",
+        "pattern",
+    ] {
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["definition"]["operation"]["kind"] = json!(kind);
+        let plan = crate::design_history::Plan::new(&wire["design"]).unwrap();
+        assert!(plan.reads_input_topology(&feature_id(2)), "{kind}");
+        let index = super::StateIndex::new(&ir);
+        let input = if kind == "pattern" {
+            index.input_bodies(&feature_id(2))
+        } else {
+            index.input_topology(&feature_id(2))
+        }
+        .unwrap();
+        assert_eq!(input["bodies"], json!(["synthetic:earlier:body#0"]), "{kind}");
+    }
+}
+
+#[test]
+fn replace_faces_uses_the_previous_recorded_state_and_refuses_two_candidates() {
+    for ambiguous in [false, true] {
+        let mut ir = history(|earlier, nothing| {
+            let mut evaluations = vec![state(1, 1, earlier), state(2, 2, nothing)];
+            if ambiguous {
+                evaluations.push(state(3, 1, earlier));
+            }
+            evaluations
+        });
+        let unambiguous =
+            history(|earlier, nothing| vec![state(1, 1, earlier), state(2, 2, nothing)]);
+        let face = input_topology(&unambiguous, &feature_id(2)).unwrap()["faces"][0].clone();
+        let faces = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{
+            "target":{"kind":"face","value":face}
+        }]}});
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["design"]["features"][1]["definition"]["operation"] = json!({
+            "kind":"replace_faces","value":{"faces":faces,"replacement":faces}
+        });
+        ir = crate::ir_wire::from_value(wire).unwrap();
+        let mut report = crate::Report::default();
+        let (rows, _) = crate::design_history::project(&ir, &mut report).unwrap();
+        let inputs = rows["feature_input_topologies"].as_array().unwrap();
+        assert_eq!(inputs.len(), usize::from(!ambiguous), "{rows}");
+        let mut plan =
+            crate::design_history::Plan::new(&crate::ir_wire::to_value(&ir).unwrap()["design"])
+                .unwrap();
+        plan.input_topologies = inputs.clone();
+        let result = crate::design_history::body::historical(Some(&faces), &feature_id(2), &plan);
+        if ambiguous {
+            assert_eq!(result.unwrap_err(), "its input topology is missing");
+        } else {
+            assert_eq!(result.unwrap()["value"]["faces"], json!([face]));
+        }
+    }
+}

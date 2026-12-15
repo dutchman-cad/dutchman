@@ -687,6 +687,7 @@ impl Plan {
                         | "sheet_metal"
                         | "move_faces"
                         | "delete_faces"
+                        | "replace_faces"
                         | "split"
                         | "pattern"
                 )

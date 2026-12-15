@@ -1872,3 +1872,7 @@ geometry still require the existing source-body confirmation.
 
 Native body operand limits and diagnostic scripts are described in
 [native body operands](native-body-reference.md).
+
+Replace-face history can use the recorded input state after the preceding feature
+for both its replaced faces and replacement faces. Missing or ambiguous recorded
+states still stop editable history with the named reason.
