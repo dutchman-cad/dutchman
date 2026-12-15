@@ -1068,11 +1068,9 @@ back to the feature that made it. Every writer with one result body must name th
 same way, or the history stops there. A writer whose result holds several bodies, such as a
 Split, gives the slot to one piece by Fusion's own rule, which the history does not follow:
 the history stops there too. A Shell that selects no body uses the input-state body holding
-its removed faces (`face_owners`); when that body has no name, the history stops rather than
-shell another body. A Shell whose removed-face set is empty and that names its body is a
-closed hollow shell (SolidCraft 0.51 or newer; older targets keep the final shape with a
-named reason). An empty set beside no named body stays unsupported, since cadmpeg also
-gives an empty set when it cannot tell several removed-face groups apart.
+its removed faces (`face_owners`); when that body has no name, its faces lie on two bodies,
+or its writers split or contradict it, the history stops rather than shell another body.
+When the source records no owner or writer, the unique earlier named body is the target.
 
 Modeled thread history remains blocked even on SolidCraft 0.45: SolidCraft's nominal
 profile without tolerance allowances cannot prove an exact helical reconstruction. The final modeled geometry is

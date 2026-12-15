@@ -267,6 +267,26 @@ fn input_state_body(
 /// Bodies as (CADIR body id when the final model keeps it, name).
 type NamedBodies = Vec<(Option<String>, String)>;
 
+/// The reason the writers an input state records for `body` contradict each other or split
+/// it, if they do; `None` when they agree or record nothing usable.
+pub(super) fn writer_contradiction(
+    source: &Value,
+    state: &Value,
+    body: &Value,
+    ctx: &Context,
+) -> Option<String> {
+    let held = state
+        .get("bodies")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let selection = json!({"value": {"bodies": [body]}});
+    match written_bodies(source, state, held, &selection, ctx) {
+        Some(Err(err)) => Some(err),
+        _ => None,
+    }
+}
+
 /// The bodies a selection in an input state names through the features that wrote each of
 /// them, as the state records it. Each body resolves as a generated body of every writer
 /// with one result body: the feature that made it and each later one that only changed it.
@@ -353,7 +373,7 @@ fn body_writers<'a: 'b, 'b>(
             .and_then(|entry| entry.get("writer"))
             .and_then(Value::as_str)
         else {
-            break;
+            return Ok(found);
         };
         match result_bodies(writer, ctx).as_deref() {
             Some([one]) => found.push((writer, *one)),
@@ -372,9 +392,11 @@ fn body_writers<'a: 'b, 'b>(
             .filter(|row| row.get("input_of").and_then(Value::as_str) == Some(writer))
             .collect();
         let [input] = inputs.as_slice() else {
-            break;
+            return Ok(found);
         };
-        let Some(wanted) = slot(body) else { break };
+        let Some(wanted) = slot(body) else {
+            return Ok(found);
+        };
         let mut same = input
             .get("bodies")
             .and_then(Value::as_array)
@@ -382,11 +404,12 @@ fn body_writers<'a: 'b, 'b>(
             .flatten()
             .filter(|held| slot(held).as_deref() == Some(wanted.as_str()));
         let (Some(earlier), None) = (same.next(), same.next()) else {
-            break;
+            return Ok(found);
         };
         (state, body) = (input, earlier);
     }
-    Ok(found)
+    // Every real chain ends at the feature that made the body within one step per feature.
+    Err("its input body's writers lead back to each other without reaching the feature that made it".to_owned())
 }
 
 /// The local ids of the bodies in a feature's one result state; `None` when it has no result
@@ -1322,6 +1345,26 @@ mod tests {
         assert!(body_names(&source, &pick("s:9"), &ctx)
             .unwrap_err()
             .contains("name it differently"));
+    }
+
+    #[test]
+    fn writers_that_lead_back_to_each_other_stop_at_the_limit() {
+        let model = json!({
+            "features": [{"id": "f:loop", "outputs": []}],
+            "feature_input_topologies": [
+                {"id": "loop-in", "input_of": "f:loop", "bodies": ["l:1"],
+                    "body_writers": [{"body": "l:1", "writer": "f:loop"}]},
+                {"id": "s", "input_of": "f:mirror", "bodies": ["s:1"],
+                    "body_writers": [{"body": "s:1", "writer": "f:loop"}]}]
+        });
+        let ctx = Context::testing(&model);
+        let pick = json!({"kind": "historical",
+            "value": {"state": "s", "bodies": ["s:1"], "native": "n"}});
+        assert!(
+            body_names(&json!({"id": "f:mirror", "ordinal": 2}), &pick, &ctx)
+                .unwrap_err()
+                .contains("lead back to each other")
+        );
     }
 
     #[test]

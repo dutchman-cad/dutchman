@@ -12,8 +12,6 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     let points = match selection.get("kind").and_then(Value::as_str) {
         Some("historical") => face_profile::interior_points(feature,
             selection.get("value").unwrap_or(&Value::Null), ctx)?,
-        // No removed face: a closed hollow shell of its target body.
-        Some("faces") if selection.get("value").and_then(Value::as_array).is_some_and(Vec::is_empty) => Vec::new(),
         found @ Some("native" | "unresolved") => return Err(super::unsupported_selection("face", found)),
         Some("historical_partial") => return Err("some shell input faces are not resolved yet".to_owned()),
         _ => return Err("shell requires faces from its own input topology; final-body faces are not supported yet".to_owned()),
@@ -46,19 +44,6 @@ pub(super) fn map(feature: &Value, definition: &Value, ctx: &mut Context) -> Res
     } else {
         default_target(feature, selection, ctx)?
     };
-    if points.is_empty() {
-        // An empty face list is a closed shell only beside a body the source names itself:
-        // decoders also give an empty list when they could not tell the removed faces apart.
-        if body.is_none() || definition.get("bodies").is_none_or(Value::is_null) {
-            return Err("a closed shell's target body is not resolved".to_owned());
-        }
-        if !crate::VersionGate::ClosedShell.supported(ctx.target_version) {
-            return Err(format!(
-                "a shell that removes no face is written for SolidCraft 0.51 or newer (target {})",
-                ctx.target_version.minor()
-            ));
-        }
-    }
     let id = ctx.id();
     let mut out = json!({"id": id,
         "name": name(feature).map(str::to_owned).unwrap_or_else(|| format!("Shell{id}")),
@@ -94,9 +79,13 @@ fn default_target(
             .unwrap_or_default();
         let owner = match held {
             [body] => Some(body),
-            _ => face_owner(removed, state),
+            _ => face_owner(removed, state)?,
         };
         if let Some(body) = owner {
+            // What the source records about the body's writers outranks the fallback rules.
+            if let Some(err) = super::modify::writer_contradiction(feature, state, body, ctx) {
+                return Err(err);
+            }
             let selection = json!({"kind": "historical", "value": {"state": id, "bodies": [body]}});
             let names = super::modify::body_names(feature, &selection, ctx);
             if let Ok([name]) = names.as_deref() {
@@ -122,21 +111,30 @@ fn default_target(
     }
 }
 
-/// The one body an input state records as holding every selected face.
-fn face_owner<'a>(removed: &Value, state: &'a Value) -> Option<&'a Value> {
-    let owners = state.get("face_owners").and_then(Value::as_array)?;
+/// The one body an input state records as holding every selected face: `None` when the state
+/// records no owner for some face, an error when it records two bodies.
+fn face_owner<'a>(removed: &Value, state: &'a Value) -> Result<Option<&'a Value>, String> {
+    let Some(owners) = state.get("face_owners").and_then(Value::as_array) else {
+        return Ok(None);
+    };
+    let Some(faces) = removed.pointer("/value/faces").and_then(Value::as_array) else {
+        return Ok(None);
+    };
     let mut found: Option<&Value> = None;
-    for face in removed.pointer("/value/faces").and_then(Value::as_array)? {
-        let body = owners
+    for face in faces {
+        let Some(body) = owners
             .iter()
-            .find(|owner| owner.get("face") == Some(face))?
-            .get("body")?;
+            .find(|owner| owner.get("face") == Some(face))
+            .and_then(|owner| owner.get("body"))
+        else {
+            return Ok(None);
+        };
         if found.is_some_and(|known| known != body) {
-            return None;
+            return Err("its removed faces lie on two different bodies".to_owned());
         }
         found = Some(body);
     }
-    found
+    Ok(found)
 }
 
 #[cfg(test)]
@@ -145,6 +143,33 @@ mod tests {
 
     fn faces(state: &str, faces: &[&str]) -> Value {
         json!({"kind": "historical", "value": {"state": state, "faces": faces, "native": "n"}})
+    }
+
+    #[test]
+    fn a_split_writer_stops_a_shell_and_no_record_keeps_the_old_rule() {
+        let model = json!({
+            "features": [{"id": "f:split", "outputs": []}],
+            "feature_result_topologies": [{"id": "rs", "output_of": "f:split",
+                "members": [{"kind": "body", "id": "1"}, {"kind": "body", "id": "2"}]}],
+            "feature_input_topologies": [
+                {"id": "one", "input_of": "shell", "bodies": ["one:1"],
+                    "body_writers": [{"body": "one:1", "writer": "f:split"}]},
+                {"id": "bare", "input_of": "shell", "bodies": ["bare:1"], "body_writers": []}]
+        });
+        let mut ctx = Context::testing(&model);
+        ctx.named_bodies.push(("a".into(), "Body A".into()));
+        let shell = json!({"id": "shell"});
+        // The state's one body came from a split: never take the one named body instead.
+        assert!(default_target(&shell, &faces("one", &["top"]), &ctx)
+            .unwrap_err()
+            .contains("several result bodies"));
+        // With no recorded writer, the unique earlier named body is still the target.
+        assert_eq!(
+            default_target(&shell, &faces("bare", &["top"]), &ctx)
+                .unwrap()
+                .as_deref(),
+            Some("Body A")
+        );
     }
 
     #[test]
@@ -179,8 +204,17 @@ mod tests {
                 .as_deref(),
             Some("Body B")
         );
-        // Faces on two bodies name no one target.
-        assert!(target(&faces("two", &["top", "other"]), &ctx).is_err());
+        // Faces on two bodies name no one target, even when only one body has a name to fall
+        // back on.
+        assert!(target(&faces("two", &["top", "other"]), &ctx)
+            .unwrap_err()
+            .contains("two different bodies"));
+        let mut one_named = Context::testing(&model);
+        one_named.feature_names.insert("f:a".into(), "A".into());
+        one_named.named_bodies.push(("a".into(), "Body A".into()));
+        assert!(target(&faces("two", &["top", "other"]), &one_named)
+            .unwrap_err()
+            .contains("two different bodies"));
         // The state records that the faces lie on a body that has no name: never shell the one
         // named body instead.
         let mut unnamed = model.clone();
@@ -200,35 +234,5 @@ mod tests {
         model["feature_input_topologies"][0]["body_writers"] = json!([]);
         let ctx = Context::testing(&model);
         assert_eq!(target(&faces("one", &["top"]), &ctx).unwrap(), None);
-    }
-
-    #[test]
-    fn an_empty_face_set_is_a_closed_shell_of_its_target_body() {
-        let model = json!({});
-        let mut ctx = Context::testing(&model);
-        ctx.named_bodies.push(("cube".into(), "Cube".into()));
-        let definition = |bodies: Value| {
-            json!({"removed_faces": {"kind": "faces", "value": []},
-            "bodies": bodies, "thickness": 1.0, "outward": false})
-        };
-        let shell = map(
-            &json!({"id": "shell"}),
-            &definition(json!({"kind": "bodies", "value": ["cube"]})),
-            &mut ctx,
-        )
-        .unwrap();
-        assert_eq!(shell["faces"], json!([]));
-        assert_eq!(shell["body"], "Cube");
-        // A closed shell needs the source to name its body, even when the history holds one
-        // named body: an empty face list without one may only mean the faces were not told
-        // apart.
-        assert!(
-            map(&json!({"id": "shell"}), &definition(Value::Null), &mut ctx)
-                .unwrap_err()
-                .contains("target body is not resolved")
-        );
-        let model = json!({});
-        let mut ctx = Context::testing(&model);
-        assert!(map(&json!({"id": "shell"}), &definition(Value::Null), &mut ctx).is_err());
     }
 }
