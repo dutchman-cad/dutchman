@@ -84,11 +84,7 @@ impl Credentials {
     }
 
     /// File diagnostics omit values because this file contains credentials.
-    fn from_config_json(
-        path: &Path,
-        bytes: &[u8],
-        mut warn: impl FnMut(String),
-    ) -> Result<Self> {
+    fn from_config_json(path: &Path, bytes: &[u8], mut warn: impl FnMut(String)) -> Result<Self> {
         let text = String::from_utf8_lossy(bytes);
         let location = |key: &str| {
             let quoted = serde_json::to_string(key).unwrap_or_default();
@@ -150,12 +146,14 @@ impl Credentials {
             let key = if object
                 .get("access_key")
                 .and_then(serde_json::Value::as_str)
-                .is_none_or(str::is_empty) {
+                .is_none_or(str::is_empty)
+            {
                 "access_key"
             } else if object
                 .get("secret_key")
                 .and_then(serde_json::Value::as_str)
-                .is_none_or(str::is_empty) {
+                .is_none_or(str::is_empty)
+            {
                 "secret_key"
             } else if error.kind == ErrorKind::Url {
                 "host"
