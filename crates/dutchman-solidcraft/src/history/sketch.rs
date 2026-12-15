@@ -109,7 +109,7 @@ pub(crate) fn map(
         .find(|row| row.get("id").and_then(Value::as_str) == Some(sketch_id))
         .ok_or("the sketch it binds is missing")?;
     let (plane, frame) = plane(sketch)?;
-    let (plane, frame) = at_projected_origin(plane, frame, ctx);
+    let (plane, frame) = source_plane_origin(sketch_id, plane, frame, ctx);
     let entities: Vec<&Value> = ctx
         .arena("sketch_entities")
         .iter()
@@ -606,6 +606,17 @@ fn plane(sketch: &Value) -> Result<(Value, Frame), String> {
             y,
         },
     ))
+}
+
+// SolidWorks supplies the sketch's own model-space origin, even when it
+// coincides with a datum anchor. The Fusion correction would erase its
+// in-plane offset and move a helix section onto the axis.
+fn source_plane_origin(id: &str, plane: Value, frame: Frame, ctx: &Context) -> (Value, Frame) {
+    if id.starts_with("sldprt:") {
+        (plane, frame)
+    } else {
+        at_projected_origin(plane, frame, ctx)
+    }
 }
 
 /// A Fusion sketch's coordinates start at the model origin projected onto its plane. The frame
@@ -1925,6 +1936,36 @@ mod tests {
         json!({"placement": {"kind": "resolved", "frame": {
             "origin": v(origin), "normal": v(normal), "u_axis": v(u)
         }}})
+    }
+
+    #[test]
+    fn solidworks_tilted_section_keeps_its_own_origin_at_a_datum_anchor() {
+        let model = json!({});
+        let mut ctx = Context::new(&model);
+        let normal = unit([0.0, 40.0, 3.0]).unwrap();
+        let origin = [12.0, 0.0, 0.0];
+        ctx.planes.insert(
+            "anchor".into(),
+            super::super::datum::Frame {
+                origin,
+                normal,
+                x: [1.0, 0.0, 0.0],
+            },
+        );
+        for (id, expected) in [
+            ("sldprt:design:sketch#section", origin),
+            ("f3d:design:sketch#section", [0.0; 3]),
+        ] {
+            let frame = Frame {
+                origin,
+                normal,
+                x: [1.0, 0.0, 0.0],
+                y: cross(normal, [1.0, 0.0, 0.0]),
+            };
+            let (_, mapped) = source_plane_origin(id, json!({"type":"custom"}), frame, &ctx);
+            assert_eq!(mapped.origin, expected);
+            assert_eq!(mapped.normal, normal);
+        }
     }
 
     #[test]
