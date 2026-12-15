@@ -863,6 +863,22 @@ pub fn write_file(path: &Path, bytes: &[u8], replace: bool) -> std::io::Result<P
     dutchman_core::safe_output::write_new(path, bytes, replace)
 }
 
+/// Refuse a destination that names the source, including aliases through symlinks.
+pub fn check_output_is_not_input(input: &Path, output: &Path) -> Result<(), String> {
+    if input == output
+        || std::fs::canonicalize(input)
+            .ok()
+            .zip(std::fs::canonicalize(output).ok())
+            .is_some_and(|(input, output)| input == output)
+    {
+        return Err(format!(
+            "output {} is the input file; the input will not be overwritten; choose another output path",
+            output.display()
+        ));
+    }
+    Ok(())
+}
+
 /// Convert with the shared memory policy, prepared writer, and estimate/choice report fields.
 pub fn convert_options_with_progress(
     input: &Path,
@@ -886,6 +902,9 @@ pub(crate) fn convert_options_with_observer(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
     observer: Option<std::sync::Arc<dyn dutchman_core::MemberObserver>>,
 ) -> Value {
+    if let Err(message) = check_output_is_not_input(input, output) {
+        return json::failure(json::CONVERT, json::input(input), &message);
+    }
     dutchman_core::activity::record(&dutchman_core::activity::Event::Read { path: input });
     if tool_library::is_library(input) {
         return tool_library::convert(input, output, replace);

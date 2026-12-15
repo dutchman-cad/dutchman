@@ -753,6 +753,11 @@ available, with one unit for a design without a feature count.
 
 [Progress during conversion](command-line.md#progress-during-conversion)
 
+Conversion refuses an output path that is the input file, even with `--replace`.
+Choose a different output path. For `convert-all`, choose a different output folder
+when the output extension matches the input extension; the run stops before writing
+any designs, diagnostics, or journal entries.
+
 ### Convert a whole folder: convert-all
 
 Folder runs in the desktop app and CLI keep paths relative to the input folder:

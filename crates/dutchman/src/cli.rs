@@ -1313,7 +1313,6 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 }
                 return exit(&report);
             }
-            let derived = explicit.is_none();
             if options.to == dutchman::OutputFormat::Dxf {
                 let output = explicit.unwrap_or_else(|| {
                     default_input
@@ -1377,14 +1376,8 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     })
             });
             let requested = output.clone();
-            if derived
-                && (input == output
-                    || std::fs::canonicalize(&input)
-                        .ok()
-                        .zip(std::fs::canonicalize(&output).ok())
-                        .is_some_and(|(input, output)| input == output))
-            {
-                eprintln!("dutchman: default output {} is the input file; choose another output with -o PATH", output.display());
+            if let Err(message) = dutchman::check_output_is_not_input(&input, &output) {
+                eprintln!("dutchman: {message}");
                 return ExitCode::from(2);
             }
             let (output, replaces) = dutchman::mark::place(&input, &output, options.replace);
