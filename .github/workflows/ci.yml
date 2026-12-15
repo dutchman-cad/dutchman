@@ -38,6 +38,10 @@ env:
 # runs started by hand on main) save, so pull requests and merge queue groups never evict each other's or main's cache.
 
 jobs:
+  # The light jobs (schedule-skip, changes, release-notes, ci-result) run on our small
+  # flyer-light runners when the repository variable FLYER_LIGHT is 1, so they never wait in
+  # GitHub's hosted queue; forks and bots always use GitHub's. Unset FLYER_LIGHT to send them
+  # back to GitHub.
   # The daily run checks main against outside changes (runner images, SolidCraft releases).
   # When a push to main started a run for this same commit within the last day, that run
   # already covers it, so this one cancels itself instead of holding runners twice. Its own job,
@@ -45,7 +49,7 @@ jobs:
   # stop when it cancels the run.
   schedule-skip:
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (github.event_name == 'schedule')
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       actions: write
@@ -67,7 +71,7 @@ jobs:
   # always exercise the full matrix after merge.
   changes:
     if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     permissions:
       contents: read
@@ -274,7 +278,7 @@ jobs:
 
   release-notes:
     if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
@@ -1194,7 +1198,7 @@ jobs:
   ci-result:
     needs: [pin-corpus, changes, fmt, release-notes, clippy, wasm, plugin-size, test, test-arm, test-arm-again, docs, test-macos, msrv, solidcraft-roundtrip, placements, release-build]
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always())
-    runs-on: ubuntu-latest
+    runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
       - name: Check the results of every job
