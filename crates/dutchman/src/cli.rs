@@ -1132,6 +1132,12 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 Ok(anon) => anon,
                 Err(code) => return code,
             };
+            if input.is_dir() {
+                eprintln!(
+                    "dutchman: {} is a folder. Converting it as a project. You can also use dutchman convert-all with the same input and options; use --out-dir instead of -o, --output, or a positional output folder.",
+                    input.display()
+                );
+            }
             if input.is_dir()
                 || (batch::extension_of(&input) == "zip"
                     && !dutchman_core::module::zip_is_board(&input))

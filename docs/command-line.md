@@ -66,6 +66,9 @@ the ZIP directory is allocated; entry budgets count every declared entry.
 
 `dutchman convert project.zip` and `dutchman convert project-folder` convert a whole
 project. The short forms `dutchman project.zip` and `dutchman project-folder` also work.
+When `convert` receives a folder, it identifies it as a folder and suggests
+`convert-all` with the same input and options. Use `--out-dir` in place of
+`-o`, `--output`, or a positional output folder with `convert-all`.
 The default output is a new folder beside the input, named `project (SolidCraft)`;
 use `-o DIR` to choose another. `convert-all` also accepts ZIP inputs and its `--out-dir`
 is optional, defaulting beside the first input. ZIP extraction uses a private temporary

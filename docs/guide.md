@@ -230,6 +230,9 @@ archive route for every other ZIP, including when the module is missing, does no
 support ZIP detection yet, or cannot answer within its query limit.
 
 Folders and project ZIPs can be passed directly to `dutchman convert` or `convert-all`.
+When `convert` receives a folder, it identifies it as a folder and suggests
+`convert-all` with the same input and options. Use `--out-dir` in place of
+`-o`, `--output`, or a positional output folder with `convert-all`.
 The default output is a new `Project (SolidCraft)` folder beside the input. Project planning
 selects top-level Inventor and SolidWorks assemblies by their references, converts them
 with parts resolved inside the project, then converts parts no assembly uses. Same-name adjacent STEP exports are fallbacks
