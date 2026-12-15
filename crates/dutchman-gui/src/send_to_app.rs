@@ -201,7 +201,7 @@ impl Design {
                             .unwrap_or_default()
                             .to_string_lossy(),
                     );
-                    if ui.link(t(Text::SendToAppShowSource)).clicked() {
+                    if crate::ui_key::tag(ui.link(t(Text::SendToAppShowSource)), "send_to_app.show_source").clicked() {
                         if let Err(message) = crate::platform::reveal(&entry.source) {
                             self.message = Message::Plain(message);
                         }
@@ -210,7 +210,7 @@ impl Design {
                 ui.add_space(12.0);
                 let current = self.message == Message::UpToDate;
                 let onshape = entry.status == dutchman::sync::ScanStatus::Onshape;
-                if ui
+                if crate::ui_key::tag(ui
                     .add_enabled(
                         self.update.is_none() && !current,
                         egui::Button::new(
@@ -225,7 +225,7 @@ impl Design {
                         )
                         .fill(p.spectre)
                         .min_size(egui::vec2(160.0, 32.0)),
-                    )
+                    ), "sync_window.fetch_again")
                     .clicked()
                 {
                     if onshape {
@@ -264,15 +264,15 @@ impl Design {
                         });
                     }
                 }
-                if ui.button(t(Text::SendToAppConvertAgain)).clicked() {
+                if crate::ui_key::tag(ui.button(t(Text::SendToAppConvertAgain)), "send_to_app.convert_again").clicked() {
                     action = Some(Action::Options);
                 }
             }
-            if ui.button(t(Text::SendToAppReport)).clicked() {
+            if crate::ui_key::tag(ui.button(t(Text::SendToAppReport)), "send_to_app.report").clicked() {
                 action = Some(Action::Report);
             }
             ui.separator();
-            if ui.button(t(Text::SendToAppClose)).clicked() {
+            if crate::ui_key::tag(ui.button(t(Text::SendToAppClose)), "diagnose.close").clicked() {
                 action = Some(Action::Close);
             }
         });

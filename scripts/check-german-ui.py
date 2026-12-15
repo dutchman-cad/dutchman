@@ -38,6 +38,7 @@ def literals(s):
                         if macro:head-=1
                         stack.append((ts[head].group() + ('!' if macro else '')) if head>=0 else '')
                     elif token==')' and stack:stack.pop()
+                if 'tag' in stack and re.fullmatch(r'[a-z_]+(?:\.[a-z_0-9]+)+', rust_string(v)):continue
                 if any(call in {'text','format','board_text','current_text','t','cfg','cfg!','metadata','join'} for call in stack):continue
                 if 'format!' in stack and not re.search('[A-Za-z]', re.sub(r'\{[^}]*\}', '', rust_string(v))):continue
                 found[ts[j].start()]=(ts[j].end(),rust_string(v))

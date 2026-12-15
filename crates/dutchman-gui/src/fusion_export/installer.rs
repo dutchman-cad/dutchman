@@ -203,23 +203,23 @@ impl Installer {
         let palette = theme::palette(ui);
         match presence {
             Presence::Running(agent) => {
-                ui.label(
+                crate::ui_key::tag(ui.label(
                     RichText::new(tr(Text::FusionWindowExporterRunning))
                         .strong()
                         .color(palette.spectre),
-                );
+                ), "fusion_window.exporter_running");
                 ui.label(running_line(Locale::default(), agent));
             }
             Presence::Unresponsive(agent) => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(RichText::new(tr(Text::FusionWindowBusyTitle)).strong());
+                    crate::ui_key::tag(ui.label(RichText::new(tr(Text::FusionWindowBusyTitle)).strong()), "fusion_window.busy_title");
                 });
-                ui.label(i18n::format(
+                crate::ui_key::tag(ui.label(i18n::format(
                     Locale::default(),
                     Text::FusionWindowBusyBody,
                     &[("version", &agent.version)],
-                ));
+                )), "fusion_window.busy_body");
             }
             Presence::Invalid(why) => {
                 ui.label(RichText::new(why).color(palette.danger));
@@ -238,14 +238,14 @@ impl Installer {
     fn not_found(&mut self, ui: &mut egui::Ui, offered: bool) {
         let palette = theme::palette(ui);
         if !offered {
-            ui.label(tr(Text::FusionWindowNeedsFusion));
+            crate::ui_key::tag(ui.label(tr(Text::FusionWindowNeedsFusion)), "fusion_window.needs_fusion");
             return;
         }
         match self.install.clone() {
             Install::Running => {
                 ui.horizontal(|ui| {
                     ui.spinner();
-                    ui.label(tr(Text::FusionWindowAppInstalling));
+                    crate::ui_key::tag(ui.label(tr(Text::FusionWindowAppInstalling)), "fusion_window.app_installing");
                 });
                 return;
             }
@@ -270,12 +270,12 @@ impl Installer {
         }
         // An exporter put there by hand is used as it is; it only needs switching on.
         if let Some(have) = self.installed.clone() {
-            ui.label(RichText::new(tr(Text::FusionWindowSwitchedOffTitle)).strong());
-            ui.label(i18n::format(
+            crate::ui_key::tag(ui.label(RichText::new(tr(Text::FusionWindowSwitchedOffTitle)).strong()), "fusion_window.switched_off_title");
+            crate::ui_key::tag(ui.label(i18n::format(
                 Locale::default(),
                 Text::FusionWindowSwitchedOffBody,
                 &[("version", &have)],
-            ));
+            )), "fusion_window.switched_off_body");
             switch_on_steps(ui);
             return;
         }
@@ -283,16 +283,16 @@ impl Installer {
             // The first look has not finished.
             None => {}
             Some(true) => {
-                ui.label(RichText::new(tr(Text::FusionWindowAppInstalledTitle)).strong());
-                ui.label(tr(Text::FusionWindowAppInstalledBody));
+                crate::ui_key::tag(ui.label(RichText::new(tr(Text::FusionWindowAppInstalledTitle)).strong()), "fusion_window.app_installed_title");
+                crate::ui_key::tag(ui.label(tr(Text::FusionWindowAppInstalledBody)), "fusion_window.app_installed_body");
                 ui.add_space(theme::SPACE_2);
-                if ui.button(tr(Text::FusionWindowAppOpen)).clicked() {
+                if crate::ui_key::tag(ui.button(tr(Text::FusionWindowAppOpen)), "fusion_window.app_open").clicked() {
                     self.open_app();
                 }
                 if self.open_failed {
-                    ui.label(
+                    crate::ui_key::tag(ui.label(
                         RichText::new(tr(Text::FusionWindowAppOpenFailed)).color(palette.danger),
-                    );
+                    ), "fusion_window.app_open_failed");
                 }
                 // Waiting only makes sense once the app has been started.
                 if self.app_started {
@@ -300,15 +300,15 @@ impl Installer {
                 }
             }
             Some(false) => {
-                ui.label(RichText::new(tr(Text::FusionWindowAppMissingTitle)).strong());
-                ui.label(tr(Text::FusionWindowAppMissingBody));
+                crate::ui_key::tag(ui.label(RichText::new(tr(Text::FusionWindowAppMissingTitle)).strong()), "fusion_window.app_missing_title");
+                crate::ui_key::tag(ui.label(tr(Text::FusionWindowAppMissingBody)), "fusion_window.app_missing_body");
                 ui.add_space(theme::SPACE_2);
-                if ui.button(tr(Text::FusionWindowAppInstall)).clicked() {
+                if crate::ui_key::tag(ui.button(tr(Text::FusionWindowAppInstall)), "fusion_window.app_install").clicked() {
                     self.start_install(ui.ctx());
                 }
                 ui.horizontal_wrapped(|ui| {
-                    ui.label(tr(Text::FusionWindowAppInstallNote));
-                    ui.hyperlink_to(tr(Text::FusionWindowAppReleases), LIFEBOAT_DOWNLOAD_URL);
+                    crate::ui_key::tag(ui.label(tr(Text::FusionWindowAppInstallNote)), "fusion_window.app_install_note");
+                    crate::ui_key::tag(ui.hyperlink_to(tr(Text::FusionWindowAppReleases), LIFEBOAT_DOWNLOAD_URL), "fusion_window.app_releases");
                 });
             }
         }
@@ -318,7 +318,7 @@ impl Installer {
         ui.add_space(theme::SPACE_2);
         ui.horizontal(|ui| {
             ui.spinner();
-            ui.label(tr(Text::FusionWindowAppWaiting));
+            crate::ui_key::tag(ui.label(tr(Text::FusionWindowAppWaiting)), "fusion_window.app_waiting");
         });
     }
 
@@ -397,15 +397,15 @@ fn switch_on_step(locale: Locale, number: usize, step: Text) -> String {
 /// The one thing the person has to do themselves, in plain words.
 fn switch_on_steps(ui: &mut egui::Ui) {
     ui.add_space(theme::SPACE_2);
-    ui.label(RichText::new(tr(Text::FusionWindowSwitchOnTitle)).strong());
+    crate::ui_key::tag(ui.label(RichText::new(tr(Text::FusionWindowSwitchOnTitle)).strong()), "fusion_window.switch_on_title");
     for (number, step) in (1..).zip(SWITCH_ON_STEPS) {
         ui.label(switch_on_step(Locale::default(), number, step));
     }
     ui.add_space(theme::SPACE_2);
-    ui.label(tr(Text::FusionWindowSwitchOnManual));
+    crate::ui_key::tag(ui.label(tr(Text::FusionWindowSwitchOnManual)), "fusion_window.switch_on_manual");
     ui.horizontal(|ui| {
         ui.spinner();
-        ui.label(tr(Text::FusionWindowSwitchOnWaiting));
+        crate::ui_key::tag(ui.label(tr(Text::FusionWindowSwitchOnWaiting)), "fusion_window.switch_on_waiting");
     });
 }
 

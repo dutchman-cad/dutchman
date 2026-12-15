@@ -863,5 +863,7 @@
   "project.drawing": "{count} drawing",
   "project.drawings": "{count} drawings",
   "project.with_parts": "; converting assemblies with their parts",
-  "project.fallbacks": "; {count} same-name STEP exports kept as fallbacks"
+  "project.fallbacks": "; {count} same-name STEP exports kept as fallbacks",
+  "settings.update_available": "Settings, update available",
+  "updates.source_build_reason": "source build"
 }

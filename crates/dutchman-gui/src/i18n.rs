@@ -47,6 +47,8 @@ macro_rules! texts {
 }
 
 texts! {
+    SettingsUpdateAvailable => "settings.update_available",
+    UpdatesSourceBuildReason => "updates.source_build_reason",
     ProjectFallbacks => "project.fallbacks" [count],
     ProjectWithParts => "project.with_parts",
     ProjectDrawings => "project.drawings" [count],

@@ -106,3 +106,16 @@ The conversion header, source rows, theme choices, footer, memory and time estim
 project counts, and reader capability descriptions use catalog entries. Estimates
 format numeric fields before inserting them, so German decimal commas do not alter
 file names or paths. CLI estimate and capability output stays in English.
+
+The update controller and Privacy panel select the explicit app language at
+creation, including the Settings update rows and source-build explanation.
+UI automation attaches stable control keys to widget responses in test-support
+and debug builds. These keys preserve the widget's egui ID, visible text, and
+existing help; released apps omit the automation metadata. Screenshot queries
+use those keys instead of the displayed translations. The estimate wait helper
+checks app state rather than searching for an English sentence.
+
+`screenshots` and `app_layout_screenshots` render isolated English and German
+child processes. English images keep their existing paths; the German images
+go under `de/`. `settings_updates_screenshots` explicitly sets
+`DUTCHMAN_LANGUAGE` for its existing `en-US` and `de-DE` image sets.

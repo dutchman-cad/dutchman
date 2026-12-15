@@ -105,58 +105,58 @@ impl Consent {
         let mut private = None;
         let locale = card.locale;
         let t = |text| i18n::text(locale, text);
-        ui.label(egui::RichText::new(t(Text::ReportConsentTitle)).strong());
-        ui.label(i18n::format(
+        crate::ui_key::tag(ui.label(egui::RichText::new(t(Text::ReportConsentTitle)).strong()), "report_consent.title");
+        crate::ui_key::tag(ui.label(i18n::format(
             locale,
             Text::ReportConsentReportId,
             &[("id", &card.prepared.report_id)],
-        ));
+        )), "report_consent.report_id");
         if report_send::is_converted_problem_signature(&card.prepared.signature) {
-            ui.label(t(Text::ReportConsentConvertedWrong));
+            crate::ui_key::tag(ui.label(t(Text::ReportConsentConvertedWrong)), "report_consent.converted_wrong");
         }
-        ui.label(t(Text::ReportConsentNoDescriptions));
+        crate::ui_key::tag(ui.label(t(Text::ReportConsentNoDescriptions)), "report_consent.no_descriptions");
         if let Some(log) = &card.log {
-            ui.label(t(Text::ReportConsentLogPrivacy));
+            crate::ui_key::tag(ui.label(t(Text::ReportConsentLogPrivacy)), "report_consent.log_privacy");
             if let Err(message) = crate::platform::log_controls(ui, log, card.log_ready) {
                 card.status = message;
             }
         }
         if card.prepared.bundle_sha256.is_some() {
-            ui.label(t(Text::ReportConsentBundlePrivacy));
-            ui.radio_value(&mut card.summary, false, t(Text::ReportConsentSendBundle));
+            crate::ui_key::tag(ui.label(t(Text::ReportConsentBundlePrivacy)), "report_consent.bundle_privacy");
+            crate::ui_key::tag(ui.radio_value(&mut card.summary, false, t(Text::ReportConsentSendBundle)), "report_consent.send_bundle");
         }
-        ui.radio_value(&mut card.summary, true, t(Text::ReportConsentSummaryOnly));
+        crate::ui_key::tag(ui.radio_value(&mut card.summary, true, t(Text::ReportConsentSummaryOnly)), "report_consent.summary_only");
         if card.prepared.bundle_sha256.is_none() {
-            ui.label(t(Text::ReportConsentNoBundle));
+            crate::ui_key::tag(ui.label(t(Text::ReportConsentNoBundle)), "report_consent.no_bundle");
         } else {
-            ui.label(i18n::format(
+            crate::ui_key::tag(ui.label(i18n::format(
                 locale,
                 Text::ReportConsentBundleSize,
                 &[
                     ("size", &card.prepared.bundle_size.to_string()),
                     ("limit", &report_send::MAX_BUNDLE.to_string()),
                 ],
-            ));
+            )), "report_consent.bundle_size");
             if let Some(size) = card.prepared.request_size("bundle", card.public_test) {
-                ui.label(i18n::format(
+                crate::ui_key::tag(ui.label(i18n::format(
                     locale,
                     Text::ReportConsentRequestSize,
                     &[("size", &size.to_string())],
-                ));
+                )), "report_consent.request_size");
             }
             if card.file.is_some() {
-                ui.label(t(Text::ReportConsentOnshapeBundle));
+                crate::ui_key::tag(ui.label(t(Text::ReportConsentOnshapeBundle)), "report_consent.onshape_bundle");
             }
             for part in &card.prepared.parts {
-                ui.label(i18n::format(
+                crate::ui_key::tag(ui.label(i18n::format(
                     locale,
                     Text::ReportConsentPart,
                     &[("role", &part.role), ("bytes", &part.bytes.to_string())],
-                ));
+                )), "report_consent.part");
             }
             if let Some(entries) = card.prepared.manifest.as_array() {
                 for entry in entries {
-                    ui.label(i18n::format(
+                    crate::ui_key::tag(ui.label(i18n::format(
                         locale,
                         Text::ReportConsentManifestEntry,
                         &[
@@ -175,25 +175,25 @@ impl Consent {
                                     .unwrap_or(t(Text::ReportConsentRetainedRecords)),
                             ),
                         ],
-                    ));
+                    )), "report_consent.manifest_entry");
                 }
             }
             if !card.prepared.can_send_bundle() {
                 ui.label(report_send::SIZE_NOTICE);
             }
         }
-        ui.checkbox(&mut card.public_test, t(Text::ReportConsentPublicTest));
+        crate::ui_key::tag(ui.checkbox(&mut card.public_test, t(Text::ReportConsentPublicTest)), "report_consent.public_test");
         let summary_bytes = card
             .prepared
             .metadata("summary", card.public_test)
             .to_string()
             .len()
             .to_string();
-        ui.label(i18n::format(
+        crate::ui_key::tag(ui.label(i18n::format(
             locale,
             Text::ReportConsentSummarySize,
             &[("bytes", &summary_bytes)],
-        ));
+        )), "report_consent.summary_size");
         let choice = if card.summary { "summary" } else { "bundle" };
         egui::CollapsingHeader::new(t(Text::ReportConsentExactMetadata))
             .default_open(true)
@@ -210,11 +210,11 @@ impl Consent {
                     .selectable(true),
                 );
             });
-        ui.label(i18n::format(
+        crate::ui_key::tag(ui.label(i18n::format(
             locale,
             Text::ReportConsentKeptLocally,
             &[("path", &card.folder.display().to_string())],
-        ));
+        )), "report_consent.kept_locally");
         let can_send =
             card.rx.is_none() && !card.sent && (card.summary || card.prepared.can_send_bundle());
         ui.horizontal_wrapped(|ui| {
@@ -260,18 +260,18 @@ impl Consent {
                     ctx.request_repaint();
                 });
             }
-            if ui.button(t(Text::ReportConsentClose)).clicked() {
+            if crate::ui_key::tag(ui.button(t(Text::ReportConsentClose)), "report_consent.close").clicked() {
                 open = false;
             }
         });
         ui.label(&card.status);
         // The other ways go back to the panel's steps, never to another window.
-        if ui.button(t(Text::ReportConsentSendFilePrivately)).clicked() {
+        if crate::ui_key::tag(ui.button(t(Text::ReportConsentSendFilePrivately)), "report_consent.send_file_privately").clicked() {
             private = Some(Action::Private(card.row, card.file.clone()));
         }
         if card.prepared.bundle_sha256.is_some()
-            && ui
-                .button(t(Text::ReportConsentSendBundlePrivately))
+            && crate::ui_key::tag(ui
+                .button(t(Text::ReportConsentSendBundlePrivately)), "report_consent.send_bundle_privately")
                 .clicked()
         {
             private = Some(Action::Private(
@@ -283,7 +283,7 @@ impl Consent {
                 ),
             ));
         }
-        if ui.button(t(Text::ReportConsentDiscordUpdates)).clicked() {
+        if crate::ui_key::tag(ui.button(t(Text::ReportConsentDiscordUpdates)), "report_consent.discord_updates").clicked() {
             ctx.copy_text(card.prepared.claim());
             ctx.open_url(egui::OpenUrl::new_tab(
                 dutchman::report_policy::ReportPolicy::bundled().dm_url(),
@@ -738,8 +738,8 @@ impl Batch {
         ids: &mut Vec<String>,
     ) -> bool {
         let t = |text| i18n::text(locale, text);
-        ui.heading(t(Text::BatchReviewTitle));
-        ui.label(t(Text::BatchConsent));
+        crate::ui_key::tag(ui.heading(t(Text::BatchReviewTitle)), "batch.review_title");
+        crate::ui_key::tag(ui.label(t(Text::BatchConsent)), "batch.consent");
         for (index, entry) in self.entries.iter_mut().enumerate() {
             ui.push_id(("batch-review", index), |ui| {
                 ui.separator();
@@ -754,35 +754,35 @@ impl Batch {
                 consent.poll();
                 entry.card = consent.card;
                 if let Some(card) = &mut entry.card {
-                    ui.label(i18n::format(
+                    crate::ui_key::tag(ui.label(i18n::format(
                         locale,
                         Text::BatchAttachedSource,
                         &[
                             ("size", &readable_size(card.prepared.bundle_size)),
                             ("limit", &readable_size(report_send::MAX_REQUEST)),
                         ],
-                    ));
+                    )), "batch.attached_source");
                     ui.collapsing(t(Text::BatchSummary), |ui| {
                         ui.label(card.prepared.metadata("bundle", false).to_string());
                     });
                     if !card.prepared.can_send_bundle() {
-                        ui.label(crate::i18n::format(
+                        crate::ui_key::tag(ui.label(crate::i18n::format(
                             crate::i18n::current_locale(),
                             crate::i18n::Text::TooLargeUseThisOriginalFileWith,
                             &[("a0", report_send::SIZE_NOTICE)],
-                        ));
+                        )), "ui.formatted_7");
                     } else if card.sent {
-                        ui.label(t(Text::BatchReady));
+                        crate::ui_key::tag(ui.label(t(Text::BatchReady)), "batch.ready");
                     } else if !card.status.is_empty() {
                         ui.label(&card.status);
                     } else {
-                        ui.label(t(Text::BatchUnsent));
+                        crate::ui_key::tag(ui.label(t(Text::BatchUnsent)), "batch.unsent");
                     }
                 }
             });
         }
-        if ui
-            .add_enabled(!self.started, egui::Button::new(t(Text::BatchConfirm)))
+        if crate::ui_key::tag(ui
+            .add_enabled(!self.started, egui::Button::new(t(Text::BatchConfirm))), "report_consent.send")
             .clicked()
         {
             self.started = true;
@@ -817,13 +817,13 @@ impl Batch {
                 });
             }
         }
-        ui.add_enabled(
+        crate::ui_key::tag(ui.add_enabled(
             !self
                 .entries
                 .iter()
                 .any(|entry| entry.card.as_ref().is_some_and(|card| card.rx.is_some())),
             egui::Button::new(t(Text::BatchCancel)),
-        )
+        ), "replace_window.cancel")
         .clicked()
     }
 }

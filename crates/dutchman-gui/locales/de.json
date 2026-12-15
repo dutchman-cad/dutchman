@@ -3458,5 +3458,13 @@
   "project.fallbacks": {
     "source": "; {count} same-name STEP exports kept as fallbacks",
     "text": "; {count} gleichnamige STEP-Exporte als Ersatz beibehalten"
+  },
+  "settings.update_available": {
+    "source": "Settings, update available",
+    "text": "Einstellungen, Aktualisierung verfügbar"
+  },
+  "updates.source_build_reason": {
+    "source": "source build",
+    "text": "aus dem Quellcode erstellt"
   }
 }

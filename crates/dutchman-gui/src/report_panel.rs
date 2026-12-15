@@ -117,10 +117,10 @@ pub fn cards(
                         // in every card, so they line up whatever the title's length.
                         ui.horizontal_top(|ui| {
                             badge(ui, p, number, advice);
-                            fit_title(ui, p, &title_text);
+                            fit_title(ui, p, &title_text, number);
                         });
                         if let Some((label, step)) = card.button {
-                            let response = ui.add(filled(p, label));
+                            let response = crate::ui_key::tag(ui.add(filled(p, label)), match step { Step::Join => "report.step.join", Step::Dm => "report.step.dm", Step::Github => "report.step.github" });
                             ui.data_mut(|data| data.insert_temp(button_id, response.rect.height()));
                             if response.clicked() {
                                 pressed = Some(step);
@@ -155,11 +155,11 @@ pub fn cards(
 }
 
 /// Card titles wrap at their normal font size without clipping.
-fn fit_title(ui: &mut egui::Ui, p: &Palette, title: &str) {
+fn fit_title(ui: &mut egui::Ui, p: &Palette, title: &str, number: usize) {
     let font = egui::TextStyle::Body.resolve(ui.style());
     let line = ui.fonts_mut(|fonts| fonts.row_height(&font));
     ui.set_min_height(2.0 * line);
-    ui.add(egui::Label::new(egui::RichText::new(title).color(p.ink)).wrap());
+    crate::ui_key::tag(ui.add(egui::Label::new(egui::RichText::new(title).color(p.ink)).wrap()), &format!("report.card.title.{number}"));
 }
 
 /// The step's number in a circle: filled for a step with a button, outlined for advice.
