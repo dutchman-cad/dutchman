@@ -609,6 +609,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     ExitCode::SUCCESS
                 }
                 Err(message) => {
+                    if json {
+                        print_json(&serde_json::json!({"ok": false, "error": message}));
+                    }
                     eprintln!("{message}");
                     ExitCode::FAILURE
                 }

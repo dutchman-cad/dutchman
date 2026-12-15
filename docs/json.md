@@ -2550,3 +2550,8 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+With `--json`, report commands write exactly one JSON document to stdout, including
+layer-listing failures. Progress and warnings go to stderr. Watch and Sync keep
+streaming newline-delimited JSON on stdout, one event object per line, with no final
+result object. An empty Watch or Sync run may produce an empty stream.
