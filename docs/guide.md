@@ -1676,6 +1676,12 @@ The writer refuses excessive measurements rather than saving a design that canno
 sketch planes whose origin is outside the length range (including negative and non-finite
 coordinates) are omitted with a history loss reason.
 
+Before a design is imported, the conversion report names closed shells in the written
+STEP with edges used once or more than twice; these may import open or as separate bodies.
+The report also counts multi-coedge bounds with unstated edge endpoints. Their decoded
+order is retained: endpoints are not evaluated from the edge curve. These diagnostics
+do not change the STEP geometry or repair the source topology.
+
 Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.65. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.65 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
 ### Reading body conversion notes
 
