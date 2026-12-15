@@ -460,7 +460,8 @@ fn extrude_op(output: &Value, feature: &str, plan: &Plan) -> Result<&'static str
     {
         return required_op(output);
     }
-    if output == &json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
+    if output
+        == &json!({"body":{"kind":"solid"},"boolean":{"kind":"apply",
         "op":{"kind":"join"},"targets":{"kind":"selected","at":{"kind":"input"},
         "picks":{"kind":"unread"}}}})
         && plan.proven_joins.contains_key(feature)

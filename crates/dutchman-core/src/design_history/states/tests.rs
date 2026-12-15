@@ -471,7 +471,9 @@ fn unread_join_uses_one_changed_body_in_adjacent_cadir_states() {
             let mut before = earlier.clone();
             if two_bodies {
                 let second: Value = serde_json::from_str(
-                    &earlier.to_string().replace("synthetic:earlier:", "synthetic:second:"),
+                    &earlier
+                        .to_string()
+                        .replace("synthetic:earlier:", "synthetic:second:"),
                 )
                 .unwrap();
                 for (arena, rows) in second.as_object().unwrap() {
