@@ -60,7 +60,9 @@ SolidCraft 0.64 is supported; the default target is 0.60.
         self.assertIn('README.md', paths)
         self.assertIn('docs/guide.md', paths)
         self.assertIn('skills/dutchman-converting/SKILL.md', paths)
-        self.assertIn('changelog.d/solidcraft-0.61.md', paths)
+        # A release folds the notes into CHANGELOG.md, so name whichever are there now.
+        notes = {f'changelog.d/{p.name}' for p in (ROOT / 'changelog.d').glob('*.md')}
+        self.assertLessEqual(notes, paths)
         self.assertNotIn('CHANGELOG.md', paths)
 
     def test_reports_stale_claims_with_expected_versions(self):
