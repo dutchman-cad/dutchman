@@ -56,6 +56,8 @@ inside that skill folder, and use absolute HTTPS links to published documentatio
 anything outside it. The catalog in this README may link to folders under `skills/`.
 Run `python3 -m unittest discover -s scripts/tests -p test_skill_links.py -v`
 to check the links offline.
+The `skills` integration test checks command and option
+names against clap, including long-option aliases.
 
 The [SolidCraft component front end](https://github.com/dutchman-cad/dutchman/blob/main/docs/plugin.md) uses a host-drawn options form and
 returns SolidCraft's loss report with `dutchman.plugin.loss/1` details; the conversion skill's CLI/MCP workflow is unchanged.
