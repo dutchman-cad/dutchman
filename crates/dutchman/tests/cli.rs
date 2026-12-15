@@ -1462,6 +1462,73 @@ fn a_journal_lets_a_stopped_run_carry_on_without_converting_files_again() {
 }
 
 #[test]
+fn a_journal_converts_an_input_again_when_its_size_or_modified_time_changed() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = std::fs::read(fixture("synthetic_cube.ipt")).unwrap();
+    let inputs = dir.path().join("in");
+    std::fs::create_dir_all(&inputs).unwrap();
+    for name in ["same", "touched", "grown"] {
+        std::fs::write(inputs.join(format!("{name}.ipt")), &source).unwrap();
+    }
+    let out_dir = dir.path().join("out");
+    let journal = dir.path().join("journal.jsonl");
+    let run = || {
+        json_of(&dutchman(&[
+            "convert-all",
+            "--json",
+            "--no-verify",
+            "--no-memory-check",
+            "--out-dir",
+            out_dir.to_str().unwrap(),
+            "--journal",
+            journal.to_str().unwrap(),
+            inputs.to_str().unwrap(),
+        ]))
+    };
+    let first = run();
+    assert_eq!(first["resumed"], 0, "{first}");
+    assert_eq!(first["converted"], 3, "{first}");
+    let lines = |path: &std::path::Path| std::fs::read_to_string(path).unwrap().lines().count();
+    assert_eq!(lines(&journal), 3);
+
+    // Nothing changed: every file comes from the journal.
+    let second = run();
+    assert_eq!(second["resumed"], 3, "{second}");
+    assert_eq!(lines(&journal), 3, "resumed files are not recorded again");
+
+    // Same size, later modification time: converted again.
+    let touched = std::fs::OpenOptions::new()
+        .write(true)
+        .open(inputs.join("touched.ipt"))
+        .unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(3600);
+    touched.set_modified(later).unwrap();
+    drop(touched);
+    let third = run();
+    assert_eq!(
+        third["resumed"], 2,
+        "a changed time must reconvert: {third}"
+    );
+    assert_eq!(lines(&journal), 4);
+
+    // Different size: converted again, whatever its time.
+    let mut grown = source.clone();
+    grown.extend_from_slice(&[0; 16]);
+    std::fs::write(inputs.join("grown.ipt"), grown).unwrap();
+    let fourth = run();
+    assert_eq!(
+        fourth["resumed"], 2,
+        "a changed size must reconvert: {fourth}"
+    );
+    assert_eq!(lines(&journal), 5);
+
+    // Unchanged again: all three are skipped.
+    let fifth = run();
+    assert_eq!(fifth["resumed"], 3, "{fifth}");
+    assert_eq!(lines(&journal), 5);
+}
+
+#[test]
 fn a_file_over_its_time_or_memory_is_stopped_and_the_batch_carries_on() {
     let root = std::env::temp_dir().join(format!("dutchman-limits-{}", std::process::id()));
     let library = private_library(&root);
