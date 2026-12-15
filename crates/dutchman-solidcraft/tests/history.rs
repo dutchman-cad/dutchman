@@ -6302,17 +6302,20 @@ fn a_hole_touching_its_square_from_inside_is_named_by_a_point_between_them() {
 
 #[test]
 fn a_hole_touching_its_square_keeps_the_refusal_before_solidcraft_054() {
-    // The default target (0.52, capped there whatever CLI is installed) keeps it too.
-    for writer in [
-        pinched_region_writer(dutchman_solidcraft::SolidCraftVersion::V0_53_0),
-        SolidCraftWriter::new().verification(Verification::Off),
-    ] {
-        let (_, report) = convert(&tangent_hole_history(), &writer);
-        assert!(
-            format!("{report:?}").contains("does not close unambiguously"),
-            "{report:?}"
-        );
-    }
+    let writer = pinched_region_writer(dutchman_solidcraft::SolidCraftVersion::V0_53_0);
+    let (_, report) = convert(&tangent_hole_history(), &writer);
+    assert!(
+        format!("{report:?}").contains("does not close unambiguously"),
+        "{report:?}"
+    );
+    // The fallback default target, 0.60, is past 0.54, so it rebuilds the pinched region
+    // instead of refusing it. Name it explicitly: an installed CLI can change the default.
+    let writer = pinched_region_writer("0.60.0".parse().unwrap());
+    let (_, report) = convert(&tangent_hole_history(), &writer);
+    assert!(
+        !format!("{report:?}").contains("does not close unambiguously"),
+        "{report:?}"
+    );
 }
 
 #[test]
@@ -18464,18 +18467,6 @@ fn naming_writer(name: Option<&'static str>) -> SolidCraftWriter {
     SolidCraftWriter::new().evaluator(std::sync::Arc::new(NamingEvaluator { name }))
 }
 
-/// The name of the first source feature the report says is not converted.
-fn first_blocked(report: &Report) -> String {
-    report
-        .outcome()
-        .unwrap()
-        .features
-        .iter()
-        .find(|f| f.status == dutchman_core::FeatureStatus::Blocked)
-        .and_then(|f| f.name.clone())
-        .unwrap()
-}
-
 #[test]
 fn a_partial_part_keeps_its_features_then_removes_their_bodies_and_imports_the_rest() {
     let model = partial_history_model();
@@ -18485,10 +18476,7 @@ fn a_partial_part_keeps_its_features_then_removes_their_bodies_and_imports_the_r
     let features = document["features"].as_array().unwrap();
     let remove = &features[features.len() - 2];
     assert_eq!(remove["bodies"], json!(["Body1"]));
-    assert_eq!(
-        features.last().unwrap()["name"],
-        format!("Rest of the design (from {})", first_blocked(&report))
-    );
+    assert_eq!(features.last().unwrap()["name"], "Rest of the design");
     // Nothing is hidden or stood in for the history anywhere.
     assert!(!document.to_string().contains("Editable history"));
 }
@@ -18532,10 +18520,7 @@ fn a_partial_assembly_part_keeps_its_features_then_removes_their_bodies_and_impo
     assert!(own[..remove].iter().any(|f| f["type"] == "extrude"));
     assert_eq!(remove + 2, own.len());
     assert_eq!(own[remove + 1]["type"], "import");
-    assert!(own[remove + 1]["name"]
-        .as_str()
-        .unwrap()
-        .starts_with("Rest of the design (from "));
+    assert_eq!(own[remove + 1]["name"], "Rest of the design");
     assert!(document["visibility"]["hidden_occurrences"].is_null());
 }
 
