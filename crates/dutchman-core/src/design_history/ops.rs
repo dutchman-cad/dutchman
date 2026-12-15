@@ -1194,7 +1194,10 @@ fn variable_radius(size: &Value, binder: &Binder<'_>) -> Result<Value, String> {
         if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
             || pick.pointer("/target/kind").and_then(Value::as_str) != Some("entity")
             || pick.pointer("/target/value/kind").and_then(Value::as_str) != Some("generated")
-            || pick.pointer("/target/value/value/kind").and_then(Value::as_str) != Some("vertex")
+            || pick
+                .pointer("/target/value/value/kind")
+                .and_then(Value::as_str)
+                != Some("vertex")
             || pick.get("resolved").is_some_and(|resolved| {
                 !matches!(resolved.as_array().map(Vec::as_slice),
                     Some([vertex]) if kind(vertex) == Some("vertex"))
@@ -1318,8 +1321,12 @@ fn blend(
                 Some("distance_angle") => {
                     json!({"kind":"distance_angle","distance":payload(size).get("distance"),"angle":payload(size).get("angle")})
                 }
-                Some("native") if kind == "fillet" => return Err(
-                    "fillets other than constant-radius or chord-length are not supported yet".into()),
+                Some("native") if kind == "fillet" => {
+                    return Err(
+                        "fillets other than constant-radius or chord-length are not supported yet"
+                            .into(),
+                    )
+                }
                 Some("offsets") => {
                     return Err(
                         "fillets other than constant-radius or chord-length are not supported yet"
