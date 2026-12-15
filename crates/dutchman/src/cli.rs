@@ -69,6 +69,15 @@ enum Command {
     /// Scan and plan within budgets without writing a design.
     Preflight {
         input: PathBuf,
+        /// Source-read and per-decode resource ceiling, in bytes.
+        #[arg(long, default_value_t = 64 * 1024 * 1024)]
+        byte_limit: u64,
+        /// Cooperative work deadline, in milliseconds.
+        #[arg(long, default_value_t = 750)]
+        time_limit: u64,
+        /// Maximum observed feature count.
+        #[arg(long, default_value_t = 10_000)]
+        feature_limit: usize,
         #[arg(long)]
         json: bool,
     },
@@ -652,10 +661,19 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         },
         Command::Preflight {
             input,
+            byte_limit,
+            time_limit,
+            feature_limit,
             json: as_json,
         } => {
-            let forecast =
-                dutchman::preflight::preflight(&input, dutchman_core::preflight::Budget::default());
+            let forecast = dutchman::preflight::preflight(
+                &input,
+                dutchman_core::preflight::Budget {
+                    max_bytes: byte_limit,
+                    max_time: std::time::Duration::from_millis(time_limit),
+                    max_features: feature_limit,
+                },
+            );
             let scan = &forecast.scan;
             if as_json {
                 println!("{}", json::preflight(&forecast));
