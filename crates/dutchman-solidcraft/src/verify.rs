@@ -3193,7 +3193,7 @@ fn edge_fields(row: &Value) -> Option<ReplayedEdge> {
 }
 
 /// Runs `script` on `design` with the CLI and returns its per-command results.
-#[cfg(all(test, not(target_family = "wasm")))]
+#[cfg(all(test, unix))]
 pub(crate) fn run_script(
     cli: &Path,
     deadline: Instant,

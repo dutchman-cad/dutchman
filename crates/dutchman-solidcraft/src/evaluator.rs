@@ -122,7 +122,7 @@ impl SolidCraftEvaluator for CliEvaluator {
         timeout: Duration,
         label: &str,
     ) -> Result<Vec<Value>, String> {
-        let deadline = std::time::Instant::now().checked_add(timeout);
+        let deadline = dutchman_core::time::Instant::now().checked_add(timeout);
         let dir = tempfile::tempdir().map_err(|err| format!("no scratch folder: {err}"))?;
         let extension = crate::verify::evaluator_extension(design);
         let input = dir.path().join(format!("history.{extension}"));
