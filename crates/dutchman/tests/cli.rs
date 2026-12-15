@@ -4707,3 +4707,60 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+/// Permission-only synthetic failure: no CAD decoder should reach these bytes.
+#[cfg(any(unix, windows))]
+#[test]
+fn readonly_output_folder_fails_before_converting() {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("unread.f3d");
+    std::fs::write(&input, b"synthetic unread input").unwrap();
+    let folder = root.path().join("read-only output");
+    std::fs::create_dir(&folder).unwrap();
+    let original = std::fs::metadata(&folder).unwrap().permissions();
+    let mut readonly = original.clone();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        readonly.set_mode(0o555);
+    }
+    #[cfg(windows)]
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&folder, readonly).unwrap();
+    // Restore before assertions so a failure cannot leave a read-only test folder.
+    let mut outputs = Vec::new();
+    for nested in [false, true] {
+        let destination = if nested {
+            folder.join("new")
+        } else {
+            folder.clone()
+        };
+        outputs.push(dutchman(&[
+            "convert-all",
+            "--json",
+            "--out-dir",
+            destination.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ]));
+        outputs.push(dutchman(&[
+            "convert",
+            "--json",
+            input.to_str().unwrap(),
+            destination.join("out.sc").to_str().unwrap(),
+        ]));
+    }
+    std::fs::set_permissions(&folder, original).unwrap();
+    for output in outputs {
+        assert_eq!(output.status.code(), Some(1));
+        let report = json_of(&output);
+        assert_eq!(report["ok"], false);
+        let message = report["error"]["message"].as_str().unwrap();
+        assert!(message.contains("read-only output"), "{message}");
+        assert!(
+            message.contains("choose a writable output folder"),
+            "{message}"
+        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("dutchman.progress"));
+    }
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}

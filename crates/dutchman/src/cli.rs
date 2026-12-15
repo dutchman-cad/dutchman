@@ -1129,6 +1129,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     && !dutchman_core::module::zip_is_board(&input))
             {
                 let out_dir = explicit.unwrap_or_else(|| batch::default_output(&default_input));
+                if let Err(code) = check_output_folder(&out_dir, batch::SCHEMA, &input, json) {
+                    return code;
+                }
                 let settings = match batch::Settings::isolated() {
                     Ok(settings) => settings,
                     Err(err) => {
@@ -1190,6 +1193,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         .unwrap_or(Path::new("."))
                         .to_path_buf()
                 });
+                if let Err(code) = check_output_folder(&output, json::CONVERT, &input, json) {
+                    return code;
+                }
                 let report = dutchman::dxf::convert_with_diagnostics(
                     &input,
                     &output,
@@ -1244,6 +1250,13 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         options.output_extension()
                     })
             });
+            let folder = output
+                .parent()
+                .filter(|p| !p.as_os_str().is_empty())
+                .unwrap_or(Path::new("."));
+            if let Err(code) = check_output_folder(folder, json::CONVERT, &input, json) {
+                return code;
+            }
             let requested = output.clone();
             if derived
                 && (input == output
@@ -1308,6 +1321,14 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     .map(|input| batch::default_output(input))
                     .unwrap_or_else(|| PathBuf::from("SolidCraft"))
             });
+            if let Err(code) = check_output_folder(
+                &out_dir,
+                batch::SCHEMA,
+                inputs.first().map_or(Path::new("."), PathBuf::as_path),
+                json,
+            ) {
+                return code;
+            }
             warn_missing_inputs(&inputs);
             let preview = batch::plan(&inputs, &out_dir);
             if !json && !quiet {
@@ -1840,6 +1861,53 @@ fn share_failure(message: &str, as_json: bool) -> ExitCode {
         eprintln!("dutchman: {message}");
     }
     ExitCode::FAILURE
+}
+
+// Probe the nearest existing ancestor without creating the requested folder. Checking
+// permissions as well also respects a read-only folder when running with elevated rights.
+fn check_output_folder(
+    folder: &Path,
+    schema: &str,
+    input: &Path,
+    as_json: bool,
+) -> Result<(), ExitCode> {
+    let result = (|| -> std::io::Result<()> {
+        let mut existing = folder;
+        loop {
+            if existing.as_os_str().is_empty() {
+                existing = Path::new(".");
+            }
+            match std::fs::metadata(existing) {
+                Ok(metadata) => {
+                    if metadata.permissions().readonly() {
+                        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
+                    }
+                    let probe = tempfile::Builder::new()
+                        .prefix(".dutchman-write-check-")
+                        .tempfile_in(existing)?;
+                    probe.close()?;
+                    return Ok(());
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    existing = existing.parent().unwrap_or(Path::new("."));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    })();
+    if let Err(error) = result {
+        let message = format!(
+            "cannot write to output folder {}: {error}; choose a writable output folder or enable write access to this folder or volume",
+            folder.display()
+        );
+        if as_json {
+            print_json(&json::failure(schema, json::input(input), &message));
+        } else {
+            eprintln!("dutchman: {message}");
+        }
+        return Err(ExitCode::FAILURE);
+    }
+    Ok(())
 }
 
 fn convert(

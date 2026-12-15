@@ -748,6 +748,10 @@ available, with one unit for a design without a feature count.
 
 ### Convert a whole folder: convert-all
 
+Read-only output folders or volumes are refused by `convert` and `convert-all` before
+conversion starts (exit code `1`). Choose a writable output folder or enable write access
+to the folder or volume named in the message.
+
 Folder runs in the desktop app and CLI keep paths relative to the input folder:
 `in/ProjectA/part.f3d` becomes `out/ProjectA/part.sc`. Designs with the same name in
 other subfolders stay separate. Linked design companions and desktop reports stay
