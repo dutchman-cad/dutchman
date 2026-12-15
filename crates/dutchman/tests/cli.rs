@@ -2068,10 +2068,10 @@ fn every_listed_format_has_reader_status() {
 }
 
 #[test]
-fn an_inconclusive_part_is_recognised_and_refused() {
+fn an_inconclusive_part_is_recognized_and_refused() {
     let dir = tempfile::tempdir().unwrap();
     let input = dir.path().join("inconclusive.prt");
-    std::fs::write(&input, b"no recognised signature").unwrap();
+    std::fs::write(&input, b"no recognized signature").unwrap();
     let output = dir.path().join("out.solidcraft");
     let out = dutchman(&[
         "convert",
@@ -2110,7 +2110,7 @@ fn numbered_saves_select_the_newest_and_report_the_older_revision() {
             args.push("--json");
         }
         let out = dutchman(&args);
-        // An unclassified part is recognised but does not supply geometry; only the newest is attempted.
+        // An unclassified part is recognized but does not supply geometry; only the newest is attempted.
         assert_eq!(out.status.code(), Some(1));
         if json {
             let report = json_of(&out);
@@ -2960,7 +2960,7 @@ fn part_threads_keep_assembly_json_and_design_bytes_identical() {
 }
 
 /// Conversion lines without the target line and optional installed-version notice.
-/// The report with its closing "notes are summarised ... --verbose" line removed.
+/// The report with its closing "notes are summarized ... --verbose" line removed.
 fn without_notes_hint(stdout: &str) -> String {
     stdout
         .lines()

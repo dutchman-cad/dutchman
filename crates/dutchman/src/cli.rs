@@ -1449,7 +1449,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
     }
 }
 
-/// Recognise files, folders and known CAD suffixes for the conversion shorthand.
+/// Recognize files, folders and known CAD suffixes for the conversion shorthand.
 fn is_input(path: &Path) -> bool {
     path.is_file() || path.is_dir() || Format::from_path(path).is_some()
 }

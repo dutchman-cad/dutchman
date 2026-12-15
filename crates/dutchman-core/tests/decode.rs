@@ -195,7 +195,7 @@ fn solidworks_assemblies_reach_the_reader() {
 }
 
 #[test]
-fn recognises_all_format_extensions_and_shared_part_contents() {
+fn recognizes_all_format_extensions_and_shared_part_contents() {
     // Synthetic signatures only; no vendor files are needed to identify the formats.
     for (name, bytes, expected) in [
         ("x.f3d", b"PK\x03\x04".as_slice(), Format::FusionArchive),
@@ -347,7 +347,7 @@ fn nx_parts_reach_the_decoder_and_a_truncated_one_is_an_error() {
 }
 
 #[test]
-fn iges_is_recognised_and_refused_before_opening_the_file() {
+fn iges_is_recognized_and_refused_before_opening_the_file() {
     for suffix in ["igs", "iges", "IGS", "IGES"] {
         let path = scratch(&format!("refused.{suffix}"), b"not IGES data");
         std::fs::remove_file(&path).unwrap();
@@ -467,7 +467,7 @@ fn solidworks_assembly_resolves_parts_and_keeps_reader_losses() {
 }
 
 /// FreeCAD saves a feature that failed its last recompute as `Invalid="1"` with its message
-/// on the object. The fixture's Fillet (labelled "Edge rounding") has that; its Body is only
+/// on the object. The fixture's Fillet (labeled "Edge rounding") has that; its Body is only
 /// touched, which is not an error.
 #[cfg(feature = "freecad")]
 #[test]

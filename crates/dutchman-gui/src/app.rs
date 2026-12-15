@@ -342,7 +342,7 @@ pub struct App {
     salt: Option<dutchman::anon::Salt>,
     /// Shows a file in the system's file manager.
     file_manager: fn(&Path) -> Result<(), String>,
-    /// Frames left to size and centre the window once the monitor is known; none once done or
+    /// Frames left to size and center the window once the monitor is known; none once done or
     /// when a saved window was restored.
     fit_frames: Option<u8>,
     /// Whether the main screen's page needed to scroll in the last frame.
@@ -1383,7 +1383,7 @@ impl App {
         use crate::i18n::{self, Text};
         let locale = self.onshape_locale;
         let batch = !approval.resume && !self.intake.queue.is_empty();
-        // Centred on the app window and fixed there, like a dialog.
+        // Centerd on the app window and fixed there, like a dialog.
         egui::Window::new(i18n::text(locale, Text::OnshapeBatchTitle))
             .default_width(580.0)
             .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
@@ -2723,7 +2723,7 @@ impl App {
     }
 
     /// On the first frames of a window with no saved size, sizes it to fit the main screen and
-    /// centres it on its monitor, once the monitor's size is known.
+    /// centers it on its monitor, once the monitor's size is known.
     fn fit_window(&mut self, ctx: &egui::Context) {
         let Some(left) = self.fit_frames else {
             return;
@@ -3146,10 +3146,10 @@ impl App {
             .fonts_mut(|fonts| fonts.layout_no_wrap(version.clone(), version_font, p.tide))
             .size();
         let lift = theme::baseline_lift(ui, &title_style, &egui::TextStyle::Small);
-        // The mark shares its vertical centre with the title's line, not with the whole brand
-        // column: a centred or bottom-aligned column lets the wide header's subtitle pull the
+        // The mark shares its vertical center with the title's line, not with the whole brand
+        // column: a centerd or bottom-aligned column lets the wide header's subtitle pull the
         // title off the mark's line. Both columns start at the row's top; the text drops by what
-        // centres its first line inside the mark's 40 points.
+        // centers its first line inside the mark's 40 points.
         let drop = 20.0 - title_size.y / 2.0;
         ui.with_layout(Layout::left_to_right(Align::Min), |ui| {
             ui.vertical(|ui| {
@@ -3339,7 +3339,7 @@ impl App {
     }
 
     /// The one question before replacing: which of the files already there Dutchman did not make
-    /// from the files being converted. Cancelling keeps them and saves under numbered names.
+    /// from the files being converted. Canceling keeps them and saves under numbered names.
     fn move_result(&mut self, index: usize, target: PathBuf, replace: bool) -> Result<(), String> {
         let row = self
             .rows
@@ -6784,7 +6784,7 @@ fn report_this_file(ui: &mut egui::Ui) -> bool {
 /// The button on every finished card that chooses its file in the report panel.
 pub const REPORT_THIS_FILE: &str = "Report this file…";
 
-/// `text` in `colour`, with each web address in it as a link that opens it.
+/// `text` in `color`, with each web address in it as a link that opens it.
 fn text_with_links(ui: &mut egui::Ui, text: &str, colour: egui::Color32) {
     let mut parts = Vec::new();
     let mut rest = text;
@@ -6875,7 +6875,7 @@ fn missing_ui(ui: &mut egui::Ui, p: &Palette, text: &str) {
     ui.label(RichText::new(present::MISSING_HELP).small().color(p.tide));
 }
 
-/// One loss: its level word, coloured, then its subject and message.
+/// One loss: its level word, colored, then its subject and message.
 fn loss_line(ui: &mut egui::Ui, p: &Palette, loss: &present::LossLine) {
     let level = loss.level.as_str();
     let colour = match level {
@@ -6990,7 +6990,7 @@ fn panel(ui: &mut egui::Ui, p: &Palette, highlight: bool, body: impl FnOnce(&mut
     );
 }
 
-/// A result card: `surface` with a hairline border, so status and loss colours read on it.
+/// A result card: `surface` with a hairline border, so status and loss colors read on it.
 fn card(ui: &mut egui::Ui, p: &Palette, body: impl FnOnce(&mut egui::Ui)) -> egui::Response {
     framed(
         ui,
@@ -8925,7 +8925,7 @@ mod tests {
             );
         });
         harness.run_steps(2);
-        // Inspect the actual rendered paragraph, including the coloured severity prefix.
+        // Inspect the actual rendered paragraph, including the colored severity prefix.
         let output = harness.output();
         let galley = output
             .shapes
@@ -9006,7 +9006,7 @@ mod tests {
     }
 
     #[test]
-    fn result_labels_keep_their_history_colours() {
+    fn result_labels_keep_their_history_colors() {
         for palette in [&theme::DAY, &theme::NIGHT] {
             for (report, label, colour) in [
                 (
