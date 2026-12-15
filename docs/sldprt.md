@@ -360,3 +360,12 @@ spline, helix, or projection) in the stop reason. A native curve definition also
 its source label. A native label alone does not establish whether a composite curve or
 split line only carries geometry or changes body topology, so it cannot authorize
 skipping the operation. Original geometry and existing replay checks are preserved.
+
+When a selected analytic boundary cannot be proved closed, its reason reports
+counts of unmatched ends (including whether another end is within ten times the
+sketch tolerance), junctions, missing fragment ends, duplicate selections, and
+separate closed loops. These counts contain no entity names or coordinates.
+Duplicate selections that already convert continue to be collapsed. The tolerance
+is unchanged; nearby ends are never snapped together. Ambiguous junctions remain
+unsupported because the typed boundary use does not state a traversal direction
+or guarantee that its stored order selects a continuation.
