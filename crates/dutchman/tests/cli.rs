@@ -200,7 +200,14 @@ fn iges_is_refused_before_decoding_in_text_and_json() {
                     assert_eq!(report["error"]["stage"], "decode");
                     assert_eq!(report["error"]["upstream"], serde_json::Value::Null);
                 } else {
-                    assert_text_error_with_progress(&out, &input, &format!("dutchman: {reason}"));
+                    let message = if command == "inspect" {
+                        format!(
+                            "dutchman: IGES (.igs, .iges): not supported yet. {reason} See `dutchman formats` or docs/formats.md for supported formats."
+                        )
+                    } else {
+                        format!("dutchman: {reason}")
+                    };
+                    assert_text_error_with_progress(&out, &input, &message);
                     if command == "convert" {
                         assert_eq!(
                             stdout,
@@ -539,6 +546,27 @@ fn convert_json_reports_a_failure() {
         .as_str()
         .unwrap()
         .contains("no geometry could be read"));
+}
+
+#[test]
+fn inspect_unsupported_formats_explain_support_and_exit_one() {
+    let dir = tempfile::tempdir().unwrap();
+    for (extension, name) in [("igs", "IGES"), ("slddrw", "SolidWorks"), ("unknown", "")] {
+        let input = dir.path().join(format!("design.{extension}"));
+        // Synthetic placeholders: unsupported formats must be refused before decoding.
+        std::fs::write(&input, b"synthetic unsupported input").unwrap();
+        for flags in [&[][..], &["--quiet"][..]] {
+            let mut args = vec!["inspect", input.to_str().unwrap()];
+            args.extend_from_slice(flags);
+            let out = dutchman(&args);
+            assert_eq!(out.status.code(), Some(1));
+            assert!(out.stdout.is_empty());
+            let message = String::from_utf8_lossy(&out.stderr);
+            for expected in ["not supported yet", name, "dutchman formats", "docs/formats.md"] {
+                assert!(message.contains(expected), "missing {expected:?}: {message}");
+            }
+        }
+    }
 }
 
 #[test]
