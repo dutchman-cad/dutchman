@@ -2761,3 +2761,72 @@ Parts-package parts and overlays retain their defined IOR of 1.5 and SolidCraft
 roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
+
+### Loss-code vocabulary
+
+Dutchman-defined loss codes are described throughout this reference; the tables
+below cover the remaining mapping and writer codes. A code identifies a cause;
+read its `message`, `level`, and `stage` for the affected object and outcome.
+A loss may have a null code when only a human-readable explanation is available.
+
+| Code | Meaning |
+| --- | --- |
+| `camtools/tool.approximated` | A tool uses an approximate CamCraft representation; the message lists the differences. |
+| `camtools/tool.field-not-carried` | Source tool fields have no CamCraft equivalent and are omitted. |
+| `camtools/tool.holders-not-converted` | Standalone holder entries are not converted into tools. |
+| `camtools/tool.not-represented` | The tool cannot be represented and is omitted from the library. |
+| `camtools/tool.note` | Additional information about a converted tool. |
+| `camtools/tool.renamed` | A duplicate tool name receives a unique name. |
+| `history/split-face-left-out` | The split-face feature is left out of editable history. |
+| `history/thread-face-resize-unproven` | An equivalent resize of the threaded face has not been proven; editable thread mapping is not supported yet for this selection. |
+
+OpenSCAD conversion uses these codes:
+
+| Code | Meaning |
+| --- | --- |
+| `openscad/color-mixed` | A combined result has differing colors that cannot all be preserved. |
+| `openscad/customizer-comment` | Customizer comments are not carried into the design. |
+| `openscad/empty-solid` | An operation produces no writable solid. |
+| `openscad/exact-curves` | Curves are written exactly rather than using OpenSCAD's faceting settings. |
+| `openscad/extrude-scale` | The extrusion's scale is not supported yet. |
+| `openscad/extrude-twist` | The extrusion's twist is not supported yet. |
+| `openscad/flat-shape` | A 2D shape has no standalone solid representation. |
+| `openscad/hull` | Convex hull mapping is not supported yet. |
+| `openscad/include-refused` | An include is refused by the include policy. |
+| `openscad/library-missing` | A referenced library cannot be found. |
+| `openscad/minkowski-sum` | Minkowski sum mapping is not supported yet. |
+| `openscad/non-rigid-transform` | A transform cannot be represented as a rigid placement. |
+| `openscad/parameter-expression` | A parameter expression cannot be preserved as an editable expression. |
+| `openscad/parameter-flag` | A Boolean variable is written as the numeric parameter 1 or 0. |
+| `openscad/parameter-not-numeric` | A nonnumeric parameter cannot become a design parameter. |
+| `openscad/parameter-renamed` | A parameter receives a compatible, unique name. |
+| `openscad/pattern-expanded` | Pattern instances are expanded into separate operations. |
+| `openscad/pattern-too-large` | A pattern exceeds the supported instance limit. |
+| `openscad/polygon-invalid` | Polygon construction is not supported for the supplied points or paths; see the message. |
+| `openscad/polyhedron` | Polyhedron mapping is not supported yet. |
+| `openscad/projection` | Projection mapping is not supported yet. |
+| `openscad/revolve-crosses-axis` | A revolve profile crosses its axis and cannot be mapped. |
+| `openscad/special-variable` | An OpenSCAD special variable is not carried as a design parameter. |
+| `openscad/target-too-old` | The requested target version does not support the operation. |
+| `openscad/unsupported` | The operation has no supported mapping yet. |
+| `openscad/unsupported-dropped` | An unsupported operation is omitted. |
+| `openscad/unsupported-kept` | Supported child geometry is retained without the unsupported operation. |
+
+Reader and STEP exporter losses from cadmpeg retain their upstream codes and
+messages. These are open families: `f3d/…` (Fusion), `inventor/…` (Inventor),
+`sldprt/…` and `sldasm/…` (SolidWorks), `solidedge/…` (Solid Edge),
+`freecad/…` (FreeCAD), `onshape/…` (Onshape), `alibre/…` (Alibre),
+and other codec prefixes identify source-reading or projection gaps.
+`step/…` identifies STEP reading or restatement losses. For example,
+`geometry.carrier-not-written` under a codec prefix means a geometric carrier
+could not be written. These families can gain codes when the cadmpeg pin changes;
+use the message to identify the specific limitation and affected object.
+
+The OpenSCAD evaluator also creates `openscad/<kind>` from its loss kind:
+inspect the first 48 characters, lowercase ASCII letters, keep ASCII digits,
+replace runs of other characters with a hyphen, and trim leading and trailing
+hyphens. An empty result becomes `openscad/unsupported`. For example, `hull`
+and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
+These codes identify evaluator operations or limitations described by the message;
+the fixed OpenSCAD writer codes above describe how the evaluated result maps to
+the output design.
