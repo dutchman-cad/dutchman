@@ -556,3 +556,54 @@ Native intermediate artifacts expire after three days; candidate release files r
 thirty days. Warm dependency caches are required for the latency target; splitting links
 increases cold-cache runner work. Measure job/step timings and cache hits in a green full
 candidate dry run before merging workflow changes.
+
+## Release Macs and jobs that never start
+
+We can opt into our idle release Macs with repository variable `MAC_RELEASE=1`.
+Every other value keeps GitHub's `macos-latest`. Register one runner per Apple silicon
+Mac with labels `self-hosted`, `macOS`, `dutchman-release`; do not put these labels on
+runners used by other repositories. `scripts/assign-release-mac.py` assigns at most
+one job per online, idle runner, with GUI compilation first, then the other native
+links, then architecture archives and the universal disk image. All remaining jobs
+use GitHub. Fork pull requests cannot receive a slot. Another active release or CI
+run is treated conservatively as a reservation. This is a snapshot, not a lease:
+keep these runners dedicated to release builds and disable them for maintenance.
+
+The runner-list API requires repository administration read access. If the workflow
+token cannot list runners, configure secret `MAC_RUNNER_TOKEN` with that read access
+and Actions read access; use a narrowly scoped repository token. Without it, or on
+any lookup error or truncated response, we use GitHub. The token is passed only to
+the Ubuntu selector, never to the Mac build jobs.
+
+Before enabling the variable, provision the following on both runner images:
+
+- Apple silicon macOS with full Xcode selected by `xcode-select`, its licence accepted,
+  and SDK/linker support for Apple silicon and Intel. We use the selected developer
+  directory rather than a version-specific GitHub Xcode path. Packaging needs `lipo`,
+  `codesign`, `hdiutil`, `osascript`, `ditto`, `sips`, and the standard archive tools.
+- Python 3.11 or newer, Git, curl, Bash and Node support for the Actions runner.
+  We do not install dependencies with Homebrew or assume its prefix.
+- Network access for Rust toolchain setup, Cargo, actions and release dependencies.
+  `dtolnay/rust-toolchain` installs stable and the requested target into a fresh
+  per-job Rust home; no preinstalled Rust toolchain is required.
+- A dedicated runner account with no signing identities or personal keychains.
+  Packaging uses ad-hoc signing (`codesign --sign -`): no certificate import or
+  keychain creation is needed. No build step requires sudo. The sudo commands in
+  the generated installation instructions are text for the user, not CI commands.
+
+Each Mac job clears the checkout before checkout and in an `always()` final step,
+uses a fresh temporary home, and places Cargo builds outside the checkout. It also
+removes its temporary home, Cargo and Rust homes and build files on exit. Runner
+administration must additionally install job-start/job-completed cleanup hooks (or
+recreate the runner account between jobs) to remove abandoned `release.*` temporary
+directories, checkout files, mounted job disk images and any account keychains after
+forced termination or host failure. Do not return an interrupted runner to service
+until that cleanup completes. No signing secrets belong on this account.
+
+`Retry unacquired release jobs` observes completed `Release builds` runs for RC tags.
+On attempt 1 only, we rerun failed jobs if there is at least one unsuccessful job
+and every unsuccessful job was cancelled with no runner and zero steps. A real
+failure, skipped job, or cancellation after runner assignment prevents a retry.
+Attempt 2 never retries itself. Only this observer grants `actions: write`; it uses
+trusted default-branch scripts and never executes code or artifacts from the
+completed run. Manual investigation remains necessary for all other cancellations.

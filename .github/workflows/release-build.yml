@@ -88,6 +88,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       full: ${{ steps.plan.outputs.full }}
+      mac_jobs: ${{ steps.mac.outputs.mac_jobs }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -113,6 +114,15 @@ jobs:
             exit 1
           fi
           echo "Tag $tag matches the workspace version $cargo_version."
+      - name: Assign idle release Macs
+        id: mac
+        env:
+          MAC_RELEASE: ${{ vars.MAC_RELEASE }}
+          GH_TOKEN: ${{ secrets.MAC_RUNNER_TOKEN || github.token }}
+          EVENT: ${{ github.event_name }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          TARGETS: ${{ inputs.targets }}
+        run: python3 scripts/assign-release-mac.py >> "$GITHUB_OUTPUT"
       - id: plan
         run: echo "full=true" >> "$GITHUB_OUTPUT"
 
@@ -165,7 +175,7 @@ jobs:
               {"platform":{"os":"macos-latest","target":"x86_64-apple-darwin","jobs":3},"program":"dutchman-mcp"},
               {"platform":{"os":"macos-latest","target":"x86_64-apple-darwin","jobs":3},"program":"dutchman-gui"},
               {"platform":{"os":"macos-latest","target":"x86_64-apple-darwin","jobs":3},"program":"dutchman-sync"}]') }}
-    runs-on: ${{ matrix.platform.os }}
+    runs-on: ${{ contains(fromJSON(needs.plan.outputs.mac_jobs), format('{0}/{1}', matrix.platform.target, matrix.program)) && fromJSON('["self-hosted", "macOS", "dutchman-release"]') || matrix.platform.os }}
     container: ${{ matrix.platform.container || '' }}
     timeout-minutes: 300
     env:
@@ -178,12 +188,36 @@ jobs:
           apt-get install -y --no-install-recommends ca-certificates curl git build-essential \
             pkg-config python3 libx11-dev libxi-dev libxcursor-dev libxrandr-dev \
             libxkbcommon-dev libwayland-dev libgl1-mesa-dev
+      - name: Start a clean Mac job
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYMAC'
+          import os, pathlib, shutil
+          workspace = pathlib.Path(os.environ['GITHUB_WORKSPACE'])
+          for child in workspace.iterdir():
+              if child.is_dir() and not child.is_symlink():
+                  shutil.rmtree(child)
+              else:
+                  child.unlink()
+          PYMAC
+          job_root=$(mktemp -d "$RUNNER_TEMP/release.XXXXXXXX")
+          mkdir -p "$job_root/home" "$job_root/target" "$job_root/cargo" "$job_root/rustup"
+          echo "RELEASE_JOB_ROOT=$job_root" >> "$GITHUB_ENV"
+          echo "HOME=$job_root/home" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$job_root/cargo" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=$job_root/rustup" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$job_root/target" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.platform.target }}
       - uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.3
         with:
+          cache-targets: ${{ runner.os != 'macOS' }}
           shared-key: release-${{ matrix.platform.target }}
           save-if: false
       - name: Build one program or the updater test harness
@@ -209,7 +243,7 @@ jobs:
           cargo build --release --locked "${packages[@]}" --bin "$PROGRAM" --target "$TARGET"
           exe=""
           [[ "$TARGET" != *windows* ]] || exe=.exe
-          cp "target/$TARGET/release/$PROGRAM$exe" native/
+          cp "${CARGO_TARGET_DIR:-target}/$TARGET/release/$PROGRAM$exe" native/
           if [[ "$PROGRAM" == dutchman-gui && "$TARGET" == *windows* ]]; then
             cargo run --release --locked -p dutchman-gui --target "$TARGET" --example ico -- native/Dutchman.ico
           fi
@@ -219,6 +253,23 @@ jobs:
           path: native/*
           if-no-files-found: ignore
           retention-days: 3
+      - name: Clean Mac job files
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          python3 - <<'PYMAC'
+          import os, pathlib, shutil
+          for directory in (os.environ.get('RELEASE_JOB_ROOT'), os.environ['GITHUB_WORKSPACE']):
+              if directory:
+                  root = pathlib.Path(directory)
+                  if root.exists():
+                      for child in root.iterdir():
+                          if child.is_dir() and not child.is_symlink():
+                              shutil.rmtree(child)
+                          else:
+                              child.unlink()
+          PYMAC
+
 
   build:
     needs: [plan, native-build]
@@ -356,19 +407,42 @@ jobs:
       fail-fast: false
       matrix:
         target: [aarch64-apple-darwin, x86_64-apple-darwin]
-    runs-on: macos-latest
+    runs-on: ${{ contains(fromJSON(needs.plan.outputs.mac_jobs), format('archive/{0}', matrix.target)) && fromJSON('["self-hosted", "macOS", "dutchman-release"]') || 'macos-latest' }}
     steps:
+      - name: Start a clean Mac job
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYMAC'
+          import os, pathlib, shutil
+          workspace = pathlib.Path(os.environ['GITHUB_WORKSPACE'])
+          for child in workspace.iterdir():
+              if child.is_dir() and not child.is_symlink():
+                  shutil.rmtree(child)
+              else:
+                  child.unlink()
+          PYMAC
+          job_root=$(mktemp -d "$RUNNER_TEMP/release.XXXXXXXX")
+          mkdir -p "$job_root/home" "$job_root/target" "$job_root/cargo" "$job_root/rustup"
+          echo "RELEASE_JOB_ROOT=$job_root" >> "$GITHUB_ENV"
+          echo "HOME=$job_root/home" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$job_root/cargo" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=$job_root/rustup" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$job_root/target" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
       - uses: actions/download-artifact@v8
         with:
           pattern: native-${{ matrix.target }}-*
-          path: target/${{ matrix.target }}/release
+          path: ${{ env.CARGO_TARGET_DIR }}/${{ matrix.target }}/release
           merge-multiple: true
       - name: Restore executable permissions
-        run: chmod +x target/${{ matrix.target }}/release/dutchman*
+        run: chmod +x "$CARGO_TARGET_DIR"/${{ matrix.target }}/release/dutchman*
       - name: Package
         run: |
           version=$(cargo metadata --format-version 1 --no-deps \
@@ -376,7 +450,7 @@ jobs:
           if [[ '${{ matrix.target }}' == x86_64-apple-darwin ]]; then
             export SKIP_RUN=1
           fi
-          archive=$(scripts/package-archive.sh ${{ matrix.target }} "dutchman-${version}-${{ matrix.target }}" "v$version")
+          archive=$(scripts/package-archive.sh ${{ matrix.target }} "dutchman-${version}-${{ matrix.target }}" "v$version" "$CARGO_TARGET_DIR/${{ matrix.target }}/release")
           echo "ARCHIVE=$archive" >> "$GITHUB_ENV"
       - name: Smoke packaged electronics board conversion
         shell: bash
@@ -395,12 +469,52 @@ jobs:
             dist/${{ env.ARCHIVE }}.sha256
           retention-days: 30
 
-  # Reuse the checked archives for the universal archive and disk image; no second Rust build.
+  # Reuse the checked archives for the universal archive and disk image; no second Rust build.      - name: Clean Mac job files
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          python3 - <<'PYMAC'
+          import os, pathlib, shutil
+          for directory in (os.environ.get('RELEASE_JOB_ROOT'), os.environ['GITHUB_WORKSPACE']):
+              if directory:
+                  root = pathlib.Path(directory)
+                  if root.exists():
+                      for child in root.iterdir():
+                          if child.is_dir() and not child.is_symlink():
+                              shutil.rmtree(child)
+                          else:
+                              child.unlink()
+          PYMAC
+
+
   macos:
-    needs: macos-build
-    runs-on: macos-latest
+    needs: [plan, macos-build]
+    runs-on: ${{ contains(fromJSON(needs.plan.outputs.mac_jobs), 'universal') && fromJSON('["self-hosted", "macOS", "dutchman-release"]') || 'macos-latest' }}
     steps:
+      - name: Start a clean Mac job
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYMAC'
+          import os, pathlib, shutil
+          workspace = pathlib.Path(os.environ['GITHUB_WORKSPACE'])
+          for child in workspace.iterdir():
+              if child.is_dir() and not child.is_symlink():
+                  shutil.rmtree(child)
+              else:
+                  child.unlink()
+          PYMAC
+          job_root=$(mktemp -d "$RUNNER_TEMP/release.XXXXXXXX")
+          mkdir -p "$job_root/home" "$job_root/target" "$job_root/cargo" "$job_root/rustup"
+          echo "RELEASE_JOB_ROOT=$job_root" >> "$GITHUB_ENV"
+          echo "HOME=$job_root/home" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$job_root/cargo" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=$job_root/rustup" >> "$GITHUB_ENV"
+          echo "CARGO_TARGET_DIR=$job_root/target" >> "$GITHUB_ENV"
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           pattern: macos-archive-*
@@ -430,6 +544,23 @@ jobs:
             dist/*.dmg
             dist/*.dmg.sha256
           retention-days: 30
+      - name: Clean Mac job files
+        if: always() && runner.os == 'macOS'
+        shell: bash
+        run: |
+          python3 - <<'PYMAC'
+          import os, pathlib, shutil
+          for directory in (os.environ.get('RELEASE_JOB_ROOT'), os.environ['GITHUB_WORKSPACE']):
+              if directory:
+                  root = pathlib.Path(directory)
+                  if root.exists():
+                      for child in root.iterdir():
+                          if child.is_dir() and not child.is_symlink():
+                              shutil.rmtree(child)
+                          else:
+                              child.unlink()
+          PYMAC
+
 
   plugin:
     needs: plan

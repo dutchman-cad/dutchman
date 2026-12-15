@@ -198,7 +198,7 @@ class PickRunners(unittest.TestCase):
         for path in WORKFLOWS.glob("*.yml"):
             for line in path.read_text().splitlines():
                 if "runs-on:" in line and '"macOS"' in line:
-                    self.assertIn("outputs.mac != 'true'", line, f"{path.name}: {line.strip()}")
+                    self.assertTrue("outputs.mac != 'true'" in line or (path.name == "release-build.yml" and "fromJSON(needs.plan.outputs.mac_jobs)" in line), f"{path.name}: {line.strip()}")
 
 
 if __name__ == "__main__":
