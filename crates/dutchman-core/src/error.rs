@@ -34,7 +34,7 @@ pub enum Error {
     #[error("{}", not_supported(*format))]
     NotSupportedYet { format: Format },
     /// The output file exists and replacing it was not allowed.
-    #[error("{}: already exists; it is not replaced when overwriting is turned off", path.display())]
+    #[error("{}: already exists; use --replace (MCP: overwrite: true) to replace it", path.display())]
     OutputExists { path: PathBuf },
     /// The output path does not end in the writer's extension.
     #[error("{}: output must be a .{expected} file", path.display())]

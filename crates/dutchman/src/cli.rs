@@ -241,7 +241,7 @@ enum Command {
         input: PathBuf,
         /// The output file to write, matching --to; DXF also accepts an existing directory.
         /// Omit to write beside the input (URLs use the current folder); folders and ZIPs get a new (SolidCraft) folder.
-        /// An existing file is never replaced unless --replace: the design gets the next free name, `name (2).sc`.
+        /// Refuse an existing output unless --replace is set. Replacement is atomic.
         #[arg(conflicts_with = "output_flag")]
         output: Option<PathBuf>,
         /// Output path (an alternative to the positional output).
@@ -1244,7 +1244,6 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                         options.output_extension()
                     })
             });
-            let requested = output.clone();
             if derived
                 && (input == output
                     || std::fs::canonicalize(&input)
@@ -1254,13 +1253,6 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             {
                 eprintln!("dutchman: default output {} is the input file; choose another output with -o PATH", output.display());
                 return ExitCode::from(2);
-            }
-            let (output, replaces) = dutchman::mark::place(&input, &output, options.replace);
-            if !json && output != requested {
-                eprintln!(
-                    "dutchman: {}",
-                    dutchman::mark::numbered_note(&requested, &output)
-                );
             }
             if !json {
                 if let Some(status) =
@@ -1276,7 +1268,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                 &input,
                 &output,
                 &options,
-                options.replace || replaces,
+                options.replace,
                 log.as_deref(),
                 anon.as_ref(),
                 Output {

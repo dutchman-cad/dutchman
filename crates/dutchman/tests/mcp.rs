@@ -179,20 +179,26 @@ fn an_mcp_client_converts_through_dutchman() {
     assert_eq!(failed["isError"], true);
     assert_eq!(failed["structuredContent"]["ok"], false);
 
-    // An existing design is left alone: the new one gets the next free name, and says so.
+    // An existing design requires explicit permission.
     std::fs::write(&output, b"SENTINEL").unwrap();
     let kept = client.call(
         "convert",
         json!({"input": cube, "output": output, "verify": false}),
     );
-    assert_eq!(kept["isError"], false, "{kept}");
-    assert_eq!(
-        kept["structuredContent"]["output"]["path"],
-        output
-            .with_file_name("cube (2).solidcraft")
-            .to_str()
-            .unwrap()
+    assert_eq!(kept["isError"], true, "{kept}");
+    let message = kept["structuredContent"]["error"]["message"]
+        .as_str()
+        .unwrap();
+    assert!(message.contains(output.to_str().unwrap()), "{message}");
+    assert!(message.contains("overwrite"), "{message}");
+    assert_eq!(std::fs::read(&output).unwrap(), b"SENTINEL");
+    let broken = dir.path().join("broken.ipt");
+    std::fs::write(&broken, b"synthetic unreadable input").unwrap();
+    let failed = client.call(
+        "convert",
+        json!({"input": broken, "output": output, "verify": false, "overwrite": true}),
     );
+    assert_eq!(failed["isError"], true, "{failed}");
     assert_eq!(std::fs::read(&output).unwrap(), b"SENTINEL");
     // overwrite: true replaces it.
     let replaced = client.call(

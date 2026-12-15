@@ -256,8 +256,8 @@ pub struct ConvertOptions {
     /// Seconds FreeCAD may run before it is killed.
     #[arg(long, value_name = "SECONDS", default_value_t = 300)]
     pub freecad_timeout: u64,
-    /// Replace an existing output file. Without it a conversion never replaces a file: when the
-    /// name is taken, the design gets the next free one, `name (2).sc`.
+    /// Replace an existing output file atomically. Single-file conversion otherwise refuses
+    /// an existing output; batch conversion chooses the next free numbered name.
     #[arg(long, conflicts_with = "no_clobber")]
     pub replace: bool,
     /// Does nothing: not replacing existing files is the default (the old name for it).
@@ -855,6 +855,16 @@ pub(crate) fn convert_options_with_observer(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
     observer: Option<std::sync::Arc<dyn dutchman_core::MemberObserver>>,
 ) -> Value {
+    if !replace && dutchman_core::safe_output::present(output) {
+        return json::failure(
+            json::CONVERT,
+            json::input(input),
+            &format!(
+                "Output {} already exists. Use --replace (MCP: overwrite: true) to replace it.",
+                output.display()
+            ),
+        );
+    }
     dutchman_core::activity::record(&dutchman_core::activity::Event::Read { path: input });
     if tool_library::is_library(input) {
         return tool_library::convert(input, output, replace);
