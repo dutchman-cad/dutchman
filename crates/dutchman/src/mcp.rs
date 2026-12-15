@@ -1200,7 +1200,13 @@ mod tests {
                 pair[0] == "--threads" && pair[1] == requested.to_string().as_str()
             }));
         }
-        for bad in [json!(-1), json!(1.5), json!("4"), json!("many"), json!(true)] {
+        for bad in [
+            json!(-1),
+            json!(1.5),
+            json!("4"),
+            json!("many"),
+            json!(true),
+        ] {
             let arguments = json!({"threads": bad});
             assert!(options(arguments.as_object().unwrap())
                 .unwrap_err()
