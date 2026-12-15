@@ -758,3 +758,9 @@ Fetch troubleshooting:
   its HTTPS browser address, including `/e/<element>`. Both workspace (`/w/`) and
   version (`/v/`) links work; workspace fetches check that the document did not
   change while being fetched. A document-only address does not select a tab.
+### Incomplete bundles
+
+If a derived Part Studio is missing or a Part Studio response is truncated,
+Dutchman names the missing or unreadable data in the conversion report. Parts
+available in the final STEP export still convert; unavailable history is reported
+as a loss. Download the bundle again with CAD Lifeboat to recover the missing data.

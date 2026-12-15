@@ -525,3 +525,7 @@ It adds no native assembly fixture or third-party design.
 CATPart recovery tests cut the synthetic `V5_CFV2` signature above at every byte and
 replace each header byte with zero in memory. They contain no design data and add no
 native files. A complete public CATPart fixture is not present in this worktree.
+The incomplete-bundle regression in `tests/onshape.rs` rebuilds the synthetic
+`onshape-derived.onshape-bundle` and `onshape-plate-fillet.onshape-bundle` archives
+in memory, removing reference members or truncating the root features response.
+It uses no external CAD data.
