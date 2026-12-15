@@ -1433,6 +1433,25 @@ fn a_journal_lets_a_stopped_run_carry_on_without_converting_files_again() {
 
 #[cfg(debug_assertions)]
 #[test]
+fn a_complete_worker_report_survives_a_nonzero_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .env("DUTCHMAN_TEST_EXIT_AFTER_REPORT", "1")
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+        .args(["convert-all", "--json", "--no-verify", "--out-dir"])
+        .arg(dir.path())
+        .arg(fixture("generated_unit_cube.f3d"))
+        .test_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let report = json_of(&out);
+    assert_eq!(report["converted"], 1, "{report}");
+    assert_eq!(report["failed"], 0, "{report}");
+    assert_eq!(report["results"][0]["ok"], true, "{report}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
 fn an_aborted_worker_fails_one_file_and_the_batch_carries_on() {
     let dir = tempfile::tempdir().unwrap();
     let first = dir.path().join("first.f3d");

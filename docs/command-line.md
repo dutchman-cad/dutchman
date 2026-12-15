@@ -398,8 +398,8 @@ output folder (`--log FILE` puts it elsewhere). This log, ordinary JSON, and the
 file names and paths; keep them private. For an issue, request `--report-anon FILE`, review
 it, and share that report as [Troubleshooting](troubleshooting.md) shows. Files in the folders that are not in
 a format Dutchman knows (`notes.txt`, say) are skipped and counted at the end. The exit code is 0
-only when every file converted, else 1. If a converter crashes or is killed, that file
-is recorded as failed and the batch continues with the next file. The message says
+only when every file converted, else 1. If a converter crashes or is killed before writing a complete report, that file
+is recorded as failed and the batch continues with the next file. For an unexplained crash or kill, the message says
 "the converter stopped unexpectedly; try --max-memory or report it". Set
 `--max-memory MB` to stop a worker before it exceeds that memory limit, or report
 repeated failures using an anonymous report. `--jobs N` sets how many files
