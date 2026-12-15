@@ -3,6 +3,7 @@ mod auth;
 mod derived;
 mod export;
 mod http;
+pub mod oauth;
 mod store;
 
 use auth::Auth;

@@ -43,6 +43,7 @@ crates/dutchman/src/investigate/compare.rs	4	the investigation folder Dutchman m
 crates/dutchman/src/onshape/auth.rs	3	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/onshape/export.rs	1	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/onshape/mod.rs	7	Onshape bundle cache and credentials Dutchman owns, and the STEP it extracts beside a bundle Dutchman fetched (written atomically, never replacing an existing file)
+crates/dutchman/src/onshape/oauth.rs	1	Onshape credentials Dutchman owns
 crates/dutchman/src/onshape/store.rs	5	Onshape bundle cache and credentials Dutchman owns
 crates/dutchman/src/report_send.rs	1	private local report copy (exclusive create)
 crates/dutchman/src/repro.rs	3	a new reproduction kit folder (exclusive create)

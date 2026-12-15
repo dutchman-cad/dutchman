@@ -14,6 +14,11 @@ use super::{constraints, name, Context};
 /// Positions closer than this (mm) are one point.
 pub(super) const COINCIDENT: f64 = 1e-6;
 
+/// The widest gap between two source points that are still one point: Fusion's modelling
+/// tolerance. An arc's end comes from its angles and can miss the line that meets it by this
+/// much, and SolidCraft cannot extrude a profile left open there.
+const GAP: f64 = 1e-4;
+
 /// Directions closer than this are the same axis.
 pub(super) const PARALLEL: f64 = 1e-9;
 
@@ -798,7 +803,9 @@ impl Builder {
                 .iter()
                 .enumerate()
                 .skip(1)
-                .find(|(_, at)| distance(**at, pos) <= COINCIDENT)
+                .map(|(index, at)| (index, distance(*at, pos)))
+                .filter(|(_, away)| *away <= GAP)
+                .min_by(|(_, a), (_, b)| a.total_cmp(b))
                 .map(|(index, _)| index)
         });
         let index = index.unwrap_or_else(|| {
@@ -817,6 +824,21 @@ impl Builder {
             }
         }
         index
+    }
+
+    /// Moves a shared point onto an arc's end: the line that meets it can follow, while an
+    /// arc end off its own radius makes SolidCraft's solver shift the rest of the sketch.
+    fn settle(&mut self, index: usize, pos: P2) {
+        let Some(written) = self.positions.get_mut(index).filter(|_| index != 0) else {
+            return;
+        };
+        if distance(*written, pos) <= COINCIDENT {
+            return;
+        }
+        *written = pos;
+        if let Some(point) = self.points.get_mut(index).and_then(Value::as_object_mut) {
+            point.insert("pos".to_owned(), json!(pos));
+        }
     }
 
     /// A new point at `pos`, never shared with another curve's.
@@ -1036,6 +1058,8 @@ impl Builder {
                 let c = self.point(center, None);
                 let a = self.point(at(start), refs.first().copied());
                 let b = self.point(at(end), refs.get(1).copied());
+                self.settle(a, at(start));
+                self.settle(b, at(end));
                 self.curve(
                     source,
                     "a",
@@ -2182,6 +2206,29 @@ mod tests {
                 json!({"id": "l4", "type": "line", "a": 4, "b": 1, "construction": false}),
             ]
         );
+    }
+
+    #[test]
+    fn an_arc_end_just_short_of_its_line_shares_the_lines_point() {
+        for (gap, shared) in [(7e-5, true), (1e-3, false)] {
+            let mut builder = Builder::default();
+            for row in [
+                json!({"kind": "line", "start": {"u": 30.0, "v": 0.0},
+                    "end": {"u": 10.0 + gap, "v": 0.0}}),
+                json!({"kind": "arc", "center": {"u": 0.0, "v": 0.0},
+                    "radius": 10.0, "start_angle": 0.0, "end_angle": 1.0}),
+            ] {
+                builder
+                    .entity(&entity(row), &mut Report::default())
+                    .unwrap();
+            }
+            let line = builder.curves.first().unwrap();
+            let arc = builder.curves.last().unwrap();
+            assert_eq!(line["b"] == arc["a"], shared, "gap {gap}");
+            // The arc keeps its exact end; the line moves to it.
+            let end = arc["a"].as_u64().unwrap() as usize;
+            assert_eq!(builder.positions[end], [10.0, 0.0]);
+        }
     }
 
     #[test]
