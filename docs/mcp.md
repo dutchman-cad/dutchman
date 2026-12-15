@@ -1559,3 +1559,10 @@ The roles and precedence match the CLI's repeatable `--layer SOURCE=ROLE`.
 An electronics module that does not advertise layer mapping returns an error.
 
 Fetch reports include `notes` for non-fatal capture gaps, including unpinned external references.
+
+A client can stop an in-progress `convert` call with a `notifications/cancelled`
+notification whose `params.requestId` matches the call's ID (including its string or
+number type). Dutchman stops the conversion worker and returns a tool error with
+`error.kind: "canceled"`. A stopped writer leaves no partial design at the final
+output name; an existing output is preserved. The server continues serving requests.
+Cancellation arriving after a conversion completes does not undo its output.

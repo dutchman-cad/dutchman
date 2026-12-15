@@ -1545,3 +1545,8 @@ Circuit boards**. Older electronics modules require an update; Gerber and
 tscircuit do not support this mapping yet.
 
 Fetch report `notes` list non-fatal capture gaps, including the number of references to other documents (such as standard content) whose geometry was not fetched. Versioned external Part Studios that assembly instances use are captured with their configuration, up to 100 entries; fetched entries do not count in this note.
+
+To stop an MCP `convert` call, send `notifications/cancelled` with the matching
+`params.requestId`. A canceled conversion returns a tool error with
+`error.kind: "canceled"`; the server remains available for the next request.
+Cancellation does not undo an already completed conversion.

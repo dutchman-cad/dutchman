@@ -9,6 +9,8 @@ use std::io::{self, BufRead, Write};
 use std::num::NonZeroUsize;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use serde_json::{json, Map, Value};
 
@@ -28,34 +30,79 @@ const INVALID_PARAMS: i64 = -32602;
 const INTERNAL_ERROR: i64 = -32603;
 
 /// Answers every message on `input` on `output` until `input` ends.
-pub fn serve(mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
-    let mut line = Vec::new();
-    loop {
-        line.clear();
-        let read =
-            io::Read::take(&mut input, MAX_MESSAGE as u64 + 1).read_until(b'\n', &mut line)?;
-        if read == 0 {
-            return Ok(());
-        }
-        let reply = if line.len() > MAX_MESSAGE && line.last() != Some(&b'\n') {
-            skip_line(&mut input)?;
-            Some(error(
-                Value::Null,
-                INVALID_REQUEST,
-                &format!("message over {MAX_MESSAGE} bytes"),
-            ))
-        } else {
-            let text = String::from_utf8_lossy(&line);
-            if text.trim().is_empty() {
-                continue;
+pub fn serve(input: impl BufRead, output: impl Write + Send) -> io::Result<()> {
+    serve_with(input, output, handle_with_cancel)
+}
+
+fn serve_with(
+    mut input: impl BufRead,
+    mut output: impl Write + Send,
+    handle: impl Fn(&str, &AtomicBool) -> Option<Value> + Send,
+) -> io::Result<()> {
+    // Keep reading notifications while the sequential executor waits for a converter.
+    // Register before enqueueing so cancellation also reaches a queued request.
+    let pending = Mutex::new(Vec::<(Value, Arc<AtomicBool>)>::new());
+    std::thread::scope(|scope| {
+        let (send, receive) = std::sync::mpsc::sync_channel::<(String, Arc<AtomicBool>)>(32);
+        let pending = &pending;
+        let executor = scope.spawn(move || -> io::Result<()> {
+            for (text, cancelled) in receive {
+                if let Some(reply) = handle(&text, &cancelled) {
+                    writeln!(output, "{reply}")?;
+                    output.flush()?;
+                }
+                pending.lock().map_err(|_| io::Error::other("request tracking failed"))?
+                    .retain(|(_, flag)| !Arc::ptr_eq(flag, &cancelled));
             }
-            handle(&text)
-        };
-        if let Some(reply) = reply {
-            writeln!(output, "{reply}")?;
-            output.flush()?;
-        }
-    }
+            Ok(())
+        });
+        let reading = (|| -> io::Result<()> {
+            let mut line = Vec::new();
+            loop {
+                line.clear();
+                let read = io::Read::take(&mut input, MAX_MESSAGE as u64 + 1)
+                    .read_until(b'\n', &mut line)?;
+                if read == 0 {
+                    return Ok(());
+                }
+                if line.len() > MAX_MESSAGE && line.last() != Some(&b'\n') {
+                    skip_line(&mut input)?;
+                }
+                let text = String::from_utf8_lossy(&line).into_owned();
+                if text.trim().is_empty() {
+                    continue;
+                }
+                let request = serde_json::from_str::<Value>(&text).ok();
+                if let Some(request) = &request {
+                    if request.get("method").and_then(Value::as_str) == Some("notifications/cancelled")
+                        && request.get("id").is_none()
+                    {
+                        if let Some(id) = request.pointer("/params/requestId") {
+                            for (active, flag) in pending.lock()
+                                .map_err(|_| io::Error::other("request tracking failed"))?.iter()
+                            {
+                                if active == id {
+                                    flag.store(true, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
+                let cancelled = Arc::new(AtomicBool::new(false));
+                if let Some(id) = request.as_ref().and_then(|r| r.get("id")) {
+                    pending.lock().map_err(|_| io::Error::other("request tracking failed"))?
+                        .push((id.clone(), cancelled.clone()));
+                }
+                send.send((text, cancelled))
+                    .map_err(|_| io::Error::other("request executor stopped"))?;
+            }
+        })();
+        drop(send);
+        let executed = executor.join()
+            .map_err(|_| io::Error::other("request executor failed"))?;
+        reading.and(executed)
+    })
 }
 
 /// Reads and drops the rest of an over-long line.
@@ -80,6 +127,13 @@ fn skip_line(input: &mut impl BufRead) -> io::Result<()> {
 
 /// The reply to one message, or `None` for a notification.
 pub fn handle(message: &str) -> Option<Value> {
+    handle_with_cancel(message, &AtomicBool::new(false))
+}
+
+fn handle_with_cancel(message: &str, cancelled: &AtomicBool) -> Option<Value> {
+    if message.len() > MAX_MESSAGE && !message.ends_with('\n') {
+        return Some(error(Value::Null, INVALID_REQUEST, &format!("message over {MAX_MESSAGE} bytes")));
+    }
     let request: Value = match serde_json::from_str(message) {
         Ok(request) => request,
         Err(err) => return Some(error(Value::Null, PARSE_ERROR, &err.to_string())),
@@ -99,7 +153,7 @@ pub fn handle(message: &str) -> Option<Value> {
     let id = fields.get("id").cloned()?;
     let params = fields.get("params").cloned().unwrap_or(Value::Null);
     // Dutchman guards every call into cadmpeg; this guards the server's own code as well.
-    let outcome = catch_unwind(AssertUnwindSafe(|| answer(method, &params)))
+    let outcome = catch_unwind(AssertUnwindSafe(|| answer(method, &params, cancelled)))
         .unwrap_or_else(|_| Err((INTERNAL_ERROR, "the server failed unexpectedly".to_owned())));
     Some(match outcome {
         Ok(result) => json!({"jsonrpc": "2.0", "id": id, "result": result}),
@@ -111,7 +165,7 @@ fn error(id: Value, code: i64, message: &str) -> Value {
     json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
 }
 
-fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
+fn answer(method: &str, params: &Value, cancelled: &AtomicBool) -> Result<Value, (i64, String)> {
     match method {
         "initialize" => {
             let asked = params.get("protocolVersion").and_then(Value::as_str);
@@ -149,7 +203,7 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                 Some(_) => return Err((INVALID_PARAMS, "arguments must be an object".to_owned())),
             };
             let (report, schema) = match name {
-                "convert" => (convert(arguments), crate::json::CONVERT),
+                "convert" => (convert(arguments, cancelled), crate::json::CONVERT),
                 "onshape_fetch" => (onshape_fetch(arguments), crate::onshape::SCHEMA),
                 "inspect" => (inspect(arguments), crate::json::INSPECT),
                 "contents" => (contents(arguments), crate::json::CONTENTS),
@@ -880,7 +934,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
     })
 }
 
-fn convert(arguments: &Arguments) -> Result<Value, String> {
+fn convert(arguments: &Arguments, _cancelled: &AtomicBool) -> Result<Value, String> {
     only(
         arguments,
         &[&["input", "output", "dry_run"][..], &OPTIONS].concat(),
@@ -938,8 +992,9 @@ fn convert(arguments: &Arguments) -> Result<Value, String> {
             max_memory: None,
             design: Some(crate::worker::DEFAULT_DESIGN_LIMIT),
         };
-        Ok(crate::worker::convert_isolated(
+        Ok(crate::worker::convert_isolated_with_stop(
             &program, &job, &options, &limits,
+            Some(crate::worker::StopSignal::Cancel(_cancelled)), &|_| {},
         ))
     }
 }
@@ -1763,5 +1818,82 @@ mod pace_options_tests {
             let args = serde_json::json!({"document_url": "synthetic", "min_interval": value});
             assert!(super::onshape_fetch_options(args.as_object().unwrap()).is_err());
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod cancellation_tests {
+    use super::*;
+    use std::io::BufReader;
+    use std::os::unix::net::UnixStream;
+    use std::time::Duration;
+
+    #[test]
+    fn client_cancellation_stops_conversion_and_serves_next_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let program = dir.path().join("converter.sh");
+        crate::worker::spawn_retry_tests::write_script(
+            &program,
+            "#!/bin/sh\necho '{\"schema\":\"dutchman.progress/1\",\"stage\":\"write\",\"elapsed_ms\":0,\"designs_read\":0,\"designs_total\":null,\"heartbeat\":false}' >&2\nsleep 30\nprintf partial > \"$3\"\n",
+        );
+        let output_path = dir.path().join("converted.sc");
+        let job = crate::batch::Job {
+            checked_output: None,
+            project_files: None,
+            fallback: None,
+            input: fixture_for_cancellation(),
+            output: output_path.clone(),
+            replace: false,
+            requested: None,
+            search: PartSearch::default(),
+        };
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let (started, progress) = std::sync::mpsc::channel();
+        let mut replies = Vec::new();
+        std::thread::scope(|scope| {
+            let serving = scope.spawn(|| {
+                serve_with(BufReader::new(server), &mut replies, |text, cancelled| {
+                    let request: Value = serde_json::from_str(text).unwrap();
+                    if request["method"] != "tools/call" {
+                        return handle_with_cancel(text, cancelled);
+                    }
+                    let report = crate::worker::convert_isolated_with_stop(
+                        &program,
+                        &job,
+                        &ConvertOptions { no_memory_check: true, ..ConvertOptions::default() },
+                        &crate::worker::Limits {
+                            timeout: Duration::from_secs(10),
+                            max_memory: None,
+                            design: None,
+                        },
+                        Some(crate::worker::StopSignal::Cancel(cancelled)),
+                        &|event| {
+                            if event.stage == dutchman_core::Stage::Write {
+                                let _ = started.send(());
+                            }
+                        },
+                    );
+                    Some(json!({"id": request["id"], "result": report}))
+                }).unwrap();
+            });
+            writeln!(client, "{}", json!({"id": "convert-1", "method": "tools/call", "params": {"name": "convert"}})).unwrap();
+            progress.recv_timeout(Duration::from_secs(10)).unwrap();
+            writeln!(client, "{}", json!({"method": "notifications/cancelled", "params": {"requestId": "convert-1"}})).unwrap();
+            writeln!(client, "{}", json!({"id": 2, "method": "ping"})).unwrap();
+            drop(client);
+            serving.join().unwrap();
+        });
+        let replies: Vec<Value> = String::from_utf8(replies).unwrap().lines()
+            .map(|line| serde_json::from_str(line).unwrap()).collect();
+        assert_eq!(replies.len(), 2);
+        assert_eq!(replies[0]["result"]["error"]["kind"], "canceled");
+        assert!(!output_path.exists());
+        assert_eq!(replies[1]["id"], 2);
+        assert_eq!(replies[1]["result"], json!({}));
+    }
+
+    fn fixture_for_cancellation() -> PathBuf {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../dutchman-core/tests/fixtures/empty_export.step")
     }
 }
