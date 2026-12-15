@@ -297,3 +297,13 @@ Design-only profile selections at a feature's input may reference a preceding sk
 or a sketch owned by that feature. A reference to a later sketch stops projection
 at that feature with `design-history/feature-not-projected`. Repeated or cyclic
 timelines decline projection with `design-history/not-projected`, keeping final geometry.
+
+### Unstated spatial construction state
+
+The internal spatial reader distinguishes construction helpers from geometry used by
+features. When a spatial entity has no construction state, it carries the entity as
+construction only if no feature or spatial derivation references it or its whole
+sketch. Unresolved picks retain the refusal. The returned spatial rows include a note
+for the caller to carry into its report. Explicit construction states are unchanged.
+This reader is still behind the design-port parity gate, so this does not change
+conversion output or add conversion-report JSON fields.

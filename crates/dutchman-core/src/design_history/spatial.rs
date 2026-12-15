@@ -14,6 +14,8 @@ pub struct Spatial {
     pub sketch: Value,
     pub entities: Vec<Value>,
     pub constraints: Vec<Value>,
+    /// Notes for the caller to carry into its report.
+    pub notes: Vec<String>,
 }
 
 pub fn read(
@@ -80,6 +82,20 @@ pub fn read(
             }
             constraints.entry(sketch).or_default().push(row);
         }
+        // Scan once, after bounding all source trees. Include solved derivations as
+        // consumers as well as features. Unknown picks cannot prove non-use.
+        let mut references = BTreeSet::new();
+        let mut unresolved = false;
+        for feature in scope.design.rows("features") {
+            collect_references(feature, &mut references, &mut unresolved);
+        }
+        for entity in scope.design.rows("spatial_sketch_entities") {
+            for field in ["definition", "roles"] {
+                if let Some(value) = entity.get(field) {
+                    collect_references(value, &mut references, &mut unresolved);
+                }
+            }
+        }
         let mut out = Vec::new();
         // Preserve source arena order, including repeated names and distinct instances.
         for sketch in scope.design.rows("spatial_sketches") {
@@ -109,8 +125,22 @@ pub fn read(
                 .filter_map(|e| text(e, "id"))
                 .collect();
             let mut rows = Vec::new();
+            let mut notes = Vec::new();
             for entity in entities.get(id).into_iter().flatten() {
-                rows.push(entity_row(entity, id, &entity_ids)?);
+                let entity_id = text(entity, "id").ok_or("a spatial entity has no id")?;
+                let unused = !unresolved
+                    && !references.contains(entity_id)
+                    && !references.contains(id);
+                let unknown = entity
+                    .get("construction")
+                    .and_then(Value::as_bool)
+                    .is_none();
+                rows.push(entity_row(entity, id, &entity_ids, unused)?);
+                if unknown {
+                    notes.push(format!(
+                        "spatial entity {entity_id} has no stated construction state; carried as construction because no feature picks it"
+                    ));
+                }
             }
             let mut row = json!({"id":id,"profiles":[]});
             if let (Some(name), Some(object)) = (text(sketch, "name"), row.as_object_mut()) {
@@ -126,17 +156,64 @@ pub fn read(
                     .map(|row| constraint_row(row, id, &entity_ids))
                     .collect::<Result<_, _>>()?,
                 entities: rows,
+                notes,
             });
         }
         Ok(out)
     })
 }
 
-fn entity_row(entity: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result<Value, String> {
+// A conservative reference inventory: strings outside picks may keep a refusal,
+// but can never incorrectly establish that a selected entity is unused.
+fn collect_references<'a>(
+    value: &'a Value,
+    references: &mut BTreeSet<&'a str>,
+    unresolved: &mut bool,
+) {
+    match value {
+        Value::String(value) => {
+            references.insert(value);
+        }
+        Value::Array(values) => {
+            for value in values {
+                collect_references(value, references, unresolved);
+            }
+        }
+        Value::Object(fields) => {
+            if let Some(picks) = fields.get("picks") {
+                let members = match kind(picks) {
+                    Some("named") => payload(picks).as_array(),
+                    Some("rule") => payload(picks).get("resolved").and_then(Value::as_array),
+                    _ => None,
+                };
+                let complete = members.is_some_and(|members| {
+                    members.iter().all(|pick| {
+                        pick.get("target").is_some_and(|target| {
+                            kind(target).is_some() && payload(target).is_string()
+                        })
+                    })
+                });
+                *unresolved |= !complete;
+            }
+            for value in fields.values() {
+                collect_references(value, references, unresolved);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn entity_row(
+    entity: &Value,
+    sketch: &str,
+    entities: &BTreeSet<&str>,
+    unused: bool,
+) -> Result<Value, String> {
     let id = text(entity, "id").ok_or("a spatial entity has no id")?;
     let construction = entity
         .get("construction")
         .and_then(Value::as_bool)
+        .or_else(|| unused.then_some(true))
         .ok_or("a spatial entity's construction state is unknown")?;
     let roles = entity
         .get("roles")
@@ -342,6 +419,7 @@ mod tests {
                 "kind":"line","start":{"x":1.0,"y":2.0,"z":3.0},"end":{"x":4.0,"y":6.0,"z":9.0}}}),
             ],
             constraints: vec![],
+            notes: vec![],
         }]
     }
 
@@ -378,9 +456,8 @@ mod tests {
     }
 
     #[test]
-    fn unknown_construction_roles_and_include_never_publish_partial_rows() {
+    fn unsupported_roles_and_include_never_publish_partial_rows() {
         for (field, value, reason) in [
-            ("construction", Value::Null, "construction state"),
             ("roles", json!(["reference"]), "role"),
             ("definition", json!({"kind":"include"}), "source instances"),
         ] {
@@ -391,6 +468,35 @@ mod tests {
             assert!(
                 matches!(result.fallback,Some(Fallback::Incomplete(ref r)) if r.contains(reason))
             );
+        }
+    }
+
+    #[test]
+    fn unknown_construction_is_carried_only_when_unused() {
+        for picks in [
+            json!({"kind":"named","value":[]}),
+            json!({"kind":"named","value":[{"target":{"kind":"spatial_sketch_entity","value":"other"}}]}),
+            json!({"kind":"named","value":[{"target":{"kind":"spatial_sketch_entity","value":"e"}}]}),
+            json!({"kind":"rule","value":{"resolved":[{"target":{"kind":"spatial_sketch_entity","value":"e"}}]}}),
+            json!({"kind":"unread"}),
+        ] {
+            let mut doc = document();
+            doc["design"]["spatial_sketch_entities"][0]["construction"] = Value::Null;
+            doc["design"]["features"][0]["definition"] = json!({"operation":{
+                "kind":"sweep","value":{"path":{"picks":picks}}}});
+            let result = read(&ReadView::from_test_document(doc), "part", |_| baseline());
+            if picks == json!({"kind":"named","value":[]})
+                || picks.pointer("/value/0/target/value") == Some(&json!("other"))
+            {
+                assert_eq!(result.source, Source::Design, "{:?}", result.fallback);
+                assert_eq!(result.rows[0].entities[0]["construction"], true);
+                assert_eq!(result.rows[0].notes.len(), 1);
+                assert!(result.rows[0].notes[0].contains("carried as construction"));
+            } else {
+                assert_eq!(result.rows, baseline());
+                assert!(matches!(result.fallback,
+                    Some(Fallback::Incomplete(ref r)) if r.contains("construction state is unknown")));
+            }
         }
     }
 
