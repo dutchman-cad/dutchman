@@ -297,3 +297,13 @@ Design-only profile selections at a feature's input may reference a preceding sk
 or a sketch owned by that feature. A reference to a later sketch stops projection
 at that feature with `design-history/feature-not-projected`. Repeated or cyclic
 timelines decline projection with `design-history/not-projected`, keeping final geometry.
+
+Construction planes without a cached placement can also project when their inputs
+explicitly fix the local origin (literal coordinates or a resolved built point)
+and both in-plane axis directions (resolved built directions). Ordered literal
+translations and rotations about the resulting local axes are supported. Cached
+placements retain precedence. Parameter-bound coordinates, source method options,
+solution selectors, and other construction steps retain the named unresolved-origin
+refusal. An offset from a face, an angle, three incident points, or a mid-plane
+relation alone does not specify a sketch's local origin and axes; Dutchman does
+not choose those from final topology or a source method name.

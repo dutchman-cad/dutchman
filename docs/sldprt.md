@@ -273,3 +273,9 @@ curved faces against the source. Exact curved boundaries are not guaranteed. Thi
 is not proof that a surface was tessellated: planar faces can already be present in the
 stored native body, before Dutchman writes STEP. Dutchman does not infer replacement
 analytic surfaces from those planes.
+
+Construction-plane definitions with an explicit local origin and both in-plane
+axis directions can also retain editable history without a cached plane frame.
+Literal translations and rotations use the axes left by earlier steps. Geometric
+plane constraints alone still stop with the unresolved-origin reason when they
+do not specify the sketch frame.

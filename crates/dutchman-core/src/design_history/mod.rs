@@ -29,6 +29,7 @@ mod datum;
 mod dress_up;
 mod extent;
 mod json;
+mod plane;
 #[allow(dead_code)]
 mod move_face;
 mod ops;
