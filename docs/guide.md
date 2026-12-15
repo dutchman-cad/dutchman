@@ -1706,3 +1706,8 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+See the [environment variable reference](command-line.md#environment-variables) for
+runtime settings and platform paths, including their effects and defaults.
+Build metadata and test controls are listed in
+[Environment variables for development](../CONTRIBUTING.md#environment-variables-for-development).
