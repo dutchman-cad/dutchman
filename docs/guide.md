@@ -1537,6 +1537,11 @@ features or sketches." In a folder run it counts as converted, and the desktop a
 note without an error or a report button. Today this applies to Solid Edge parts (`.par`,
 `.psm`).
 
+If a Solid Edge part (`.par`) cannot be read because its container is truncated or
+its compound-file header is damaged, Dutchman says the file looks incomplete.
+Save it again in Solid Edge and try converting the new copy. The message keeps
+cadmpeg's diagnostic details after the recovery advice.
+
 Empty sketch placeholders carry an explanation in the history report and history
 notes. When cadmpeg supplies no drawable geometry or cause, Dutchman says so;
 it does not assume the original sketch was empty.

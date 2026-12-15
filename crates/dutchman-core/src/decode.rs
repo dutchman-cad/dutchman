@@ -1902,6 +1902,8 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
             CodecError::Malformed(_) | CodecError::WrongFormat(_) | CodecError::Truncated { .. }
         )
     );
+    let solid_edge_input_failure = recovery
+        || matches!(&err, DecodeFailure::Codec(CodecError::InvalidInput(_)));
     let cause = match err {
         DecodeFailure::Codec(err) => err.to_string(),
         other => other.to_string(),
@@ -1910,6 +1912,9 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
         return Error::Decode(format!(
             "{cause}. The ACIS body could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
         ));
+    }
+    if solid_edge_input_failure && format == Format::SolidEdgePart {
+        return incomplete_solid_edge_part(&cause);
     }
     if recovery {
         Error::Decode(format!(
@@ -1922,6 +1927,13 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
     } else {
         Error::Decode(cause)
     }
+}
+
+/// Keep the upstream diagnostic as detail after the recovery advice.
+fn incomplete_solid_edge_part(cause: &str) -> Error {
+    Error::Decode(format!(
+        "This Solid Edge file looks incomplete; save it again in Solid Edge and try converting the new copy. Details: {cause}"
+    ))
 }
 
 /// Picks the codec for `bytes`: the one cadmpeg recognises from the contents, or, when the
@@ -1955,7 +1967,13 @@ fn select_codec<'a>(
     };
     ctx.finish_session()
         .map_err(|err| Error::Decode(err.to_string()))?;
-    match resolved.map_err(|err| Error::Decode(err.to_string()))? {
+    match resolved.map_err(|err| {
+        if format == Format::SolidEdgePart {
+            incomplete_solid_edge_part(&err.to_string())
+        } else {
+            Error::Decode(err.to_string())
+        }
+    })? {
         ResolvedSource::Native { codec, .. } if codec.id().as_str() == codec_id => Ok(codec),
         ResolvedSource::Native { codec, .. } => {
             let found = Format::from_codec_id(codec.id().as_str()).map_or_else(
@@ -1967,10 +1985,14 @@ fn select_codec<'a>(
                 format.name()
             )))
         }
-        ResolvedSource::Cadir | ResolvedSource::Unrecognized => Err(Error::Decode(format!(
-            "its contents are not {}",
-            format.name()
-        ))),
+        ResolvedSource::Cadir | ResolvedSource::Unrecognized => {
+            let cause = format!("its contents are not {}", format.name());
+            if format == Format::SolidEdgePart {
+                Err(incomplete_solid_edge_part(&cause))
+            } else {
+                Err(Error::Decode(cause))
+            }
+        }
     }
 }
 

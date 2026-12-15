@@ -502,3 +502,8 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The Solid Edge incomplete-input tests in `../decode.rs` author their bytes entirely
+in memory: prefixes of the compound-file signature and a 512-byte version-3
+compound-file header with independently damaged signature, byte order, or sector
+size. They contain no native design and use no external fixture.
