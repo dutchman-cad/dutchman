@@ -7139,7 +7139,7 @@ mod tests {
                 }
             }
         }
-        let mut h = egui_kittest::Harness::builder().build_eframe(App::new);
+        let mut h = egui_kittest::Harness::builder().build_eframe(|cc| App::new(cc));
         h.state_mut().options.board_bodies_explicit = true;
         h.state_mut().options.solidcraft = Some(PathBuf::from("synthetic-solidcraft-cli"));
         h.state_mut().dismissed_unfinished = Some(PathBuf::from("synthetic-run.log"));
