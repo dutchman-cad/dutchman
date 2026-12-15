@@ -185,20 +185,21 @@ pub fn unzip(archive: &Path, dest: &Path, limits: &mut ZipLimits) -> Result<(), 
         let entry = zip
             .by_index(index)
             .map_err(|_| format!("{label} could not be read"))?;
-        if entry
+        let raw = entry
             .name()
-            .is_ok_and(|name| name.contains('\\') || name.contains(':'))
-        {
+            .map_err(|_| format!("{label} holds an unreadable entry name; zip the project folder itself"))?;
+        let normalized = raw.replace('\\', "/");
+        if normalized.contains(':') {
             return Err(format!(
-                "{label} holds a path that is not portable; zip the project folder itself"
+                "{label} holds a path that is not portable ({raw}); zip the project folder itself"
             ));
         }
-        let Some(name) = entry.enclosed_name() else {
+        let name = PathBuf::from(&normalized);
+        if normalized.starts_with('/') || normalized.split('/').any(|p| p == "..") {
             return Err(format!(
-                "{label} holds a path outside its own folder ({}); zip the project folder itself",
-                entry.name().unwrap_or_default()
+                "{label} holds a path outside its own folder ({raw}); zip the project folder itself"
             ));
-        };
+        }
         names.push((index, name, entry.is_dir(), entry.is_symlink()));
     }
 
@@ -237,7 +238,14 @@ pub fn unzip(archive: &Path, dest: &Path, limits: &mut ZipLimits) -> Result<(), 
         let entry = zip
             .by_index(index)
             .map_err(|_| format!("{label} could not be read"))?;
-        let mut out = File::create(&target).map_err(|err| format!("{label}: {err}"))?;
+        let mut out = File::create_new(&target).map_err(|err| {
+            let name = entry.name().unwrap_or_default();
+            if err.kind() == io::ErrorKind::AlreadyExists {
+                format!("{label} cannot unpack entry ({name}) because its output already exists; rename the entries and zip the project folder again")
+            } else {
+                format!("{label} could not unpack entry ({name}): {err}")
+            }
+        })?;
         let copied = io::copy(&mut entry.take(left.saturating_add(1)), &mut out)
             .map_err(|_| format!("{label} could not be unpacked"))?;
         left = left.checked_sub(copied).ok_or_else(|| {
