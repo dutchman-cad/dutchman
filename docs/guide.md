@@ -763,6 +763,17 @@ paths, and a design already there is kept: the new one gets the next free name
 (`part (2).sc`) unless `--replace` is set; edited linked companions
 are kept and reported as a conflict. Single-file output paths are unchanged.
 
+For ordinary folder runs, text and `--json` output use the same exit codes:
+
+| Outcome | Exit code |
+| --- | --- |
+| All designs converted | `0` |
+| Some designs failed | `1` |
+| All designs failed | `1` |
+| Nothing to convert (empty folder or only skipped files) | `0` |
+
+Skipped files do not count as failures. A memory-budget refusal uses exit code `2`.
+
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
 ### Watch a folder

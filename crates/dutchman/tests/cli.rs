@@ -929,6 +929,74 @@ fn folder_outputs_mirror_nested_duplicate_names_and_rerun_in_place() {
     }
 }
 
+/// Pin the ordinary batch exit codes documented in docs/guide.md.
+#[test]
+fn convert_all_exit_code_matrix() {
+    for (case, good, bad, skipped, code) in [
+        ("all-converted", 2, 0, 0, 0),
+        ("some-failed", 1, 1, 0, 1),
+        ("all-failed", 0, 2, 0, 1),
+        ("empty", 0, 0, 0, 0),
+        ("only-skipped", 0, 0, 1, 0),
+    ] {
+        for json in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let input = root.path().join("input");
+            let output = root.path().join("output");
+            std::fs::create_dir(&input).unwrap();
+            for index in 0..good {
+                // Public synthetic cube; provenance is in the core fixtures README.
+                std::fs::copy(
+                    fixture("generated_unit_cube.f3d"),
+                    input.join(format!("cube-{index}.f3d")),
+                )
+                .unwrap();
+            }
+            for index in 0..bad {
+                std::fs::write(input.join(format!("unreadable-{index}.f3d")), [0xff; 256])
+                    .unwrap();
+            }
+            if skipped > 0 {
+                std::fs::write(input.join("notes.txt"), b"Synthetic folder notes").unwrap();
+            }
+            let mut args = vec![
+                "convert-all",
+                "--no-verify",
+                "--jobs",
+                "1",
+                "--out-dir",
+                output.to_str().unwrap(),
+                input.to_str().unwrap(),
+            ];
+            if json {
+                args.push("--json");
+            }
+            let out = dutchman(&args);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(code),
+                "{case}, json={json}: stdout={stdout} stderr={stderr}"
+            );
+            if json {
+                let report = json_of(&out);
+                assert_eq!(report["ok"], bad == 0, "{case}: {report}");
+                assert_eq!(report["converted"], good, "{case}: {report}");
+                assert_eq!(report["failed"], bad, "{case}: {report}");
+                assert_eq!(report["skipped"], skipped, "{case}: {report}");
+                assert_eq!(report["results"].as_array().unwrap().len(), good + bad);
+            }
+            for index in 0..good {
+                assert!(output.join(format!("cube-{index}.sc")).is_file(), "{case}");
+            }
+            for index in 0..bad {
+                assert!(!output.join(format!("unreadable-{index}.sc")).exists());
+            }
+        }
+    }
+}
+
 #[test]
 fn convert_all_converts_a_folder_and_reports_each_file() {
     let root = std::env::temp_dir().join(format!("dutchman-batch-{}", std::process::id()));
