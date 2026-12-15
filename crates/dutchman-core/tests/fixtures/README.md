@@ -103,6 +103,10 @@ pinned cadmpeg encoders from `cadmpeg_ir::examples::unit_cube()`. Face names are
 as in cadmpeg's Rhino measured-geometry tests, because that writer does not carry face
 names. No generated interchange files are stored here.
 
+The Rhino incomplete-input regression in `tests/decode.rs` uses that same encoder-generated
+synthetic cube, truncates it at several lengths in memory, and overwrites its header in
+memory. It stores no damaged files and copies no external design data.
+
 The circular extrude-extent tests in `dutchman-solidcraft/tests/history.rs` build
 CADIR in Rust on cadmpeg's example cube, adding generic circle/arc/line trims and
 rigid placements. Their engine replay cases construct disc and half-disc sketches.

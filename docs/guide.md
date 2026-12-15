@@ -1714,3 +1714,6 @@ rebuilt history are not labeled perfect; their detailed result cards remain avai
 If a CATPart file looks incomplete, open it in CATIA and save it again, then retry
 conversion. Dutchman gives this advice when cadmpeg reports an unreadable CATPart
 container; unsupported capabilities still retain cadmpeg's explanation.
+
+For a Rhino `.3dm` that looks incomplete, open the original in Rhino and save it again,
+then convert the new copy. See [Troubleshooting](troubleshooting.md) for recovery messages.

@@ -826,3 +826,56 @@ fn solidworks_damaged_storage_headers_explain_how_to_recover() {
         );
     }
 }
+
+/// Use the same encoder-generated public synthetic cube as the interchange tests.
+#[cfg(feature = "rhino")]
+#[test]
+fn rhino_incomplete_inputs_suggest_saving_again() {
+    use cadmpeg_ir::codec::write::{target::TargetRequest, EncodeInput};
+    use cadmpeg_registry::{build_encoder, Format as CodecFormat};
+
+    let mut ir = cadmpeg_ir::examples::unit_cube().unwrap();
+    for face in &mut ir.geometry.faces {
+        face.name = None;
+    }
+    let encoder = build_encoder(CodecFormat::Rhino);
+    let (_, target) = encoder.targets().default().unwrap();
+    let plan = encoder
+        .plan(
+            EncodeInput::new(&ir, None)
+                .with_target(TargetRequest::Explicit(target.id.as_str())),
+        )
+        .unwrap();
+    let mut bytes = Vec::new();
+    plan.write_to(&mut bytes).unwrap();
+    let path = Path::new("synthetic_cube.3dm");
+    // Guard the working input as well as refusals: successful reads must stay unchanged.
+    let model = read_bytes(Format::Rhino, path, &bytes, &mut Report::default()).unwrap();
+    assert_eq!(model.ir.geometry.bodies.len(), 1);
+
+    let mut damaged_header = bytes.clone();
+    damaged_header[..16].fill(b'?');
+    for (case, input) in [
+        ("empty", &bytes[..0]),
+        ("short header", &bytes[..16]),
+        ("header only", &bytes[..32]),
+        ("cut body", &bytes[..bytes.len() / 2]),
+        ("damaged header", damaged_header.as_slice()),
+    ] {
+        // Any panic fails this test rather than being mistaken for an ordinary refusal.
+        let error = read_bytes(Format::Rhino, path, input, &mut Report::default())
+            .err()
+            .unwrap();
+        let message = error.to_string();
+        assert!(message.contains("looks incomplete"), "{case}: {message}");
+        assert!(message.contains("save it again"), "{case}: {message}");
+        assert!(
+            !message.to_lowercase().contains("invalid"),
+            "{case}: {message}"
+        );
+        assert!(
+            !message.to_lowercase().contains("panic"),
+            "{case}: {message}"
+        );
+    }
+}
