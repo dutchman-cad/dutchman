@@ -218,6 +218,7 @@ struct PrivateAttachment {
 
 /// Dutchman Convert's window.
 pub struct App {
+    activity_open: bool,
     sent_report_bundle: Option<tempfile::TempDir>,
     design_inbox: Option<std::sync::mpsc::Receiver<PathBuf>>,
     sent_design: Option<crate::send_to_app::Design>,
@@ -675,6 +676,11 @@ impl App {
     }
 
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        if let Some(path) = dutchman::sync_state::path() {
+            if let Some(folder) = path.parent() {
+                dutchman_core::activity::set_default(folder.join("activity.log"));
+            }
+        }
         cc.egui_ctx.request_repaint();
         cc.egui_ctx
             .request_repaint_after(std::time::Duration::from_millis(100));
@@ -719,6 +725,7 @@ impl App {
                 stored.as_ref().and_then(|v| v.get("update")),
                 stored.as_ref().and_then(|v| v.get("report_policy")),
             ),
+            activity_open: false,
             sent_report_bundle: None,
             design_inbox: None,
             sent_design: None,
@@ -2355,7 +2362,11 @@ impl App {
             }
             Pick::SaveLog(row) => {
                 if let Some(report) = self.rows.get(row).and_then(|row| row.report.as_ref()) {
-                    let text = dutchman::json::full_log(report, &dutchman::batch::line(report));
+                    let text = format!(
+                        "{}\nActivity\n{}",
+                        dutchman::json::full_log(report, &dutchman::batch::line(report)),
+                        dutchman_core::activity::text()
+                    );
                     if let Err(err) = std::fs::write(&first, text) {
                         self.notice = Some(format!("Cannot save {}: {err}", display(&first)));
                     }
@@ -2873,6 +2884,20 @@ impl App {
             .show_separator_line(false)
             .show(ctx, |ui| self.title(ui));
         self.header_bottom = header.response.rect.bottom();
+        egui::Window::new("Activity")
+            .open(&mut self.activity_open)
+            .show(ctx, |ui| {
+                if ui.button("Open activity.log").clicked() {
+                    if let Some(path) = dutchman_core::activity::destination() {
+                        let _ = crate::platform::open(&path);
+                    }
+                }
+                egui::ScrollArea::vertical()
+                    .stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.monospace(dutchman_core::activity::text());
+                    });
+            });
 
         if let Some(page) = &mut self.doctor {
             if page.ui(ctx) {
@@ -3085,6 +3110,9 @@ impl App {
     }
 
     fn title(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Activity").clicked() {
+            self.activity_open = true;
+        }
         let narrow = ui.available_width() < 850.0;
         let compact = ui.available_width() < 1200.0;
         // Donate and Discord join the controls row, so it needs more room; when it does not fit

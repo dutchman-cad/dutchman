@@ -25,6 +25,9 @@ use crate::share_scratch;
     after_help = "Examples:\n  dutchman part.f3d\n  dutchman part.f3d out.sc\n  dutchman convert part.f3d out.sc"
 )]
 struct Cli {
+    /// Append process, file, and network activity to this file.
+    #[arg(long, global = true)]
+    activity_log: Option<PathBuf>,
     #[command(subcommand)]
     command: Command,
     /// Print each loss note in full (the text reports cut them to their first sentence).
@@ -565,6 +568,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
         Ok(cli) => cli,
         Err(err) => err.exit(),
     };
+    if let Some(path) = cli.activity_log.clone() {
+        dutchman_core::activity::set_default(path);
+    }
     let verbose = cli.verbose;
     let quiet = cli.quiet;
     let yes = cli.yes;
@@ -2838,5 +2844,23 @@ mod integration_exit_contract {
             .unwrap()
             .contains(&serde_json::json!("dutchman.convert/1")));
         assert!(value["formats"].is_array());
+    }
+}
+
+#[cfg(test)]
+mod activity_option_tests {
+    use super::*;
+
+    #[test]
+    fn activity_log_selects_a_file() {
+        let cli = Cli::try_parse_from([
+            "dutchman",
+            "convert",
+            "synthetic.step",
+            "--activity-log",
+            "run-activity.log",
+        ])
+        .unwrap();
+        assert_eq!(cli.activity_log, Some(PathBuf::from("run-activity.log")));
     }
 }
