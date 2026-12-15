@@ -1696,25 +1696,32 @@ local locations; these events are not anonymous reports.
 ## Watch events: `dutchman.watch-event/1`
 
 `dutchman watch INBOX --out-dir DIR --json` streams newline-delimited JSON, one object
-per completed attempt. There is no enclosing array or final batch report. Each object has:
+per completed attempt (including a failure to hash an input before conversion). There is no
+enclosing array or final batch report. Each object has:
 
 | Field | Meaning |
 |---|---|
 | `schema` | `"dutchman.watch-event/1"` |
-| `event` | `"converted"`, `"failed"` or `"skipped"` |
+| `event` | `"converted"` (converted and published), `"failed"` (hashing or conversion failed), or `"skipped"` (input changed or a destination is protected) |
 | `path` | Input path relative to the inbox, using platform path separators |
-| `elapsed_ms` | Milliseconds spent converting and publishing this result |
+| `elapsed_ms` | Nonnegative integer milliseconds spent converting and publishing this result; a hashing failure starts its timer immediately before emission |
 | `message` | Empty on success; the error or skip reason otherwise |
 | `report` | The `dutchman.convert/1` result, or null when the input changed during conversion |
 
-For example:
+Each event kind has the same fields. The nested reports below are abbreviated; see
+`dutchman.convert/1` above for their full fields.
 
 ```json
+{"schema":"dutchman.watch-event/1","event":"converted","path":"parts/cube.f3d","elapsed_ms":120,"message":"","report":{"schema":"dutchman.convert/1","ok":true,"output":{"path":"/converted/parts/cube.solidcraft"}}}
+{"schema":"dutchman.watch-event/1","event":"failed","path":"parts/cube.f3d","elapsed_ms":8,"message":"cannot read input: permission denied","report":{"schema":"dutchman.convert/1","ok":false,"error":{"message":"cannot read input: permission denied"}}}
 {"schema":"dutchman.watch-event/1","event":"skipped","path":"parts/cube.f3d","elapsed_ms":93,"message":"input changed during conversion","report":null}
 ```
 
 An existing unrelated destination produces `skipped`; its nested report describes the
-staged conversion, while `event` describes publication. Successful reports name the final
+staged conversion, while `event` describes publication. Its `message` is
+`destination already exists; choose another output folder`, and its `report` is non-null.
+A hashing failure also has a failure report, but saves no sidecar or hash, so a later scan
+can retry it. Successful reports name the final
 output path and are also saved as `<stem>.report.json`; failed reports are saved as
 `<stem>.failed.json`, always under the output folder. Reports include `elapsed_ms`.
 Ignored files, unsettled uploads, and previously recorded hashes emit no event.
