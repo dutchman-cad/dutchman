@@ -1863,8 +1863,8 @@ fn share_failure(message: &str, as_json: bool) -> ExitCode {
     ExitCode::FAILURE
 }
 
-// Probe the nearest existing ancestor without creating the requested folder. Checking
-// permissions as well also respects a read-only folder when running with elevated rights.
+// Probe the nearest existing ancestor without creating the requested folder.
+// Folder read-only attributes do not describe write access on Windows.
 fn check_output_folder(
     folder: &Path,
     schema: &str,
@@ -1878,10 +1878,7 @@ fn check_output_folder(
                 existing = Path::new(".");
             }
             match std::fs::metadata(existing) {
-                Ok(metadata) => {
-                    if metadata.permissions().readonly() {
-                        return Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-                    }
+                Ok(_) => {
                     let probe = tempfile::Builder::new()
                         .prefix(".dutchman-write-check-")
                         .tempfile_in(existing)?;
