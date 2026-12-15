@@ -756,6 +756,17 @@ paths, and a design already there is kept: the new one gets the next free name
 (`part (2).sc`) unless `--replace` is set; edited linked companions
 are kept and reported as a conflict. Single-file output paths are unchanged.
 
+If you stop `convert-all` with Ctrl-C or SIGTERM, completed designs stay in place;
+a pending design write does not appear under its final name. Rerun with the same
+arguments to continue. With `--journal FILE`, unchanged inputs whose completed
+reports were recorded are skipped (including recorded failures), provided successful
+outputs still exist and conversion choices and the Dutchman version still match.
+An interrupted journal line is ignored. A design completed just before its report
+was recorded may be converted again. Without a journal, all inputs are converted
+again: existing designs are kept and new designs receive numbered names, or are
+replaced when `--replace` is set. Remove a failed input's journal record or use a
+new journal to retry an unchanged recorded failure.
+
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
 ### Watch a folder
