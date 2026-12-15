@@ -10,7 +10,7 @@ pub fn check_normalized(
     actual: &str,
     normalize: impl Fn(&str) -> String,
 ) -> Result<(), String> {
-    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some_and(|value| value == "1") {
         return std::fs::write(path, actual)
             .map_err(|error| format!("Could not write {}: {error}", path.display()));
     }

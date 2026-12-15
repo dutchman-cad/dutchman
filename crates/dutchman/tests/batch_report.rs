@@ -462,7 +462,7 @@ fn three_synthetic_reports_match_csv_golden() {
     let body = csv.strip_prefix(&format!("{identity}\r\n")).unwrap();
     let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/batch_report/three-reports.golden.csv");
-    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some_and(|value| value == "1") {
         std::fs::write(&golden, body).unwrap();
     }
     // Read bytes: CRLF records and embedded LF in a quoted cell are intentional.

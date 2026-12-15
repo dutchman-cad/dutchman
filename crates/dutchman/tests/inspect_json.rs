@@ -64,7 +64,7 @@ fn inspect_json_matches_documented_golden() {
     }
     let text = format!("{}\n", serde_json::to_string_pretty(&actual).unwrap());
     let golden = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/inspect/cube.golden.json");
-    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some_and(|value| value == "1") {
         std::fs::write(&golden, &text).unwrap();
     }
     assert_eq!(text, std::fs::read_to_string(golden).unwrap());
