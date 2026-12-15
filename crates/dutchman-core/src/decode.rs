@@ -1926,6 +1926,9 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
             CodecError::Malformed(_) | CodecError::WrongFormat(_) | CodecError::Truncated { .. }
         )
     );
+    if recovery && format == Format::CatiaPart {
+        return catia_incomplete_error();
+    }
     let cause = match err {
         DecodeFailure::Codec(err) => err.to_string(),
         other => other.to_string(),
@@ -1962,6 +1965,14 @@ fn incomplete_inventor_error(cause: String) -> Error {
     Error::Decode(format!(
         "This Inventor file looks incomplete. Open the original in Inventor, save it again, and retry. {cause}"
     ))
+}
+
+/// Recovery advice for CATPart container failures reported by cadmpeg.
+fn catia_incomplete_error() -> Error {
+    Error::Decode(
+        "The CATPart file looks incomplete. Open it in CATIA and save it again, then retry the conversion."
+            .to_owned(),
+    )
 }
 
 /// Picks the codec for `bytes`: the one cadmpeg recognises from the contents, or, when the
@@ -2012,6 +2023,9 @@ fn select_codec<'a>(
                 "its contents are {found}, not {}; rename it to match",
                 format.name()
             )))
+        }
+        ResolvedSource::Cadir | ResolvedSource::Unrecognized if format == Format::CatiaPart => {
+            Err(catia_incomplete_error())
         }
         ResolvedSource::Cadir | ResolvedSource::Unrecognized => Err(Error::Decode(format!(
             "its contents are not {}",
@@ -2166,6 +2180,18 @@ mod tests {
         );
         assert_eq!(
             gap.to_string(),
+            "cannot read this design: not implemented yet: a new container version"
+        );
+    }
+
+    #[test]
+    fn catpart_recovery_preserves_capability_errors() {
+        let error = decode_failure(
+            Format::CatiaPart,
+            CodecError::NotImplemented("a new container version".to_owned()).into(),
+        );
+        assert_eq!(
+            error.to_string(),
             "cannot read this design: not implemented yet: a new container version"
         );
     }

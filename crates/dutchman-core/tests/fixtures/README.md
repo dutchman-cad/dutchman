@@ -511,3 +511,7 @@ The incomplete Inventor input regressions in `tests/decode.rs` cut
 `synthetic_cube.ipt` at several lengths and damage its compound-file byte-order
 marker in memory. They use only the generated synthetic fixture listed above;
 no additional native files are stored.
+
+CATPart recovery tests cut the synthetic `V5_CFV2` signature above at every byte and
+replace each header byte with zero in memory. They contain no design data and add no
+native files. A complete public CATPart fixture is not present in this worktree.
