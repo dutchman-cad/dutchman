@@ -1712,6 +1712,6 @@ RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-li
 uses decimal GB, accepts fractions, and truncates fractional bytes; values below
 one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
 requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
-When both aliases are supplied, non-null `memory_mb` wins and `memory_limit_mb` is
-ignored. If `memory_mb` is absent or null, `memory_limit_mb` is used.
+Neither alias wins: supplying both non-null values is refused with
+"Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.

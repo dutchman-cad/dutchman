@@ -185,6 +185,7 @@ fn answer(method: &str, params: &Value) -> Result<Value, (i64, String)> {
                         "memory_limit_mb is too large",
                         "memory_mb must be a whole number of at least 1",
                         "memory_mb must be at least 256",
+                        "Choose memory_mb or memory_limit_mb, not both",
                         "memory_mb is too large; choose a smaller limit",
                         "memory_limit_mb is too large; choose a smaller limit",
                         "neighbors must be true or false", "neighbours must be true or false"];
@@ -441,7 +442,7 @@ fn tools() -> Value {
     compare_properties.remove("out");
     compare_properties.insert(
         "memory_limit_mb".into(),
-        json!({"type":"integer","minimum":1,"description":"Alias of memory_mb; memory_mb takes precedence when non-null."}),
+        json!({"type":"integer","minimum":1,"description":"Alias of memory_mb; choose one."}),
     );
     let mut listed = json!([
         {
@@ -564,6 +565,13 @@ fn diagnostic_settings(arguments: &Arguments) -> Result<crate::diagnose::Setting
                 .ok_or("time_limit must be a duration")?;
             crate::diagnose::parse_duration(&seconds.to_string())?
         };
+    }
+    if arguments.get("memory_mb").is_some_and(|v| !v.is_null())
+        && arguments
+            .get("memory_limit_mb")
+            .is_some_and(|v| !v.is_null())
+    {
+        return Err("Choose memory_mb or memory_limit_mb, not both".into());
     }
     let key = if arguments.get("memory_mb").is_some_and(|v| !v.is_null()) {
         "memory_mb"
@@ -1124,7 +1132,7 @@ mod tests {
     }
 
     #[test]
-    fn memory_limits_preserve_large_ceilings_and_alias_precedence() {
+    fn memory_limits_preserve_large_ceilings_and_reject_alias_conflicts() {
         for key in ["memory_mb", "memory_limit_mb"] {
             // Well above installed RAM: a limit is a ceiling, not an allocation.
             let arguments = Arguments::from_iter([(key.to_owned(), json!(1_u64 << 40))]);
@@ -1135,18 +1143,20 @@ mod tests {
             json!({"memory_mb": 512, "memory_limit_mb": 1024}),
             json!({"memory_mb": 512, "memory_limit_mb": 512}),
             json!({"memory_mb": 512, "memory_limit_mb": -1}),
+            json!({"memory_mb": 0, "memory_limit_mb": 1024}),
+        ] {
+            let error = diagnostic_settings(arguments.as_object().unwrap())
+                .err()
+                .unwrap();
+            assert_eq!(error, "Choose memory_mb or memory_limit_mb, not both");
+        }
+        for (arguments, bytes) in [
+            (json!({"memory_mb": null, "memory_limit_mb": 1024}), 1024 << 20),
+            (json!({"memory_mb": 512, "memory_limit_mb": null}), 512 << 20),
         ] {
             let settings = diagnostic_settings(arguments.as_object().unwrap()).unwrap();
-            assert_eq!(settings.memory_limit, Some(512 << 20));
+            assert_eq!(settings.memory_limit, Some(bytes));
         }
-        let arguments = json!({"memory_mb": null, "memory_limit_mb": 1024});
-        let settings = diagnostic_settings(arguments.as_object().unwrap()).unwrap();
-        assert_eq!(settings.memory_limit, Some(1024 << 20));
-        let arguments = json!({"memory_mb": 0, "memory_limit_mb": 1024});
-        let error = diagnostic_settings(arguments.as_object().unwrap())
-            .err()
-            .unwrap();
-        assert!(error.contains("memory_mb"));
     }
 
     #[test]
@@ -1605,7 +1615,7 @@ fn diagnostic_tools() -> Vec<Value> {
         if matches!(name,"diagnose" | "diagnose_narrow") {
             properties.insert("step_path".into(),json!({"type":"string","description":"Matching STEP export; otherwise a same-name adjacent export is found."}));
             properties.insert("part".into(),json!({"type":"integer","minimum":1,"description":"Anonymous report target."}));
-            properties.insert("memory_mb".into(),json!({"type":"integer","minimum":256,"description":"Alias of memory_limit_mb; memory_mb takes precedence when non-null."}));
+            properties.insert("memory_mb".into(),json!({"type":"integer","minimum":256,"description":"Alias of memory_limit_mb; choose one."}));
         }
         if name == "diagnose" { properties.insert("narrow".into(),json!({"type":"boolean","default":false})); }
         json!({"name": name, "description": format!("{description} Results carry no names, paths, or geometry."),

@@ -1161,8 +1161,7 @@ by signature. Checkpoints, converted designs, and the local key stay in `out`.
 `diagnose` also accepts `step_path`, `part`, `memory_mb`, and `narrow`. Its anonymous
 `report` includes the STEP comparison; `narrow: true` returns the same recipe and
 known-problem results as `diagnose_narrow`. Both ranking tools and `compare_step` accept
-`memory_mb` (at least 256) as an alternative to `memory_limit_mb`; non-null
-`memory_mb` takes precedence when both are supplied.
+`memory_mb` (at least 256) as an alternative to `memory_limit_mb`; supply only one.
 `compare_step` takes `input`, optional `step_path`, `part`, `time_limit`, and either
 memory limit, and returns `dutchman.compare-step/1`. Without `step_path`, an unambiguous
 same-name adjacent STEP is used. Comparisons return anonymous evaluated body numbers
@@ -1566,6 +1565,6 @@ RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-li
 uses decimal GB, accepts fractions, and truncates fractional bytes; values below
 one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
 requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
-When both aliases are supplied, non-null `memory_mb` wins and `memory_limit_mb` is
-ignored. If `memory_mb` is absent or null, `memory_limit_mb` is used.
+Neither alias wins: supplying both non-null values is refused with
+"Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
