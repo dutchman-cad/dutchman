@@ -58,8 +58,7 @@ fn source_settings_and_malformed_option_maps_stay_refused() {
         "helix source_settings are not supported yet"
     );
     let mut doc = document("pitch_height", "left");
-    doc["design"]["features"][1]["definition"]["operation"]["value"]["native_options"] =
-        json!([]);
+    doc["design"]["features"][1]["definition"]["operation"]["value"]["native_options"] = json!([]);
     assert!(operand(&doc).is_err());
 }
 

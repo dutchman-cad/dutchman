@@ -3202,7 +3202,8 @@ fn helix_after_a_block(options: Value) -> CadIr {
 
 #[test]
 fn a_helix_option_map_is_left_unread_with_an_info_note() {
-    let options = json!({"test:flag": {"kind": "integer", "value": {"kind": "literal", "value": 3}}});
+    let options =
+        json!({"test:flag": {"kind": "integer", "value": {"kind": "literal", "value": 3}}});
     let mut ir = helix_after_a_block(options);
     let mut report = Report::default();
     let written = project(&mut ir, &mut report).unwrap();
