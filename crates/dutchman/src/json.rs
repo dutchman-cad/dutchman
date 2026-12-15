@@ -1932,7 +1932,10 @@ mod tests {
             .find_map(|line| line.strip_prefix("Current conversion report schema: `"))
             .and_then(|line| line.strip_suffix("`."))
             .expect("docs/json.md must declare the current conversion report schema");
-        assert_eq!(CONVERT, documented_schema, "Update docs/json.md with CONVERT");
+        assert_eq!(
+            CONVERT, documented_schema,
+            "Update docs/json.md with CONVERT"
+        );
 
         let report = success(CONVERT, Value::Null, &Report::default());
         assert_eq!(report["schema"], documented_schema);
