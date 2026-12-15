@@ -3224,7 +3224,9 @@ fn split_box_native_options_do_not_prove_the_kept_side() {
         assert_eq!(super::json::kind(operation(&rows(&ir)[1])), Some("native"));
         assert!(report.losses().iter().any(|loss| {
             loss.code.as_deref() == Some(CODE_FEATURE)
-                && loss.detail.contains("split native_options is not supported yet")
+                && loss
+                    .detail
+                    .contains("split native_options is not supported yet")
         }));
         assert_eq!(serde_json::to_value(&ir.geometry).unwrap(), geometry);
     }
