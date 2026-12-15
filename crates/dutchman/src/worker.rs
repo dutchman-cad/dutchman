@@ -262,6 +262,13 @@ pub fn run_if_worker() -> Option<ExitCode> {
         }
     };
     stop_when_parent_ends();
+    // Integration tests select one synthetic input; release builds have no abort hook.
+    #[cfg(debug_assertions)]
+    if std::env::var_os("DUTCHMAN_TEST_ABORT_WORKER")
+        .is_some_and(|input| parsed.input.as_os_str() == input)
+    {
+        std::process::abort();
+    }
     let callback = |event| eprintln!("{}", json::progress(&parsed.input, event));
     let members: Option<Arc<dyn dutchman_core::MemberObserver>> =
         std::env::var_os("DUTCHMAN_MEMBER_PROGRESS")
@@ -926,14 +933,17 @@ fn convert_once(
         };
         let report = match stopped {
             Stopped::Exited(status) => match serde_json::from_str::<Value>(text.trim()) {
-                Ok(report) if report.is_object() => report,
+                Ok(report) if status.success() && report.is_object() => report,
                 _ => {
                     let printed = tail.lock().map(|tail| tail.clone()).unwrap_or_default();
                     let failed_design = reading
                         .lock()
                         .ok()
                         .and_then(|reading| reading.failed_design.clone());
-                    let (code, mut message) = describe_exit(status, &printed, at);
+                    let (code, detail) = describe_exit(status, &printed, at);
+                    let mut message = format!(
+                        "the converter stopped unexpectedly; try --max-memory or report it. {detail}"
+                    );
                     if let Some(design) = failed_design {
                         message.push_str(&format!(
                             "; a design inside the archive could not be read: {design}"
