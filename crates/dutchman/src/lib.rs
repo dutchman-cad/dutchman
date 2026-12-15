@@ -855,6 +855,13 @@ pub(crate) fn convert_options_with_observer(
     on_progress: &(dyn Fn(dutchman_core::ProgressEvent) + Send + Sync),
     observer: Option<std::sync::Arc<dyn dutchman_core::MemberObserver>>,
 ) -> Value {
+    if dutchman_core::safe_output::same_file(input, output) {
+        return json::failure(
+            json::CONVERT,
+            json::input(input),
+            "the output is the input file; choose another output with -o PATH",
+        );
+    }
     dutchman_core::activity::record(&dutchman_core::activity::Event::Read { path: input });
     if tool_library::is_library(input) {
         return tool_library::convert(input, output, replace);

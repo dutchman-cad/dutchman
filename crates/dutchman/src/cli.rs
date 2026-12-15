@@ -1100,6 +1100,18 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
             } else {
                 input.clone()
             };
+            if explicit
+                .as_ref()
+                .is_some_and(|output| dutchman_core::safe_output::same_file(&input, output))
+            {
+                let message = "the output is the input file; choose another output with -o PATH";
+                if json {
+                    print_json(&json::failure(json::CONVERT, json::input(&input), message));
+                } else {
+                    eprintln!("dutchman: {message}");
+                }
+                return ExitCode::from(2);
+            }
             options.replace |= force;
             options.part = part.map(|number| dutchman_core::PartSelection {
                 number,
@@ -1245,13 +1257,7 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
                     })
             });
             let requested = output.clone();
-            if derived
-                && (input == output
-                    || std::fs::canonicalize(&input)
-                        .ok()
-                        .zip(std::fs::canonicalize(&output).ok())
-                        .is_some_and(|(input, output)| input == output))
-            {
+            if derived && dutchman_core::safe_output::same_file(&input, &output) {
                 eprintln!("dutchman: default output {} is the input file; choose another output with -o PATH", output.display());
                 return ExitCode::from(2);
             }

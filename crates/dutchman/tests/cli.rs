@@ -278,6 +278,83 @@ fn batch_refuses_iges_without_inviting_test_files_and_continues_other_formats() 
     assert!(outputs.join("cube.sc").is_file());
 }
 
+fn assert_convert_refuses_input_output(input: &std::path::Path, output: &std::path::Path) {
+    let original = std::fs::read(input).unwrap();
+    let entries = || {
+        let mut names: Vec<_> = std::fs::read_dir(input.parent().unwrap())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    let before = entries();
+    for replace in [None, Some("--replace"), Some("--force")] {
+        for json in [false, true] {
+            let mut args = vec![
+                "convert",
+                input.to_str().unwrap(),
+                "-o",
+                output.to_str().unwrap(),
+            ];
+            args.extend(replace);
+            if json {
+                args.push("--json");
+            }
+            let result = dutchman(&args);
+            assert!(!result.status.success());
+            let message = if json {
+                let report: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
+                assert_eq!(report["ok"], false);
+                report["error"]["message"].as_str().unwrap().to_owned()
+            } else {
+                String::from_utf8_lossy(&result.stderr).into_owned()
+            };
+            assert!(message.contains("output is the input file"), "{message}");
+            assert!(message.contains("choose another output"), "{message}");
+            assert_eq!(std::fs::read(input).unwrap(), original);
+            assert_eq!(std::fs::read(output).unwrap(), original);
+            assert_eq!(entries(), before, "no numbered outputs or side files");
+        }
+    }
+}
+
+#[test]
+fn convert_refuses_input_output_same_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cube.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+    assert_convert_refuses_input_output(&input, &input);
+    assert_convert_refuses_input_output(&input, &dir.path().join("./cube.f3d"));
+}
+
+#[cfg(unix)]
+#[test]
+fn convert_refuses_input_output_symlink() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cube.f3d");
+    let output = dir.path().join("alias.sc");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+    std::os::unix::fs::symlink(&input, &output).unwrap();
+    assert_convert_refuses_input_output(&input, &output);
+    assert!(std::fs::symlink_metadata(&output)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+}
+
+#[test]
+fn convert_refuses_input_output_different_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("cube.f3d");
+    let output = dir.path().join("CUBE.F3D");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+    // Exercise the filesystem's actual case-insensitive alias, when available.
+    if output.exists() {
+        assert_convert_refuses_input_output(&input, &output);
+    }
+}
+
 #[test]
 fn convert_rejects_wrong_output_extension() {
     let out = dutchman(&["convert", "part.f3d", "part.step"]);

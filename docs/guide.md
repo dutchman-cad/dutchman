@@ -312,7 +312,9 @@ or `editable history, unverified`). After progress updates, the lines on stderr 
 `--verbose` prints them whole. An existing file at the output is never
 replaced: the design is written to the next free name (`part (2).sc`), and its reports
 beside it carry the same number. `--replace` replaces it. Nothing is written when the
-conversion fails.
+conversion fails. An output that points to the input file, including through a symlink or
+a different case on a case-insensitive disk, is refused even with `--replace` or `--force`;
+choose another output with `-o PATH`.
 
 Inventor attached sheet-metal plates and their bends can keep editable history on an unchanged
 L-shaped or notched base. The plate must span one proven straight profile edge at 90 degrees;
