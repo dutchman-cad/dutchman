@@ -246,8 +246,7 @@ fn option_properties() -> Map<String, Value> {
         },
         "overwrite": {
             "type": "boolean",
-            "default": true,
-            "description": "Replace an existing .sc file at the output (default true). When false an existing file is never replaced: the design is written to the next free name, `name (2).sc`, and the report says where.",
+            "description": "Replace an existing .sc file at the output (default false). Without it an existing file is never replaced: the design is written to the next free name, `name (2).sc`, and the report says where.",
         },
         "link_record": {
             "type": "boolean",
@@ -859,7 +858,7 @@ fn options(arguments: &Arguments) -> Result<ConvertOptions, String> {
         no_verify: !flag(arguments, "verify", true)?,
         write_replay: false,
         no_link_record: !flag(arguments, "link_record", true)?,
-        replace: flag(arguments, "overwrite", true)?,
+        replace: flag(arguments, "overwrite", false)?,
         no_clobber: false,
         solidcraft,
         solidcraft_version,

@@ -179,11 +179,11 @@ fn an_mcp_client_converts_through_dutchman() {
     assert_eq!(failed["isError"], true);
     assert_eq!(failed["structuredContent"]["ok"], false);
 
-    // Explicit overwrite: false keeps the existing design and chooses a free name.
+    // An existing design is left alone: the new one gets the next free name, and says so.
     std::fs::write(&output, b"SENTINEL").unwrap();
     let kept = client.call(
         "convert",
-        json!({"input": cube, "output": output, "verify": false, "overwrite": false}),
+        json!({"input": cube, "output": output, "verify": false}),
     );
     assert_eq!(kept["isError"], false, "{kept}");
     assert_eq!(
@@ -194,10 +194,10 @@ fn an_mcp_client_converts_through_dutchman() {
             .unwrap()
     );
     assert_eq!(std::fs::read(&output).unwrap(), b"SENTINEL");
-    // Overwrite defaults to true.
+    // overwrite: true replaces it.
     let replaced = client.call(
         "convert",
-        json!({"input": cube, "output": output, "verify": false}),
+        json!({"input": cube, "output": output, "verify": false, "overwrite": true}),
     );
     assert_eq!(replaced["isError"], false, "{replaced}");
     assert_ne!(std::fs::read(&output).unwrap(), b"SENTINEL");
@@ -213,7 +213,6 @@ fn an_mcp_client_converts_through_dutchman() {
         .unwrap()
         .contains("never replaced unless overwrite is true"));
     assert_eq!(schema["overwrite"]["type"], "boolean");
-    assert_eq!(schema["overwrite"]["default"], true);
 
     let out_dir = dir.path().join("all");
     let all = client.call(
