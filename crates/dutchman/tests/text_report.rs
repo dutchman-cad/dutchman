@@ -32,7 +32,8 @@ fn partial_conversion_text_report_matches_golden() {
     }
     let expected = std::fs::read_to_string(&golden).unwrap();
     assert_eq!(
-        actual, expected,
+        actual,
+        expected,
         "Text report changed; review it, then set DUTCHMAN_UPDATE_GOLDEN=1 to update {}",
         golden.display()
     );
