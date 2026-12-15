@@ -20,3 +20,11 @@ vertices without parameter ranges. Dutchman samples these edges only when both
 vertices are distinct and lie on the stored line, after applying the input body's
 rigid placement. Other missing ranges and inconsistent carriers retain a named
 refusal. The blend still has to match the rebuilt input body uniquely.
+
+Stored input sampling and rebuilt-body matching are separate checks. An input
+state with named faces, coedges, line carriers and endpoint vertices supplies the
+source edge geometry without SolidCraft. Replay then proves that each sampled
+edge selects exactly one edge on the rebuilt body. Turning verification and
+replay off prevents that final match; it does not mean the stored input is
+missing. Conversion measurements must take history counts and blockers from the
+verified conversion, including clearing blockers when that conversion succeeds.

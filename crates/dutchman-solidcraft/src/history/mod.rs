@@ -3061,10 +3061,11 @@ pub(crate) fn prove_blends(
             } else {
                 "no feature before it builds a body to blend".to_owned()
             }),
-            (Some(_), Err(why)) => Err(format!(
-                "its input edges are found only on SolidCraft's replay of the history before \
-                 it, and there is none: {why}"
-            )),
+            (Some(_), Err(why)) => Err(if !pending.path && !pending.edges.is_empty() {
+                format!("its stored input edges cannot be matched to the rebuilt body because SolidCraft replay is unavailable: {why}")
+            } else {
+                format!("its input edges are found only on SolidCraft's replay of the history before it, and there is none: {why}")
+            }),
             (Some(_), Ok(bodies)) => {
                 let at = bodies.get(step);
                 step = step.saturating_add(1);
