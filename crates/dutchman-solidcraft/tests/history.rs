@@ -29783,3 +29783,58 @@ fn selected_region_union_keeps_adjacent_rectangles_and_overlapping_circles() {
         assert_eq!(extrude["profiles"]["points"].as_array().unwrap().len(), 2);
     }
 }
+
+/// The cube's sketch with its square replaced by `curves`, taken whole by the extrude.
+fn open_profile_model(curves: Vec<Value>) -> Model {
+    let mut wire = cube_wire_with_history(10.0, whole_sketch(), None);
+    wire["model"]["sketches"][0]["profiles"] = json!([]);
+    wire["model"]["sketch_entities"] = Value::Array(curves);
+    wire["model"]["sketch_constraints"] = json!([]);
+    cube_model(&wire)
+}
+
+fn open_profile_reason(curves: Vec<Value>) -> String {
+    let (_, report) = convert(
+        &open_profile_model(curves),
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    history_line(&report)
+}
+
+#[test]
+fn an_open_sketch_profile_stops_before_the_extrude_is_written() {
+    // Three sides of the square: both free ends touch nothing.
+    let reason = open_profile_reason(vec![
+        line(1, [0.0, 0.0], [10.0, 0.0]),
+        line(2, [10.0, 0.0], [10.0, 10.0]),
+        line(3, [10.0, 10.0], [0.0, 10.0]),
+    ]);
+    assert!(
+        reason.contains(
+            "its profile sketch is open: 2 curve ends touch no other curve, so it closes no region"
+        ),
+        "{reason}"
+    );
+}
+
+#[test]
+fn a_profile_that_may_close_is_not_called_open() {
+    // The square closed by a gap of half a micrometer, and the same square with its last
+    // side meeting the first in its middle: each is left to SolidCraft, as before.
+    for last in [[0.0, 0.0005], [0.0, 0.0]] {
+        let reason = open_profile_reason(vec![
+            line(1, [0.0, 0.0], [10.0, 0.0]),
+            line(2, [10.0, 0.0], [10.0, 10.0]),
+            line(3, [10.0, 10.0], [0.0, 10.0]),
+            line(4, [0.0, 10.0], last),
+        ]);
+        assert!(!reason.contains("is open"), "{reason}");
+    }
+    let reason = open_profile_reason(vec![
+        line(1, [0.0, 0.0], [10.0, 0.0]),
+        line(2, [10.0, 0.0], [10.0, 10.0]),
+        line(3, [10.0, 10.0], [0.0, 10.0]),
+        line(4, [0.0, 10.0], [5.0, 0.0]),
+    ]);
+    assert!(!reason.contains("is open"), "{reason}");
+}

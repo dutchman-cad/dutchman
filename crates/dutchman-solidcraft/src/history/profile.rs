@@ -103,7 +103,7 @@ pub(super) fn resolve_sketch_features(model: &mut Value, target: crate::SolidCra
 
 /// Points and infinite reference axes cannot bound a profile, even when a sketch has a
 /// resolved frame. Unknown curve kinds still reach the sketch mapper's existing refusal.
-fn profile_curve(entity: &Value) -> bool {
+pub(super) fn profile_curve(entity: &Value) -> bool {
     entity.get("construction").and_then(Value::as_bool) != Some(true)
         && entity
             .pointer("/geometry/kind")

@@ -118,3 +118,12 @@ provide `distance2`, `angle`, and `flip` for solid chamfers, but no reference-fa
 selector by identity or point: `flip` switches between the face facing most upward
 and the other face. A stated source reference face therefore retains a named
 refusal rather than being discarded.
+
+An extrude or cutout whose sketch closes no region (its curves leave free ends that touch no
+other curve) is no longer sent to SolidCraft only to be refused. Dutchman checks the lines and
+arcs of the sketch first; when they provably close nothing, the feature keeps the stored
+geometry and the history line says "its profile sketch is open", with the number of free ends.
+This is the case for a profile the source closes against existing faces, such as a rib or a
+side-closed cutout, which is not supported yet. A sketch with any curve Dutchman cannot judge
+(a spline, say), any pair of curves that might cross, or ends within a micrometer of another curve is
+left to SolidCraft, as before.
