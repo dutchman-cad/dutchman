@@ -162,7 +162,7 @@ impl NetworkClient {
         }
         let response = match call.send_bytes(&request.body) {
             Ok(response) | Err(ureq::Error::Status(_, response)) => response,
-            Err(_) => return Err(Error::new(ErrorKind::Transport, "Onshape could not be reached or the request timed out; check the connection and retry the same link to use cached replies. No response details or credentials were logged.")),
+            Err(_) => return Err(Error::new(ErrorKind::Transport, "Could not reach Onshape; check the connection and retry. No response details or credentials were logged.")),
         };
         let status = response.status();
         let headers = response
