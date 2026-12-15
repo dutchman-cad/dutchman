@@ -4715,11 +4715,7 @@ fn convert_refuses_the_input_as_explicit_output_without_writing() {
         let input = dir.path().join("cube.f3d");
         std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
         let original = std::fs::read(&input).unwrap();
-        let mut args = vec![
-            "convert",
-            input.to_str().unwrap(),
-            input.to_str().unwrap(),
-        ];
+        let mut args = vec!["convert", input.to_str().unwrap(), input.to_str().unwrap()];
         if replace {
             args.push("--replace");
         }
