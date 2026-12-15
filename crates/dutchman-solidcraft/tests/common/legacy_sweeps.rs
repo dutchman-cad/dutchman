@@ -483,7 +483,8 @@ pub(super) fn spatial_arenas(wire: &mut Value) {
             if arena=="spatial_sketches" {
                 let id=row.get("id")?;
                 let owner=wire["design"]["features"].as_array()?.iter().find(|f|f.pointer("/definition/operation/value")==Some(id))?.get("id")?;
-                out=json!({"id":id,"owner":owner,"solve":{"status":"current"}});
+                // Spatial sketches use the same explicit loop arena as planar sketches.
+                out=json!({"id":id,"owner":owner,"loops":[],"solve":{"status":"current"}});
                 if let Some(name)=row.get("name") {out["name"]=name.clone();}
             } else if arena=="spatial_sketch_entities" {
                 let g=row.get("geometry")?;

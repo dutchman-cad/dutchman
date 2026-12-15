@@ -7879,8 +7879,9 @@ fn unfinished_pattern_replays_keep_the_original_geometry() {
 #[test]
 fn cc0_freecad_mirror_and_full_turn_match_recipe_volumes() {
     for (file, count, volume) in [
-        ("S13c.FCStd", 7, 11660.70799341),
-        ("freecad-1.1.4/S13c.FCStd", 7, 11660.70799341),
+        // The design layer keeps the composite transform as one timeline feature.
+        ("S13c.FCStd", 5, 11660.70799341),
+        ("freecad-1.1.4/S13c.FCStd", 5, 11660.70799341),
         ("P08b.FCStd", 5, 13006.19358586),
     ] {
         let cli = if file == "P08b.FCStd" {
@@ -19562,6 +19563,13 @@ fn cc0_freecad_subshape_binder_keeps_the_earlier_pad() {
         dutchman_core::read(dutchman_core::Format::FreeCadDocument, &input, &mut report).unwrap();
     let writer = SolidCraftWriter::new();
     let (document, report) = convert(&model, &writer);
+    assert_eq!(
+        report.outcome().unwrap().mode,
+        Mode::PartialHistory,
+        "{}; losses: {:?}",
+        history_line(&report),
+        report.losses()
+    );
     assert_partial(&document, &report, 2);
     let features = document["features"].as_array().unwrap();
     assert_eq!(
@@ -21196,7 +21204,11 @@ fn an_inventor_parts_hole_center_alignments_are_carried() {
         .filter(|loss| loss.detail.contains("constraints not carried"))
         .map(|loss| loss.detail.as_str())
         .collect();
-    assert!(dropped.is_empty(), "{dropped:?}");
+    assert!(
+        dropped.is_empty(),
+        "{dropped:?}; projected: {}",
+        dutchman_core::ir_wire::to_value(&model.ir).unwrap()
+    );
     let sketch = document["features"]
         .as_array()
         .unwrap()

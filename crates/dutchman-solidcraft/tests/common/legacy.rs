@@ -893,7 +893,9 @@ impl Ctx {
             }
             _ => json!({"kind": "placed", "inputs": [], "after": [], "resolved_in": {}}),
         };
-        let mut row = json!({"id": id, "owner": owner, "plane": plane,
+        // The design wire now requires an explicit loop arena, even when profile
+        // selections below state their boundaries directly.
+        let mut row = json!({"id": id, "owner": owner, "plane": plane, "loops": [],
             "solve": {"status": "current"}, "native_options": {}, "source_settings": {}});
         if let Some(name) = sketch["name"].as_str() {
             row["name"] = json!(name);
