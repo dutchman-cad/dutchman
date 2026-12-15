@@ -939,7 +939,11 @@ fn typed_one_side_wall_does_not_depend_on_the_model_projection() {
             .iter_mut()
             .find(|f| f["definition"]["value"]["kind"] == "extrude")
             .unwrap();
-        let sketch = feature["definition"]["value"]["value"]["profile"]["value"]["sketch"].clone();
+        // The planar wrapper contains a sketch-entities profile with its own payload.
+        let sketch = feature["definition"]["value"]["value"]["profile"]["value"]["value"]["sketch"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         feature["definition"]["value"]["value"]["profile"] =
             json!({"kind":"planar","value":{"kind":"sketch","value":sketch}});
         if direction_mismatch {
