@@ -346,6 +346,41 @@ fn nx_parts_reach_the_decoder_and_a_truncated_one_is_an_error() {
     assert!(!err.to_string().contains("no geometry yet"), "{err}");
 }
 
+// Synthetic CATIA signature documented in fixtures/README.md; no design bytes.
+const CATIA_HEADER: &[u8] = b"V5_CFV2";
+
+fn assert_incomplete_catpart(bytes: &[u8]) {
+    let error = read_bytes(
+        Format::CatiaPart,
+        Path::new("synthetic.CATPart"),
+        bytes,
+        &mut Report::default(),
+    )
+    .unwrap_err();
+    let message = error.to_string();
+    assert!(matches!(error, Error::Decode(_)), "{message}");
+    assert!(message.contains("looks incomplete"), "{message}");
+    assert!(message.contains("save it again"), "{message}");
+    assert!(!message.to_lowercase().contains("invalid"), "{message}");
+    assert!(!message.to_lowercase().contains("panic"), "{message}");
+}
+
+#[test]
+fn catpart_truncated_headers_offer_recovery() {
+    for length in 0..=CATIA_HEADER.len() {
+        assert_incomplete_catpart(&CATIA_HEADER[..length]);
+    }
+}
+
+#[test]
+fn catpart_damaged_headers_offer_recovery() {
+    for offset in 0..CATIA_HEADER.len() {
+        let mut bytes = CATIA_HEADER.to_vec();
+        bytes[offset] = 0;
+        assert_incomplete_catpart(&bytes);
+    }
+}
+
 #[test]
 fn iges_is_recognised_and_refused_before_opening_the_file() {
     for suffix in ["igs", "iges", "IGS", "IGES"] {

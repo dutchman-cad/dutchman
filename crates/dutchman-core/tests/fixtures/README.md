@@ -502,3 +502,7 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+CATPart recovery tests cut the synthetic `V5_CFV2` signature above at every byte and
+replace each header byte with zero in memory. They contain no design data and add no
+native files. A complete public CATPart fixture is not present in this worktree.
