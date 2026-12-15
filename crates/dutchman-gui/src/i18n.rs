@@ -79,18 +79,10 @@ texts! {
     BatchNotes => "batch.notes" [count],
     BatchNotesShape => "batch.notes_shape",
     BatchSend => "batch.send" [count],
-    BatchConsent => "batch.consent",
-    BatchConfirm => "batch.confirm",
-    BatchCancel => "batch.cancel",
     BatchPerfectActionOne => "batch.perfect_action_one",
     BatchProblemsActionOne => "batch.problems_action_one",
     BatchPerfectAction => "batch.perfect_action",
     BatchProblemsAction => "batch.problems_action",
-    BatchReviewTitle => "batch.review_title",
-    BatchAttachedSource => "batch.attached_source" [size, limit],
-    BatchSummary => "batch.summary",
-    BatchUnsent => "batch.unsent",
-    BatchReady => "batch.ready",
 
     ExpectFusion => "expect.fusion",
     ExpectOnshape => "expect.onshape",
@@ -131,10 +123,6 @@ texts! {
     UpdatesInstalling => "updates.installing" [name],
     UpdatesStopped => "updates.stopped",
     UpdatesExportBusy => "updates.exportbusy",
-    UpdatesChooseModule => "updates.choosemodule",
-    UpdatesModuleDownload => "updates.moduledownload",
-    UpdatesModulePlatform => "updates.moduleplatform",
-    UpdatesModuleFolder => "updates.modulefolder",
 
     UpdatesClose => "updates.close",
     UpdatesTitle => "updates.title",
@@ -688,16 +676,11 @@ texts! {
     ModuleUpdateModulesFolder => "module_update.modules_folder" [version],
     // Retain main's catalog ID; the combined pass replaces this separate control.
     #[allow(dead_code)]
-    ModuleUpdateCheck => "module_update.check",
     #[allow(dead_code)] // Retained catalog id for the translated module panel.
-    ModuleUpdateUpToDate => "module_update.up_to_date",
     #[allow(dead_code)] // Retained catalog id for the translated module panel.
-    ModuleUpdateAvailable => "module_update.available" [version],
     // Retain main's catalog ID; the combined pass replaces this separate control.
     #[allow(dead_code)]
-    ModuleUpdateInstall => "module_update.install",
     #[allow(dead_code)] // Retained catalog id for the translated module panel.
-    ModuleUpdateUpdated => "module_update.updated" [version],
     ModuleUpdateFailed => "module_update.failed",
     // Why an Electronics module update can't be offered or installed; a system reason, a failed
     // download or a checksum mismatch inside one stays English.
@@ -1266,8 +1249,11 @@ mod tests {
         .unwrap();
         assert!(card.starts_with("2 Bauteile verwenden Ersatzkörper"));
         assert!(card.contains("\n    U1 (QFN): Ersatzkörper; KiCad-Modell nicht gefunden unter ${KIPRJMOD}/3dmodels/chip.step"));
-        assert!(card
-            .contains("2 Bauteile wurden weggelassen, weil ihre 3D-Modelle nicht gefunden wurden"));
+        assert!(
+            card.contains(
+                "2 Bauteile wurden weggelassen, weil ihre 3D-Modelle nicht gefunden wurden"
+            )
+        );
         let singular = serde_json::json!({"board_model_sources":{"missing":1}});
         assert_eq!(
             dutchman::present::board_model_text_with(&singular, &|source| board_text_in(
@@ -1490,5 +1476,139 @@ mod tests {
         // No English at all shows the id, never an empty label.
         assert_eq!(lookup(&catalogs, Locale::De, "a.missing"), "a.missing");
         assert_eq!(lookup(&Catalogs::default(), Locale::En, "a.done"), "a.done");
+    }
+
+    // Parse Rust rather than searching text: comments, string literals, and test-only
+    // references must not keep a retired catalog entry alive. Count variant selection
+    // as usage too: helpers pass Text values through variables to text/format.
+    #[derive(Default)]
+    struct LookupUsage(BTreeSet<String>);
+
+    impl LookupUsage {
+        fn tokens(&mut self, tokens: proc_macro2::TokenStream) {
+            use proc_macro2::TokenTree;
+            let tokens: Vec<_> = tokens.into_iter().collect();
+            for window in tokens.windows(4) {
+                if let [
+                    TokenTree::Ident(ty),
+                    TokenTree::Punct(a),
+                    TokenTree::Punct(b),
+                    TokenTree::Ident(variant),
+                ] = window
+                {
+                    if ty == "Text" && a.as_char() == ':' && b.as_char() == ':' {
+                        self.0.insert(variant.to_string());
+                    }
+                }
+            }
+            for token in tokens {
+                if let TokenTree::Group(group) = token {
+                    self.tokens(group.stream());
+                }
+            }
+        }
+    }
+
+    fn test_only(attrs: &[syn::Attribute]) -> bool {
+        attrs.iter().any(|attr| {
+            attr.path().is_ident("test")
+                || (attr.path().is_ident("cfg")
+                    && matches!(&attr.meta, syn::Meta::List(list) if list.tokens.to_string() == "test"))
+        })
+    }
+
+    impl<'ast> syn::visit::Visit<'ast> for LookupUsage {
+        fn visit_item_mod(&mut self, item: &'ast syn::ItemMod) {
+            if !test_only(&item.attrs) {
+                syn::visit::visit_item_mod(self, item);
+            }
+        }
+
+        fn visit_item_fn(&mut self, item: &'ast syn::ItemFn) {
+            if !test_only(&item.attrs) {
+                syn::visit::visit_item_fn(self, item);
+            }
+        }
+
+        fn visit_path(&mut self, path: &'ast syn::Path) {
+            let mut segments = path.segments.iter();
+            while let Some(segment) = segments.next() {
+                if segment.ident == "Text" {
+                    if let Some(variant) = segments.next() {
+                        self.0.insert(variant.ident.to_string());
+                    }
+                }
+            }
+            syn::visit::visit_path(self, path);
+        }
+
+        fn visit_macro(&mut self, mac: &'ast syn::Macro) {
+            self.tokens(mac.tokens.clone());
+        }
+    }
+
+    fn collect_lookup_usage(dir: &std::path::Path, usage: &mut LookupUsage) {
+        use syn::visit::Visit;
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                collect_lookup_usage(&path, usage);
+            } else if path.extension().is_some_and(|ext| ext == "rs") {
+                let source = std::fs::read_to_string(&path).unwrap();
+                let file = syn::parse_file(&source)
+                    .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
+                usage.visit_file(&file);
+            }
+        }
+    }
+
+    #[test]
+    fn every_english_key_is_used_by_runtime_code() {
+        let mut usage = LookupUsage::default();
+        collect_lookup_usage(
+            &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src"),
+            &mut usage,
+        );
+        let used: BTreeSet<_> = Text::ALL
+            .iter()
+            .filter(|text| usage.0.contains(&format!("{text:?}")))
+            .map(|text| text.id().to_owned())
+            .collect();
+        let english: BTreeSet<_> = en().into_keys().collect();
+        let unused: Vec<_> = english.difference(&used).collect();
+        let missing: Vec<_> = used.difference(&english).collect();
+        assert!(
+            unused.is_empty() && missing.is_empty(),
+            "Unused English keys: {unused:?}; lookup keys missing English: {missing:?}"
+        );
+    }
+
+    #[test]
+    fn lookup_usage_ignores_tests_comments_and_strings_but_keeps_dynamic_choices() {
+        use syn::visit::Visit;
+        let file = syn::parse_file(
+            r#"
+            // Text::Comment
+            fn live() {
+                let literal = "Text::String";
+                let key = if ready { Text::Ready } else { Text::Waiting };
+                i18n::text(locale, key);
+                format!("{}", i18n::text(locale, Text::InMacro));
+            }
+            #[cfg(test)] mod tests { fn sample() { Text::OnlyInTests; } }
+            #[test] fn sample() { Text::TestFunction; }
+            "#,
+        )
+        .unwrap();
+        let mut usage = LookupUsage::default();
+        usage.visit_file(&file);
+        assert_eq!(
+            usage.0,
+            BTreeSet::from([
+                "Ready".to_owned(),
+                "Waiting".to_owned(),
+                "InMacro".to_owned(),
+            ])
+        );
     }
 }

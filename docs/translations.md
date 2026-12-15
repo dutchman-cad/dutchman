@@ -166,7 +166,8 @@ submit machine translation unreviewed.
 ## Checks
 
 `cargo test -p dutchman-gui --locked` checks that every id in the code has English and that the
-English catalog has no other ids, that each language covers every id once, that no translation
+English catalog has no other ids, that every English id is referenced by runtime code (including dynamically selected `Text`
+values), that each language covers every id once, that no translation
 was made from older English, that every string has exactly the placeholders the code fills in,
 that each translation keeps its English's placeholders, and that no text is empty.
 

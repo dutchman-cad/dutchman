@@ -1,20 +1,4 @@
 {
-  "batch.consent": {
-    "source": "Check each summary and file below. Nothing is uploaded until you press Send. Send uploads them privately to us; your logs stay on this computer, and the files are never used as public tests.",
-    "text": "Prüfen Sie jede Zusammenfassung und Datei unten. Erst wenn Sie „Senden“ drücken, wird etwas hochgeladen. „Senden“ lädt sie privat zu uns hoch; Ihre Protokolle bleiben auf diesem Computer, und die Dateien werden nie als öffentliche Tests verwendet."
-  },
-  "batch.confirm": {
-    "source": "Send",
-    "text": "Senden"
-  },
-  "batch.cancel": {
-    "source": "Cancel",
-    "text": "Abbrechen"
-  },
-  "batch.ready": {
-    "source": "Sent privately to the cloud inbox",
-    "text": "Privat an den Cloud-Posteingang gesendet"
-  },
   "batch.perfect": {
     "source": "Converted perfectly: {count}",
     "text": "Perfekt konvertiert: {count}"
@@ -538,22 +522,6 @@
   "batch.problems_action": {
     "source": "Send them so Dutchman can fix them",
     "text": "Senden Sie die Dateien, damit Dutchman sie beheben kann"
-  },
-  "batch.review_title": {
-    "source": "Review private batch upload",
-    "text": "Privaten Stapel-Upload prüfen"
-  },
-  "batch.attached_source": {
-    "source": "File: {size} (limit {limit})",
-    "text": "Datei: {size} (Limit {limit})"
-  },
-  "batch.summary": {
-    "source": "Summary to send",
-    "text": "Zusammenfassung zum Senden"
-  },
-  "batch.unsent": {
-    "source": "Ready; nothing sent yet",
-    "text": "Bereit; noch nichts gesendet"
   },
   "batch.perfect_action_one": {
     "source": "Open it in SolidCraft",

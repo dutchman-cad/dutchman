@@ -64,6 +64,8 @@ tray-icon = { version = "0.28", default-features = false }
 ksni = { version = "0.3", default-features = false, features = ["async-io", "blocking"] }
 
 [dev-dependencies]
+proc-macro2 = "1"
+syn = { version = "2", features = ["full", "visit"] }
 dutchman-telemetry = { path = "../dutchman-telemetry", features = ["test-support"] }
 dutchman = { workspace = true, features = ["test-support"] }
 ron = "0.12"
