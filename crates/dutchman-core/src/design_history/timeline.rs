@@ -114,7 +114,7 @@ pub(super) fn order(design: &Value) -> Result<Order, String> {
                         roots.len()
                     ))?,
                     [_, extra, ..] => return Err(format!(
-                        "the extra root {extra} carries body-producing or unsupported features; multiple modelling timelines are not supported yet"
+                        "the extra root {extra} carries body-producing or unsupported features; multiple modeling timelines are not supported yet"
                     )),
                 };
                 if let Some(start) = timeline(&containers, only, 0, &mut flat)? {
@@ -236,7 +236,7 @@ fn group(containers: &BTreeMap<&str, &Value>, id: &str, flat: &mut Flat) -> Resu
         }
         if unsupported {
             flat.refusals.insert(target.to_owned(),
-                "its unordered group contains dependent features; their modelling order is not supported yet".to_owned());
+                "its unordered group contains dependent features; their modeling order is not supported yet".to_owned());
         }
         if !flat.seen.insert(target.to_owned()) {
             return Err(format!("the feature {target} appears twice in the history"));
