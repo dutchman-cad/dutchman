@@ -1394,14 +1394,16 @@ fn search(
 }
 
 /// Names Windows keeps for devices: a file called one of these, with any extension, cannot be made.
+#[cfg(windows)]
 const RESERVED: [&str; 22] = [
     "con", "prn", "aux", "nul", "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8",
     "com9", "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
 ];
 
-/// `path` with a file name every system can make: no trailing dots or spaces in the stem
-/// (Windows drops them, so `a.sc` and `a .sc` would be one file) and no device name (`con.sc`
-/// becomes `con_.sc`). Forbidden characters and control characters become underscores.
+/// On Windows, remove trailing dots or spaces from the stem and escape device names
+/// (`con.sc` becomes `con_.sc`). Forbidden characters and control characters become
+/// underscores. Other platforms retain the requested spelling.
+#[cfg(windows)]
 fn portable_name(path: &Path) -> PathBuf {
     let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) else {
         return path.to_path_buf();
@@ -1433,6 +1435,11 @@ fn portable_name(path: &Path) -> PathBuf {
         name.push(extension);
     }
     path.with_file_name(name)
+}
+
+#[cfg(not(windows))]
+fn portable_name(path: &Path) -> PathBuf {
+    path.to_path_buf()
 }
 
 /// `path`, numbered (`part-2.sc`) when an earlier file already writes there.
@@ -3263,6 +3270,7 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
     #[test]
     fn output_names_are_ones_every_system_can_make() {
         let mut taken = BTreeSet::new();
@@ -3281,6 +3289,7 @@ mod tests {
         assert_eq!(name("out/Part..sc", &mut taken), "Part-3.sc");
     }
 
+    #[cfg(windows)]
     #[test]
     fn unsafe_output_names_are_stable_and_reported() {
         let dir = tempfile::tempdir().unwrap();
@@ -3326,21 +3335,22 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn planning_retains_unsafe_requested_names_for_reports() {
+    fn unix_output_names_keep_the_requested_spelling() {
         let dir = tempfile::tempdir().unwrap();
-        let input = dir.path().join("a:b.step");
-        std::fs::write(&input, []).unwrap();
         let out = dir.path().join("out");
-        let jobs = plan(&[input], &out).jobs;
-        assert_eq!(jobs.len(), 1);
-        assert_eq!(jobs[0].output, out.join("a_b.sc"));
-        assert_eq!(jobs[0].requested, Some(out.join("a:b.sc")));
-        let mut report = json!({"output": {"path": jobs[0].output}});
-        note_numbered(&jobs[0], &mut report);
-        assert_eq!(
-            report["output"]["requested_path"],
-            out.join("a:b.sc").display().to_string()
-        );
+        for name in ["a:b", "CON", "part. "] {
+            let input = dir.path().join(format!("{name}.step"));
+            std::fs::write(&input, []).unwrap();
+            let jobs = plan(&[input], &out).jobs;
+            assert_eq!(jobs.len(), 1);
+            assert_eq!(jobs[0].output, out.join(format!("{name}.sc")));
+            assert_eq!(jobs[0].requested, None);
+            assert_eq!(portable_name(&jobs[0].output), jobs[0].output);
+            let mut report = json!({"output": {"path": jobs[0].output}});
+            note_numbered(&jobs[0], &mut report);
+            assert!(report["output"].get("requested_path").is_none());
+            assert!(report["output"].get("note").is_none());
+        }
     }
 
     #[test]

@@ -761,10 +761,12 @@ available, with one unit for a design without a feature count.
 Files beyond the 10,000-file cap receive failure reports. Split larger batches into
 separate folders of at most 10,000 files and run each folder separately.
 Batch output names use a stable Windows-safe spelling: replace `: * ? " < > |`
+On Windows, batch output names use a stable safe spelling: replace `: * ? " < > |`
 and control characters with `_`, remove trailing dots and spaces from the stem,
 and insert `_` after a reserved device name (`CON.sc` becomes `CON_.sc`, including
 names such as `NUL` and `COM1`). An empty stem becomes `_`. Safe names keep their
-spelling. Collisions use the existing numbered-name policy. Each affected batch
+spelling. On Linux and macOS, input-derived names keep their original spelling.
+Collisions use the existing numbered-name policy. Each affected batch
 conversion report records the original path in `output.requested_path` and explains
 the change in `output.note`, alongside the actual `output.path`.
 
