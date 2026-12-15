@@ -1341,6 +1341,20 @@ pub(crate) fn result_summary(source: &str) -> String {
         .join(" ")
 }
 
+/// Localize the completed conversion count without changing the shared report text.
+pub(crate) fn left_summary(source: &str) -> String {
+    if let Some((converted, failed)) = source.split_once(" converted, ") {
+        if let Some(failed) = failed.strip_suffix(" failed") {
+            return format(
+                current_locale(),
+                Text::LeftCounts,
+                &[("converted", converted), ("failed", failed)],
+            );
+        }
+    }
+    source.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
@@ -1737,18 +1751,4 @@ mod tests {
         assert_eq!(lookup(&catalogs, Locale::De, "a.missing"), "a.missing");
         assert_eq!(lookup(&Catalogs::default(), Locale::En, "a.done"), "a.done");
     }
-}
-
-/// Localize the completed conversion count without changing the shared report text.
-pub(crate) fn left_summary(source: &str) -> String {
-    if let Some((converted, failed)) = source.split_once(" converted, ") {
-        if let Some(failed) = failed.strip_suffix(" failed") {
-            return format(
-                current_locale(),
-                Text::LeftCounts,
-                &[("converted", converted), ("failed", failed)],
-            );
-        }
-    }
-    source.to_owned()
 }
