@@ -1040,7 +1040,11 @@ geometry. Review them locally; they are excluded from anonymous tool results.
 
 Memory supervision includes kernel subprocesses on Linux, macOS, and Windows; a stopped
 worker stops its process group/tree too. These are sampled resident-memory limits,
-not an operating-system reservation. The folder planner runs before worker supervision.
+not an operating-system reservation. If a worker crashes or the operating system kills it,
+the batch records that file as failed, continues with the next file, and exits with code 1.
+The message suggests `--max-memory` or reporting the failure; setting a per-file memory
+limit can help stop a worker before the operating system runs out of memory.
+The folder planner runs before worker supervision.
 Resume fingerprints include resolved external assembly references (up to 10,000 files);
 an incomplete dependency inventory is checked afresh.
 

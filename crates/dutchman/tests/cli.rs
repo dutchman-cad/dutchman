@@ -1431,6 +1431,46 @@ fn a_journal_lets_a_stopped_run_carry_on_without_converting_files_again() {
     assert!(out_dir.join("Housing_Rev7_Secret.sc").is_file());
 }
 
+#[cfg(debug_assertions)]
+#[test]
+fn an_aborted_worker_fails_one_file_and_the_batch_carries_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.f3d");
+    let next = dir.path().join("next.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &first).unwrap();
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &next).unwrap();
+    let output = dir.path().join("out");
+    let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .env("DUTCHMAN_TEST_ABORT_WORKER", &first)
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+        .args([
+            "convert-all",
+            "--json",
+            "--no-verify",
+            "--jobs",
+            "1",
+            "--out-dir",
+        ])
+        .arg(&output)
+        .arg(&first)
+        .arg(&next)
+        .test_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let report = json_of(&out);
+    assert_eq!(report["failed"], 1, "{report}");
+    assert_eq!(report["converted"], 1, "{report}");
+    let results = report["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["ok"], false);
+    assert_eq!(results[0]["error"]["kind"], "worker_exit");
+    assert!(results[0]["error"]["message"].as_str().unwrap().starts_with(
+        "the converter stopped unexpectedly; try --max-memory or report it"
+    ));
+    assert_eq!(results[1]["ok"], true, "{report}");
+    assert!(output.join("next.sc").is_file());
+}
+
 #[test]
 fn a_file_over_its_time_or_memory_is_stopped_and_the_batch_carries_on() {
     let root = std::env::temp_dir().join(format!("dutchman-limits-{}", std::process::id()));
