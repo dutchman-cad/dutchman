@@ -14,6 +14,10 @@ It converts exactly as `dutchman convert-all` does, each file in a process of it
 when it runs past its time or memory limit. Uploads and designs stay on the server, and are
 deleted after a while (an hour by default).
 
+The server UI is currently English, and its pages declare `lang="en"` for screen readers.
+Result cards use ordered headings and native expandable groups. The format table uses
+row headers, and the decorative logo is hidden from screen readers.
+
 ## Project inputs
 
 Files whose names start with `~$` are lock files. They are ignored in project planning

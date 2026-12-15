@@ -829,6 +829,9 @@ async fn require_login(State(app): State<Shared>, request: Request, next: Next) 
 }
 
 #[cfg(test)]
+mod accessibility_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
