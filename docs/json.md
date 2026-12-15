@@ -1984,6 +1984,9 @@ of the preceding scope, or null), `name` (or null) and a local lookup hint. Ordi
 CADIR arena order; native CAD programs may show a different order. Names come directly
 from the source model. This file must stay local.
 
+`kit/README.md` identifies `kit/anonymous.json` as the only file safe to share and warns
+against uploading the whole kit, the local key, or the original design.
+
 `kit/next-steps.md` contains fixed recipes chosen by finding code and carrier kinds,
 anonymous ordinal lookup instructions, limits, and exactly what may be sent. A recipe
 suggests a candidate; the rebuilt design must reproduce the same stage and code set.
