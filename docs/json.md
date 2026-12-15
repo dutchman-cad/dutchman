@@ -1170,6 +1170,26 @@ The same fields as `convert` except `output` (with `completeness` for an assembl
 }
 ```
 
+The synthetic cube golden test checks these fields, including the shared report fields.
+Optional fields retain the definitions in `dutchman.convert/1` above.
+
+| Field | Meaning |
+|---|---|
+| `schema`, `ok` | Schema identifier and whether reading left any assembly parts unplaced. |
+| `version`, `commit`, `os`, `arch` | Build version, short build hash (or `unknown`), operating system, and architecture. |
+| `solidcraft_target` | Target version, or `null` when inspection has not chosen one. |
+| `input`, `input.path`, `input.format`, `input.format_name`, `input.program`, `input.extension`, `input.words` | Input path, stable format identifier, display name, format family, suffix, and reader capability, as in `convert`. |
+| `geometry`, `geometry.bodies`, `geometry.faces` | Counts of decoded bodies and faces. |
+| `conversion`, `conversion.reason` | Conversion forecast and the reason it cannot convert, or `null` when it can. |
+| `assembly`, `assembly.parts`, `assembly.placements` | For assemblies only: part files read and top-level placements. |
+| `history`, `history.features` | Feature counts and per-feature verdicts, as in `convert`; empty when no history was decoded. |
+| `verification`, `verification.status`, `verification.reason` | Check status and explanation; inspection does not run SolidCraft. |
+| `part_positions`, `part_positions.mode`, `part_positions.total`, `part_positions.displayed`, `part_positions.current`, `part_positions.first_placed` | Placement policy and disjoint source occurrence counts, as in `convert`; all counts are zero for a standalone cube. |
+| `part_positions.bound_displayed`, `part_positions.derived_holders`, `part_positions.holder_conflicts` | Directly bound displayed poses, inferred holders, and disagreements between holder estimates. |
+| `part_positions.fallbacks`, `part_positions.fallbacks.no_current_pose`, `part_positions.fallbacks.ambiguous`, `part_positions.fallbacks.unsupported`, `part_positions.fallbacks.joints`, `part_positions.fallbacks.bounds`, `part_positions.fallbacks.instances` | Overlapping counts of reasons to retain first placements. |
+| `part_positions.assumed` | Parts with unconfirmed placements, as in `convert`; empty for a standalone cube. |
+| `losses[].level`, `losses[].code`, `losses[].subject`, `losses[].message`, `losses[].stage`, `losses[].upstream`, `losses[].summary`, `losses[].shown_by_default` | Loss severity, stable code or `null`, subject, full message, originating stage, upstream project or `null`, plain summary, and default visibility, as in `convert`. Zero-count placement notes remain in JSON. |
+
 `conversion.possible` is `false` when converting the file would fail, with `reason` saying
 why, for example a design whose only geometry is a sketch: "the model has no solids or surfaces
 SolidCraft can import". `geometry` counts what was read, whether or not it can be written.
