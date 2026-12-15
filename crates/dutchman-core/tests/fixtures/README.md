@@ -503,10 +503,10 @@ The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
 
-The SolidCraft `end_to_end::step_input_units_are_reported_and_preserved_in_mm`
+The SolidCraft `end_to_end::step_input_units_keep_their_size_in_mm`
 test generates STEP from `cadmpeg_ir::examples::unit_cube()` at runtime. It changes
 only synthetic unit declarations to exercise millimeters, meters, conversion-based
 inches (25.4 mm), and an unspecified length unit. No external design is used.
 The test reads the embedded STEP payload back through cadmpeg and checks its extent
-in millimeters, as well as requiring the conversion report to name the source unit
-or the assumed unit.
+in millimeters. Unit reporting is not asserted until the STEP reader exposes the
+declared unit and any default assumption.

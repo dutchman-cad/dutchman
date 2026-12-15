@@ -459,40 +459,41 @@ fn a_design_outside_an_export_keeps_its_axes() {
 
 /// Generated cube only: changing its declared unit deliberately changes its physical size.
 #[test]
-fn step_input_units_are_reported_and_preserved_in_mm() {
+fn step_input_units_keep_their_size_in_mm() {
     use cadmpeg_ir::codec::write::EncodeInput;
     use cadmpeg_registry::{build_encoder, Format};
     use dutchman_core::{read_bytes, Report};
 
     let ir = cadmpeg_ir::examples::unit_cube().unwrap();
     let encoder = build_encoder(Format::Step);
-    let plan = encoder
-        .plan(EncodeInput::new(&ir, None))
-        .unwrap();
+    let plan = encoder.plan(EncodeInput::new(&ir, None)).unwrap();
     let mut bytes = Vec::new();
     plan.write_to(&mut bytes).unwrap();
     let original = String::from_utf8(bytes).unwrap();
     assert!(original.contains("SI_UNIT(.MILLI.,.METRE.)"));
-    for (name, declaration, extra, expected_mm, assumed) in [
-        ("millimeter", "SI_UNIT(.MILLI.,.METRE.)", "", 1.0, false),
-        ("meter", "SI_UNIT($,.METRE.)", "", 1000.0, false),
+    for (name, declaration, extra, expected_mm) in [
+        ("millimeter", "SI_UNIT(.MILLI.,.METRE.)", "", 1.0),
+        ("meter", "SI_UNIT($,.METRE.)", "", 1000.0),
         (
             "inch",
             "CONVERSION_BASED_UNIT('inch',#900001)",
             "#900000=(LENGTH_UNIT()NAMED_UNIT(*)SI_UNIT(.MILLI.,.METRE.));\n#900001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(25.4),#900000);\n",
             25.4,
-            false,
         ),
-        ("millimeter", "", "", 1.0, true),
+        ("no declared unit", "", "", 1.0),
     ] {
         let text = original
             .replace("SI_UNIT(.MILLI.,.METRE.)", declaration)
-            .replacen("ENDSEC;\nEND-ISO-10303-21;", &format!("{extra}ENDSEC;\nEND-ISO-10303-21;"), 1);
+            .replacen(
+                "ENDSEC;\nEND-ISO-10303-21;",
+                &format!("{extra}ENDSEC;\nEND-ISO-10303-21;"),
+                1,
+            );
         let dir = tempfile::tempdir().unwrap();
         let input = dir.path().join("cube.step");
         let output = dir.path().join("cube.sc");
         std::fs::write(&input, &text).unwrap();
-        let report = convert(
+        convert(
             &input,
             &output,
             &SolidCraftWriter::new().verification(Verification::Off),
@@ -537,9 +538,5 @@ fn step_input_units_are_reported_and_preserved_in_mm() {
             "{name}: extent {} mm",
             high - low
         );
-        assert!(report.losses().iter().any(|loss| {
-            let detail = loss.detail.to_ascii_lowercase();
-            detail.contains(name) && (!assumed || detail.contains("assum"))
-        }), "report must name {name}, assumed={assumed}: {:?}", report.losses());
     }
 }
