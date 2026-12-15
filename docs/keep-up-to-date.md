@@ -36,7 +36,11 @@ It searches `out/` and its subfolders for link records and prints one line per d
 | `unchanged out/bracket.sc` | The source still has the recorded bytes. Nothing was converted. |
 | `updated out/bracket.sc` | The source changed. The design and its record were replaced. |
 | `failed out/bracket.sc  <reason>` | The conversion failed. The previous design and record are kept. |
-| `source missing out/bracket.sc` | The source file is not there. Nothing was changed. |
+| `source missing out/bracket.sc  <message>` | The source file is not there (deleted or moved). The message gives the path Sync looked in. Nothing was changed. |
+
+A deleted or moved source never removes the last converted design or its record, and the other
+designs in the folder are still checked and updated on the same run. Put the source back where the
+message says, or convert it again from its new place, and Sync resumes.
 
 The source is found from the record: its path is relative to the record's folder, or absolute.
 Size and modified time are a quick first check; when they differ the file is read and its
