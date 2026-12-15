@@ -1423,6 +1423,15 @@ outcome (Full history, Partial N of M, Geometry only, or Failed), and first reas
 rebuilt features and features needing rebuilding, with older mapped/total counts
 as a fallback. These local summaries include names and paths.
 
+The CSV is UTF-8 without a byte order mark (BOM), uses comma delimiters and
+CRLF line endings, and begins with a build identity line before the column header.
+In Excel on Windows, use **Data > From Text/CSV** instead of double-clicking the
+file. Select **65001: Unicode (UTF-8)** as the file origin and **Comma** as the
+delimiter so names such as `café` and `支架` display correctly. Choose
+**Transform Data**, remove the first row (the build identity), and use the next
+row as headers before loading the table. If Excel automatically promoted the
+identity line to a header, first use **Use Headers as First Row** to restore it.
+
 The [public fixture score workflow](fixture-score.md) checks public fixture
 history on GitHub runners each week or on demand. It records conversion and
 SolidCraft reopen evidence for the fixture scoreboard.
