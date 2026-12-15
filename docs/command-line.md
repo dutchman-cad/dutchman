@@ -525,7 +525,9 @@ seconds (default 10), counted from when the watcher first sees it: a copy can ke
 source's old modification time (Finder, `cp -p`, `rsync -t`), so that time alone does not
 mean the copy has finished. With `--once`, which looks only once, a file is ready when its
 modification time is at least `--settle` seconds old; future timestamps always wait. Use
-`--settle 0` for files already uploaded.
+`--settle 0` for files already uploaded. Files still growing wait for another settle period.
+On Windows, files locked by another program wait for a later scan instead of producing
+a failure. With `--once`, a locked file is left for the next invocation.
 The inbox is only read: mount it read-only in a container if desired. Choose a separate
 output folder, with neither folder inside the other and no symbolic links in output subfolders.
 

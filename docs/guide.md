@@ -760,6 +760,8 @@ are kept and reported as a conflict. Single-file output paths are unchanged.
 
 ### Watch a folder
 
+Watch waits for uploads to settle and retries files locked by another program on Windows.
+
 [Watch a folder](command-line.md#watch-a-folder)
 
 ### Formats
