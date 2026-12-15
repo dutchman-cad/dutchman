@@ -2523,6 +2523,8 @@ Fetch reports also include `notes` (an array of strings) for non-fatal capture g
 
 ## Conversion schema stability
 
+Current conversion report schema: `dutchman.convert/1`.
+
 `dutchman.convert/1` is a stable integration contract. Removing or renaming a
 field, changing its JSON type or meaning, or changing enum values that readers
 rely on is breaking and requires `dutchman.convert/2`. Optional fields remain
@@ -2531,6 +2533,12 @@ Adding fields is compatible: readers must ignore unknown fields. Adding values
 to an enum is compatible only when that enum is explicitly documented as open
 and readers are instructed to handle unknown values. Existing enum values keep
 their meanings. No blanket promise that all enums are open is implied.
+
+### Conversion schema changelog
+
+| Schema | Changes |
+| --- | --- |
+| `dutchman.convert/1` | Initial conversion report contract; subsequent fields are additive as documented above. |
 
 `version --json` returns build identity (`version`, `commit`), `report_schemas`
 as an array of strings, and `formats` as an array of format descriptor objects.
