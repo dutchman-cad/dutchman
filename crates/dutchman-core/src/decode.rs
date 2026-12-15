@@ -1902,6 +1902,11 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
             CodecError::Malformed(_) | CodecError::WrongFormat(_) | CodecError::Truncated { .. }
         )
     );
+    if format == Format::Rhino && recovery {
+        return Error::Decode(format!(
+            "This Rhino file looks incomplete; open the original in Rhino and save it again. {err}"
+        ));
+    }
     let cause = match err {
         DecodeFailure::Codec(err) => err.to_string(),
         other => other.to_string(),
