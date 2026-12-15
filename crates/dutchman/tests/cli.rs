@@ -4794,7 +4794,10 @@ fn convert_paths_preserve_spaces_unicode_emoji_and_long_folders() {
                 let entry: serde_json::Value =
                     serde_json::from_str(text.lines().next().unwrap()).unwrap();
                 assert_eq!(entry["report"]["input"]["path"], input.to_str().unwrap());
-                assert_eq!(entry["report"]["output"]["path"], expected.to_str().unwrap());
+                assert_eq!(
+                    entry["report"]["output"]["path"],
+                    expected.to_str().unwrap()
+                );
             }
         }
     }

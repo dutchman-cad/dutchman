@@ -45,7 +45,11 @@ fn unknown_commands(text: &str) -> Vec<String> {
 #[test]
 fn guide_commands_exist() {
     let errors = unknown_commands(include_str!("../../../../docs/guide.md"));
-    assert!(errors.is_empty(), "Fix docs/guide.md:\n{}", errors.join("\n"));
+    assert!(
+        errors.is_empty(),
+        "Fix docs/guide.md:\n{}",
+        errors.join("\n")
+    );
 }
 
 #[test]
