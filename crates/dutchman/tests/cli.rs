@@ -395,6 +395,83 @@ fn convert_writes_a_solidcraft_design_from_f3d() {
 }
 
 #[test]
+fn convert_reads_a_read_only_input_file() {
+    convert_read_only_input(false);
+}
+
+// Windows' read-only directory attribute does not restrict creating children.
+#[cfg(unix)]
+#[test]
+fn convert_reads_an_input_in_a_read_only_folder() {
+    convert_read_only_input(true);
+}
+
+fn convert_read_only_input(read_only_folder: bool) {
+    struct RestorePermissions(PathBuf, std::fs::Permissions);
+
+    impl Drop for RestorePermissions {
+        fn drop(&mut self) {
+            // Restore even after an assertion fails, so TempDir can clean up.
+            std::fs::set_permissions(&self.0, self.1.clone()).unwrap();
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let inputs = dir.path().join("inputs");
+    let outputs = dir.path().join("outputs");
+    std::fs::create_dir(&inputs).unwrap();
+    std::fs::create_dir(&outputs).unwrap();
+    let input = inputs.join("cube.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &input).unwrap();
+    let original = std::fs::read(&input).unwrap();
+    let protected = if read_only_folder { &inputs } else { &input };
+    let permissions = std::fs::metadata(protected).unwrap().permissions();
+    let _restore = RestorePermissions(protected.clone(), permissions.clone());
+    let mut read_only = permissions;
+    if read_only_folder {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            read_only.set_mode(0o555);
+        }
+    } else {
+        read_only.set_readonly(true);
+    }
+    std::fs::set_permissions(protected, read_only.clone()).unwrap();
+    let source_modified = std::fs::metadata(&input).unwrap().modified().unwrap();
+    let folder_modified = std::fs::metadata(&inputs).unwrap().modified().unwrap();
+    let output = outputs.join("cube.solidcraft");
+
+    let out = dutchman(&[
+        "convert",
+        "--json",
+        input.to_str().unwrap(),
+        output.to_str().unwrap(),
+    ]);
+
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(json_of(&out)["ok"], true);
+    assert!(std::fs::read(&output).unwrap().starts_with(b"PK\x03\x04"));
+    assert!(output.with_extension("link.json").is_file());
+    assert_eq!(std::fs::read(&input).unwrap(), original);
+    assert_eq!(
+        std::fs::metadata(&input).unwrap().modified().unwrap(),
+        source_modified
+    );
+    assert_eq!(std::fs::metadata(protected).unwrap().permissions(), read_only);
+    let entries: Vec<_> = std::fs::read_dir(&inputs)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(entries, vec![input]);
+    // Creating and removing a temporary sibling also changes the directory mtime.
+    assert_eq!(
+        std::fs::metadata(&inputs).unwrap().modified().unwrap(),
+        folder_modified
+    );
+}
+
+#[test]
 fn convert_leaves_no_file_when_the_input_has_no_geometry() {
     let input = concat!(
         env!("CARGO_MANIFEST_DIR"),
