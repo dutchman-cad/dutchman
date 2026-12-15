@@ -90,7 +90,9 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libvulkan1 vulkan-tools xvfb lld
       - uses: dtolnay/rust-toolchain@stable
+      # Flyer runners keep their build between runs; only GitHub-hosted ones need the cache.
       - uses: Swatinem/rust-cache@v2
+        if: runner.environment == 'github-hosted'
         with:
           shared-key: screenshots-ubuntu-latest-debug
           cache-on-failure: true
