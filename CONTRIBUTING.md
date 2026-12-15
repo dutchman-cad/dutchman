@@ -135,13 +135,13 @@ spawning, or Windows-relevant path or file handling, when listed platform module
 installer files change, or when labeled `windows`. Test-only, Python, workflow, and docs
 changes do not select Windows on their own. Cargo manifests and locks select it only for
 platform-specific dependency changes. Unreadable diffs select Windows conservatively.
-History replay tests and writer version gates also
-select SolidCraft 0.18.2 round trips. Mock servers use `accept_blocking` from
+Every code change runs the
+SolidCraft round trips, in 0.18.2 and the newest release. Mock servers use `accept_blocking` from
 `crates/dutchman/tests/support/net.rs`; include that module by path in test targets.
 The helper bounds accepting by a deadline and restores blocking reads on every platform.
 
-Windows, macOS, ARM64, Rust 1.88, WebAssembly, SolidCraft round trips (including 0.18.2),
-Voron placements and Docker images run after merge on main, nightly, on tags and by hand.
+Windows, macOS, ARM64, Rust 1.88, WebAssembly,
+Voron placements, and Docker images run after merge on main, nightly, on tags and by hand.
 Platform-only breaks are caught on main right after merge instead of before.
 ARM CI links test programs with LLD and records link durations in the job summary.
 The required `ci-result` enforces the Linux set before merge and the full matrix elsewhere;

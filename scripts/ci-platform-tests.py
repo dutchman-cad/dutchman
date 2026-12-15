@@ -1,22 +1,12 @@
 #!/usr/bin/env python3
-"""Select additional pull request coverage for platform and writer compatibility changes."""
+"""Decide whether a pull request also runs the Windows tests."""
 import argparse
-from bisect import bisect_right
 import difflib
-from collections import Counter
-import importlib.util
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 import re
 import subprocess
 import tomllib
 
-ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location('version_gates', ROOT / 'scripts/check-version-gates.py')
-gates = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(gates)
-SPEC = importlib.util.spec_from_file_location('test_accept', ROOT / 'scripts/check-test-accept.py')
-tests = importlib.util.module_from_spec(SPEC)
-SPEC.loader.exec_module(tests)
 PLATFORM = re.compile(
     r'\bcfg(?:_attr)?\s*\([^;]*(?:target_os|target_family|windows|unix)\b'
     r'|\b(?:std|tokio|async_std)\s*::\s*(?:(?:fs|path|process)\b|\{[^}]*\b(?:fs|path|process)\b)'
@@ -68,71 +58,19 @@ def windows_required(path, before, after):
                 return True
     return False
 
-GATE = re.compile(r'\bVersionGate\b|\.\s*(?:supported|minimum)\s*\(|\btarget\b.*(?:[<>]=?|==|!=)|\b(?:NEWEST_SOLIDCRAFT|WINDOW_OLDEST|OLDEST_SOLIDCRAFT)\b')
-
-
-def changed_tests(before, after):
-    revisions = (before.splitlines(), after.splitlines())
-    changed = (set(), set())
-    for tag, a, b, c, d in difflib.SequenceMatcher(None, *revisions, autojunk=False).get_opcodes():
-        if tag != 'equal':
-            changed[0].update(range(a, b))
-            changed[1].update(range(c, d))
-    for source, lines in zip((before, after), changed):
-        ts = tests.tokens(source)
-        words = [word for word, _ in ts]
-        newlines = [m.start() for m in re.finditer('\n', source)]
-        for start, end in tests.test_ranges(words):
-            # Include the cfg/test attribute itself, even when it spans several lines.
-            start = next((i for i in range(start, -1, -1) if words[i] == '#'), start)
-            first = bisect_right(newlines, ts[start][1])
-            last = bisect_right(newlines, ts[min(end, len(ts)) - 1][1])
-            if lines.intersection(range(first, last + 1)):
-                return True
-    return False
-
 
 def required(files):
     """files maps each changed path to its before/after text, including deletions."""
-    platform = False
-    floor = False
-    for path, (before, after) in files.items():
-        name = PurePosixPath(path)
-        platform |= windows_required(path, before, after)
-        floor |= path == 'crates/dutchman-solidcraft/tests/history.rs'
-    # Use the same inventory as the version policy check, so aliases and capability tables
-    # receive coverage too. Compare keys, excluding line numbers and whitespace differences.
-    before = {p: texts[0] for p, texts in files.items() if p.startswith('crates/dutchman-solidcraft/src/') and p.endswith('.rs')}
-    after = {p: texts[1] for p, texts in files.items() if p in before}
-    floor |= Counter(row[0] for row in gates.inventory(before)) != Counter(row[0] for row in gates.inventory(after))
-    for path in before:
-        # Also cover changes to capability uses and comparison logic whose release numbers
-        # live in another module. Tokenization excludes comments and test-only items.
-        old = [' '.join(word for word, _ in group) for group in _statements(before[path])]
-        new = [' '.join(word for word, _ in group) for group in _statements(after[path])]
-        changed = [line[2:] for line in difflib.ndiff(old, new) if line.startswith(('- ', '+ '))]
-        floor |= any(GATE.search(line) for line in changed)
-    return bool(platform), bool(floor)
-
-
-def _statements(source):
-    statement = []
-    for token, line in gates.tokens(source):
-        statement.append((token, line))
-        if token in ('{', '}', ';'):
-            yield statement
-            statement = []
-    if statement:
-        yield statement
+    return any(windows_required(path, before, after) for path, (before, after) in files.items())
 
 
 def select(base, head="HEAD", labels=()):
     if subprocess.run(['git', 'cat-file', '-e', f'{base}^{{commit}}'], capture_output=True).returncode:
-        return True, True
+        return True
     try:
         paths = subprocess.check_output(['git', 'diff', '--no-renames', '--name-only', '-z', base, head]).split(b'\0')
     except subprocess.CalledProcessError:
-        return True, True
+        return True
     files = {}
     for raw in filter(None, paths):
         path = raw.decode('utf-8', errors='surrogateescape')
@@ -141,18 +79,17 @@ def select(base, head="HEAD", labels=()):
             result = subprocess.run(['git', 'show', f'{revision}:{path}'], capture_output=True)
             if result.returncode and result.stderr and not any(
                     message in result.stderr for message in (b'does not exist', b'exists on disk, but not in')):
-                return True, True
+                return True
             if result.returncode == 0:
                 try:
                     text = result.stdout.decode('utf-8')
                 except UnicodeDecodeError:
-                    return True, True
+                    return True
             else:
                 text = ''
             texts.append(text)
         files[path] = texts
-    platform, floor = required(files)
-    return platform or "windows" in labels, floor
+    return required(files) or "windows" in labels
 
 
 if __name__ == '__main__':
@@ -160,6 +97,5 @@ if __name__ == '__main__':
     parser.add_argument('--base', required=True)
     parser.add_argument('--windows-label', action='store_true')
     args = parser.parse_args()
-    platform, floor = select(args.base, labels=('windows',) if args.windows_label else ())
+    platform = select(args.base, labels=('windows',) if args.windows_label else ())
     print(f'platform={str(platform).lower()}')
-    print(f'floor={str(floor).lower()}')

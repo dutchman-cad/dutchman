@@ -1,5 +1,7 @@
 """Check the nextest report script against synthetic JUnit files."""
+import contextlib
 import importlib.util
+import io
 import tempfile
 import unittest
 from pathlib import Path
@@ -86,6 +88,13 @@ class ReportTests(unittest.TestCase):
         code, _, _ = self.run_report("<testsuites>")
         self.assertEqual(code, 1)
 
+    def test_the_reason_reaches_the_step_log_too(self):
+        log = io.StringIO()
+        with contextlib.redirect_stdout(log):
+            code, summary, _ = self.run_report(None)
+        self.assertEqual(code, 1)
+        self.assertIn("No test report at", log.getvalue())
+        self.assertEqual(log.getvalue(), summary)
 
     def test_every_reader_uses_the_checkout_report(self):
         # nextest ignores CARGO_TARGET_DIR for its report, so a path built from it is never there.

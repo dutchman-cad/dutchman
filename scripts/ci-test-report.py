@@ -100,11 +100,11 @@ def report(junit, known_path, event, nextest_status, doc_status, summary, flaky_
 
 def write(summary, lines):
     text = "\n".join(lines) + "\n"
+    # The step log too: a job that fails here must say why where people look first.
+    sys.stdout.write(text)
     if summary:
         with open(summary, "a") as handle:
             handle.write(text)
-    else:
-        sys.stdout.write(text)
 
 
 def main(argv=None):
