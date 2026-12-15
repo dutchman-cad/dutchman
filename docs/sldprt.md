@@ -302,3 +302,13 @@ the fallback.
 An additional root containing body-producing or unknown operations prevents
 projection with a reason naming that root. Root names alone never establish that
 a tree is safe to project alongside the model timeline.
+
+### Features that make no solid geometry
+
+A native feature can be left out of editable history when complete stored states
+immediately before and after it are exactly equal and no other feature depends on
+it. Dutchman reports that it was left out because it makes no solid geometry and
+continues mapping later features. Display names never establish this proof.
+Missing, stale, ambiguous, or different states keep the existing history stop.
+A native kind whose meaning is unknown still stops when equality cannot be proven.
+Replay verification remains required.

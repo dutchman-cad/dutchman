@@ -3174,3 +3174,60 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
     assert!(error.contains("cut-list"), "{error}");
     assert!(error.contains("body-producing"), "{error}");
 }
+
+#[test]
+fn geometry_free_native_requires_equal_stored_states_and_no_consumers() {
+    for case in ["equal", "different", "missing", "consumer", "stale", "duplicate"] {
+        let mut later = feature(2, "Later", native("test:tree_node"));
+        if case == "consumer" {
+            later["driven_by"] = json!({"kind":"feature","value":feature_id(1)});
+        }
+        let ir = design_only(
+            vec![feature(1, "Editable display name", native("sldprt:unknown")), later],
+            vec![],
+            None,
+        );
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        let records = serde_json::to_value(&ir.geometry).unwrap();
+        let content = json!({"base":{"kind":"empty"},"delta":{
+            "records":records,"removed":[],"names":[],"owners":{},
+            "members":{},"instance_bodies":[],"poses":[]}});
+        let before = json!({"id":"test:design:evaluation#1","scope":SCOPE,
+            "status":"current","of":{"kind":"state","value":{"kind":"start","value":TIMELINE}},
+            "content":content});
+        let mut after = json!({"id":"test:design:evaluation#2","scope":SCOPE,
+            "status":"current","of":{"kind":"state","value":{"kind":"after",
+                "value":{"kind":"feature","value":feature_id(1)}}},"content":content});
+        if case == "different" {
+            after["content"]["delta"]["records"] =
+                serde_json::to_value(cadmpeg_ir::document::Topology::default()).unwrap();
+        }
+        if case == "stale" {
+            after["status"] = json!("stale");
+        }
+        let mut evaluations = vec![before];
+        if case != "missing" {
+            evaluations.push(after.clone());
+        }
+        if case == "duplicate" {
+            after["id"] = json!("test:design:evaluation#3");
+            evaluations.push(after);
+        }
+        wire["design"]["evaluations"] = json!(evaluations);
+        let ir = crate::ir_wire::from_value(wire).unwrap();
+        let mut report = Report::default();
+        let (rows, projected) = super::project(&ir, &mut report).unwrap();
+        if case == "equal" {
+            assert_eq!(projected.unprojected, 0);
+            assert_eq!(rows["features"][0]["id"], feature_id(2));
+            assert!(report.losses().iter().any(|loss| {
+                loss.detail.contains("left out because it makes no solid geometry")
+            }));
+        } else {
+            assert_eq!(projected.unprojected, 1, "{case}");
+            assert!(report.losses().iter().any(|loss| {
+                loss.detail.contains("the source states only its own kind")
+            }), "{case}");
+        }
+    }
+}

@@ -447,6 +447,35 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     let sketches = sketch::Sketches::new(&design);
     let binder = parameters::Binder::new(&design);
     for id in &plan.order.members {
+        let geometry_free = plan.features.get(id).is_some_and(|feature| {
+            feature.pointer("/definition/operation/kind").and_then(Value::as_str)
+                == Some("native")
+                && feature.pointer("/definition/operation/value/kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind.starts_with("sldprt:") && kind != "sldprt:tree_node")
+                && unsupported_envelope(feature).is_none()
+                && !plan.order.refusals.contains_key(id)
+                && plan.owned.get(id).is_none_or(Vec::is_empty)
+                && !plan.features.iter().any(|(other, record)| {
+                    other != id
+                        && ["definition", "placement", "driven_by"].iter().any(|key| {
+                            contains_reference(record.get(key).unwrap_or(&Value::Null), id)
+                        })
+                })
+                && !json::rows(&plan.design, "sketches").any(|sketch| {
+                    text(sketch, "owner") == Some(id.as_str())
+                })
+                && outputs_index.unchanged(id)
+        });
+        if geometry_free {
+            report.push_coded(
+                Severity::Info,
+                plan.features.get(id).and_then(|feature| text(feature, "name")).unwrap_or(id),
+                "design-history/no-solid-geometry",
+                "the feature was left out because it makes no solid geometry; its complete stored states before and after are equal",
+            );
+            continue;
+        }
         plan.feature(id, &sketches, &binder, &mut out, report);
     }
     // Sketches outside the timeline remain reference geometry. Their owning

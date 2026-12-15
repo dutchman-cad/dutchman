@@ -442,6 +442,40 @@ impl<'a> StateIndex<'a> {
             local
         }
     }
+    /// Exact equality of two uniquely stored, current states, including topology,
+    /// names, ownership, membership, and placements. Missing content is no proof.
+    pub(super) fn unchanged(&self, feature: &str) -> bool {
+        let Some(place) = self.outputs.places.get(feature) else {
+            return false;
+        };
+        // A stale base is not evidence, even if the endpoint claims to be current.
+        if self.ir.design.evaluations.iter().any(|evaluation| {
+            evaluation.scope == place.scope.definition
+                && evaluation.configuration == place.scope.active_configuration
+                && evaluation.status != cadmpeg_ir::design::evaluation::EvaluationStatus::Current
+        }) {
+            return false;
+        }
+        let unique = |position: &Position| {
+            let mut matches = self.ir.design.evaluations.iter().filter(|evaluation| {
+                evaluation.scope == place.scope.definition
+                    && evaluation.configuration == place.scope.active_configuration
+                    && evaluation.of == Evaluated::State(position.clone())
+            });
+            let evaluation = matches.next()?;
+            if matches.next().is_some() || evaluation.content.is_none() {
+                return None;
+            }
+            self.ir
+                .resolved_evaluation_state(&evaluation.id, &ResourceLimits::default())
+                .ok()
+        };
+        match (unique(&place.before), unique(&place.after)) {
+            (Some(before), Some(after)) => before == after,
+            _ => false,
+        }
+    }
+
     /// Counts of the stored model bodies immediately before and after a feature.
     pub fn body_counts(&self, feature: &str) -> Option<(usize, usize)> {
         let place = self.outputs.places.get(feature)?;
