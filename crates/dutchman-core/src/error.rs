@@ -28,9 +28,9 @@ pub enum Error {
     EmptyFile { path: PathBuf },
     /// The input's extension names no format Dutchman knows.
     #[error(
-        "{}: Dutchman does not convert this kind of file. It converts {}.",
+        "{}: {}",
         path.display(),
-        Format::supported_names()
+        unknown_format_message(path)
     )]
     UnknownFormat { path: PathBuf },
     /// The format is known but conversion is not supported yet, or not in this build.
@@ -195,4 +195,26 @@ impl CheckFacts {
     pub fn recognizes_code(code: &str) -> bool {
         serde_json::from_value::<cadmpeg_ir::report::check::Check>(serde_json::json!(code)).is_ok()
     }
+}
+
+fn unknown_format_message(path: &std::path::Path) -> String {
+    if path.extension().is_none() {
+        let mut extensions: Vec<_> = Format::ALL
+            .into_iter()
+            .flat_map(Format::extensions)
+            .copied()
+            .chain(["onshapebundle", "circuit.json"])
+            .collect();
+        extensions.sort_unstable();
+        extensions.dedup();
+        let extensions: Vec<_> = extensions.iter().map(|ext| format!(".{ext}")).collect();
+        return format!(
+            "detecting files without an extension is not supported yet. Use the file's known extension: {}.",
+            extensions.join(", ")
+        );
+    }
+    format!(
+        "Dutchman does not convert this kind of file. It converts {}.",
+        Format::supported_names()
+    )
 }
