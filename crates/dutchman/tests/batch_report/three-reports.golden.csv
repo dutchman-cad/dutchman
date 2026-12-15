@@ -1,0 +1,5 @@
+Input path,Output path,Outcome,First reason
+"failed.ipt","","Failed","Cannot read geometry."
+"full.ipt","full.sc","Full history",""
+"nested/partial.ipt","nested/partial.sc","Partial 2 of 3","Edge, ""round"" | <missing>
+Next line"

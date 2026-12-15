@@ -2315,6 +2315,10 @@ CSV contains its column header and one row per file. CSV is UTF-8 without a byte
 order mark (BOM), with comma delimiters and CRLF row endings; quoted cells may
 contain embedded line breaks. For Excel on Windows, import as UTF-8 and skip the
 identity line as described in the [user guide](guide.md#batch-report).
+There is no `batch-report --json` form. Every data cell is double-quoted and
+embedded quotes are doubled; the header cells are unquoted. The synthetic CSV
+golden and its refresh instructions live in
+`crates/dutchman/tests/batch_report/README.md`.
 Inputs are relative to their common parent; outputs beneath the
 output folder are relative to that folder. Output paths elsewhere remain as
 recorded. A failed file without an output path has an empty cell. Rows sort by

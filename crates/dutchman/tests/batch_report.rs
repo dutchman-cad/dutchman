@@ -441,3 +441,34 @@ fn a_partial_result_counts_as_converted_in_the_summary_line() {
         "2 converted, 1 failed, 2 skipped (not in a format Dutchman knows), 1 skipped (older revisions)"
     );
 }
+
+// Synthetic reports only; no CAD files or third-party report contents.
+#[test]
+fn three_synthetic_reports_match_csv_golden() {
+    let mut partial = report("nested/partial", "partial_history");
+    partial["history"]["features"] = json!([
+        {"status": "left_out", "reason": "downstream of a blocker"},
+        {"status": "blocked", "reason": "Edge, \"round\" | <missing>\nNext line"}
+    ]);
+    let failed = json!({
+        "schema": "dutchman.convert/1", "ok": false,
+        "input": {"path": "sources/failed.ipt"},
+        "error": {"message": "Cannot read geometry."}
+    });
+    // Deliberately unsorted, with a nested input and an absent failed output.
+    let reports = [partial, report("full", "history"), failed];
+    let (_, csv) = batch_report::render(&reports, std::path::Path::new("converted"));
+    let identity = dutchman::identity::header(&json!({"results": reports}));
+    let body = csv.strip_prefix(&format!("{identity}\r\n")).unwrap();
+    let golden = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/batch_report/three-reports.golden.csv");
+    if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&golden, body).unwrap();
+    }
+    // Read bytes: CRLF records and embedded LF in a quoted cell are intentional.
+    assert_eq!(
+        body.as_bytes(),
+        std::fs::read(&golden).unwrap(),
+        "Refresh with DUTCHMAN_UPDATE_GOLDEN=1 cargo test -p dutchman --test batch_report three_synthetic_reports_match_csv_golden"
+    );
+}
