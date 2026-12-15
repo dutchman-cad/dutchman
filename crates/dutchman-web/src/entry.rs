@@ -276,6 +276,19 @@ async fn stopped() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use clap::CommandFactory as _;
+
+    #[test]
+    fn the_server_listens_on_this_computer_only_by_default() {
+        let command = Args::command();
+        let listen = command
+            .get_arguments()
+            .find(|arg| arg.get_id() == "listen")
+            .unwrap();
+        let default = listen.get_default_values()[0].to_str().unwrap();
+        let address: SocketAddr = default.parse().unwrap();
+        assert!(address.ip().is_loopback(), "{address}");
+    }
 
     #[test]
     fn resource_defaults_match_the_documented_settings() {

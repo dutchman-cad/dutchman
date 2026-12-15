@@ -193,6 +193,12 @@ while the job's design is kept.
 
 - Set `DUTCHMAN_WEB_PASSWORD` unless everyone who can reach the server may convert files on it.
   Without it, `dutchman-web` says so when it listens beyond this computer.
+- The server listens on `127.0.0.1:8080` by default, so only this computer can reach it. Every
+  response, including errors and downloads, carries `X-Content-Type-Options: nosniff` and
+  a `Content-Type`. Pages and error pages are `text/html; charset=utf-8`, reports are
+  `application/json`, and every page also carries `X-Frame-Options: DENY` and a
+  `Content-Security-Policy` that allows nothing from other sites: no scripts, styles, images,
+  frames, or form posts beyond the page's own. Tests check all of this.
 - HTTP basic authentication over plain HTTP sends the password readably with every request.
   When reachable beyond the local network, put `dutchman-web` behind an HTTPS reverse proxy
   (Caddy, nginx, Traefik). Keep the server port private to that proxy.
