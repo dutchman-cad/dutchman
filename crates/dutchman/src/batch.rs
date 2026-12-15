@@ -3551,6 +3551,60 @@ mod tests {
     }
 
     #[test]
+    fn every_written_journal_field_is_documented() {
+        let dir = tempfile::tempdir().unwrap();
+        let input = dir.path().join("synthetic.f3d");
+        std::fs::write(&input, b"synthetic journal identity only").unwrap();
+        let job = Job {
+            checked_output: None,
+            project_files: None,
+            fallback: None,
+            input,
+            output: dir.path().join("synthetic.sc"),
+            replace: false,
+            requested: None,
+            search: PartSearch::default(),
+        };
+        let path = dir.path().join("journal.jsonl");
+        let report = json!({
+            "schema": "dutchman.convert/1",
+            "ok": false,
+            "input": {"path": job.input},
+            "error": {"message": "Conversion is not supported yet"},
+            "elapsed_ms": 1,
+        });
+        let mut journal = Journal::open(&path).unwrap();
+        journal.record(&job, &report).unwrap();
+        drop(journal);
+
+        let docs = include_str!("../../../docs/json.md");
+        let section = docs
+            .split_once("### Batch journal (`--journal FILE`)")
+            .unwrap()
+            .1
+            .split("\n## ")
+            .next()
+            .unwrap();
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert_eq!(text.lines().count(), 1);
+        for line in text.lines() {
+            let entry: Value = serde_json::from_str(line).unwrap();
+            for field in entry.as_object().unwrap().keys() {
+                assert!(
+                    section.contains(&format!("| `{field}` |")),
+                    "journal field {field} needs documentation in docs/json.md"
+                );
+            }
+            // The nested report uses the existing conversion schema, not a journal schema.
+            assert_eq!(entry["report"], report);
+            assert!(section.contains("[`dutchman.convert/1`](#dutchmanconvert1)"));
+            assert_eq!(entry["journal"], JOURNAL_FORMAT);
+            assert_eq!(entry["dutchman"], VERSION);
+            assert_eq!(entry["file"], identity(&job).unwrap());
+        }
+    }
+
+    #[test]
     fn a_file_recorded_by_another_version_or_journal_format_is_converted_again() {
         // An older report lacks what this version records (the names an anonymous report
         // takes out, among others), so it is never reused, even under the same version number.
