@@ -28,6 +28,7 @@ pub mod json;
 pub mod link;
 pub mod mark;
 pub mod mcp;
+pub mod numeric_options;
 pub mod onshape;
 pub mod preflight;
 pub mod present;
@@ -191,7 +192,7 @@ pub struct ConvertOptions {
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::PartPositions::Smart)]
     pub part_positions: dutchman_core::PartPositions,
     /// Maximum assembly part workers (0: automatic, at most two; 1: serial), capped by free memory.
-    #[arg(long, value_name = "N", default_value_t = 0)]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::threads, long, value_name = "N", default_value_t = 0)]
     pub threads: usize,
     /// Append an anonymous live diagnostic log, including progress while a conversion runs.
     #[arg(long, value_name = "PATH")]
@@ -254,7 +255,7 @@ pub struct ConvertOptions {
     #[arg(long, conflicts_with = "no_verify")]
     pub verify: bool,
     /// Seconds FreeCAD may run before it is killed.
-    #[arg(long, value_name = "SECONDS", default_value_t = 300)]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::freecad_timeout, long, value_name = "SECONDS", default_value_t = 300)]
     pub freecad_timeout: u64,
     /// Replace an existing output file. Without it a conversion never replaces a file: when the
     /// name is taken, the design gets the next free one, `name (2).sc`.
@@ -264,7 +265,7 @@ pub struct ConvertOptions {
     #[arg(long, hide = true)]
     pub no_clobber: bool,
     /// Seconds each SolidCraft check may run before the history is written unverified.
-    #[arg(long, value_name = "SECONDS", default_value_t = DEFAULT_TIMEOUT.as_secs())]
+    #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::verify_timeout, long, value_name = "SECONDS", default_value_t = DEFAULT_TIMEOUT.as_secs())]
     pub verify_timeout: u64,
     /// Rotate the design so its +Y axis becomes SolidCraft's +Z axis, whatever its source says.
     /// By default a design is stood up only when its source states that it is Y-up (a Fusion
