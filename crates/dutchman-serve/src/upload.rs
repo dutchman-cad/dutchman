@@ -243,7 +243,7 @@ pub fn unzip(archive: &Path, dest: &Path, limits: &mut ZipLimits) -> Result<(), 
             if err.kind() == io::ErrorKind::AlreadyExists {
                 format!("{label} cannot unpack entry ({name}) because its output already exists; rename the entries and zip the project folder again")
             } else {
-                format!("{label} could not unpack entry ({name}): {err}")
+                format!("{label} could not unpack entry ({name}): {err}; check the free space and write access of the temporary folder, then try again")
             }
         })?;
         let copied = io::copy(&mut entry.take(left.saturating_add(1)), &mut out)
