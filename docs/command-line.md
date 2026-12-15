@@ -398,7 +398,9 @@ output folder (`--log FILE` puts it elsewhere). This log, ordinary JSON, and the
 file names and paths; keep them private. For an issue, request `--report-anon FILE`, review
 it, and share that report as [Troubleshooting](troubleshooting.md) shows. Files in the folders that are not in
 a format Dutchman knows (`notes.txt`, say) are skipped and counted at the end. The exit code is 0
-only when every file converted, else 1. `--jobs N` sets how many files
+when no conversions failed, including when there is nothing to convert, and 1 when
+one or more conversions failed. Skipped files do not count as failures. A memory-budget
+refusal uses exit code 2. `--jobs N` sets how many files
 convert at once (default: the machine's cores, at most 8). With more than one file at a
 time the batch schedules middle-out: the largest files (assemblies and multi-document
 archives first) start first, and a file starts only when its predicted peak memory fits the
