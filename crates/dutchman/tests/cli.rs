@@ -743,8 +743,8 @@ fn formats_json_matches_golden() {
     assert!(out.status.success(), "{out:?}");
     assert!(out.stderr.is_empty(), "{out:?}");
     let actual = String::from_utf8(out.stdout).unwrap();
-    let golden = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/formats.golden.json");
+    let golden =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/formats.golden.json");
     if std::env::var_os("DUTCHMAN_UPDATE_GOLDEN").is_some() {
         std::fs::write(&golden, &actual).unwrap();
     }
