@@ -680,8 +680,8 @@ fn hinge_macro_matches_joint_golden_and_infers_one_anchor() {
     let (script, report) = written(&joint_model(), FreeCadWriter::new());
     let data = assembly_data(&script);
     let normalized = format!("{}\n", serde_json::to_string_pretty(&data).unwrap());
-    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/golden/hinge.joints.json");
+    let path =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/golden/hinge.joints.json");
     golden_check::check(&path, &normalized).unwrap();
     assert!(script.contains("JointObject.GroundedJoint(ground, children[path[0]])"));
     assert!(script.contains("joint.Reference1 = joint_reference(children, row['a'])"));

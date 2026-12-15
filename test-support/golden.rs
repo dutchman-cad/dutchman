@@ -27,7 +27,10 @@ fn compare(path: &Path, expected: &str, actual: &str) -> Result<(), String> {
     if expected == actual {
         return Ok(());
     }
-    let mut diff = format!("Golden differs: {}\n--- expected\n+++ actual\n", path.display());
+    let mut diff = format!(
+        "Golden differs: {}\n--- expected\n+++ actual\n",
+        path.display()
+    );
     let mut old = expected.split_inclusive('\n');
     let mut new = actual.split_inclusive('\n');
     let mut line = 1;
