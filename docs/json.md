@@ -2279,7 +2279,11 @@ The Markdown and CSV files are named `dutchman-batch-report.md` and
 `dutchman-batch-report.csv`. Columns are Input path, Output path, Outcome, and
 First reason. Directly below the Markdown heading, a totals line counts all
 files and each of the four outcomes, including zero categories, using “1 file”
-for a single file. CSV contains only its header and one row per file.
+for a single file. Both files begin with a build identity line. After that line,
+CSV contains its column header and one row per file. CSV is UTF-8 without a byte
+order mark (BOM), with comma delimiters and CRLF row endings; quoted cells may
+contain embedded line breaks. For Excel on Windows, import as UTF-8 and skip the
+identity line as described in the [user guide](guide.md#batch-report).
 Inputs are relative to their common parent; outputs beneath the
 output folder are relative to that folder. Output paths elsewhere remain as
 recorded. A failed file without an output path has an empty cell. Rows sort by

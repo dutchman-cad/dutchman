@@ -71,6 +71,28 @@ fn earlier_run_reads_nested_reports_and_writes_both_files() {
 }
 
 #[test]
+fn csv_preserves_non_ascii_names_as_utf8_without_a_bom() {
+    let folder = tempfile::tempdir().unwrap();
+    let name = "café, 支架";
+    saved_report::save(
+        &folder.path().join("synthetic.sc"),
+        &report(name, "history"),
+    )
+    .unwrap();
+    assert_eq!(batch_report::write_folder(folder.path()).unwrap(), 1);
+    let bytes = std::fs::read(folder.path().join("dutchman-batch-report.csv")).unwrap();
+    assert!(!bytes.starts_with(b"\xef\xbb\xbf"));
+    let csv = String::from_utf8(bytes).unwrap();
+    let header = dutchman::identity::header(&Value::Null);
+    assert_eq!(
+        csv,
+        format!(
+            "{header}\r\nInput path,Output path,Outcome,First reason\r\n\"{name}.ipt\",\"converted/{name}.sc\",\"Full history\",\"\"\r\n"
+        )
+    );
+}
+
+#[test]
 fn empty_or_unreadable_report_does_not_publish_a_summary() {
     let folder = tempfile::tempdir().unwrap();
     assert!(batch_report::write_folder(folder.path()).is_err());
@@ -140,7 +162,7 @@ fn input_paths_accept_both_platform_separators() {
 #[test]
 fn fresh_cli_run_can_write_a_batch_report_with_failed_inputs() {
     let folder = tempfile::tempdir().unwrap();
-    let input = folder.path().join("synthetic.ipt");
+    let input = folder.path().join("café-支架.ipt");
     std::fs::write(&input, b"synthetic undecodable input").unwrap();
     let output = folder.path().join("converted");
     let result = std::process::Command::new(env!("CARGO_BIN_EXE_dutchman"))
@@ -163,9 +185,12 @@ fn fresh_cli_run_can_write_a_batch_report_with_failed_inputs() {
     );
     let md = std::fs::read_to_string(output.join("dutchman-batch-report.md")).unwrap();
     assert!(md.contains("1 file: 0 full history, 0 partial, 0 geometry only, 1 failed"));
-    assert!(md.contains("| synthetic.ipt |"));
+    assert!(md.contains("| café-支架.ipt |"));
     assert!(md.contains("| Failed |"));
-    assert!(output.join("dutchman-batch-report.csv").is_file());
+    let bytes = std::fs::read(output.join("dutchman-batch-report.csv")).unwrap();
+    assert!(!bytes.starts_with(b"\xef\xbb\xbf"));
+    let csv = String::from_utf8(bytes).unwrap();
+    assert!(csv.contains("\"café-支架.ipt\",\"\",\"Failed\","));
 }
 
 #[test]
