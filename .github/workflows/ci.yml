@@ -275,7 +275,7 @@ jobs:
   release-notes:
     if: github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
         with:
@@ -283,7 +283,18 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.x'
-      - run: python3 -m unittest discover -s scripts/tests -v
+      - name: Audit script tests offline with bounded waits
+        run: sudo unshare --net -- bash scripts/test-scripts-offline.sh
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: script-tests-offline
+          path: .lane/script-tests/*.log
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: script-tests-offline-results
+          path: .lane/script-tests/results.txt
       - name: Check SolidCraft version gates
         env:
           GITHUB_TOKEN: ${{ github.token }}

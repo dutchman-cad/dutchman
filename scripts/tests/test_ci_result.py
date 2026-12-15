@@ -75,6 +75,7 @@ class CiResultTests(unittest.TestCase):
             capture_output=True,
             env={**os.environ, "EVENT": event, "RELEASE_BUILDS": str(release).lower(),
                  "GITHUB_REF": "refs/heads/test", "PLUGIN_SIZE_LABEL": str(plugin_label).lower()},
+            timeout=10,
         )
 
     def test_size_job_matches_required_selection(self):
