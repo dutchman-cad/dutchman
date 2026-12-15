@@ -1769,7 +1769,7 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "dutchman"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "aho-corasick",
  "base64 0.23.1",
@@ -1807,7 +1807,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-core"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "base64 0.23.1",
  "cadmpeg-codec-f3d",
@@ -1832,7 +1832,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-dxf"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "cadmpeg-ir",
  "dutchman-core",
@@ -1841,7 +1841,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-freecad"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "cadmpeg-ir",
  "dutchman-core",
@@ -1852,7 +1852,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-gui"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "arboard",
  "dutchman",
@@ -1887,7 +1887,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-launcher"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "semver",
  "serde_json",
@@ -1907,7 +1907,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-multicall"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "dutchman",
  "dutchman-gui",
@@ -1917,7 +1917,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-plugin"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "dutchman-core",
  "dutchman-solidcraft",
@@ -1930,11 +1930,11 @@ dependencies = [
 
 [[package]]
 name = "dutchman-plugin-measure"
-version = "0.5.3"
+version = "0.6.0"
 
 [[package]]
 name = "dutchman-serve"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "axum",
  "base64 0.23.1",
@@ -1944,7 +1944,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-solidcraft"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "cadmpeg-core",
  "cadmpeg-ir",
@@ -1960,7 +1960,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-solidworks"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "cadmpeg-ir",
  "dutchman-core",
@@ -1970,7 +1970,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-telemetry"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "dutchman-launcher",
  "fs2",
@@ -1982,7 +1982,7 @@ dependencies = [
 
 [[package]]
 name = "dutchman-web"
-version = "0.5.3"
+version = "0.6.0"
 dependencies = [
  "askama",
  "axum",
