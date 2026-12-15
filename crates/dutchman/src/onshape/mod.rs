@@ -418,7 +418,7 @@ pub struct FetchOptions {
     #[arg(long)]
     pub assembly_step: bool,
     /// Least seconds between Onshape API calls in a fetch, and between fetches one after
-    /// another (0 to 600). Default 0: no added wait. A 429 still waits for Retry-After.
+    /// another (0 to 31536000). Default 0: no added wait. A 429 still waits for Retry-After.
     #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::min_interval, long, default_value_t = 0.0, value_name = "SECONDS")]
     pub min_interval: f64,
 }

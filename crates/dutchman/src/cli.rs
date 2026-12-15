@@ -2846,6 +2846,48 @@ mod numeric_range_tests {
     use super::*;
 
     #[test]
+    fn onshape_resource_limits_accept_large_values_and_their_boundaries() {
+        for (option, accepted, rejected) in [
+            ("--min-interval", ["0", "601", "31536000"], "31536001"),
+            ("--max-calls", ["1", "1000001", "4294967295"], "4294967296"),
+        ] {
+            for value in accepted {
+                let cli = Cli::try_parse_from([
+                    "dutchman",
+                    "onshape",
+                    "fetch",
+                    "synthetic",
+                    option,
+                    value,
+                ])
+                .unwrap();
+                if let Command::Onshape {
+                    command: OnshapeCommand::Fetch(options),
+                } = cli.command
+                {
+                    // Prove the fetch-time validator accepts the CLI's full range too.
+                    assert!(crate::onshape::parse_min_interval(options.min_interval).is_ok());
+                } else {
+                    panic!("expected Onshape fetch options");
+                }
+            }
+            let error = Cli::try_parse_from([
+                "dutchman",
+                "onshape",
+                "fetch",
+                "synthetic",
+                option,
+                rejected,
+            ])
+            .err()
+            .unwrap()
+            .to_string();
+            assert!(error.contains(option), "{error}");
+            assert!(error.contains("range"), "{error}");
+        }
+    }
+
+    #[test]
     fn numeric_cli_options_enforce_ranges_and_accept_defaults() {
         fn check(command: clap::Command, mut path: Vec<String>) {
             path.push(command.get_name().to_owned());

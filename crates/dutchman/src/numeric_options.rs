@@ -105,9 +105,9 @@ pub fn settle(text: &str) -> Result<u64, String> {
 
 /// Parse --max-calls within its supported range.
 pub fn max_calls(text: &str) -> Result<u32, String> {
-    let message = || "--max-calls must be in the range 1..=1000000".to_owned();
+    let message = || "--max-calls must be in the range 1..=4294967295".to_owned();
     let value: u64 = text.parse().map_err(|_| message())?;
-    if !(1..=1000000).contains(&value) {
+    if !(1..=4294967295).contains(&value) {
         return Err(message());
     }
     u32::try_from(value).map_err(|_| message())
@@ -115,9 +115,9 @@ pub fn max_calls(text: &str) -> Result<u32, String> {
 
 /// Parse --min-interval within its supported range.
 pub fn min_interval(text: &str) -> Result<f64, String> {
-    let message = || "--min-interval must be in the range 0..=600".to_owned();
+    let message = || "--min-interval must be in the range 0..=31536000".to_owned();
     let value: f64 = text.parse().map_err(|_| message())?;
-    if !value.is_finite() || !(0.0..=600.0).contains(&value) {
+    if !value.is_finite() || !(0.0..=31536000.0).contains(&value) {
         return Err(message());
     }
     Ok(value)

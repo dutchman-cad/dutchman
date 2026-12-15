@@ -1714,7 +1714,7 @@ Worker counts (`--jobs`, `--threads`, web `--uploads`, and web `--runs`) are cap
 options also accept positive fractional seconds and `s`, `m`, or `h` suffixes, up to
 the same limit. Memory and storage limits allow up to 1,073,741,824 MiB;
 `diagnose --memory-limit` allows 0.000001–1,048,576 GB. Onshape `--max-calls`
-allows 1–1,000,000, `--min-interval` allows 0–600 seconds, and web `--keep`
+allows 1–4,294,967,295, `--min-interval` allows 0–31,536,000 seconds, and web `--keep`
 allows 1–525,600 minutes. Existing defaults stay the same. Zero still means automatic
 for `--threads`, unlimited for `--max-memory`, and no added delay for
 `--min-interval`; `--settle` and web `--min-free` also continue to accept zero.
