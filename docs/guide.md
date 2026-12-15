@@ -941,7 +941,7 @@ a notice and still converts. Desktop result cards show or copy their own run's l
 
 ### Presets and estimates
 
-[Presets and estimates](presets.md#presets-and-estimates)
+[Presets and estimates](presets.md#choosing-what-to-keep)
 
 Anonymous diagnostic logs include timed decoder preparation phases and, on failure, the
 failure stage and error category. Model check failures add check-code counts and available
