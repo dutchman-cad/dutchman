@@ -133,7 +133,9 @@ the shared Linux CLI/server programs and run the small railcore and robot-arm pl
 Pull requests also run Windows and macOS tests when they change tests, platform conditions,
 Cargo manifests or locks, filesystem, process or network code, or the Onshape, sharing,
 report submission or platform modules. History replay tests and writer version gates also
-select SolidCraft 0.18.2 round trips. Mock servers use `accept_blocking` from
+select SolidCraft 0.18.2 round trips. Tests under `scripts/tests` and `crates/*/tests` must use the system temporary directory
+instead of referencing `.lane`; the script test suite checks this recursively.
+Mock servers use `accept_blocking` from
 `crates/dutchman/tests/support/net.rs`; include that module by path in test targets.
 The helper bounds accepting by a deadline and restores blocking reads on every platform.
 
