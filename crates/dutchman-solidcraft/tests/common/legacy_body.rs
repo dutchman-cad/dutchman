@@ -48,7 +48,12 @@ pub(super) fn selection(v: &Value, kind: &str) -> Option<Value> {
             .as_array()?,
         _ => return None,
     };
-    Some(pick(kind, ids))
+    let mut selected = pick(kind, ids);
+    // Final faces are current geometry, never evidence of input membership.
+    if kind == "face" && v["kind"] != "historical" {
+        selected["at"] = json!({"kind":"current"});
+    }
+    Some(selected)
 }
 fn transformation(translation: Option<&Value>, rotation: Option<&Value>) -> Option<Value> {
     let mut steps = Vec::new();
