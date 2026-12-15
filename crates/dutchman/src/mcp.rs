@@ -1113,6 +1113,66 @@ mod tests {
     }
 
     #[test]
+    fn preset_names_match_cli_and_documented_settings() {
+        use crate::choices::{Choices, Preset};
+        use clap::{Parser, ValueEnum};
+
+        // Flatten the same options used by convert, convert-all, and watch.
+        #[derive(Parser)]
+        struct CliOptions {
+            #[command(flatten)]
+            options: ConvertOptions,
+        }
+
+        let docs = include_str!("../../../docs/presets.md");
+        let rows: Vec<_> = docs
+            .lines()
+            .filter(|line| {
+                line.starts_with("| `")
+                    && (line.ends_with("| true |") || line.ends_with("| false |"))
+            })
+            .collect();
+        assert_eq!(rows.len(), Preset::value_variants().len());
+        for preset in Preset::value_variants() {
+            let name = preset.to_possible_value().unwrap().get_name().to_owned();
+            assert_eq!(name, preset.name());
+            let choices = Choices::of(*preset);
+            let row = format!(
+                "| `{name}` | {} | {} | {} | {} |",
+                choices.history, choices.sketches, choices.joints, choices.history_within_budget
+            );
+            assert!(
+                rows.contains(&row.as_str()),
+                "missing documented settings: {row}"
+            );
+            let cli = CliOptions::try_parse_from(["dutchman", "--preset", &name]).unwrap();
+            let mcp = options(json!({"preset": name}).as_object().unwrap()).unwrap();
+            assert_eq!(cli.options.preset, *preset);
+            assert_eq!(mcp.preset, cli.options.preset);
+            for bad in [name.to_uppercase(), format!(" {name}"), format!("{name} ")] {
+                assert!(CliOptions::try_parse_from(["dutchman", "--preset", &bad]).is_err());
+                assert!(options(json!({"preset": bad}).as_object().unwrap()).is_err());
+            }
+        }
+        let cli = CliOptions::try_parse_from(["dutchman"]).unwrap();
+        assert_eq!(cli.options.preset, Preset::Standard);
+        assert_eq!(options(&Arguments::new()).unwrap().preset, Preset::Standard);
+        for bad in ["quick", "", "FAST", "Standard", " full "] {
+            let cli = CliOptions::try_parse_from(["dutchman", "--preset", bad])
+                .err()
+                .unwrap()
+                .to_string();
+            let mcp = options(json!({"preset": bad}).as_object().unwrap())
+                .err()
+                .unwrap();
+            for preset in Preset::value_variants() {
+                assert!(cli.contains(preset.name()), "{cli}");
+                assert!(mcp.contains(preset.name()), "{mcp}");
+            }
+        }
+    }
+
+    #[test]
     fn orientation_options_are_advertised_validated_and_forwarded() {
         let listed = tools();
         for name in ["convert", "convert_all"] {

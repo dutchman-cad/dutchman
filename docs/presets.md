@@ -8,6 +8,19 @@
 | `standard` (default) | History, sketches, and joints. History is left out when what the read really took leaves no room for it. |
 | `full` | History, sketches, and joints whenever they map; history is never left out to fit memory. |
 
+CLI `--preset` and MCP `preset` use the same exact, lowercase names. Names are
+case-sensitive, whitespace is not trimmed, and unknown names are refused with a
+message listing `fast`, `standard`, and `full`. Omitting the option selects `standard`.
+MCP `convert` and `convert_all` use the same settings as the CLI.
+
+The retention settings before any narrowing switches are:
+
+| Preset | History | Reference sketches | Joints | Leave history out to fit memory |
+|---|---|---|---|---|
+| `fast` | false | false | false | false |
+| `standard` | true | true | true | true |
+| `full` | true | true | true | false |
+
 Parameters that map are retained with history or reference sketches; Fast leaves them out.
 
 `--no-history` (also `--import-only`), `--no-sketches`, and `--no-joints` only remove

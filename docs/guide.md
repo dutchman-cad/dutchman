@@ -941,7 +941,8 @@ a notice and still converts. Desktop result cards show or copy their own run's l
 
 ### Presets and estimates
 
-[Presets and estimates](presets.md#presets-and-estimates)
+Use `--preset fast`, `--preset standard` (default), or `--preset full`. Names must
+match exactly, in lowercase. See [what each preset keeps](presets.md).
 
 Anonymous diagnostic logs include timed decoder preparation phases and, on failure, the
 failure stage and error category. Model check failures add check-code counts and available

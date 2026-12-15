@@ -281,6 +281,8 @@ Batch `jobs` limits simultaneous files, while `threads` limits part workers per 
 The CLI equivalent is `--threads N` on `convert`, `convert-all`, and `watch`.
 `no_memory_check` does not remove the part-worker memory cap.
 
+Preset names are exact and case-sensitive: `fast`, `standard`, and `full`; do not
+add whitespace. See `docs/presets.md` for their retention settings.
 Use `preset: "standard"` by default. `fast` keeps geometry at the selected placements,
 without history, reference sketches, or joints; `full` keeps everything that maps and
 never drops history to fit memory. Standard drops history when its
