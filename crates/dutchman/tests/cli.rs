@@ -179,7 +179,10 @@ fn an_empty_file_of_any_supported_extension_says_it_is_empty() {
 
         assert_eq!(out.status.code(), Some(1), "{extension}");
         let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(stderr.contains("this file is empty"), "{extension}: {stderr}");
+        assert!(
+            stderr.contains("this file is empty"),
+            "{extension}: {stderr}"
+        );
         assert!(
             stderr.contains("Save or download it again"),
             "{extension}: {stderr}"
