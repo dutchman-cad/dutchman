@@ -4707,3 +4707,107 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+/// Permission-only synthetic failure: no CAD decoder should reach these bytes.
+#[cfg(any(unix, windows))]
+#[test]
+fn readonly_output_folder_fails_before_converting() {
+    let root = tempfile::tempdir().unwrap();
+    let input = root.path().join("unread.f3d");
+    std::fs::write(&input, b"synthetic unread input").unwrap();
+    let folder = root.path().join("read-only output");
+    std::fs::create_dir(&folder).unwrap();
+    #[cfg(unix)]
+    let original = std::fs::metadata(&folder).unwrap().permissions();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mut readonly = original.clone();
+        readonly.set_mode(0o555);
+        std::fs::set_permissions(&folder, readonly).unwrap();
+    }
+    #[cfg(windows)]
+    output_folder_acl(&folder, true);
+    // Restore before assertions so a failure cannot leave a read-only test folder.
+    let mut outputs = Vec::new();
+    for nested in [false, true] {
+        let destination = if nested {
+            folder.join("new")
+        } else {
+            folder.clone()
+        };
+        outputs.push(dutchman(&[
+            "convert-all",
+            "--json",
+            "--out-dir",
+            destination.to_str().unwrap(),
+            input.to_str().unwrap(),
+        ]));
+        outputs.push(dutchman(&[
+            "convert",
+            "--json",
+            input.to_str().unwrap(),
+            destination.join("out.sc").to_str().unwrap(),
+        ]));
+    }
+    #[cfg(unix)]
+    std::fs::set_permissions(&folder, original).unwrap();
+    #[cfg(windows)]
+    output_folder_acl(&folder, false);
+    for output in outputs {
+        assert_eq!(output.status.code(), Some(1));
+        let report = json_of(&output);
+        assert_eq!(report["ok"], false);
+        let message = report["error"]["message"].as_str().unwrap();
+        assert!(message.contains("read-only output"), "{message}");
+        assert!(
+            message.contains("choose a writable output folder"),
+            "{message}"
+        );
+        assert!(!String::from_utf8_lossy(&output.stderr).contains("dutchman.progress"));
+    }
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+
+#[cfg(windows)]
+fn output_folder_acl(folder: &std::path::Path, deny: bool) {
+    // Deny creating files and subfolders to Everyone, independent of account name.
+    // These are directory rights; the shell's read-only attribute does not deny writes.
+    let result = Command::new("icacls")
+        .arg(folder)
+        .args(if deny {
+            ["/deny", "*S-1-1-0:(WD,AD)"]
+        } else {
+            ["/remove:d", "*S-1-1-0"]
+        })
+        .test_output()
+        .unwrap();
+    assert!(result.status.success(), "{result:?}");
+}
+
+#[cfg(windows)]
+#[test]
+fn readonly_output_folder_attribute_still_allows_conversion() {
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("customized output");
+    std::fs::create_dir(&folder).unwrap();
+    let original = std::fs::metadata(&folder).unwrap().permissions();
+    let mut readonly = original.clone();
+    readonly.set_readonly(true);
+    std::fs::set_permissions(&folder, readonly).unwrap();
+    let input = fixture("generated_unit_cube.f3d");
+    let single = folder.join("single.sc");
+    let converted = dutchman(&["convert", "--no-verify", &input, single.to_str().unwrap()]);
+    let batch = dutchman(&[
+        "convert-all",
+        "--no-verify",
+        "--out-dir",
+        folder.to_str().unwrap(),
+        &input,
+    ]);
+    std::fs::set_permissions(&folder, original).unwrap();
+    assert!(converted.status.success(), "{converted:?}");
+    assert!(batch.status.success(), "{batch:?}");
+    assert!(single.is_file());
+    assert!(folder.join("generated_unit_cube.sc").is_file());
+}
