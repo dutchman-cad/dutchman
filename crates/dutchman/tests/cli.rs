@@ -193,6 +193,44 @@ fn an_empty_file_of_any_supported_extension_says_it_is_empty() {
 }
 
 #[test]
+fn oversized_input_reports_size_cap_and_next_step() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("oversized.f3d");
+    let output = dir.path().join("out.solidcraft");
+    let cap = dutchman_core::MAX_INPUT_BYTES;
+    let size = cap + 1;
+    // Synthetic sparse zeros: metadata must reject this before reading or decoding it.
+    std::fs::File::create(&input).unwrap().set_len(size).unwrap();
+    for command in ["inspect", "convert"] {
+        for json in [false, true] {
+            let mut args = vec![command, input.to_str().unwrap()];
+            if command == "convert" {
+                args.push(output.to_str().unwrap());
+            }
+            if json {
+                args.push("--json");
+            }
+            let out = dutchman(&args);
+            assert_eq!(out.status.code(), Some(1));
+            let message = if json {
+                let report = json_of(&out);
+                assert_eq!(report["ok"], false);
+                report["error"]["message"].as_str().unwrap().to_owned()
+            } else {
+                String::from_utf8_lossy(&out.stderr).into_owned()
+            };
+            assert!(message.contains(&format!("{size} bytes")), "{message}");
+            assert!(message.contains(&format!("{cap}-byte limit")), "{message}");
+            assert!(
+                message.contains("Split the design into smaller files in the source CAD program"),
+                "{message}"
+            );
+            assert!(!output.exists(), "no design is written on failure");
+        }
+    }
+}
+
+#[test]
 fn iges_is_refused_before_decoding_in_text_and_json() {
     let dir = tempfile::tempdir().unwrap();
     let output = dir.path().join("out.solidcraft");

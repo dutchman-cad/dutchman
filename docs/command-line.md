@@ -1,5 +1,9 @@
 # The command line
 
+`inspect` and `convert` refuse input files larger than 1 GiB (1,073,741,824 bytes)
+before reading their contents. The error names the file size and cap. Split the
+design into smaller files in the source CAD program, then try again.
+
 ## Continue from a desktop result
 
 The desktop **Ask your AI about this file** prompt reads the installed
