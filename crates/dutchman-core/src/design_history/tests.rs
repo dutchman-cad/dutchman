@@ -3177,9 +3177,17 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
 
 #[test]
 fn spatial_unknown_construction_converts_with_the_flat_sketch_note() {
-    let ir = design_only(vec![feature(1, "Spatial sketch", json!({
-        "kind":"spatial_sketch","value":"test:design:spatial-sketch#1"
-    }))], vec![], None);
+    let ir = design_only(
+        vec![feature(
+            1,
+            "Spatial sketch",
+            json!({
+                "kind":"spatial_sketch","value":"test:design:spatial-sketch#1"
+            }),
+        )],
+        vec![],
+        None,
+    );
     let mut wire = crate::ir_wire::to_value(&ir).unwrap();
     wire["design"]["spatial_sketches"] = json!([{
         "id":"test:design:spatial-sketch#1","owner":feature_id(1),"profiles":[]
@@ -3193,9 +3201,15 @@ fn spatial_unknown_construction_converts_with_the_flat_sketch_note() {
     let mut ir = crate::ir_wire::from_value(wire).unwrap();
     let mut report = Report::default();
     project(&mut ir, &mut report).unwrap();
-    assert_eq!(rows(&ir)[0]["source_properties"]["construction_stated"], "false");
-    let notes: Vec<_> = report.losses().iter()
-        .filter(|loss| loss.code.as_deref() == Some(CODE_CONSTRUCTION)).collect();
+    assert_eq!(
+        rows(&ir)[0]["source_properties"]["construction_stated"],
+        "false"
+    );
+    let notes: Vec<_> = report
+        .losses()
+        .iter()
+        .filter(|loss| loss.code.as_deref() == Some(CODE_CONSTRUCTION))
+        .collect();
     assert_eq!(notes.len(), 1);
     assert_eq!(notes[0].detail, "the source did not state which sketch entities are construction geometry; they were read as profile geometry");
 }

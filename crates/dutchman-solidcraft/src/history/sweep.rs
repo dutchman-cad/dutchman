@@ -341,9 +341,6 @@ fn spatial_curves(
             .as_str()
             .and_then(|id| ctx.row("spatial_sketch_entities", id))
             .ok_or_else(|| format!("its {what} uses a missing 3D sketch curve"))?;
-        if row.get("construction").and_then(Value::as_bool) == Some(true) {
-            return Err(format!("its {what} selects construction geometry"));
-        }
         rows.push(row);
     }
     if unstated {
@@ -371,7 +368,8 @@ fn unstated_chain(rows: &[&Value], what: &str) -> Result<(), String> {
     if rows.len() <= 1 {
         return Ok(());
     }
-    let reason = || format!("its {what} is not proven to be one chain with construction geometry unstated");
+    let reason =
+        || format!("its {what} is not proven to be one chain with construction geometry unstated");
     if rows.len() > 2048 {
         return Err(reason());
     }
@@ -386,7 +384,10 @@ fn unstated_chain(rows: &[&Value], what: &str) -> Result<(), String> {
         if a == b {
             return Err(reason());
         }
-        if ends.iter().any(|(x, y)| (x == &a && y == &b) || (x == &b && y == &a)) {
+        if ends
+            .iter()
+            .any(|(x, y)| (x == &a && y == &b) || (x == &b && y == &a))
+        {
             return Err(reason());
         }
         ends.push((a, b));
@@ -394,7 +395,12 @@ fn unstated_chain(rows: &[&Value], what: &str) -> Result<(), String> {
     // Exact solved endpoints only; no snapping or inferred traversal.
     for (a, b) in &ends {
         for point in [a, b] {
-            if ends.iter().filter(|(x, y)| x == point || y == point).count() > 2 {
+            if ends
+                .iter()
+                .filter(|(x, y)| x == point || y == point)
+                .count()
+                > 2
+            {
                 return Err(reason());
             }
         }
@@ -452,28 +458,29 @@ mod construction_tests {
         assert!(unstated_chain(&[&a], "path").is_ok());
         assert!(unstated_chain(&[&a, &b], "path").is_ok());
         for rows in [vec![&a, &b, &branch], vec![&a, &b, &extra], vec![&a, &a]] {
-            assert!(unstated_chain(&rows, "path").unwrap_err().contains("one chain"));
+            assert!(unstated_chain(&rows, "path")
+                .unwrap_err()
+                .contains("one chain"));
             assert!(unstated_chain(&rows, "guide rail").is_err());
         }
     }
 
     #[test]
-    fn spatial_stated_construction_is_not_a_path() {
+    fn a_picked_construction_line_still_serves_as_a_path() {
         for construction in [false, true] {
             let source = json!({"spatial_sketches":[{"id":"s"}],
                 "spatial_sketch_entities":[{"id":"e","sketch":"s","construction":construction}]});
             let mut ctx = Context::testing(&source);
-            ctx.spatial.insert("s".into(), super::super::spatial::Mapped {
-                feature: 1,
-                wires: std::collections::BTreeMap::from([("e".into(), vec!["w1".into()])]),
-            });
+            ctx.spatial.insert(
+                "s".into(),
+                super::super::spatial::Mapped {
+                    feature: 1,
+                    wires: std::collections::BTreeMap::from([("e".into(), vec!["w1".into()])]),
+                },
+            );
             let selection = json!({"sketch":"s","curves":["e"]});
             let result = spatial_curves(Some(&selection), &ctx, "path");
-            if construction {
-                assert!(result.unwrap_err().contains("construction geometry"));
-            } else {
-                assert_eq!(result.unwrap().1, vec!["w1"]);
-            }
+            assert_eq!(result.unwrap().1, vec!["w1"]);
         }
     }
 }
