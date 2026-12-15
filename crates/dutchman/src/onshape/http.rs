@@ -162,7 +162,7 @@ impl NetworkClient {
         }
         let response = match call.send_bytes(&request.body) {
             Ok(response) | Err(ureq::Error::Status(_, response)) => response,
-            Err(_) => return Err(Error::new(ErrorKind::Transport, "Could not reach Onshape; check the connection and retry. No response details or credentials were logged.")),
+            Err(_) => return Err(Error::new(ErrorKind::Transport, "Onshape could not be reached or the request timed out; check the connection and retry the same link to use cached replies. No response details or credentials were logged.")),
         };
         let status = response.status();
         let headers = response
@@ -394,7 +394,9 @@ impl<C: HttpClient> Session<'_, C> {
                 }
             }
             if response.status == 401 || response.status == 403 {
-                return Err(self.error(ErrorKind::Auth, self.credentials.denied_message()));
+                let mut error = self.error(ErrorKind::Auth, self.credentials.denied_message());
+                error.message = format!("HTTP {}: {}", response.status, error.message);
+                return Err(error);
             }
             if (300..400).contains(&response.status) {
                 return Err(self.error(ErrorKind::Transport, "Onshape redirected the request; redirects are not followed with credentials. Check the document link and use its original Onshape host."));
