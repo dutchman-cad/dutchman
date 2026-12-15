@@ -1105,6 +1105,17 @@ separate folders of at most 10,000 files and run each folder separately.
               {"schema": "dutchman.convert/1", "ok": false, "input": {…}, "error": {…}, "elapsed_ms": 96} ]}
 ```
 
+Report paths are preserved as supplied, rather than rebased to the batch input folder or
+output folder. For ordinary local files and folders, `results[].input.path` includes the
+input folder argument and its subfolders; `results[].output.path` includes `--out-dir`
+and the mirrored subfolders. Absolute arguments produce absolute paths; relative
+arguments produce paths relative to the process's working directory. Input and output
+arguments can independently be absolute or relative. The text report on stdout and
+`DIR/dutchman.log` use the same paths. Spaces and non-ASCII characters are preserved.
+For example, from the working directory, input folder `batch café` and output folder
+`sortie été` report `batch café/pièces détachées/unit cube.f3d` and
+`sortie été/pièces détachées/unit cube.sc` (using the platform's path separators).
+
 `results` holds one `dutchman.convert/1` report per file (inputs that are neither a file nor a
 folder come first), in the order found, each with `elapsed_ms`, the time it took. `skipped`
 counts older numbered saves and files in the folders searched that are not in a format Dutchman knows; unknown formats are not
