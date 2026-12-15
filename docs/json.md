@@ -1853,6 +1853,43 @@ and `step_comparison`. `planning_failed` counts planning errors without names.
 suggests related failures. Checkpoints contain private conversion results and paths;
 only the top-level `report.json` is intended for sharing.
 
+The complete doctor report fields are:
+
+| Field | Meaning |
+|---|---|
+| `schema` | `dutchman.doctor/1`. |
+| `ok` | Whether planning and checkpoint orchestration completed successfully. |
+| `advisory` | Always true; review the findings. |
+| `files` | Per-file checks, in numbered input order; see below. |
+| `planning_failed` | Number of planning errors. |
+| `budget` | Worker limits: `jobs`, `memory_bytes` (total bytes), and `per_worker_bytes`. |
+| `findings` | Grouped failures or degradation: `signature`, `count`, and `occurrences`. Each occurrence has `file` and nullable `part` numbers. The signature's `error` object contains `outcome`, `stage`, `kind`, and `codes`; see `dutchman.signature/1`. |
+| `summary` | Human-readable completion and privacy guidance. |
+| `version` | Dutchman build version. |
+| `commit` | Short build hash, or `unknown`. |
+| `solidcraft_target` | Target version string, or null before a target is chosen. |
+| `os` | Operating system identifier. |
+| `arch` | CPU architecture identifier. |
+
+The last five fields describe the environment at the top level. Doctor does not
+currently emit an `environment` object or `network_checks`; it performs local checks
+without network requests.
+
+Each object in `files` has these fields, including nullable checks:
+
+| Field | Meaning |
+|---|---|
+| `file` | One-based anonymous file number. |
+| `converted` | Whether conversion succeeded. |
+| `check_status` | Diagnostic status, `unavailable` without a diagnostic report, or `checkpoint_write_failed` on a checkpoint error. |
+| `completeness` | Placement counts described below, or null. |
+| `target_part` | Selected one-based part number, or null. |
+| `placement_checks` | Placement sanity checks described below, or null. |
+| `geometry_checks` | Source-to-output geometry comparison described below, or null. |
+| `step_comparison` | Matching STEP comparison described below, or null. |
+| `solidcraft_notice` | Compatibility advisory string, or null when none applies. |
+| `history_replay` | Conversion verification status, or null when unavailable. |
+
 Each doctor file also has nullable `completeness`, containing numeric `placed`,
 `placed_empty`, `placements`, and `left_out` (the number left out, without names or
 reasons). Empty placements add a finding with outcome `degraded`, stage `map`, kind
@@ -1887,7 +1924,7 @@ distance between bbox centers. Matching is one-to-one, by geometry with placemen
 order breaking ties; it is a heuristic, not proof of identical topology. Evaluated
 body numbers differ from diagnose part numbers in assemblies. No names, paths,
 CLI messages or geometry bytes are returned. Missing kernel support gives a fixed
-recovery message and `unavailable`. A null comparison means no matching export was used.
+recovery message in `reason` and `unavailable`. A null comparison means no matching export was used.
 
 MCP `compare_step` wraps this as `schema: dutchman.compare-step/1`, `ok`, `comparison`.
 MCP diagnose omits local paths; errors from these three local-check tools are anonymous.
