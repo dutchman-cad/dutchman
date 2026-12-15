@@ -217,3 +217,39 @@ fn totals_keep_zero_categories_and_count_retained_outcomes() {
         assert!(csv.starts_with("Input path,Output path,Outcome,First reason\r\n"));
     }
 }
+
+#[test]
+fn csv_summary_of_saved_reports_matches_the_golden_text() {
+    let folder = tempfile::tempdir().unwrap();
+    let out = |name: &str| json!(folder.path().join(format!("out/{name}.sc")));
+
+    let mut converted = report("converted", "history");
+    converted["output"]["path"] = out("converted");
+    let mut partial = report("partial", "partial_history");
+    partial["output"]["path"] = out("partial");
+    partial["history"]["features"] = json!([
+        {"status": "not_needed", "reason": "tree node"},
+        {"status": "blocked", "reason": "Sweep, \"twisted\" is not supported yet."}]);
+    let unsupported = json!({"schema": "dutchman.convert/1", "ok": false,
+        "input": {"path": "sources/unsupported.ipt"},
+        "error": {"message": "This format version is not supported yet."}});
+
+    saved_report::save(&folder.path().join("out/converted.sc"), &converted).unwrap();
+    saved_report::save(&folder.path().join("out/partial.sc"), &partial).unwrap();
+    saved_report::save(&folder.path().join("out/unsupported.sc"), &unsupported).unwrap();
+    assert_eq!(batch_report::write_folder(folder.path()).unwrap(), 3);
+
+    let csv = std::fs::read_to_string(folder.path().join("dutchman-batch-report.csv")).unwrap();
+    let (header, rows) = csv.split_once("\r\n").unwrap();
+    assert!(header.starts_with("Dutchman "), "{header}");
+    assert_eq!(
+        rows,
+        concat!(
+            "Input path,Output path,Outcome,First reason\r\n",
+            "\"converted.ipt\",\"out/converted.sc\",\"Full history\",\"\"\r\n",
+            "\"partial.ipt\",\"out/partial.sc\",\"Partial 2 of 3\",",
+            "\"Sweep, \"\"twisted\"\" is not supported yet.\"\r\n",
+            "\"unsupported.ipt\",\"\",\"Failed\",\"This format version is not supported yet.\"\r\n",
+        )
+    );
+}
