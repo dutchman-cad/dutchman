@@ -758,6 +758,12 @@ are kept and reported as a conflict. Single-file output paths are unchanged.
 
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
+`convert` and `convert-all` follow symbolic links passed as input arguments to files
+or folders. The link's name determines the output name. A dangling link fails with a
+file-not-found message, and a link loop fails without continuing the search. When
+searching a folder, symbolic links inside it are skipped, including links to files
+and subfolders; this prevents directory cycles and duplicate conversions.
+
 ### Watch a folder
 
 [Watch a folder](command-line.md#watch-a-folder)

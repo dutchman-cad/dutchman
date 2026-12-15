@@ -4707,3 +4707,110 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .iter()
         .any(|f| f["type"] == "import"));
 }
+
+// Unix CI covers Linux and macOS without Windows symlink privilege requirements.
+#[cfg(unix)]
+fn symlink_command(args: &[&str]) -> Output {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .env("DUTCHMAN_NO_TRASH", "1")
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+        .args(args)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .test_spawn()
+        .unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    loop {
+        if child.try_wait().unwrap().is_some() {
+            return child.wait_with_output().unwrap();
+        }
+        if std::time::Instant::now() >= deadline {
+            child.kill().unwrap();
+            let output = child.wait_with_output().unwrap();
+            panic!("symlink input did not finish: {output:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_inputs_follow_explicit_files_and_folders() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("project");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::copy(fixture("generated_unit_cube.f3d"), folder.join("cube.f3d")).unwrap();
+    let file_link = root.path().join("linked.f3d");
+    symlink(folder.join("cube.f3d"), &file_link).unwrap();
+    let folder_link = root.path().join("linked-project");
+    symlink(&folder, &folder_link).unwrap();
+    // Recursive searches must skip directory cycles and file links found inside a folder.
+    symlink(&folder, folder.join("cycle")).unwrap();
+    symlink("cube.f3d", folder.join("duplicate.f3d")).unwrap();
+    symlink("missing.f3d", folder.join("dangling.f3d")).unwrap();
+    for command in ["convert", "convert-all"] {
+        for (index, input) in [&file_link, &folder_link].into_iter().enumerate() {
+            let output = root.path().join(format!("{command}-{index}"));
+            let out = symlink_command(&[
+                command,
+                "--json",
+                "--no-verify",
+                "--out-dir",
+                output.to_str().unwrap(),
+                input.to_str().unwrap(),
+            ]);
+            assert!(out.status.success(), "{out:?}");
+            let name = if index == 0 { "linked.sc" } else { "cube.sc" };
+            assert!(output.join(name).is_file());
+            if index == 1 {
+                assert_eq!(json_of(&out)["converted"], 1);
+                assert!(!output.join("duplicate.sc").exists());
+                assert!(!output.join("cycle").exists());
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn symlink_inputs_refuse_dangling_links_and_link_loops() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let dangling = root.path().join("dangling.f3d");
+    let cycle = root.path().join("cycle.f3d");
+    let other = root.path().join("other.f3d");
+    symlink("missing.f3d", &dangling).unwrap();
+    symlink("other.f3d", &cycle).unwrap();
+    symlink("cycle.f3d", &other).unwrap();
+    for command in ["convert", "convert-all"] {
+        for input in [&dangling, &cycle] {
+            let output = root.path().join(format!("out-{command}"));
+            let out = symlink_command(&[
+                command,
+                "--no-verify",
+                "--out-dir",
+                output.to_str().unwrap(),
+                input.to_str().unwrap(),
+            ]);
+            assert!(!out.status.success(), "{out:?}");
+            let message = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(
+                message.contains(input.file_name().unwrap().to_str().unwrap()),
+                "{message}"
+            );
+            if input == &dangling {
+                assert!(message.to_lowercase().contains("no such file"), "{message}");
+            }
+            assert!(!message.contains("panicked"), "{message}");
+            assert!(!output
+                .join(input.file_name().unwrap())
+                .with_extension("sc")
+                .exists());
+        }
+    }
+}
