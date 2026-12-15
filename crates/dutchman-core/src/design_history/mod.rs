@@ -834,6 +834,20 @@ impl Plan {
                         }
                     }
                     let mut row = out.row(&header);
+                    if sketch.get("construction_stated").and_then(Value::as_bool) == Some(false) {
+                        if let Some(properties) = row
+                            .get_mut("source_properties")
+                            .and_then(Value::as_object_mut)
+                        {
+                            properties.insert("construction_stated".into(), json!("false"));
+                        }
+                        report.push_coded(
+                            Severity::Info,
+                            text(&sketch, "name").or_else(|| text(&sketch, "id")).unwrap_or(&header.name),
+                            CODE_CONSTRUCTION,
+                            "the source did not state which sketch entities are construction geometry; they were read as profile geometry",
+                        );
+                    }
                     set_operation(
                         &mut row,
                         json!({"kind":"spatial_sketch","value":{"sketch":payload(operation)}}),

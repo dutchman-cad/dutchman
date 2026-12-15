@@ -302,3 +302,13 @@ the fallback.
 An additional root containing body-producing or unknown operations prevents
 projection with a reason naming that root. Root names alone never establish that
 a tree is safe to project alongside the model timeline.
+
+When the source leaves a 3D sketch entity's construction state unstated, Dutchman
+reads it as profile geometry and reports the same construction-state note as for
+a flat sketch. Stated construction curves remain visible helpers and cannot be
+selected as sweep paths or loft guides. For sketches with unstated construction
+state, multiple selected path curves must be distinct lines with exact matching
+endpoints in selection order and no branches. Other multi-curve paths retain the
+original geometry with a reason until their traversal can be proven. Explicit
+3D extrusion boundaries still require a source-stated plane, closed traversal,
+and the existing source-body checks.

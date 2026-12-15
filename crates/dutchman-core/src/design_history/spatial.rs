@@ -34,7 +34,13 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
         .filter(|r| text(r, "sketch") == Some(id))
         .map(|r| constraint_row(r, id, &ids))
         .collect::<Result<Vec<_>, _>>()?;
+    let unstated = entities
+        .iter()
+        .any(|e| e.get("construction").and_then(Value::as_bool).is_none());
     let mut row = json!({"id":id,"profiles":[]});
+    if unstated {
+        row["construction_stated"] = json!(false);
+    }
     if let (Some(name), Some(o)) = (text(sketch, "name"), row.as_object_mut()) {
         o.insert("name".into(), json!(name));
     }
@@ -45,7 +51,7 @@ fn entity_row(entity: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result
     let construction = entity
         .get("construction")
         .and_then(Value::as_bool)
-        .ok_or("a spatial entity's construction state is unknown")?;
+        .unwrap_or(false);
     let roles = entity
         .get("roles")
         .and_then(Value::as_array)

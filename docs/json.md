@@ -2632,3 +2632,10 @@ says "its target face is not stated in the file; Dutchman used the one face at t
 No match or several matches remain feature refusals.
 An unread hole body target recovered from a unique input body instead adds an
 `info` entry saying "its target body is not stated in the file; Dutchman used the only body at this point".
+
+The `design-history/construction-unstated` informational note also applies to 3D
+sketches. Its detail is "the source did not state which sketch entities are
+construction geometry; they were read as profile geometry". The projected
+feature's `source_properties.construction_stated` is `"false"` for these sketches,
+as for flat sketches. Internal projected spatial sketch rows also retain a
+boolean `construction_stated: false` so path readers can require a proven chain.

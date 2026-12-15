@@ -18,12 +18,11 @@ fn preserves_solved_line_coordinates() {
 }
 
 #[test]
-fn refuses_regions_unknown_construction_and_unresolved_include() {
-    for case in ["region", "construction", "include", "roles", "duplicate"] {
+fn refuses_regions_and_unresolved_include() {
+    for case in ["region", "include", "roles", "duplicate"] {
         let mut design = design();
         match case {
             "region" => design["spatial_sketches"][0]["profiles"] = json!([{}]),
-            "construction" => design["spatial_sketch_entities"][0]["construction"] = Value::Null,
             "include" => {
                 design["spatial_sketch_entities"][0]["definition"] = json!({"kind":"include"})
             }
@@ -104,4 +103,15 @@ fn an_unread_native_curve_keeps_its_identity_and_the_solved_neighbors() {
         entities[1]["geometry"],
         json!({"kind":"native","native_kind":"Helix"})
     );
+}
+
+#[test]
+fn spatial_construction_unknown_is_profile_geometry() {
+    for state in [Value::Null, json!(false), json!(true)] {
+        let mut source = design();
+        source["spatial_sketch_entities"][0]["construction"] = state.clone();
+        let (sketch, entities, _) = project(&source, "s").unwrap();
+        assert_eq!(entities[0]["construction"], json!(state == json!(true)));
+        assert_eq!(sketch.get("construction_stated").is_some(), state.is_null());
+    }
 }
