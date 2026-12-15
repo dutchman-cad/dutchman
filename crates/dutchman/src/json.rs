@@ -592,6 +592,23 @@ pub fn grouped_lines(report: &Value) -> Vec<String> {
     lines
 }
 
+/// The next step for a text report with conversion losses. JSON stays unchanged.
+pub fn loss_next_step(report: &Value) -> Option<&'static str> {
+    let has_losses = |report: &Value| {
+        report
+            .get("losses")
+            .and_then(Value::as_array)
+            .is_some_and(|losses| !losses.is_empty())
+    };
+    let batch_has_losses = report
+        .get("results")
+        .and_then(Value::as_array)
+        .is_some_and(|results| results.iter().any(has_losses));
+    (has_losses(report) || batch_has_losses).then_some(
+        "Next: review the loss codes at https://github.com/dutchman-cad/dutchman/blob/main/docs/json.md",
+    )
+}
+
 /// The whole text report of one file, every note in full: what it became, how complete it
 /// is, then every loss by component.
 pub fn full_log(report: &Value, line: &str) -> String {
@@ -653,6 +670,10 @@ fn wrap_report(text: &str) -> String {
                 has_word = true;
             }
         }
+        out.push('\n');
+    }
+    if let Some(next) = loss_next_step(report) {
+        out.push_str(next);
         out.push('\n');
     }
     out
@@ -1959,6 +1980,29 @@ pub fn onshape_fetch(result: &crate::onshape::Result<crate::onshape::FetchReport
 #[cfg(test)]
 #[allow(clippy::indexing_slicing)]
 mod tests {
+    #[test]
+    fn text_report_ends_with_loss_next_step_only_when_losses_exist() {
+        for level in ["Info", "Degraded", "Dropped"] {
+            let report = serde_json::json!({"ok": true, "losses": [
+                {"level": level, "code": "history/flattened", "message": "History left out"}
+            ]});
+            let original = report.clone();
+            let text = super::full_log(&report, "Converted");
+            let footer = super::loss_next_step(&report).unwrap();
+            assert_eq!(text.lines().last(), Some(footer));
+            assert_eq!(text.matches(footer).count(), 1);
+            assert!(footer.contains("/docs/json.md"));
+            assert_eq!(report, original);
+        }
+        for report in [
+            serde_json::json!({"ok": true, "losses": []}),
+            serde_json::json!({"ok": true}),
+        ] {
+            assert!(super::loss_next_step(&report).is_none());
+            assert!(!super::full_log(&report, "Converted").contains("Next:"));
+        }
+    }
+
     #[test]
     fn placement_counts_accumulate_and_keep_fallbacks_separate() {
         use dutchman_core::{PartPositionCounts, PartPositions};

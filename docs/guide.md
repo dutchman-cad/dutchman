@@ -1689,6 +1689,8 @@ notes, or use `--verbose` in the CLI. Saved JSON retains every original loss ent
 
 Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
 
+Text reports with losses end with a short next-step link to the [loss-code documentation](json.md). Reports without losses omit that line; JSON output is unchanged.
+
 ### Review a completed batch
 
 The app groups completed results so you can review both successes and problems:
