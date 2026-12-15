@@ -369,6 +369,11 @@ decoding, and goes there.
 
 ## Test files
 
+The MCP timeout regression uses a debug-only worker stall on a synthetic fixture and a real
+one-minute `DUTCHMAN_DESIGN_TIME_LIMIT`. Allow a little over a minute for
+`convert_timeout_names_the_limit_and_leaves_no_output`; release builds omit the stall hook
+and this test.
+
 The files in [`crates/dutchman-core/tests/fixtures/`](crates/dutchman-core/tests/fixtures/)
 are synthetic inputs from cadmpeg's test suite, or generated with cadmpeg's own encoders;
 none is a real design. Their README records where each came from. Expected results are kept

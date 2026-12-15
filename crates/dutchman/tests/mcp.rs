@@ -76,6 +76,44 @@ impl Client {
     }
 }
 
+// The stall hook is absent from release builds. Use a real configured minute rather than
+// shortening the supervisor's clock: the error must name the limit the user actually set.
+#[cfg(debug_assertions)]
+#[test]
+fn convert_timeout_names_the_limit_and_leaves_no_output() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = fixture("generated_unit_cube.f3d");
+    let output = dir.path().join("timed-out.sc");
+    let mut command = Command::new(env!("CARGO_BIN_EXE_dutchman-mcp"));
+    command
+        .env("DUTCHMAN_DESIGN_TIME_LIMIT", "1")
+        .env_remove("DUTCHMAN_TEST_DESIGN_LIMIT_MS")
+        .env("DUTCHMAN_TEST_STALL_INPUT", &input);
+    let mut client = Client::start_command(command);
+    let result = client.call(
+        "convert",
+        json!({"input": input, "output": output, "verify": false,
+               "no_memory_check": true}),
+    );
+    assert_eq!(result["isError"], true, "{result}");
+    let report = &result["structuredContent"];
+    assert_eq!(report["ok"], false, "{result}");
+    assert_eq!(report["error"]["code"], "design_limit", "{result}");
+    let message = report["error"]["message"].as_str().unwrap();
+    assert!(message.contains("1 minute"), "{message}");
+    assert!(message.contains("DUTCHMAN_DESIGN_TIME_LIMIT"), "{message}");
+    assert!(message.contains("more minutes"), "{message}");
+    assert!(message.contains("convert again"), "{message}");
+    let text: Value =
+        serde_json::from_str(result["content"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(&text, report);
+    assert!(!output.exists());
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    // The supervisor must stop only its child, leaving the MCP server usable.
+    assert_eq!(client.request("ping", json!({}))["result"], json!({}));
+    client.finish();
+}
+
 #[test]
 fn an_mcp_client_converts_through_dutchman() {
     let dir = tempfile::tempdir().unwrap();
