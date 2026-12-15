@@ -735,6 +735,77 @@ fn formats_describes_the_included_board_module() {
     }
 }
 
+/// Keep this contract in sync with the version discovery table in docs/json.md.
+#[test]
+fn version_json_matches_the_documented_contract() {
+    let out = dutchman(&["version", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let version = json_of(&out);
+    let keys: Vec<_> = version
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(keys, ["commit", "formats", "report_schemas", "version"]);
+    assert!(version["version"].is_string());
+    assert!(version["commit"].is_string());
+    let schemas = version["report_schemas"].as_array().unwrap();
+    assert!(!schemas.is_empty());
+    assert!(schemas.iter().all(serde_json::Value::is_string));
+
+    let out = dutchman(&["formats", "--json"]);
+    assert_eq!(out.status.code(), Some(0));
+    let formats = json_of(&out);
+    let entries = version["formats"].as_array().unwrap();
+    assert!(!entries.is_empty());
+    assert_eq!(version["formats"], formats["formats"]);
+    for entry in entries {
+        let keys: Vec<_> = entry
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            [
+                "converts",
+                "extension",
+                "extensions",
+                "id",
+                "level",
+                "name",
+                "status",
+                "words"
+            ]
+        );
+        for field in ["id", "name", "extension", "words", "status", "converts"] {
+            assert!(entry[field].is_string(), "{field}: {entry}");
+        }
+        assert!(entry["extensions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(serde_json::Value::is_string));
+        assert!(entry["level"].is_null() || entry["level"].is_string());
+    }
+
+    // Compare with an emitted report, rather than repeating a schema literal.
+    let output = scratch("version-contract.solidcraft");
+    let out = dutchman(&[
+        "convert",
+        "--json",
+        "--no-verify",
+        &fixture("synthetic_cube.ipt"),
+        output.to_str().unwrap(),
+    ]);
+    assert_eq!(out.status.code(), Some(0));
+    let report = json_of(&out);
+    assert!(report["schema"].is_string());
+    assert!(schemas.contains(&report["schema"]));
+}
+
 #[test]
 fn formats_lists_what_converts() {
     let out = dutchman(&["formats", "--json"]);

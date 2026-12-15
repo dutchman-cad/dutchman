@@ -1131,7 +1131,7 @@ one that crashes the converter. `--report-anon FILE` also writes the anonymous r
 ]}
 ```
 
-`status` is `converts`, `coming` (in progress) or `not_supported`; `converts` says, for people,
+`status` is `converts`, `reports` (drawing reports), or `not_supported`; `converts` says, for people,
 what carries across.
 `words` is `reads geometry`, `opens, no geometry yet`, `recognized, not read yet`, or
 `open it in SolidCraft directly` (IGES).
@@ -2532,8 +2532,20 @@ to an enum is compatible only when that enum is explicitly documented as open
 and readers are instructed to handle unknown values. Existing enum values keep
 their meanings. No blanket promise that all enums are open is implied.
 
-`version --json` returns build identity (`version`, `commit`), `report_schemas`
-as an array of strings, and `formats` as an array of format descriptor objects.
+`dutchman version --json` returns an object with exactly these fields:
+
+| Field | JSON type | Meaning |
+|---|---|---|
+| `version` | string | Build version. |
+| `commit` | string | Build commit, or `unknown` when none was embedded. |
+| `report_schemas` | array of strings | Supported report schema identifiers, including the schema emitted by `convert --json`. |
+| `formats` | array of objects | The same complete, ordered format descriptors as the `formats` array in `dutchman formats --json`. |
+
+Each format descriptor has `id`, `name`, `extension`, `words`, `status`, and
+`converts` strings, an `extensions` array of strings, and a `level` string or
+`null`, as described under [`dutchman.formats/1`](#dutchmanformats1).
+Build identity and format capabilities depend on the build; discovery has no
+`schema` or `ok` field.
 CLI partial outputs now use exit 3; their existing JSON shape is unchanged.
 
 SolidWorks `sldprt/geometry.carrier-approximated` loss details explain the risk to curved
