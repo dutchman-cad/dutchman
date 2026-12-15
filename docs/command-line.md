@@ -400,7 +400,13 @@ it, and share that report as [Troubleshooting](troubleshooting.md) shows. Files 
 a format Dutchman knows (`notes.txt`, say) are skipped and counted at the end. The exit code is 0
 when no attempted conversions failed, else 1. An empty folder or a folder containing
 only unsupported files exits 0 and says "No designs were found," with a pointer to
-`dutchman formats` for the supported file extensions. `--jobs N` sets how many files
+`dutchman formats` for the supported file extensions. Skipped files do not count as
+failures. A memory-budget refusal uses exit code 2. If a converter crashes or is
+killed before writing a complete report, that file is recorded as failed and the
+batch continues with the next file. For an unexplained crash or kill, the message
+says "the converter stopped unexpectedly; try --max-memory or report it". Set
+`--max-memory MB` to stop a worker before it exceeds that memory limit, or report
+repeated failures using an anonymous report. `--jobs N` sets how many files
 convert at once (default: the machine's cores, at most 8). With more than one file at a
 time the batch schedules middle-out: the largest files (assemblies and multi-document
 archives first) start first, and a file starts only when its predicted peak memory fits the

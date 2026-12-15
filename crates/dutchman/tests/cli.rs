@@ -5059,3 +5059,131 @@ fn symlink_inputs_name_a_missing_target() {
         assert!(message.contains("missing target missing.ipt"), "{message}");
     }
 }
+
+#[cfg(debug_assertions)]
+#[test]
+fn a_complete_worker_report_survives_a_nonzero_exit() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .env("DUTCHMAN_TEST_EXIT_AFTER_REPORT", "1")
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+        .args(["convert-all", "--json", "--no-verify", "--out-dir"])
+        .arg(dir.path())
+        .arg(fixture("generated_unit_cube.f3d"))
+        .test_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let report = json_of(&out);
+    assert_eq!(report["converted"], 1, "{report}");
+    assert_eq!(report["failed"], 0, "{report}");
+    assert_eq!(report["results"][0]["ok"], true, "{report}");
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn an_aborted_worker_fails_one_file_and_the_batch_carries_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let first = dir.path().join("first.f3d");
+    let next = dir.path().join("next.f3d");
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &first).unwrap();
+    std::fs::copy(fixture("generated_unit_cube.f3d"), &next).unwrap();
+    let output = dir.path().join("out");
+    let out = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+        .env("DUTCHMAN_TEST_ABORT_WORKER", &first)
+        .env("DUTCHMAN_SOLIDCRAFT_SEARCH", "none")
+        .args([
+            "convert-all",
+            "--json",
+            "--no-verify",
+            "--jobs",
+            "1",
+            "--out-dir",
+        ])
+        .arg(&output)
+        .arg(&first)
+        .arg(&next)
+        .test_output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(1), "{out:?}");
+    let report = json_of(&out);
+    assert_eq!(report["failed"], 1, "{report}");
+    assert_eq!(report["converted"], 1, "{report}");
+    let results = report["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["ok"], false);
+    assert_eq!(results[0]["error"]["kind"], "worker_exit");
+    assert!(results[0]["error"]["message"].as_str().unwrap().starts_with(
+        "the converter stopped unexpectedly; try --max-memory or report it"
+    ));
+    assert_eq!(results[1]["ok"], true, "{report}");
+    assert!(output.join("next.sc").is_file());
+}
+
+
+/// Pin the ordinary batch exit codes documented in docs/guide.md.
+#[test]
+fn convert_all_exit_code_matrix() {
+    for (case, good, bad, skipped, code) in [
+        ("all-converted", 2, 0, 0, 0),
+        ("some-failed", 1, 1, 0, 1),
+        ("all-failed", 0, 2, 0, 1),
+        ("empty", 0, 0, 0, 0),
+        ("only-skipped", 0, 0, 1, 0),
+    ] {
+        for json in [false, true] {
+            let root = tempfile::tempdir().unwrap();
+            let input = root.path().join("input");
+            let output = root.path().join("output");
+            std::fs::create_dir(&input).unwrap();
+            for index in 0..good {
+                // Public synthetic cube; provenance is in the core fixtures README.
+                std::fs::copy(
+                    fixture("generated_unit_cube.f3d"),
+                    input.join(format!("cube-{index}.f3d")),
+                )
+                .unwrap();
+            }
+            for index in 0..bad {
+                std::fs::write(input.join(format!("unreadable-{index}.f3d")), [0xff; 256])
+                    .unwrap();
+            }
+            if skipped > 0 {
+                std::fs::write(input.join("notes.txt"), b"Synthetic folder notes").unwrap();
+            }
+            let mut args = vec![
+                "convert-all",
+                "--no-verify",
+                "--jobs",
+                "1",
+                "--out-dir",
+                output.to_str().unwrap(),
+                input.to_str().unwrap(),
+            ];
+            if json {
+                args.push("--json");
+            }
+            let out = dutchman(&args);
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            let stderr = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(
+                out.status.code(),
+                Some(code),
+                "{case}, json={json}: stdout={stdout} stderr={stderr}"
+            );
+            if json {
+                let report = json_of(&out);
+                assert_eq!(report["ok"], bad == 0, "{case}: {report}");
+                assert_eq!(report["converted"], good, "{case}: {report}");
+                assert_eq!(report["failed"], bad, "{case}: {report}");
+                assert_eq!(report["skipped"], skipped, "{case}: {report}");
+                assert_eq!(report["results"].as_array().unwrap().len(), good + bad);
+            }
+            for index in 0..good {
+                assert!(output.join(format!("cube-{index}.sc")).is_file(), "{case}");
+            }
+            for index in 0..bad {
+                assert!(!output.join(format!("unreadable-{index}.sc")).exists());
+            }
+        }
+    }
+}

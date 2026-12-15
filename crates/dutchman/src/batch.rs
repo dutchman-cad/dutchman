@@ -3746,3 +3746,7 @@ mod hierarchy_progress_tests {
 #[cfg(all(test, unix))]
 #[path = "batch_interrupt_tests.rs"]
 mod interrupt_tests;
+
+#[cfg(all(test, unix))]
+#[path = "batch_resume_message_tests.rs"]
+mod resume_message_tests;

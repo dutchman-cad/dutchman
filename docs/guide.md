@@ -785,6 +785,25 @@ If no designs are found (the folder is empty or contains only unsupported files)
 Dutchman says so and points to `dutchman formats` for supported extensions. The exit
 code is 0 when no attempted conversions failed.
 
+When interrupted, the CLI explains how to repeat the same `convert-all` command
+with the same `--journal` path to resume, or how to retry without a journal.
+
+Text and `--json` output use the same exit codes:
+
+| Outcome | Exit code |
+| --- | --- |
+| All designs converted | `0` |
+| Some designs failed | `1` |
+| All designs failed | `1` |
+| Nothing to convert (empty folder or only skipped files) | `0` |
+
+Skipped files do not count as failures. A memory-budget refusal uses exit code `2`.
+If a worker crashes or the operating system kills it before writing a complete report,
+the batch records that file as failed, continues with the next file, and exits with code 1.
+For an unexplained crash or kill, the message suggests `--max-memory` or reporting
+the failure. A per-file memory limit can stop a worker before the operating system
+runs out of memory.
+
 #### Select files by extension, glob, or hidden name
 
 `convert-all` has no include/exclude extension, glob, or hidden-file flags.
