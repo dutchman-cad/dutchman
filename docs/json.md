@@ -1602,6 +1602,7 @@ to share. See [Find what breaks in a large private file](diagnose.md).
 |---|---|
 | `schema` | `dutchman.diagnose/1`. |
 | `versions` | `dutchman` release and `cadmpeg` version. |
+| `version`, `commit`, `solidcraft_target`, `os`, `arch` | Dutchman build version, short build hash (or `unknown`), SolidCraft target (or null before one is chosen), operating system, and architecture. |
 | `input` | `format` (Dutchman's format id) and `size_class` (as in `dutchman.repro/1`). |
 | `status` | `running` (in progress, or interrupted), `complete`, or `read_failed` (the design could not be read, so no part was tried). |
 | `limits` | `time_limit_s` per part and `memory_limit_mb` (null for none). |
@@ -1609,6 +1610,11 @@ to share. See [Find what breaks in a large private file](diagnose.md).
 | `summary` | Counts: `parts`, `finished`, `ok`, `failed`, `timed_out`, `out_of_memory`, `container`, `not_run`, `restarts` (how often the design was read again after a part stopped the converter) and `elapsed_ms`. |
 | `parts` | Every part, ranked: failures first (slowest first), then parts not run, then parts that converted (slowest first, biggest first among equals), then sub-assemblies with nothing of their own. |
 | `advice` | Fixed next steps: `{"code": "convert_part", "part": N}`, `{"code": "repro", "part": N}`, `every_part_converts` or `read_failed`. |
+| `target_part` | Requested one-based part number, or null when no part was targeted. |
+| `placement_checks` | Advisory placement checks, or null before the worker reports them; see the placement check fields below. |
+| `step_comparison` | Matching STEP comparison, or null when no matching export was used; see the comparison fields below. |
+| `geometry_checks` | Stored-source versus converted-design comparison used by doctor, or null when no converted design was supplied. Uses the comparison structure below. |
+| `bundle` | Reproduction bundle preview, unavailable result, or null when no bundle was attempted; see reproduction bundles below. |
 
 Each of `parts`:
 
@@ -1633,7 +1639,13 @@ is written readable by its owner only.
 
 The `--json` result also uses `dutchman.diagnose/1` with `ok`, `summary` (text), `status`,
 `paths` (`report`, `text`, `local_key`), `share`, and `private` (which files are which) and
-`report` (the content of `report.json`). It holds local paths and stays local.
+`report` (the content of `report.json`). It holds local paths and stays local. Its nullable `bundle` repeats `report.bundle`.
+
+The CLI shape is guarded by `crates/dutchman/tests/golden/diagnose_cube_shape.json`,
+using the synthetic `generated_unit_cube.f3d` fixture. Scalar values become JSON type
+markers (null stays null); keys and array entries remain intact. This normalizes
+paths, timings, memory measurements, and build identity. Review golden changes
+alongside this schema documentation; the golden covers a successful single-part run.
 
 `dutchman convert --part N` and the part-stop message of a conversion that cannot fit in memory
 use the same numbers.

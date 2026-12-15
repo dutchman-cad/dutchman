@@ -1,0 +1,87 @@
+{
+  "bundle": null,
+  "ok": "boolean",
+  "paths": {
+    "local_key": "string",
+    "report": "string",
+    "text": "string"
+  },
+  "private": "string",
+  "report": {
+    "advice": [
+      {
+        "code": "string"
+      }
+    ],
+    "arch": "string",
+    "bundle": null,
+    "commit": "string",
+    "geometry_checks": null,
+    "input": {
+      "format": "string",
+      "size_class": "string"
+    },
+    "limits": {
+      "memory_limit_mb": "number",
+      "time_limit_s": "number"
+    },
+    "os": "string",
+    "parts": [
+      {
+        "bodies": "number",
+        "curve_kinds": {},
+        "depth": "number",
+        "entities": "number",
+        "error_kind": null,
+        "extra_memory_mb": "number",
+        "findings": {},
+        "kind": "string",
+        "outcome": "string",
+        "parent": null,
+        "part": "number",
+        "peak_memory_mb": "number",
+        "rank": "number",
+        "stage": null,
+        "time_ms": "number"
+      }
+    ],
+    "placement_checks": {
+      "advisory": "boolean",
+      "bounds": "string",
+      "coincident_transform_tolerance": "number",
+      "findings": [],
+      "status": "string"
+    },
+    "read": {
+      "outcome": "string",
+      "peak_memory_mb": "number",
+      "time_ms": "number"
+    },
+    "schema": "string",
+    "solidcraft_target": null,
+    "status": "string",
+    "step_comparison": null,
+    "summary": {
+      "container": "number",
+      "elapsed_ms": "number",
+      "failed": "number",
+      "finished": "number",
+      "not_run": "number",
+      "ok": "number",
+      "out_of_memory": "number",
+      "parts": "number",
+      "restarts": "number",
+      "timed_out": "number"
+    },
+    "target_part": null,
+    "version": "string",
+    "versions": {
+      "cadmpeg": "string",
+      "dutchman": "string"
+    }
+  },
+  "schema": "string",
+  "share": "string",
+  "status": "string",
+  "summary": "string"
+}
