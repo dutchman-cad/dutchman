@@ -159,6 +159,7 @@ type Env = Box<dyn Fn(&str) -> Option<String>>;
 /// Finds, saves and forgets the Onshape keys. Lookup order: environment variables, then the
 /// system credential store, then the private file.
 pub struct Store {
+    // Discover managed tokens in the real sign-in flow; injected stores stay isolated.
     pub(super) oauth: bool,
     pub(super) env: Env,
     system: Option<Box<dyn Backend>>,

@@ -831,6 +831,8 @@ mod tests {
                 };
                 let result = {
                     let mut session = super::super::http::Session {
+                        assembly_step: false,
+                        origin: format!("https://{}", super::super::DEFAULT_HOST),
                         client: &mut document,
                         credentials: super::super::auth::Auth::Managed(&credential),
                         calls: 0,
@@ -1059,6 +1061,8 @@ mod tests {
         };
         let mut client = NoRequests;
         let mut session = super::super::http::Session {
+            assembly_step: false,
+            origin: format!("https://{}", super::super::DEFAULT_HOST),
             client: &mut client,
             credentials: super::super::auth::Auth::Managed(&credential),
             calls: 0,

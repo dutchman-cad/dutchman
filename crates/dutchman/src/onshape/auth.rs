@@ -489,3 +489,34 @@ mod token_file_tests {
         }
     }
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod managed_defaults_tests {
+    use super::*;
+
+    #[test]
+    fn constructors_leave_managed_discovery_off() {
+        assert!(!super::super::Store::system().oauth);
+        let store = super::super::Store::new(|_| None, None, None);
+        assert!(!store.oauth);
+        assert!(FetchAuth::find(&store, None).unwrap().is_none());
+    }
+
+    #[test]
+    fn api_keys_keep_precedence_with_discovery_off() {
+        let store = super::super::Store::new(
+            |name| match name {
+                "ONSHAPE_ACCESS_KEY" => Some("synthetic-access".into()),
+                "ONSHAPE_SECRET_KEY" => Some("synthetic-secret".into()),
+                _ => None,
+            },
+            None,
+            None,
+        );
+        assert!(matches!(
+            FetchAuth::find(&store, None).unwrap(),
+            Some(FetchAuth::ApiKeys(_))
+        ));
+    }
+}

@@ -284,13 +284,13 @@ impl<C: HttpClient> Session<'_, C> {
             }
             if attempt == 0 {
                 if let Auth::Managed(credential) = self.credentials {
-                    credential.prepare().map_err(|mut e| {
-                        e.calls = self.calls;
-                        e
+                    credential.prepare().map_err(|mut error| {
+                        error.calls = self.calls;
+                        error
                     })?;
                 }
             }
-            // Refresh can introduce a token that was not known by the initial guard.
+            // A refresh can introduce secrets that the initial guard did not know.
             if let Auth::Managed(_) = self.credentials {
                 for bytes in [path.as_bytes(), query.as_bytes(), body] {
                     self.credentials.check_bytes(bytes).map_err(|mut error| {
@@ -369,9 +369,9 @@ impl<C: HttpClient> Session<'_, C> {
             }
             if response.status == 401 && !refreshed {
                 if let Auth::Managed(credential) = self.credentials {
-                    credential.refresh().map_err(|mut e| {
-                        e.calls = self.calls;
-                        e
+                    credential.refresh().map_err(|mut error| {
+                        error.calls = self.calls;
+                        error
                     })?;
                     refreshed = true;
                     continue;

@@ -1,7 +1,12 @@
 # Getting started
 
-Large-design conversion avoids temporary copies of STEP text and streams container
-JSON while writing. Decoder memory limits still apply; output is unchanged.
+Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
+`product-<n>` ids in file order), keeping product names unchanged. Partial history
+imports are labeled **Rest of the design**. Source names and hashes in
+`dutchman.json`, and parameter names, remain unchanged.
+
+Large-design conversion streams container JSON while writing. Decoder memory
+limits still apply.
 
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
 
@@ -237,9 +242,9 @@ The current release is v0.5.1. See the [v0.5.1 release notes](https://github.com
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
 
 SolidCraft also limits each STEP import to 512 MB (536,870,912 bytes), before compression.
-Dutchman stops a STEP restatement as soon as a write would exceed that limit, rather than
-building the whole oversized STEP. Convert parts separately with
-`dutchman convert FILE --part N`; `dutchman diagnose FILE` lists part numbers.
+A restatement over that limit is stored as one import per body in the same design; smaller
+restatements are stored as a single import. Splitting does not reduce the memory a conversion
+uses. A single body over the limit is refused with its name and STEP size.
 If one part alone is too large, simplify it in the source application and convert again.
 
 ## Install
@@ -259,7 +264,9 @@ If one part alone is too large, simplify it in the source application and conver
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.62 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+
+The released v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.64 is in development and not part of v0.5.1.
 
 ## Your first conversion
 
@@ -488,6 +495,18 @@ default material: the decoded model does not establish that no source appearance
 Appearance or attribute bindings for one placed instance or an evaluation state are
 left out with a specific loss: Dutchman has no per-occurrence override for them.
 Definition-level appearance bindings still color every placement of that definition.
+
+We retain resolved body and face base colors, alpha opacity, and appearance names as
+copied look labels. We carry an opaque PBR response only when the decoded appearance
+states all three neutral properties: `metallic` (0–1), `roughness` (0.045–1), and
+`dielectric_ior` (1–3). We do not invent missing values or clamp native source values. Parts-package parts
+and overlays keep their format defaults: IOR 1.5 and a minimum roughness of 0.045.
+Native shader properties, textures, library identities, and physical material tokens
+have no exact mapping yet; the appearance loss names the omitted fields. A library
+name is a label, not a request to substitute a similarly named SolidCraft recipe.
+We cannot create a physical material from an appearance without a stated density.
+The STEP loss describes the embedded geometry payload; resolved looks stored beside
+that payload can preserve more than STEP's base color.
 
 We retry unresolved face appearance points with a finer bounded surface-parameter grid,
 including thin rims around holes. We keep points on the exact surface and check them
@@ -1651,3 +1670,39 @@ what the design writer supports. Check the source dimensions and placement, then
 The writer refuses excessive measurements rather than saving a design that cannot open;
 sketch planes whose origin is outside the length range (including negative and non-finite
 coordinates) are omitted with a history loss reason.
+
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.64. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.64 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+### Reading body conversion notes
+
+In the desktop report, browser HTML report, saved text report, and command-line summary,
+missing or open bodies come first in each body's component section, with the reason each
+could not be carried over as a solid. Changes naming a body or feature remain visible.
+Changed notes naming only internal face, edge, or decoder identities are collected at the end
+as **Developer details (N)**. This group starts collapsed in the desktop app and HTML;
+text reports and CLI summaries show one count line. Expand the group for the individual
+notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
+
+Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
+
+### Review a completed batch
+
+The app groups completed results so you can review both successes and problems:
+
+- **Converted perfectly** means the full feature history rebuilt and shape verification
+  passed. Features reapplied to a rebuilt body count as retained history. Info notes do
+  not disqualify a file. Use **Open** beside a file to open its output
+  in SolidCraft.
+- **Real problems** include shape differences, missing geometry, missing placements, and history
+  that stopped or flattened. The summary lists the affected original files.
+- **Notes only** stays collapsed. These notes do not change the shape.
+
+**Send these N files privately** opens one review listing only the problem files,
+with each report summary and its original source attachment (the original
+`.onshape-bundle` for Onshape). Nothing is uploaded until you click **Send**.
+Send uploads each through the private cloud report inbox and shows per-file progress
+and results: sent, too large, or failed with a reason. The same 25 MiB request limit
+and reserved metadata overhead apply as in the single-file review. Files that cannot
+fit must use their original source with the private-send card's DM/upload-link route;
+the review identifies those files rather than silently sending only their summaries.
+Logs stay on this computer, and the files are never used as public tests. Files without verification or
+rebuilt history are not labeled perfect; their detailed result cards remain available.

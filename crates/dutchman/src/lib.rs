@@ -1410,3 +1410,10 @@ mod macos_retirement_tests {
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
     }
 }
+
+/// Command-line program entry point.
+pub mod cli;
+/// Stdio server program entry point.
+pub mod mcp_entry;
+
+mod share_scratch;

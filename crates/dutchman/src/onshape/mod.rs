@@ -1041,6 +1041,8 @@ pub fn status<C: HttpClient>(store: &Store, client: &mut C) -> Result<Connection
         None
     } {
         let mut session = Session {
+            assembly_step: false,
+            origin: format!("https://{DEFAULT_HOST}"),
             client,
             credentials: Auth::Managed(&credential),
             calls: 0,
