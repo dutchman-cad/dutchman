@@ -1628,6 +1628,17 @@ fn builtin_typos_keep_clap_suggestions() {
     let text = String::from_utf8_lossy(&out.stderr);
     assert!(text.contains("similar subcommand"), "{text}");
     assert!(text.contains("convert"), "{text}");
+    assert!(text.contains("--help"), "{text}");
+}
+
+#[test]
+fn mistyped_options_get_a_suggestion_and_point_to_help() {
+    let out = dutchman(&["convert", "part.f3d", "--outptu", "part.sc"]);
+    assert_eq!(out.status.code(), Some(2));
+    let text = String::from_utf8_lossy(&out.stderr);
+    assert!(text.contains("similar argument"), "{text}");
+    assert!(text.contains("--output"), "{text}");
+    assert!(text.contains("--help"), "{text}");
 }
 
 #[cfg(unix)]
