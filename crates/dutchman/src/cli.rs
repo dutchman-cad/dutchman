@@ -2922,9 +2922,7 @@ mod command_line_docs_tests {
     fn flag_tokens_preserve_boundaries_and_short_options() {
         assert_eq!(
             flags("`--out-dir` --out --removed=FILE [-o FILE] -V -- -1"),
-            BTreeSet::from_iter(
-                ["--out-dir", "--out", "--removed", "-o", "-V"].map(str::to_owned)
-            )
+            BTreeSet::from_iter(["--out-dir", "--out", "--removed", "-o", "-V"].map(str::to_owned))
         );
     }
 }
