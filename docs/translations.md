@@ -119,3 +119,11 @@ checks app state rather than searching for an English sentence.
 child processes. English images keep their existing paths; the German images
 go under `de/`. `settings_updates_screenshots` explicitly sets
 `DUTCHMAN_LANGUAGE` for its existing `en-US` and `de-DE` image sets.
+
+Combo labels and popup controls have separate automation keys: `positions.control`
+and `orientation.control` open the menus, and `positions.*` and `orientation.*`
+identify their choices. Batch Open assertions scope their query to `batch.open`
+and inspect a matching row, since multiple successful files can offer the same
+action. Screenshot readiness checks use app state rather than English summaries.
+The unfinished-run screenshot explicitly previews its synthetic log in the isolated
+test app rather than relying on the user's default diagnostics folder.

@@ -2238,6 +2238,11 @@ impl App {
         self.selection_estimate().is_some()
     }
 
+    /// Whether the current background project scan has supplied its summary.
+    pub fn has_project_summary_for_test(&self) -> bool {
+        !self.project_summary.is_empty()
+    }
+
     /// One complete estimate for the selection, with individual sentences on hover.
     fn selection_estimate(&self) -> Option<(String, String, bool)> {
         let estimates: Vec<_> = self
@@ -3676,7 +3681,7 @@ impl App {
                     }
                 }
                 if !self.search_note.is_empty() {
-                    ui.label(&self.search_note);
+                    crate::ui_key::tag(ui.label(&self.search_note), "solidcraft.search_places");
                 }
                 self.solidcraft_picker(ui);
                 self.solidcraft_cli_chooser(ui, ctx);
@@ -4263,7 +4268,7 @@ impl App {
             ui.label(crate::i18n::current_text(crate::i18n::Text::PartPositions)),
             "ui.audit_25",
         );
-        egui::ComboBox::from_id_salt("part-positions")
+        let positions = egui::ComboBox::from_id_salt("part-positions")
             .selected_text(label(self.options.part_positions))
             .show_ui(ui, |ui| {
                 for mode in [
@@ -4271,11 +4276,19 @@ impl App {
                     dutchman_core::PartPositions::LastShown,
                     dutchman_core::PartPositions::FirstPlaced,
                 ] {
-                    ui.selectable_value(&mut self.options.part_positions, mode, label(mode));
+                    crate::ui_key::tag(
+                        ui.selectable_value(&mut self.options.part_positions, mode, label(mode)),
+                        match mode {
+                            dutchman_core::PartPositions::Smart => "positions.smart",
+                            dutchman_core::PartPositions::LastShown => "positions.last",
+                            dutchman_core::PartPositions::FirstPlaced => "positions.first",
+                        },
+                    );
                 }
             })
             .response
             .labelled_by(name.id);
+        crate::ui_key::tag(positions, "positions.control");
         ui.end_row();
         let current = orientation_of(&self.options);
         let name = crate::ui_key::tag(
@@ -4293,6 +4306,14 @@ impl App {
                     let response =
                         ui.selectable_label(current == choice, orientation_label(choice));
                     preset_help(&response, orientation_help(choice));
+                    crate::ui_key::tag(
+                        response.clone(),
+                        match choice {
+                            dutchman_core::Orientation::Auto => "orientation.auto",
+                            dutchman_core::Orientation::StandUp => "orientation.stand",
+                            dutchman_core::Orientation::KeepAxes => "orientation.keep",
+                        },
+                    );
                     if response.clicked() {
                         set_orientation(&mut self.options, choice);
                         ui.close();
@@ -4302,6 +4323,7 @@ impl App {
             .response
             .labelled_by(name.id);
         preset_help(&response, orientation_help(current));
+        crate::ui_key::tag(response, "orientation.control");
         ui.end_row();
         let choices = self.options.choices();
         let (mut history, mut sketches, mut joints) =
@@ -5675,7 +5697,7 @@ impl App {
                 if let Some(output) = &row.output {
                     if crate::ui_key::tag(
                         ui.button(text(locale, Text::BatchOpen)),
-                        "onshape.open_link",
+                        "batch.open",
                     )
                     .clicked()
                     {

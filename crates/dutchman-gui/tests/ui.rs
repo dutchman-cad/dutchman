@@ -89,6 +89,16 @@ impl KeyedQuery for Harness<'_, App> {
 #[path = "support/losses.rs"]
 mod loss_fixture;
 
+fn catalog_text(key: &str) -> String {
+    let english: serde_json::Value = serde_json::from_str(include_str!("../locales/en.json")).unwrap();
+    if matches!(std::env::var("DUTCHMAN_LANGUAGE").as_deref(), Ok("de" | "de-DE")) {
+        let german: serde_json::Value = serde_json::from_str(include_str!("../locales/de.json")).unwrap();
+        german[key]["text"].as_str().unwrap().to_owned()
+    } else {
+        english[key].as_str().unwrap().to_owned()
+    }
+}
+
 fn fixture(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../dutchman-core/tests/fixtures")
@@ -964,7 +974,7 @@ fn a_file_that_cannot_convert_says_why() {
     // The panel asks about it at once, Discord first; its GitHub link, the backup, opens the
     // form filled in, without the file's name.
     harness.get_by_label(dutchman_gui::report_panel::QUESTION);
-    harness.get_by_label("Copy and open DM");
+    harness.get_by_key("report.step.dm");
     harness
         .query_all_by_label("File a GitHub issue ↗")
         .next()
@@ -1019,7 +1029,7 @@ const CLOUD: &str = dutchman_gui::report_panel::CLOUD_REPORT_BUTTON;
 
 fn open_more(harness: &mut Harness<'static, App>) {
     harness
-        .get_by_label(dutchman_gui::report_panel::MORE)
+        .get_by_key("report_panel.more")
         .click_accesskit();
     harness.run_steps(8);
 }
@@ -1028,7 +1038,7 @@ static SHOWN: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new())
 
 /// Presses the DM button: what it copied and opened.
 fn press_dm(harness: &mut Harness<'static, App>) -> (String, String) {
-    harness.get_by_label("Copy and open DM").click_accesskit();
+    harness.get_by_key("report.step.dm").click_accesskit();
     harness.step();
     let commands = &harness.output().platform_output.commands;
     let copied = commands.iter().find_map(|command| match command {
@@ -1670,6 +1680,7 @@ fn screenshots() {
         harness
             .state_mut()
             .set_out_dir(work.path().join(format!("Converted-{name}")));
+        harness.state_mut().preview_unfinished_run(unfinished.clone());
         harness.run_steps(8);
         harness.get_by_key("ui.audit_3");
         shot(
@@ -2407,14 +2418,12 @@ fn project_zip_screenshots() {
         });
     std::fs::create_dir_all(&dir).unwrap();
     let mut harness = screenshot_harness(ThemePreference::Light);
-    let expected_plan =
-        dutchman::batch::plan(std::slice::from_ref(&input), Path::new("")).description;
     harness.state_mut().add_inputs([input]);
     harness.state_mut().set_verify(false);
     let started = Instant::now();
     loop {
         harness.run_steps(2);
-        if harness.query_by_label(&expected_plan).is_some() {
+        if harness.state().has_project_summary_for_test() {
             break;
         }
         assert!(started.elapsed() < Duration::from_secs(120));
@@ -2624,7 +2633,7 @@ mod consent_e2e {
         if capture_walkthrough {
             walkthrough(&mut harness, "01-failed-card");
         }
-        harness.get_by_label(CLOUD).click_accesskit();
+        harness.get_by_key("report_panel.cloud_report").click_accesskit();
         harness.run_steps(8);
         harness
             .get_by_key("report_consent.send_file_privately")
@@ -2634,11 +2643,11 @@ mod consent_e2e {
         assert!(harness
             .query_by_label(dutchman_gui::report_consent::REVIEW_TITLE)
             .is_none());
-        harness.get_by_label("Copy and open DM");
+        harness.get_by_key("report.step.dm");
         if capture_walkthrough {
             walkthrough(&mut harness, "02-private-send-card");
         }
-        harness.get_by_label(CLOUD).click_accesskit();
+        harness.get_by_key("report_panel.cloud_report").click_accesskit();
         harness.run_steps(8);
         assert!(harness.query_by_key("report_consent.title").is_some());
         assert!(harness.query_by_label(SENT).is_none());
@@ -2748,7 +2757,7 @@ mod consent_e2e {
             });
         harness.run_steps(8);
         open_more(&mut harness);
-        harness.get_by_label(CLOUD).click_accesskit();
+        harness.get_by_key("report_panel.cloud_report").click_accesskit();
         harness.run_steps(8);
         harness
             .get_by_key("report_consent.summary_only")
@@ -3136,7 +3145,7 @@ fn run_log_buttons_share_the_batch_log_and_review_names_it() {
     );
     assert!(log.is_file()); // Explicit paths remain exactly as supplied, even result-like names.
     open_more(&mut harness);
-    harness.get_by_label(CLOUD).click_accesskit();
+    harness.get_by_key("report_panel.cloud_report").click_accesskit();
     harness.run_steps(8);
     // The review, in the panel, names the same log as the two cards.
     harness.get_by_label(dutchman_gui::report_consent::REVIEW_TITLE);
@@ -3252,7 +3261,6 @@ fn ai_result_card(theme: ThemePreference) -> (Harness<'static, App>, tempfile::T
     ai_result_card_at(theme, 1100.0)
 }
 
-const COPIED: &str = "Copied. Paste it into your AI assistant.";
 
 fn copied_texts(harness: &Harness<'static, App>) -> Vec<String> {
     harness
@@ -3283,11 +3291,11 @@ fn copy_with(harness: &mut Harness<'static, App>, label: &str) -> String {
     // instead of spending arbitrary frames on a confirmation that expires.
     for _ in 0..32 {
         harness.step();
-        if harness.query_by_label(COPIED).is_some() {
+        if harness.query_by_key("ui.audit_101").is_some() {
             break;
         }
     }
-    harness.get_by_label(COPIED);
+    harness.get_by_key("ui.audit_101");
     copied.remove(0)
 }
 
@@ -3308,7 +3316,7 @@ fn shown_prompt(harness: &Harness<'static, App>) -> String {
 #[test]
 fn ask_ai_copies_a_short_prompt_naming_files_that_exist() {
     let (mut harness, _work) = ai_result_card(ThemePreference::Light);
-    assert!(harness.query_by_label(COPIED).is_none());
+    assert!(harness.query_by_key("ui.audit_101").is_none());
     assert!(harness
         .query_by_role(egui::accesskit::Role::MultilineTextInput)
         .is_none());
@@ -3395,7 +3403,7 @@ fn ask_ai_copies_every_time_and_after_a_new_conversion() {
     harness.step();
     harness.input_mut().time = None;
     harness.run_steps(3);
-    assert!(harness.query_by_label(COPIED).is_none());
+    assert!(harness.query_by_key("ui.audit_101").is_none());
     assert_eq!(copy_ai_prompt(&mut harness), first);
     // Straight away again: it copies again, without waiting.
     harness.get_by_key("ui.audit_100").click_accesskit();
@@ -3405,7 +3413,7 @@ fn ask_ai_copies_every_time_and_after_a_new_conversion() {
     // Converting again replaces the card: no stale prompt or Copied, and the button works.
     convert(&mut harness);
     harness.run_steps(8);
-    assert!(harness.query_by_label(COPIED).is_none());
+    assert!(harness.query_by_key("ui.audit_101").is_none());
     assert!(harness
         .query_by_role(egui::accesskit::Role::MultilineTextInput)
         .is_none());
@@ -3483,7 +3491,7 @@ fn every_result_has_the_report_panel_and_a_button_for_it() {
     harness.get_by_label(QUESTION);
     harness.get_by_label("About Clean.f3d");
     harness.get_by_label(REPORT_THIS_FILE);
-    harness.get_by_label("Copy and open DM");
+    harness.get_by_key("report.step.dm");
     assert!(harness.query_by_key("ui.audit_100").is_none());
     open_more(&mut harness);
     harness.get_by_key("ui.audit_100");
@@ -3502,16 +3510,16 @@ fn anonymous_report_only_opens_review_and_sends_nothing() {
     );
     assert_eq!(h.query_all_by_label("File a GitHub issue ↗").count(), 1);
     let github = h.get_by_label("File a GitHub issue ↗").rect();
-    let dm = h.get_by_label("Copy and open DM").rect();
+    let dm = h.get_by_key("report.step.dm").rect();
     assert!(github.top() > dm.bottom());
     // The cloud report is the last route: after the GitHub link, on its row or below it.
-    let cloud = h.get_by_label(CLOUD).rect();
+    let cloud = h.get_by_key("report_panel.cloud_report").rect();
     assert!(
         github.right() <= cloud.left() || github.bottom() <= cloud.top(),
         "{github:?} {cloud:?}"
     );
     assert!(h.query_by_label("No Discord?").is_none());
-    h.get_by_label(CLOUD).click_accesskit();
+    h.get_by_key("report_panel.cloud_report").click_accesskit();
     h.run_steps(12);
     h.get_by_label(dutchman_gui::report_consent::REVIEW_TITLE);
     h.get_by_key("report_consent.send");
@@ -3681,7 +3689,7 @@ fn the_header_reveals_report_steps_in_a_short_window() {
         h.get_by_key("send_to_app.report").click_accesskit();
         h.run_steps(12);
         let heading = h.get_by_label(dutchman_gui::report_panel::QUESTION).rect();
-        let dm = h.get_by_label("Copy and open DM").rect();
+        let dm = h.get_by_key("report.step.dm").rect();
         for rect in [heading, dm] {
             assert!(
                 rect.left() >= 0.0 && rect.right() <= width,
@@ -3778,7 +3786,7 @@ fn ask_ai_screenshots() {
             harness.step();
         }
         harness.input_mut().time = None;
-        harness.get_by_label(COPIED);
+        harness.get_by_key("ui.audit_101");
         shot(
             &mut harness,
             &dir,
@@ -3792,7 +3800,7 @@ fn ask_ai_screenshots() {
         harness.step();
         harness.input_mut().time = None;
         harness.run_steps(7);
-        assert!(harness.query_by_label(COPIED).is_none());
+        assert!(harness.query_by_key("ui.audit_101").is_none());
         shot(
             &mut harness,
             &dir,
@@ -4365,10 +4373,10 @@ fn part_positions_screenshot() {
     wait_for_estimate(&mut harness);
     harness.get_by_key("ui.audit_24").click_accesskit();
     harness.run_steps(8);
-    harness.get_by_key("ui.audit_25").click_accesskit();
+    harness.get_by_key("positions.control").click_accesskit();
     harness.run_steps(8);
-    harness.get_by_label("As Fusion last showed them");
-    harness.get_by_label("As first placed");
+    harness.get_by_key("positions.last");
+    harness.get_by_key("positions.first");
     let mut index = String::new();
     shot(
         &mut harness,
@@ -4399,7 +4407,7 @@ fn part_positions_last_shown_names_the_program() {
         harness.run_steps(8);
         harness.get_by_key("ui.audit_24").click_accesskit();
         harness.run_steps(8);
-        harness.get_by_key("ui.audit_25").click_accesskit();
+        harness.get_by_key("positions.control").click_accesskit();
         harness.run_steps(8);
         harness.get_by_label(expected);
         assert_eq!(
@@ -4597,7 +4605,7 @@ fn the_default_size_fits_the_main_screen_without_scrolling() {
         let work = tempfile::tempdir().unwrap();
         let h = failed_fit_harness(size, ThemePreference::Light, work.path());
         assert_failed_card_in_view(&h, monitor);
-        h.get_by_label("Open invite");
+        h.get_by_key("report.step.join");
     }
 }
 
@@ -5247,7 +5255,11 @@ fn solidcraft_window_screenshots() {
             ]
         };
         for text in texts {
-            let rect = h.get_by_label_contains(text).rect();
+            let rect = match *text {
+                "SolidCraft not found." => h.get_by_key("solidcraft_panel.missing").rect(),
+                "Looked in:\n• SOLIDCRAFT_CLI: not set" => h.get_by_key("solidcraft.search_places").rect(),
+                _ => h.get_by_label_contains(text).rect(),
+            };
             assert!(
                 window.contains_rect(rect),
                 "{text}: {rect:?} outside the window {window:?}"
@@ -5321,11 +5333,11 @@ fn update_dialog_screenshots() {
         }
         match state {
             "checking" => assert!(harness
-                .query_by_label_contains("Checking for updates")
+                .query_by_key("update_window.checking")
                 .is_some()),
             "available" => {
                 assert!(harness
-                    .query_by_label_contains("Dutchman 0.2.7 is available")
+                    .query_by_key("update_window.available")
                     .is_some());
                 assert!(harness.query_by_label_contains("What's new").is_some());
             }
@@ -5424,7 +5436,7 @@ fn update_unreachable_screenshots() {
         harness.state_mut().updater.preview_download_unreachable();
         harness.run_steps(8);
         assert!(harness
-            .query_by_label_contains(&format!("Dutchman {newer} is available"))
+            .query_by_key("update_window.available")
             .is_some());
         assert!(harness.query_by_key("fusion_window.try_again").is_some());
         assert!(harness
@@ -7114,7 +7126,7 @@ fn report_flow_case_screenshots() {
             });
         h.run_steps(12);
         let question = h.get_by_label(dutchman_gui::report_panel::QUESTION).rect();
-        let dm = h.get_by_label("Copy and open DM").rect();
+        let dm = h.get_by_key("report.step.dm").rect();
         assert!(
             question.top() >= 80.0 && dm.bottom() < size.y - 60.0,
             "{}: {question:?}, {dm:?}",
@@ -7831,7 +7843,7 @@ fn converted_pair_named(
 fn wait_for_sync_list(harness: &mut Harness<'static, App>) {
     let started = Instant::now();
     while harness
-        .query_by_label("CHANGED SINCE LAST CONVERT")
+        .query_by_key("ui.helper_11")
         .is_none()
     {
         assert!(
@@ -8005,7 +8017,7 @@ fn the_list_looks_again_when_the_output_folder_changes() {
     harness.run_steps(20);
     // No designs there: the list is gone, not stale.
     assert!(harness
-        .query_by_label("CHANGED SINCE LAST CONVERT")
+        .query_by_key("ui.helper_11")
         .is_none());
     harness.state_mut().set_out_dir(dir.path().join("out"));
     wait_for_sync_list(&mut harness);
@@ -8276,7 +8288,7 @@ fn cloud_report_button_is_visible_and_enabled_once_the_file_has_a_report() {
     let dir = tempfile::tempdir().unwrap();
     let harness = finished_cloud_app(dir.path());
     // Visible without opening More, next to the GitHub link.
-    let button = harness.get_by_label(CLOUD);
+    let button = harness.get_by_key("report_panel.cloud_report");
     assert!(!button.accesskit_node().is_disabled());
     assert!(harness
         .query_by_label(dutchman_gui::report_panel::CLOUD_REPORT_WAIT)
@@ -8305,10 +8317,10 @@ fn cloud_report_button_is_disabled_while_the_file_is_converting() {
             progress: None,
         });
     harness.run_steps(8);
-    assert!(harness.get_by_label(CLOUD).accesskit_node().is_disabled());
+    assert!(harness.get_by_key("report_panel.cloud_report").accesskit_node().is_disabled());
     harness.get_by_label(dutchman_gui::report_panel::CLOUD_REPORT_WAIT);
     // Clicking a disabled button opens nothing.
-    harness.get_by_label(CLOUD).click_accesskit();
+    harness.get_by_key("report_panel.cloud_report").click_accesskit();
     harness.run_steps(8);
     assert!(harness
         .query_by_label(dutchman_gui::report_consent::REVIEW_TITLE)
@@ -8323,7 +8335,7 @@ fn cloud_report_button_opens_the_review_screen_without_opening_more() {
     assert!(harness
         .query_by_label(dutchman_gui::report_consent::REVIEW_TITLE)
         .is_none());
-    harness.get_by_label(CLOUD).click_accesskit();
+    harness.get_by_key("report_panel.cloud_report").click_accesskit();
     harness.run_steps(8);
     harness.get_by_label(dutchman_gui::report_consent::REVIEW_TITLE);
     harness.get_by_key("report_consent.summary_only");
@@ -8393,10 +8405,10 @@ fn step_cards_screenshots() {
                 }
                 harness.run_steps(8);
                 harness.run_steps(8);
-                harness.get_by_label(CLOUD).scroll_to_me();
+                harness.get_by_key("report_panel.cloud_report").scroll_to_me();
                 harness.run_steps(8);
-                let invite = harness.get_by_label("Open invite").rect().top();
-                let dm = harness.get_by_label("Copy and open DM").rect().top();
+                let invite = harness.get_by_key("report.step.join").rect().top();
+                let dm = harness.get_by_key("report.step.dm").rect().top();
                 assert!(
                     (invite - dm).abs() <= 1.0,
                     "{language} {name} {state}: the two teal buttons are {invite} and {dm}"
@@ -8459,7 +8471,7 @@ fn report_buttons_screenshots() {
             name,
             "Top of the left column: Designs and Output folder at their natural height.",
         );
-        harness.get_by_label(CLOUD).scroll_to_me();
+        harness.get_by_key("report_panel.cloud_report").scroll_to_me();
         harness.run_steps(8);
         shot(
             &mut harness,
@@ -8491,7 +8503,7 @@ fn report_buttons_screenshots() {
                 progress: None,
             });
         harness.run_steps(8);
-        harness.get_by_label(CLOUD).scroll_to_me();
+        harness.get_by_key("report_panel.cloud_report").scroll_to_me();
         harness.run_steps(8);
         shot(
             &mut harness,
@@ -8732,10 +8744,10 @@ fn up_axis_screenshots() {
             "day",
             "Advanced open; Up axis shows Automatic.",
         );
-        harness.get_by_key("ui.audit_26").click_accesskit();
+        harness.get_by_key("orientation.control").click_accesskit();
         harness.run_steps(8);
-        harness.get_by_label("Stand up (Y-up to Z-up)");
-        harness.get_by_label("Keep the file's axes");
+        harness.get_by_key("orientation.stand");
+        harness.get_by_key("orientation.keep");
         shot(
             &mut harness,
             &dir,
@@ -9788,7 +9800,7 @@ fn dropzone_screenshots() {
             "the fixed SolidCraft preview should be visible"
         );
         assert!(h
-            .query_by_label("Circuit boards: Altium, KiCad, tscircuit and Gerber")
+            .query_by_label(&catalog_text("drop_zone.boards").replace("{programs}", if matches!(std::env::var("DUTCHMAN_LANGUAGE").as_deref(), Ok("de" | "de-DE")) { "Altium, KiCad, tscircuit und Gerber" } else { "Altium, KiCad, tscircuit and Gerber" }))
             .is_some());
         h.render()
             .unwrap()
@@ -9895,17 +9907,16 @@ fn batch_review_screenshots(private_review: bool) {
         harness.get_by_label(perfect).scroll_to_me();
         harness.run_steps(8);
         let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0));
-        let open_action = if german {
-            "In SolidCraft öffnen"
-        } else {
-            "Open it in SolidCraft"
-        };
+        // Each successful file has an Open action; inspect the batch row's action,
+        // rather than requiring its shared translated label to be unique.
+        let open_action = harness.query_all_by_key("batch.open").next().unwrap();
+        assert!(window.contains_rect(open_action.rect()));
         let problem_action = if german {
             "Senden Sie die Dateien, damit Dutchman sie beheben kann"
         } else {
             "Send them so Dutchman can fix them"
         };
-        for label in [perfect, problems, notes, send, open_action, problem_action] {
+        for label in [perfect, problems, notes, send, problem_action] {
             assert!(
                 window.contains_rect(harness.get_by_label(label).rect()),
                 "{locale}: {label} clipped"
