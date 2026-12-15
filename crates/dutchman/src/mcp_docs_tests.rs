@@ -16,7 +16,9 @@ fn parameters(schema: &Value, prefix: &str, names: &mut BTreeSet<String>) {
 }
 
 fn inventory(document: &str) -> BTreeMap<String, BTreeSet<String>> {
-    let (_, rest) = document.split_once("<!-- mcp-parameters:start -->").unwrap();
+    let (_, rest) = document
+        .split_once("<!-- mcp-parameters:start -->")
+        .unwrap();
     let (table, _) = rest.split_once("<!-- mcp-parameters:end -->").unwrap();
     let mut result = BTreeMap::new();
     for row in table.lines().filter(|line| line.starts_with("| `")) {
@@ -31,7 +33,10 @@ fn inventory(document: &str) -> BTreeMap<String, BTreeSet<String>> {
                 assert!(names.insert(parameter.trim_matches('`').to_owned()));
             }
         }
-        assert!(result.insert(name, names).is_none(), "Duplicate tool: {row}");
+        assert!(
+            result.insert(name, names).is_none(),
+            "Duplicate tool: {row}"
+        );
     }
     result
 }
