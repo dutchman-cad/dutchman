@@ -1597,6 +1597,28 @@ pub(super) fn resolve_blend_edge<'a>(
         return Err(refusal.into());
     }
     let target = pick.get("target").ok_or(refusal)?;
+    let resolved = pick.get("resolved").and_then(Value::as_array);
+    if let Some(rows) = resolved {
+        if rows.len() > 256 {
+            return Err("its resolved edge list exceeds the blend limit".into());
+        }
+        let ids: Vec<_> = rows
+            .iter()
+            .filter(|row| kind(row) == Some("edge"))
+            .filter_map(|row| payload(row).as_str())
+            .collect();
+        if let [id] = ids.as_slice() {
+            if let Some(member) = members
+                .iter()
+                .filter_map(Value::as_str)
+                .find(|member| member == id)
+            {
+                return Ok(member);
+            }
+        } else if !ids.is_empty() {
+            return Err("its whole-edge pick resolves to multiple edges".into());
+        }
+    }
     let names = state.get("entity_names").and_then(Value::as_array);
     let named = |id: &str, name: &Value| {
         names.is_some_and(|rows| {
@@ -1645,28 +1667,6 @@ pub(super) fn resolve_blend_edge<'a>(
                 [] => {}
                 _ => return Err("its historical input topology is ambiguous".into()),
             }
-        }
-    }
-    let resolved = pick.get("resolved").and_then(Value::as_array);
-    if let Some(rows) = resolved {
-        if rows.len() > 256 {
-            return Err("its resolved edge list exceeds the blend limit".into());
-        }
-        let ids: Vec<_> = rows
-            .iter()
-            .filter(|row| kind(row) == Some("edge"))
-            .filter_map(|row| payload(row).as_str())
-            .collect();
-        if let [id] = ids.as_slice() {
-            if let Some(member) = members
-                .iter()
-                .filter_map(Value::as_str)
-                .find(|member| member == id)
-            {
-                return Ok(member);
-            }
-        } else if !ids.is_empty() {
-            return Err("its whole-edge pick resolves to multiple edges".into());
         }
     }
     if members.is_empty() {
@@ -1943,6 +1943,33 @@ mod blend_tests {
         assert!(blend_edges(&native, "f", &[]).is_err());
         let current = json!({"at":{"kind":"current"},"picks":{"kind":"unread"}});
         assert!(blend_edges(&current, "f", &[]).is_err());
+    }
+
+    #[test]
+    fn exact_blend_names_do_not_bypass_recorded_resolution() {
+        let native = json!({"codec":"synthetic","value":{"kind":"text","value":"edge"}});
+        let state = json!({"edges":["synthetic:edge#a","synthetic:edge#b"],
+            "entity_names":[{"entity":{"kind":"edge","value":"synthetic:edge#a"},"native":native}]});
+        for target in [
+            json!({"kind":"native","value":{}}),
+            json!({"kind":"edge","value":"synthetic:edge#a"}),
+        ] {
+            let mut pick = json!({"target":target,"native":native,"resolved":[
+                {"kind":"edge","value":"synthetic:edge#a"},
+                {"kind":"edge","value":"synthetic:edge#b"}]});
+            let _: cadmpeg_ir::design::selection::Picked =
+                serde_json::from_value(pick.clone()).unwrap();
+            assert!(
+                resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap())
+                    .unwrap_err()
+                    .contains("multiple edges")
+            );
+            pick["resolved"] = json!([{"kind":"edge","value":"synthetic:edge#b"}]);
+            assert_eq!(
+                resolve_blend_edge(&pick, &state, state["edges"].as_array().unwrap()).unwrap(),
+                "synthetic:edge#b"
+            );
+        }
     }
 
     #[test]

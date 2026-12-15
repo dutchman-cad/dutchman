@@ -2,7 +2,7 @@
 use super::json::{kind, number, payload, text, vector, xyz};
 use super::{parameters::Binder, sketch::Sketches, Plan};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 pub(super) fn project(
     operation: &Value,
     feature: &str,
@@ -382,6 +382,7 @@ fn targets(value: &Value) -> Result<Option<Value>, String> {
         .filter(|p| !p.is_empty())
         .ok_or("its sweep target body list is empty or unreadable")?;
     let mut bodies = Vec::new();
+    let mut seen = BTreeSet::new();
     for pick in picks {
         if pick.as_object().is_none_or(|p| p.len() != 1) {
             return Err("its sweep target pick qualifiers are not supported yet".into());
@@ -393,7 +394,7 @@ fn targets(value: &Value) -> Result<Option<Value>, String> {
         let id = payload(target)
             .as_str()
             .ok_or("its sweep target body identity is not readable")?;
-        if !bodies.contains(&id) {
+        if seen.insert(id) {
             bodies.push(id);
         }
     }

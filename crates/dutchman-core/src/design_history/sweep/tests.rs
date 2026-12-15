@@ -207,3 +207,23 @@ fn sweep_target_refusals_identify_the_typed_form() {
         "its sweep targets with a native selection record are not supported yet"
     );
 }
+
+#[test]
+fn explicit_sweep_targets_keep_source_order() {
+    let picks: Vec<_> = (0..1024)
+        .rev()
+        .map(|i| json!({"target":{"kind":"body","value":format!("synthetic:body#{i}")}}))
+        .collect();
+    let selection = json!({"kind":"selected","at":{"kind":"input"},
+        "picks":{"kind":"named","value":picks}});
+    let mut typed_selection = selection.clone();
+    typed_selection.as_object_mut().unwrap().remove("kind");
+    let _: cadmpeg_ir::design::selection::SetSelection =
+        serde_json::from_value(typed_selection).unwrap();
+    let projected = targets(&selection).unwrap().unwrap();
+    let expected: Vec<_> = (0..1024)
+        .rev()
+        .map(|i| format!("synthetic:body#{i}"))
+        .collect();
+    assert_eq!(projected["value"], json!(expected));
+}
