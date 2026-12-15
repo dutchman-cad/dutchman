@@ -309,7 +309,11 @@ bounds take precedence over a generous envelope of stored geometry, mapped sketc
 and stated sweep lengths. That fallback adds ten envelope diagonals of clearance
 and stays editable only after its result matches a recorded checkpoint or final solid.
 Unresolved profiles, missing bounds, and results not proved receive separate reasons;
-Dutchman keeps the original geometry. The cut stays directional, preserving material
+Dutchman keeps the original geometry. The result-proof message keeps its opening text,
+then names the failed check: verification unavailable, no recorded result body at that
+step, an unmeasured replayed body, or the specific replay or final-solid comparison
+failure (such as body count, position, bounds, volume, or area). These reasons do not
+relax the proof or change which cuts convert. The cut stays directional, preserving material
 behind its starting plane. Directed hole placements can start from an
 earlier resolved datum plane; an entry face selection takes precedence. Datum
 starts with unresolved planes or sketch-only placements are not supported yet.

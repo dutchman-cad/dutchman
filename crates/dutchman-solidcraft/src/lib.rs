@@ -769,7 +769,7 @@ impl SolidCraftWriter {
                     mapping,
                     |_, _, _| Err(why.clone()),
                     |_, _| history::infer::Fit::Unknown,
-                    |_, _, _| history::infer::Fit::Unknown,
+                    |_, _, _| Ok(history::infer::Fit::Unknown),
                 );
             }
         }
@@ -834,31 +834,70 @@ impl SolidCraftWriter {
             },
             |history, id, final_state| {
                 use history::infer::{Fit, Measure};
-                let Ok(cli) = self.selected_evaluator(&self.verification) else {
-                    return Fit::Unknown;
-                };
+                let cli = self
+                    .selected_evaluator(&self.verification)
+                    .map_err(|_| "result verification is unavailable".to_owned())?;
                 let prefix = through_last(history, &[id]);
                 let prefix = prefix.as_ref().unwrap_or(history);
-                if final_state {
-                    return self.profile_check(model, prefix, step, None, true, false, progress);
+                if let Some(why) = self.memory_refusal() {
+                    return Err(why);
                 }
-                let Some(stored) = history.stored_bodies.get(&id) else {
-                    return Fit::Unknown;
-                };
-                let Ok(design) = self.history_design(model, prefix, step, Live::History, false)
-                else {
-                    return Fit::Unknown;
-                };
+                if !final_state && !history.stored_bodies.contains_key(&id) {
+                    return Err("no recorded result body at this step".to_owned());
+                }
+                let design = self
+                    .history_design(model, prefix, step, Live::History, false)
+                    .map_err(|_| "the result could not be prepared for verification".to_owned())?;
+                if final_state {
+                    let _measuring = progress.map(|p| p.measuring());
+                    return match self
+                        .check_measurements(model, prefix, step, &design, progress, false)
+                    {
+                        Ok(verify::Outcome::Matches) => Ok(Fit::Matches(Measure {
+                            against: dutchman_core::InferredAgainst::OriginalShape,
+                            deviation: None,
+                        })),
+                        Ok(verify::Outcome::Differs(why)) => Ok(Fit::Differs(why)),
+                        Ok(verify::Outcome::Unverified(why)) => Err(why),
+                        Err(_) => {
+                            Err("the final solid could not be prepared for comparison".to_owned())
+                        }
+                    };
+                }
+                let stored = history
+                    .stored_bodies
+                    .get(&id)
+                    .ok_or("no recorded result body at this step")?;
                 let (outcome, bodies) = verify::replay(cli.as_ref(), self.timeout, &design);
-                if matches!(outcome, verify::Outcome::Matches)
-                    && verify::bodies_match(Some(stored), bodies.as_deref())
-                {
-                    Fit::Matches(Measure {
+                match outcome {
+                    verify::Outcome::Matches => {}
+                    verify::Outcome::Differs(why) | verify::Outcome::Unverified(why) => {
+                        return Err(why);
+                    }
+                }
+                if verify::bodies_match(Some(stored), bodies.as_deref()) {
+                    Ok(Fit::Matches(Measure {
                         against: dutchman_core::InferredAgainst::StoredBodies,
                         deviation: None,
-                    })
+                    }))
                 } else {
-                    Fit::Unknown
+                    Err(
+                        verify::bodies_differ(Some(stored), bodies.as_deref()).unwrap_or_else(
+                            || {
+                                if stored.is_empty() {
+                                    "no recorded result body at this step".to_owned()
+                                } else if let Some(bodies) = &bodies {
+                                    if bodies.iter().any(|body| body.center.is_none()) {
+                                        "a replayed result body has no measured center".to_owned()
+                                    } else {
+                                        "a replayed result body has no measured size".to_owned()
+                                    }
+                                } else {
+                                    "no replayed result bodies are available".to_owned()
+                                }
+                            },
+                        ),
+                    )
                 }
             },
         );
@@ -2709,7 +2748,7 @@ pub fn mapped_history(model: &Model, report: &mut Report) -> MappedHistory {
         &mut mapping,
         |_, _, _| Err("only a SolidCraft design is replayed to find them".to_owned()),
         |_, _| history::infer::Fit::Unknown,
-        |_, _, _| history::infer::Fit::Unknown,
+        |_, _, _| Ok(history::infer::Fit::Unknown),
     );
     for feature in &mut mapping.features {
         feature.output = Default::default();

@@ -30307,6 +30307,28 @@ fn solidcraft_outside_cut_uses_only_one_of_two_separate_closed_loops() {
 }
 
 #[test]
+fn outside_cut_reports_the_failed_result_check() {
+    let model = outside_cut_replay_fixture("revolve", false, false, false);
+    let writer = SolidCraftWriter::new()
+        .target_version(Some("0.60.0".parse().unwrap()))
+        .evaluator(std::sync::Arc::new(PrefixEvaluator {
+            source: 10.0,
+            kept: 4.0,
+        }));
+    let (document, report) = convert(&model, &writer);
+    assert!(
+        format!("{report:?}").contains("an outside cut is not proved against the recorded result or final solid; not supported yet: a body"),
+        "{report:?}"
+    );
+    assert!(document["features"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|f| f["type"] == "import"));
+    assert_no_internal_history_keys(&document);
+}
+
+#[test]
 fn solidcraft_unproved_outside_cut_keeps_the_original_solid() {
     let Some(cli) = solidcraft() else { return };
     // Same revolve/cut recipe as the matching case, but stored height is 9:
@@ -30348,7 +30370,7 @@ fn outside_cut_without_verification_keeps_its_named_refusal_and_original() {
         .replay(Verification::Off);
     let (document, report) = convert(&model, &writer);
     assert!(
-        format!("{report:?}").contains("outside cut is not proved"),
+        format!("{report:?}").contains("an outside cut is not proved against the recorded result or final solid; not supported yet: result verification is unavailable"),
         "{report:?}"
     );
     assert!(

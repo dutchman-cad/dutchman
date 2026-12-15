@@ -3030,7 +3030,7 @@ pub(crate) fn prove_blends(
     mapping: &mut Mapping,
     mut replay: impl FnMut(&History, &[u64], bool) -> Replayed,
     mut measure: impl FnMut(&History, std::time::Duration) -> infer::Fit,
-    mut result: impl FnMut(&History, u64, bool) -> infer::Fit,
+    mut result: impl FnMut(&History, u64, bool) -> Result<infer::Fit, String>,
 ) {
     let Ok(history) = &mut mapping.result else {
         return;
@@ -3341,17 +3341,20 @@ pub(crate) fn prove_blends(
                     .and_then(Value::as_u64);
                 let fit = id
                     .map(|id| result(history, id, final_state && history.stop.is_none()))
-                    .unwrap_or(infer::Fit::Unknown);
+                    .unwrap_or_else(|| Err("the mapped cut has no feature identifier".to_owned()));
                 let why = if outside {
                     match fit {
-                        infer::Fit::Matches(_) => None,
-                        _ => Some("an outside cut is not proved against the recorded result or final solid; not supported yet".to_owned()),
+                        Ok(infer::Fit::Matches(_)) => None,
+                        Ok(infer::Fit::Differs(why)) | Err(why) => Some(format!(
+                            "an outside cut is not proved against the recorded result or final solid; not supported yet: {why}"
+                        )),
+                        Ok(infer::Fit::Unknown) => Some("an outside cut is not proved against the recorded result or final solid; not supported yet: result verification is unavailable".to_owned()),
                     }
                 } else {
                     match fit {
-                    infer::Fit::Matches(_) => None,
-                    infer::Fit::Differs(why) => Some(format!("its reduced to-shape sweep differs from the source result: {why}")),
-                    infer::Fit::Unknown => Some("its reduced to-shape sweep needs a verified source checkpoint or final body".to_owned()),
+                    Ok(infer::Fit::Matches(_)) => None,
+                    Ok(infer::Fit::Differs(why)) => Some(format!("its reduced to-shape sweep differs from the source result: {why}")),
+                    Ok(infer::Fit::Unknown) | Err(_) => Some("its reduced to-shape sweep needs a verified source checkpoint or final body".to_owned()),
                 }
                 };
                 if let Some(why) = why {
