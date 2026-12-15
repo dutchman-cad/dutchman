@@ -100,6 +100,10 @@ server or container that much memory, or lower them.
 
 ## Uploads
 
+Uploads over `--max-upload` receive a message naming the limit and explaining how to
+convert large files locally: `dutchman convert input_file -o output.sc`. You can also
+upload fewer files at once. The default limit is 200 MB.
+
 - Design files are converted as they are. Files Dutchman does not know are skipped and
   counted.
 - A `.zip` is unpacked first, keeping its folders, so an Inventor assembly finds its part
