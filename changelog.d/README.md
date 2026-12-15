@@ -2,8 +2,6 @@
 
 For each change, add `changelog.d/<short-slug>.md` instead of editing `CHANGELOG.md`.
 Use a distinct, descriptive filename so parallel pull requests can add changes independently.
-Filenames are lowercase letters and digits, separated by single hyphens or dots, ending in `.md`
-(such as `solidcraft-0.64.md`). No two fragments may carry the same bullet text.
 The first line is `### <Heading>`, followed by a blank line and one or more `- ` bullet items.
 Wrap at about 95 columns, indent continuations by two spaces, and use Oxford commas.
 For example:
@@ -19,8 +17,8 @@ The allowed headings and their order are defined by `HEADINGS` in
 workflow changes. Known issues belong in the dated release entry when preparing a release.
 `README.md` is documentation, not a fragment.
 
-Run `python3 scripts/changelog.py check` to validate fragments and their names, and to catch
-duplicate bullets and repeated topic headings in any released version. Run `python3 scripts/changelog.py preview` to print the
+Run `python3 scripts/changelog.py check` to validate fragments and catch repeated topic
+headings in any released version. Run `python3 scripts/changelog.py preview` to print the
 would-be Unreleased section: topics follow the canonical order, and fragments within each
 topic follow filename order. Empty topics are omitted; bullet order within a fragment is kept.
 
