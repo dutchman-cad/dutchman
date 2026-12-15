@@ -569,7 +569,14 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
         return Ok(json!({"kind": "faces", "value": faces}));
     }
     if selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named") {
-        return Err("its start face is not a named pick".to_owned());
+        return Err(
+            match selection.pointer("/picks/kind").and_then(Value::as_str) {
+                Some("unread") => "its start face picks were not read",
+                Some("rule") => "its start face selection rule has no resolved faces",
+                _ => "its start face has no named picks",
+            }
+            .to_owned(),
+        );
     }
     let picks = selection
         .pointer("/picks/value")
@@ -579,12 +586,7 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
     let mut faces = Vec::new();
     for pick in picks {
         let target = pick.get("target").unwrap_or(&Value::Null);
-        if kind(target) != Some("face") || !pick.as_object().is_some_and(|p| p.len() == 1) {
-            return Err(
-                "its start face is not a whole named face, which is all that is projected yet"
-                    .to_owned(),
-            );
-        }
+        check_start_pick(pick, target)?;
         faces.push(payload(target).as_str().ok_or("its face name is missing")?);
     }
     if plan.input_topologies.len() > 10_000 {
@@ -614,6 +616,82 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
     Ok(json!({"kind": "historical", "value": {
         "state": state.get("id").ok_or("its input topology has no id")?,
         "faces": faces, "native": "design input faces"}}))
+}
+
+/// Refuse selection metadata before treating a name as a whole historical face.
+fn check_start_pick(pick: &Value, target: &Value) -> Result<(), String> {
+    for (field, reason) in [
+        (
+            "context",
+            "its start face pick has another context; not supported yet",
+        ),
+        (
+            "native",
+            "its start face pick has a native name without resolved faces",
+        ),
+        (
+            "domain",
+            "its start face pick is trimmed or split without resolved faces",
+        ),
+        (
+            "witness",
+            "its start face pick has a witness without resolved faces",
+        ),
+        (
+            "resolved",
+            "its start face pick does not resolve exclusively to faces",
+        ),
+    ] {
+        if pick.get(field).is_some() {
+            return Err(reason.to_owned());
+        }
+    }
+    if kind(target) != Some("face") {
+        return Err(match kind(target) {
+            Some("native") => "its start face is a native pick without resolved faces",
+            Some("datum") => "its start face pick names a datum, not a resolved face",
+            Some("feature_result") => {
+                "its start face pick names a feature result without resolved faces"
+            }
+            _ => "its start face pick does not name a face",
+        }
+        .to_owned());
+    }
+    if !pick.as_object().is_some_and(|p| p.len() == 1) {
+        return Err("its start face pick has unread fields; not supported yet".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod start_pick_tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+
+    #[test]
+    fn start_pick_refusals_name_the_stated_obstacle() {
+        for (field, expected) in [
+            ("context", "context"),
+            ("native", "native name"),
+            ("domain", "trimmed or split"),
+            ("witness", "witness"),
+            ("resolved", "exclusively"),
+            ("unknown", "unread fields"),
+        ] {
+            let mut pick = json!({"target":{"kind":"face","value":"synthetic:face"}});
+            pick[field] = json!({});
+            assert!(check_start_pick(&pick, &pick["target"])
+                .unwrap_err()
+                .contains(expected));
+        }
+        for target in ["native", "datum", "feature_result", "sketch"] {
+            let pick = json!({"target":{"kind":target}});
+            assert!(check_start_pick(&pick, &pick["target"]).is_err());
+        }
+        let pick = json!({"target":{"kind":"face","value":"synthetic:face"}});
+        assert!(check_start_pick(&pick, &pick["target"]).is_ok());
+    }
 }
 
 /// The bore of a hole shape, refusing the operands the row cannot state.

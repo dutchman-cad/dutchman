@@ -657,7 +657,14 @@ fn linear_run(run_value: &Value, binder: &Binder<'_>) -> Result<Run, String> {
         run_value
             .get("direction")
             .and_then(stated_direction)
-            .ok_or(reason)
+            .ok_or_else(|| {
+                run_value.get("direction").map_or(reason, |c| {
+                    format!(
+                        "it states no resolved direction: {}",
+                        super::plane::unresolved_reason(c)
+                    )
+                })
+            })
     })?;
     let placed = run(
         run_value.get("run").ok_or("it states no run")?,

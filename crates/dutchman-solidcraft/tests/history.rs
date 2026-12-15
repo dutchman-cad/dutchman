@@ -30946,3 +30946,51 @@ fn outside_cut_without_verification_keeps_its_named_refusal_and_original() {
         assert!((got[0] - 6.0 * 6.0 * 10.0).abs() < 1e-3, "{got:?}");
     }
 }
+
+#[test]
+fn several_start_faces_require_the_same_stated_oriented_plane() {
+    for hole in [false, true] {
+        for refusal in ["none", "offset", "reversed", "curved", "missing"] {
+            let mut model = split_start_plane(hole, 1);
+            let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+            let feature = if hole { 3 } else { 2 };
+            let definition =
+                &mut wire["model"]["features"][feature]["definition"]["value"]["value"];
+            let selection = if hole {
+                &mut definition["face"]
+            } else {
+                &mut definition["start"]["face"]
+            };
+            selection["value"]["faces"] = json!(["test:split:face#left", "test:split:face#right"]);
+            let geometry = &mut wire["model"]["feature_input_topologies"][0]["face_geometry"];
+            let mut right = geometry[0].clone();
+            right["face"] = json!("test:split:face#right");
+            match refusal {
+                "offset" => right["surface"]["origin"]["z"] = json!(11.0),
+                "reversed" => right["reversed"] = json!(true),
+                "curved" => right["surface"] = torus_ring(),
+                _ => {}
+            }
+            if refusal != "missing" {
+                geometry.as_array_mut().unwrap().push(right);
+            }
+            model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+            let (document, report) = convert(
+                &model,
+                &SolidCraftWriter::new().verification(Verification::Off),
+            );
+            let name = if hole { "Hole" } else { "Face extent" };
+            let mapped = document["features"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|f| f["name"] == name);
+            assert_eq!(
+                mapped,
+                refusal == "none",
+                "{refusal}: {}",
+                history_line(&report)
+            );
+        }
+    }
+}

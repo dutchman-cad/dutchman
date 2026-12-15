@@ -360,3 +360,16 @@ spline, helix, or projection) in the stop reason. A native curve definition also
 its source label. A native label alone does not establish whether a composite curve or
 split line only carries geometry or changes body topology, so it cannot authorize
 skipping the operation. Original geometry and existing replay checks are preserved.
+
+Start-face and construction stops distinguish unread picks, native names, other
+states or contexts, restricted picks, missing geometric witnesses, unresolved
+built references, and unsupported construction steps. These reasons describe
+what the typed design actually states; Dutchman does not infer a missing frame
+from a source method or a face's parameter origin.
+
+Several historical start faces can supply one start plane when every selected
+face has a unique stored planar carrier in that feature's own input state and
+all carriers state the same plane and orientation. Split trims do not require
+a reconstructed boundary for this plane-only use. Missing carriers, curved
+surfaces, different heights, and opposite orientations remain refused. The
+existing replay, verification, and SolidCraft target-version checks still apply.

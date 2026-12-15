@@ -107,7 +107,7 @@ fn row(feature: &Value) -> Result<Datum, String> {
                     match name {
                         "points" => "its datum point is not resolved",
                         "axis" => "its datum axis is not resolved",
-                        _ => "its plane origin is not resolved",
+                        _ => super::plane::unresolved_reason(construction),
                     }
                     .to_owned()
                 })?,
@@ -595,7 +595,7 @@ pub(super) mod tests {
             .remove("resolved");
         assert_eq!(
             project(&wire).unwrap_err(),
-            "its plane origin is not resolved"
+            "its construction has no inputs or resolved value"
         );
     }
 }
@@ -683,7 +683,7 @@ mod construction_tests {
                 "after":[],"resolved_in":{}});
             assert_eq!(
                 project(&feature(c)).unwrap_err(),
-                "its plane origin is not resolved"
+                "its construction does not fully state a supported origin and orientation"
             );
         }
         for mutation in ["parameter", "axes", "mode", "solution", "step", "duplicate"] {

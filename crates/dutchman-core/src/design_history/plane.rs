@@ -120,3 +120,143 @@ pub(super) fn resolve(construction: &Value) -> Option<Value> {
         .all(|v| v.is_finite())
         .then(|| json!({"origin":xyz(origin),"normal":xyz(normal),"x_axis":xyz(x)}))
 }
+
+/// Explain the first stated obstacle after the conservative resolver has declined.
+/// This inspects construction facts only; it never solves a reference's geometry.
+pub(super) fn unresolved_reason(construction: &Value) -> &'static str {
+    if construction.get("mode").is_some() {
+        return "its construction method needs a resolved value; not supported yet";
+    }
+    if construction.get("solution").is_some() {
+        return "its construction selects a solution without a resolved value";
+    }
+    if construction
+        .get("after")
+        .and_then(Value::as_array)
+        .is_some_and(|v| !v.is_empty())
+    {
+        return "its construction steps have no supported resolved result";
+    }
+    let Some(inputs) = construction.get("inputs").and_then(Value::as_array) else {
+        return "its construction inputs are not readable";
+    };
+    if inputs.is_empty() {
+        return "its construction has no inputs or resolved value";
+    }
+    for input in inputs {
+        let Some(reference) = input.get("reference") else {
+            continue;
+        };
+        if kind(reference) == Some("built") {
+            if payload(reference).get("resolved").is_none() {
+                return "its built reference has no resolved definition";
+            }
+            continue;
+        }
+        if kind(reference) != Some("picks") {
+            continue;
+        }
+        let selection = payload(reference);
+        if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input") {
+            return "its construction pick is in a state other than its input";
+        }
+        if selection.get("native").is_some() {
+            return "its construction has a native selection without a supported resolved value";
+        }
+        match selection.pointer("/picks/kind").and_then(Value::as_str) {
+            Some("unread") => return "its construction picks were not read",
+            Some("rule") => {
+                return "its construction uses a selection rule without a supported resolved value"
+            }
+            _ => {}
+        }
+        if let Some(picks) = selection.pointer("/picks/value").and_then(Value::as_array) {
+            if picks.is_empty() {
+                return "its construction selection has no picks";
+            }
+            for pick in picks {
+                if pick.get("context").is_some() {
+                    return "its construction pick has another context; not supported yet";
+                }
+                if pick.get("domain").is_some() {
+                    return "its construction pick is restricted to part of an entity; not supported yet";
+                }
+                if pick.get("witness").is_none() {
+                    return "its construction pick has no stored geometric witness";
+                }
+                if pick
+                    .pointer("/witness/surface/kind")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| kind != "plane")
+                {
+                    return "its construction pick has a curved surface without a supported resolved result";
+                }
+            }
+            if picks.len() > 1 {
+                return "its several construction picks do not state one supported result";
+            }
+        }
+    }
+    "its construction does not fully state a supported origin and orientation"
+}
+
+#[cfg(test)]
+mod reason_tests {
+    use super::*;
+
+    #[test]
+    fn missing_construction_facts_have_distinct_reasons() {
+        for (construction, expected) in [
+            (json!({"inputs":[]}), "no inputs"),
+            (json!({"mode":{}}), "method"),
+            (json!({"solution":0}), "solution"),
+            (json!({"after":[{}]}), "steps"),
+            (json!({}), "not readable"),
+            (
+                json!({"inputs":[{"reference":{"kind":"built","value":{}}}]}),
+                "built reference",
+            ),
+            (json!({"inputs":[{}]}), "origin and orientation"),
+        ] {
+            assert!(unresolved_reason(&construction).contains(expected));
+        }
+        for (selection, expected) in [
+            (json!({"at":{"kind":"output"}}), "other than"),
+            (
+                json!({"at":{"kind":"input"},"native":{}}),
+                "native selection",
+            ),
+            (
+                json!({"at":{"kind":"input"},"picks":{"kind":"unread"}}),
+                "not read",
+            ),
+            (
+                json!({"at":{"kind":"input"},"picks":{"kind":"rule"}}),
+                "selection rule",
+            ),
+            (
+                json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[]}}),
+                "no picks",
+            ),
+            (
+                json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"context":{}}]}}),
+                "context",
+            ),
+            (
+                json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"domain":{}}]}}),
+                "restricted",
+            ),
+            (
+                json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{}]}}),
+                "witness",
+            ),
+            (
+                json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[{"witness":{}},{"witness":{}}]}}),
+                "several",
+            ),
+        ] {
+            let construction = json!({"inputs":[{"reference":{"kind":"picks","value":selection}}]});
+            assert!(unresolved_reason(&construction).contains(expected));
+        }
+    }
+}
