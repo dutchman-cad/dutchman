@@ -301,6 +301,20 @@ artifact has lost its executable bit, so `chmod +x` the programs.
    Run `python3 scripts/changelog.py check` and `python3 scripts/changelog.py preview`.
 5. Open the pull request against `main` and make sure CI passes.
 
+Allowed changelog fragment headings, in order:
+
+- `Formats`
+- `History`
+- `Assemblies`
+- `Desktop app`
+- `Command line and install`
+- `Reports`
+- `FreeCAD output (experimental)`
+- `cadmpeg`
+- `Docs`
+
+These match `HEADINGS` in [scripts/changelog.py](scripts/changelog.py).
+
 A few things reviewers ask about most:
 
 - **Which version a change belongs to.** Better results on formats Dutchman already accepts, a newer
