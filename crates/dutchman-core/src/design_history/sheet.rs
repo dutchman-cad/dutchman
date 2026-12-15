@@ -103,9 +103,7 @@ fn rule(data: &Value, row: &mut Value, plan: &Plan, binder: &Binder<'_>) -> Resu
                 "native_ref",
                 "native_options",
             ],
-            &[
-                ("source_settings", "source settings"),
-            ],
+            &[("source_settings", "source settings")],
         )?;
         let bend = rule
             .get("bend")
