@@ -184,11 +184,7 @@ fn convert_all_gives_each_format_family_the_outcome_the_formats_table_promises()
     // Recognized but not converted: IGES, a `.prt` neither Creo nor NX, and drawings.
     std::fs::write(inputs.join("surface.igs"), b"not IGES data").unwrap();
     std::fs::write(inputs.join("unknown.prt"), b"no recognised signature").unwrap();
-    std::fs::write(
-        inputs.join("sheet.dwg"),
-        b"AC1032\0\0\0\0\0\0\0synthetic",
-    )
-    .unwrap();
+    std::fs::write(inputs.join("sheet.dwg"), b"AC1032\0\0\0\0\0\0\0synthetic").unwrap();
     std::fs::write(inputs.join("notes.txt"), b"not a design").unwrap();
 
     let out = dutchman(&[
