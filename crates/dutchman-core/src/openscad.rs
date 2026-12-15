@@ -139,7 +139,8 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
 
 /// Turns the reader's short error text into a sentence that says what happened and what to do.
 fn explain(message: &str) -> String {
-    let next = "Fix that line and convert again, or export a STEP file from OpenSCAD and convert that.";
+    let next =
+        "Fix that line and convert again, or export a STEP file from OpenSCAD and convert that.";
     let limit = "The script is larger or more deeply nested than Dutchman reads. Split it into smaller parts, or export a STEP file from OpenSCAD and convert that.";
     let message = message.trim().trim_end_matches('.');
     if let Some(what) = message.strip_prefix("expected ") {
@@ -513,7 +514,12 @@ mod tests {
     fn a_syntax_error_names_the_line_and_what_to_do() {
         let dir = tempfile::tempdir().unwrap();
         for (name, text, line, wanted) in [
-            ("open.scad", "cube(1);\ncube([1,2,3\n", 2, "is expected here"),
+            (
+                "open.scad",
+                "cube(1);\ncube([1,2,3\n",
+                2,
+                "is expected here",
+            ),
             (
                 "comment.scad",
                 "cube(1);\n/* never closed\n",
@@ -544,7 +550,10 @@ mod tests {
             assert!(message.contains(wanted), "{name}: {message}");
             assert!(message.contains("STEP file"), "{name}: {message}");
             for banned in ["invalid", "corrupt"] {
-                assert!(!message.to_lowercase().contains(banned), "{name}: {message}");
+                assert!(
+                    !message.to_lowercase().contains(banned),
+                    "{name}: {message}"
+                );
             }
         }
     }
