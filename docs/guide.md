@@ -7,6 +7,12 @@ The original geometry remains available when that history cannot be replayed.
 Large-design conversion avoids temporary copies of STEP text and streams container
 JSON while writing. Decoder memory limits still apply; output is unchanged.
 
+Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
+`product-<n>` ids in file order), keeping product names unchanged. Partial history
+imports are labeled **Rest of the design**. Source names and hashes in
+`dutchman.json`, and parameter names, remain unchanged.
+
+
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
 
 Component catalogs follow assembly nesting, including repeated insertions.
@@ -254,9 +260,9 @@ The current release is v0.5.1. See the [v0.5.1 release notes](https://github.com
 A design stores its geometry compressed, so a large assembly stays small: SolidCraft refuses design files over its limit (256 MB by default).
 
 SolidCraft also limits each STEP import to 512 MB (536,870,912 bytes), before compression.
-Dutchman stops a STEP restatement as soon as a write would exceed that limit, rather than
-building the whole oversized STEP. Convert parts separately with
-`dutchman convert FILE --part N`; `dutchman diagnose FILE` lists part numbers.
+A restatement over that limit is stored as one import per body in the same design; smaller
+restatements are stored as a single import. Splitting does not reduce the memory a conversion
+uses. A single body over the limit is refused with its name and STEP size.
 If one part alone is too large, simplify it in the source application and convert again.
 
 ## Install
@@ -276,7 +282,9 @@ If one part alone is too large, simplify it in the source application and conver
 [Install](install.md) has every option, checksums, and the one-time
 [first-run approval](install.md#opening-the-app-the-first-time) on macOS. Install
 [SolidCraft](install.md#solidcraft-optional-recommended) too: Dutchman uses it to check each
-converted history. v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.63 is in development and not part of v0.5.1. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+converted history. Dutchman targets SolidCraft 0.60 by default and supports targets down to 0.18.2. Each history is checked on SolidCraft 0.43 and newer, and designs can target versions down to 0.18.2: a feature that needs a newer SolidCraft than the target keeps its original shape, with the reason in the report. Use `--solidcraft-version x.y.z` to choose a target.
+
+The released v0.5.1 targets SolidCraft 0.52 by default and supports 0.53, 0.54, and 0.55; support for newer releases up to 0.64 is in development and not part of v0.5.1.
 
 ## Your first conversion
 
@@ -1756,6 +1764,19 @@ carrier intersections and excludes construction entities from the profile arrang
 Points cannot divide a curve; a boundary that names a point
 still stays unsupported. Recovered boundaries retain the closure and interior-point
 checks before they can supply an editable profile.
+
+Files written for the default SolidCraft 0.60 target need SolidCraft 0.60 or newer to open. The newest known release is 0.64. For an older installation, select an older target with `--solidcraft 0.52`. In the desktop app, the **Target SolidCraft** selector offers **Match installed SolidCraft (0.60 if none is found)**, **SolidCraft 0.64 (newest)**, **SolidCraft 0.60**, and **Opens in SolidCraft 0.25 and newer**, in that order. An installed release older than the selected target gets a warning to update or choose an older target.
+### Reading body conversion notes
+
+In the desktop report, browser HTML report, saved text report, and command-line summary,
+missing or open bodies come first in each body's component section, with the reason each
+could not be carried over as a solid. Changes naming a body or feature remain visible.
+Changed notes naming only internal face, edge, or decoder identities are collected at the end
+as **Developer details (N)**. This group starts collapsed in the desktop app and HTML;
+text reports and CLI summaries show one count line. Expand the group for the individual
+notes, or use `--verbose` in the CLI. Saved JSON retains every original loss entry.
+
+Raw diagnostic codes, numeric entity IDs, and kernel implementation notes are grouped under Developer details. The full text log includes their original wording beneath that heading. Plain-language summaries remain in Losses. The reason a design was flattened appears with the result rather than as a second Info row.
 
 ### Review a completed batch
 

@@ -99,8 +99,7 @@ class PickRunners(unittest.TestCase):
         self.assertEqual(self.pick(data)["mac"], "true")
 
     def test_completed_picker_reserves_mac_before_job_exists(self):
-        for workflow, picker in (("ci", "changes"), ("nightly", "changes"),
-                                 ("first-run", "resolve")):
+        for workflow, picker in (("nightly", "changes"), ("first-run", "resolve")):
             data = {
                 "workflow": f".github/workflows/{workflow}.yml",
                 "runs": {"in_progress": [2]},
@@ -108,16 +107,27 @@ class PickRunners(unittest.TestCase):
             }
             self.assertEqual(self.pick(data), {"mac": "false", "flyer": "true", "flyer_spare": "true"})
 
-    def test_placements_picker_does_not_reserve_mac(self):
-        data = {
-            "workflow": ".github/workflows/placements.yml",
-            "runs": {"in_progress": [2]},
-            "jobs": {"2": [job("completed", name="changes")]},
-        }
-        self.assertEqual(self.pick(data)["mac"], "true")
+    def test_placements_and_ci_pickers_do_not_reserve_mac(self):
+        # ci.yml's test (macos-latest) always runs hosted, so ci.yml never holds our Mac runner.
+        for workflow in ("placements", "ci"):
+            data = {
+                "workflow": f".github/workflows/{workflow}.yml",
+                "runs": {"in_progress": [2]},
+                "jobs": {"2": [job("completed", name="changes")]},
+            }
+            self.assertEqual(self.pick(data)["mac"], "true", workflow)
+
+    def test_hosted_ci_macos_test_does_not_hold_the_mac_runner(self):
+        for status in ("queued", "in_progress"):
+            data = {
+                "runs": {"in_progress": [2]},
+                "jobs": {"2": [job("completed", name="changes"),
+                               job(status, name="test (macos-latest)")]},
+            }
+            self.assertEqual(self.pick(data)["mac"], "true", status)
 
     def test_mac_job_names_count_without_labels_until_finished(self):
-        for name in ("test (macos-latest)", "macos-build (aarch64-apple-darwin)",
+        for name in ("macos-build (aarch64-apple-darwin)",
                      "macos-build (x86_64-apple-darwin)", "macOS (nightly)", "macos"):
             for status in ("queued", "waiting", "pending", "in_progress", "completed"):
                 data = {

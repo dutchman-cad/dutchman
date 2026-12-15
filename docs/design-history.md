@@ -283,9 +283,8 @@ with that boundary's specific refusal reason. Recording an unresolved region doe
 not establish a successfully projected editable sweep.
 Synthetic generated-edge fixtures replace native-only identity annotations when
 they state a sketch producer; resolved input identities and replay checks remain.
-Corner Join and typed sheet-rule positive regressions target SolidCraft 0.53.0
-explicitly, with separate refusal checks for 0.52.0. The writer's release gates
-and default target are unchanged.
+Corner Join needs SolidCraft 0.60.0 or newer, with separate refusal checks for older
+targets. Typed sheet metal has no release gate, as before.
 
 The STEP reader's `step/topology.pcurve-global-fidelity-unproved` warning stays
 Degraded: finite endpoint and locus witnesses do not prove global model-space
@@ -297,7 +296,7 @@ and other loss checks. A missing fillet row still fails its recipe assertion.
 Native-operation refusals name the feature through the enclosing diagnostic;
 they need not repeat the raw codec kind. A failed sketch replay with no editable
 history that can open refuses output, rather than reporting a successful design
-with differing geometry. Generated-face blend gates remain at 0.53.0.
+with differing geometry. Blends named by generated faces need SolidCraft 0.60.0.
 Typed design combines retain their existing body and pinned-producer selection
 paths, including tool naming, retention, and target-version checks. A previously
 refused native pick can additionally resolve through its explicit neutral body

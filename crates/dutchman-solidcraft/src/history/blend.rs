@@ -1226,8 +1226,8 @@ fn named_face(value: &Value, ctx: &Context) -> Result<NamedFace, String> {
 }
 
 fn named_edges(selection: &Value, ctx: &Context) -> Result<Vec<NamedEdge>, String> {
-    if ctx.target_version < crate::SolidCraftVersion::V0_53_0 {
-        return Err("blend edges named by generated faces need SolidCraft 0.53.0 or newer; choose a newer target to keep this feature editable".to_owned());
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err("blend edges named by generated faces need SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned());
     }
     let rows = selection
         .pointer("/value/edges")
@@ -5437,7 +5437,7 @@ mod tests {
         ctx.target_version = "0.18.2".parse().unwrap();
         let reason = super::named_edges(&json!({"value":{"edges":[]}}), &ctx).unwrap_err();
         assert!(
-            reason.contains("need SolidCraft 0.53.0 or newer"),
+            reason.contains("need SolidCraft 0.60.0 or newer"),
             "{reason}"
         );
     }

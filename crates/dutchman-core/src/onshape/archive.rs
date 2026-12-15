@@ -561,6 +561,13 @@ fn schema_response(name: &str, prefix: &str) -> bool {
         })
 }
 
+fn studio_id(id: &str) -> bool {
+    !id.is_empty()
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::reference_manifest;
@@ -599,11 +606,4 @@ mod tests {
             "{segment}attachments/manifest.json"
         )));
     }
-}
-
-fn studio_id(id: &str) -> bool {
-    !id.is_empty()
-        && id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
 }

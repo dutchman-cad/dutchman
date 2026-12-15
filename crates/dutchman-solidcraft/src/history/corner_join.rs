@@ -110,7 +110,7 @@ pub(super) fn corner_join(
     }
     if !VersionGate::CornerJoin.supported(ctx.target_version) {
         return Err(
-            "this SolidCraft release has no Corner Join; target a newer release".to_owned(),
+            "Corner Join needs SolidCraft 0.60.0 or newer; choose a newer target to keep this feature editable".to_owned(),
         );
     }
     let covering = rim(&seam.covering, "covering")?;
@@ -194,13 +194,16 @@ mod tests {
     }
 
     fn newest() -> SolidCraftVersion {
-        SolidCraftVersion::V0_53_0
+        SolidCraftVersion::V0_60_0
     }
 
     #[test]
     fn a_complete_seam_still_refuses_an_older_target() {
         let error = map(&seam(), SolidCraftVersion::V0_52_0, true).unwrap_err();
-        assert!(error.contains("no Corner Join"), "{error}");
+        assert!(
+            error.contains("Corner Join needs SolidCraft 0.60.0"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -236,9 +239,9 @@ mod tests {
 
     #[test]
     fn the_writer_needs_a_release_with_corner_join() {
-        assert!(map(&seam(), SolidCraftVersion::V0_53_0, true).is_ok());
+        assert!(map(&seam(), SolidCraftVersion::V0_60_0, true).is_ok());
         let err = map(&seam(), SolidCraftVersion::V0_50_0, true).unwrap_err();
-        assert!(err.contains("no Corner Join"), "{err}");
+        assert!(err.contains("Corner Join needs SolidCraft 0.60.0"), "{err}");
     }
 
     #[test]

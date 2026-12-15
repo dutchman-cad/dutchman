@@ -72,6 +72,23 @@ fn launch_sync() -> Result<(), String> {
     )
 }
 
+/// The command that opens Dutchman Sync watching `source` and converting into `output`.
+fn sync_add_command(program: &Path, source: &Path, output: &Path) -> std::process::Command {
+    // visible: Open the app, file, folder or installer requested by the user.
+    let mut command = dutchman_launcher::visible_command(program);
+    command.args(crate::sync_helper::app::add_arguments(source, output));
+    command
+}
+
+/// Opens Dutchman Sync with a folder to keep up to date; it shows its window.
+fn launch_sync_adding(source: &Path, output: &Path) -> Result<(), String> {
+    let app = std::env::current_exe().map_err(|e| e.to_string())?;
+    let program = sync_helper_program(&app, std::env::var_os("PATH").as_deref())
+        .ok_or("the installed helper could not be found")?;
+    let mut command = sync_add_command(&program, source, output);
+    dutchman_core::activity::launch(&mut command, "open Dutchman Sync").map_err(|e| e.to_string())
+}
+
 /// The "Changed since last convert" list of the output folder.
 #[derive(Default)]
 struct SyncList {
@@ -314,6 +331,7 @@ pub struct App {
     solidcraft_cli_error: Option<String>,
     found_version: Option<String>,
     detected_version: dutchman_solidcraft::SolidCraftVersion,
+    automatic_target: bool,
     /// What to scroll into view on the next frame, so the results are seen without looking
     /// for them.
     reveal: Option<Reveal>,
@@ -334,6 +352,8 @@ pub struct App {
     /// Whether the "Keep this folder up to date" switch is shown.
     keep_switch: bool,
     sync_launch: fn() -> Result<(), String>,
+    /// Opens Dutchman Sync with a source folder and an output folder to keep up to date.
+    sync_add: fn(&Path, &Path) -> Result<(), String>,
     /// The state file that switch writes.
     sync_state_path: Option<PathBuf>,
 }
@@ -375,6 +395,9 @@ const SETTINGS_KEY: &str = "settings";
 
 /// The website's donate page, opened by the header's Donate button.
 const DONATE_URL: &str = "https://dutchmancad.xyz/donate/";
+/// The page of the guide that explains Dutchman Sync, opened by "About Dutchman Sync" beside the keep-up-to-date switch.
+pub const SYNC_GUIDE_URL: &str =
+    "https://github.com/dutchman-cad/dutchman/blob/main/docs/keep-up-to-date.md";
 /// Shown when only links are dropped while a conversion runs: they start on their own after it.
 const LINK_DROPPED_WHILE_RUNNING: &str = "The link starts when this conversion finishes.";
 
@@ -558,16 +581,18 @@ fn search_note(checking: &dutchman_solidcraft::Verification, found: Option<&str>
 
 /// The "Looked in" text for a search report.
 fn places_note(report: &Value) -> String {
+    use crate::i18n::{self, Text};
+    let locale = i18n::current_locale();
     let places = report["places"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|place| {
             let outcome = match place["outcome"].as_str() {
-                Some("unset") => "not set",
-                Some("set_but_missing") => "set, but the file is missing",
-                Some("not_found") => "not found",
-                _ => "found",
+                Some("unset") => i18n::text(locale, Text::SolidCraftUnset),
+                Some("set_but_missing") => i18n::text(locale, Text::SolidCraftMissingFile),
+                Some("not_found") => i18n::text(locale, Text::SolidCraftNotFound),
+                _ => i18n::text(locale, Text::SolidCraftFound),
             };
             format!(
                 "• {}: {outcome}",
@@ -576,12 +601,15 @@ fn places_note(report: &Value) -> String {
         })
         .collect::<Vec<_>>()
         .join("\n");
-    // One place per line, so the list reads at a glance.
-    format!(
-        "Looked in:\n{places}\nTo use another copy, choose it below or set the {} environment \
-         variable to its full path.",
-        dutchman_solidcraft::CLI_ENV
-    )
+    let help = i18n::text(locale, Text::SolidCraftHelp);
+    if places.is_empty() {
+        help.to_owned()
+    } else {
+        format!(
+            "{}\n{places}\n{help}",
+            i18n::text(locale, Text::SolidCraftPlaces)
+        )
+    }
 }
 
 fn saved_choices(options: &ConvertOptions, custom: bool) -> Value {
@@ -766,6 +794,7 @@ impl App {
             solidcraft_cli_error: None,
             found_version,
             detected_version,
+            automatic_target: true,
             reveal: None,
             report_policy: crate::report_policy::Refresher::new(
                 stored.as_ref().and_then(|v| v.get("report_policy")),
@@ -812,6 +841,7 @@ impl App {
                 }
             },
             sync_launch: launch_sync,
+            sync_add: launch_sync_adding,
         }
     }
 
@@ -845,6 +875,14 @@ impl App {
         self.sync.folder = None;
     }
 
+    /// Offers Dutchman Sync after a conversion as if it were installed, and replaces what opens it
+    /// with `add`, so a test sees which folders it would be given.
+    #[cfg(feature = "test-support")]
+    pub fn offer_sync_for_test(&mut self, add: fn(&Path, &Path) -> Result<(), String>) {
+        self.keep_switch = true;
+        self.sync_add = add;
+    }
+
     /// Replaces the system's file manager, so a test sees what would be shown.
     pub fn set_file_manager(&mut self, reveal: fn(&Path) -> Result<(), String>) {
         self.file_manager = reveal;
@@ -870,6 +908,7 @@ impl App {
         self.detected_version = found.and_then(|v| v.parse().ok()).unwrap_or_default();
         self.detected_version = self.detected_version.min(Default::default());
         self.options.solidcraft_version = Some(self.detected_version);
+        self.automatic_target = true;
     }
 
     /// Supplies a search that found nothing, with these `(place, outcome)` pairs (outcomes as in
@@ -899,7 +938,7 @@ impl App {
     /// A target left on Automatic follows the release this finds.
     pub fn set_solidcraft_cli(&mut self, cli: Option<PathBuf>) {
         self.solidcraft_preview = false;
-        let automatic = self.options.solidcraft_version == Some(self.detected_version);
+        let automatic = self.automatic_target;
         let checking = checking_with(cli.as_ref());
         self.options.solidcraft = cli;
         self.checker = dutchman_solidcraft::usable_cli(&checking);
@@ -3268,7 +3307,7 @@ impl App {
             .unwrap_or("none_found");
         let p = theme::palette(ui);
         let color = match status {
-            "too_old" | "none_found" => p.lantern_text,
+            "too_old" | "older_than_target" | "none_found" => p.lantern_text,
             "newer" => p.spectre,
             // The same text color as the other header buttons: it is a button, not a note.
             _ => ui.visuals().text_color(),
@@ -3481,9 +3520,15 @@ impl App {
     }
 
     fn solidcraft_window(&mut self, ctx: &egui::Context) {
+        use crate::i18n::{self, Text};
+        let locale = i18n::current_locale();
         let mut open = self.solidcraft_open;
-        egui::Window::new("SolidCraft version")
-            .anchor(egui::Align2::RIGHT_TOP, egui::vec2(-24.0, self.header_bottom + 8.0))
+        egui::Window::new(i18n::text(locale, Text::SolidCraftTitle))
+            .id(egui::Id::new("SolidCraft version"))
+            .anchor(
+                egui::Align2::RIGHT_TOP,
+                egui::vec2(-24.0, self.header_bottom + 8.0),
+            )
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -3495,12 +3540,16 @@ impl App {
                 } else if self.found_version.is_none() && self.solidcraft_cli_error.is_some() {
                     // The error below says what is missing and which downloads have it.
                 } else if self.found_version.is_none() && self.has_app {
-                    ui.label("Found the SolidCraft app, but not solidcraft-cli, which checks feature history. On Windows, the single-file SolidCraft download leaves it out; the portable ZIP and the MSI installer include it.");
+                    ui.label(i18n::text(locale, Text::SolidCraftAppOnly));
                 } else if self.found_version.is_none() {
-                    ui.label("SolidCraft not found. Install SolidCraft to check feature history and open designs.");
+                    ui.label(i18n::text(locale, Text::SolidCraftMissing));
                 } else if let Some(found) = &self.found_version {
                     if let Some(minor) = dutchman_solidcraft::solidcraft_minor(found) {
-                        ui.label(format!("SolidCraft {minor} is installed."));
+                        ui.label(i18n::format(
+                            locale,
+                            Text::SolidCraftInstalled,
+                            &[("version", &minor.to_string())],
+                        ));
                     }
                 }
                 if !self.search_note.is_empty() {
@@ -3510,23 +3559,40 @@ impl App {
                 self.solidcraft_cli_chooser(ui, ctx);
                 if report.pointer("/solidcraft/status").and_then(Value::as_str) == Some("newer")
                     && self.updater.newer_known()
-                    && ui.button("Update Dutchman").clicked()
+                    && ui
+                        .button(i18n::text(locale, Text::SolidCraftUpdate))
+                        .clicked()
                 {
                     self.updater.show_offers();
                 }
-                if matches!(report.pointer("/solidcraft/status").and_then(Value::as_str), Some("too_old" | "none_found")) {
-                    ui.hyperlink_to("Download SolidCraft", dutchman::json::SOLIDCRAFT_DOWNLOAD);
+                if matches!(
+                    report.pointer("/solidcraft/status").and_then(Value::as_str),
+                    Some("too_old" | "older_than_target" | "none_found")
+                ) {
+                    ui.hyperlink_to(
+                        i18n::text(locale, Text::SolidCraftDownload),
+                        dutchman::json::SOLIDCRAFT_DOWNLOAD,
+                    );
                 }
             });
         self.solidcraft_open = open;
     }
 
     fn solidcraft_cli_chooser(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        use crate::i18n::{self, Text};
+        let locale = i18n::current_locale();
         ui.horizontal(|ui| {
-            if ui.button("Choose solidcraft-cli…").clicked() {
+            if ui
+                .button(i18n::text(locale, Text::SolidCraftChoose))
+                .clicked()
+            {
                 worker::pick(Pick::SolidCraftCli, self.sender.clone(), ctx.clone());
             }
-            if self.options.solidcraft.is_some() && ui.button("Find automatically").clicked() {
+            if self.options.solidcraft.is_some()
+                && ui
+                    .button(i18n::text(locale, Text::SolidCraftFind))
+                    .clicked()
+            {
                 self.set_solidcraft_cli(None);
             }
         });
@@ -3537,41 +3603,60 @@ impl App {
     }
 
     fn solidcraft_picker(&mut self, ui: &mut egui::Ui) {
-        egui::ComboBox::from_id_salt("solidcraft_version")
-            .selected_text(format!(
-                "Target SolidCraft {}",
-                self.options
+        use crate::i18n::{self, Text};
+        let locale = i18n::current_locale();
+        let label = i18n::format(
+            locale,
+            Text::SolidCraftTarget,
+            &[(
+                "version",
+                &self
+                    .options
                     .solidcraft_version
                     .unwrap_or(self.detected_version)
                     .minor()
-            ))
+                    .to_string(),
+            )],
+        );
+        // Keep the resolved version in conversion options even with history checking off.
+        // The mode must be separate: an explicit default can equal the detected release.
+        let mut selected = if self.automatic_target {
+            None
+        } else {
+            self.options.solidcraft_version
+        };
+        let response = egui::ComboBox::from_id_salt("solidcraft_version")
+            .selected_text(&label)
             .show_ui(ui, |ui| {
                 let [major, minor] = dutchman_solidcraft::NEWEST_SOLIDCRAFT;
                 let newest = dutchman_solidcraft::SolidCraftVersion::from_minor(major, minor);
-                let mut choices = vec![
-                    (
-                        self.detected_version,
-                        format!("Automatic ({})", self.detected_version.minor()),
-                    ),
-                    (
-                        dutchman_solidcraft::SolidCraftVersion::default(),
-                        format!(
-                            "Default ({})",
-                            dutchman_solidcraft::SolidCraftVersion::default().minor()
-                        ),
-                    ),
-                ];
+                let version_label = |text, version: dutchman_solidcraft::SolidCraftVersion| {
+                    i18n::format(locale, text, &[("version", &version.minor().to_string())])
+                };
+                let mut choices = vec![(
+                    None,
+                    version_label(Text::SolidCraftAutomatic, Default::default()),
+                )];
                 if newest != dutchman_solidcraft::SolidCraftVersion::default() {
-                    choices.push((newest, format!("Newest known ({})", newest.minor())));
+                    choices.push((Some(newest), version_label(Text::SolidCraftNewest, newest)));
                 }
                 choices.push((
-                    dutchman_solidcraft::SolidCraftVersion::V0_25_1,
-                    "0.25 and newer".to_owned(),
+                    Some(Default::default()),
+                    version_label(Text::SolidCraftDefault, Default::default()),
+                ));
+                choices.push((
+                    Some(dutchman_solidcraft::SolidCraftVersion::V0_25_1),
+                    i18n::text(locale, Text::SolidCraftLegacy).to_owned(),
                 ));
                 for (version, label) in choices {
-                    ui.selectable_value(&mut self.options.solidcraft_version, Some(version), label);
+                    ui.selectable_value(&mut selected, version, label);
                 }
             });
+        self.automatic_target = selected.is_none();
+        self.options.solidcraft_version = Some(selected.unwrap_or(self.detected_version));
+        response.response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, ui.is_enabled(), &label)
+        });
     }
 
     fn inputs_panel(&mut self, ui: &mut egui::Ui) {
@@ -4854,10 +4939,23 @@ impl App {
             if self.keep_switch {
                 ui.add_space(theme::SPACE_2);
                 ui.separator();
-                ui.checkbox(&mut keep, "Keep this folder up to date")
-                    .on_hover_text(
-                        "Dutchman Sync converts a design again when its source is saved.",
-                    );
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut keep, "Keep this folder up to date")
+                        .on_hover_text(
+                            "Dutchman Sync converts a design again when its source is saved.",
+                        );
+                    let locale = self.onshape_locale;
+                    if ui
+                        .link(crate::i18n::text(
+                            locale,
+                            crate::i18n::Text::HelpMenuAboutSync,
+                        ))
+                        .on_hover_text(SYNC_GUIDE_URL)
+                        .clicked()
+                    {
+                        ui.ctx().open_url(egui::OpenUrl::new_tab(SYNC_GUIDE_URL));
+                    }
+                });
             }
         });
         if refresh {
@@ -5248,6 +5346,26 @@ impl App {
                     if let Some(chosen) = chosen {
                         action = Some(chosen);
                     }
+                    if !running {
+                        if let Some((source, folder)) = self.sync_offer(row) {
+                            let locale = self.onshape_locale;
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label(crate::i18n::text(
+                                    locale,
+                                    crate::i18n::Text::SyncOfferNote,
+                                ));
+                                if ui
+                                    .button(crate::i18n::text(
+                                        locale,
+                                        crate::i18n::Text::SyncOfferButton,
+                                    ))
+                                    .clicked()
+                                {
+                                    action = Some(Action::KeepUpToDate(source, folder));
+                                }
+                            });
+                        }
+                    }
                     if index == 0
                         && !running
                         && self.intake.resumable.is_some()
@@ -5289,6 +5407,34 @@ impl App {
                 });
             }
         }
+    }
+
+    /// The source folder and output folder Dutchman Sync would keep up to date after this
+    /// conversion: only for one file that converted to a design, with Sync installed.
+    fn sync_offer(&self, row: &Row) -> Option<(PathBuf, PathBuf)> {
+        if !self.keep_switch || self.rows.len() != 1 || row.status != Status::Converted {
+            return None;
+        }
+        let output = row.output.as_ref()?;
+        if !output
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("sc"))
+            || !row.input.is_file()
+            || crate::onshape::is_bundle(&row.input)
+        {
+            return None;
+        }
+        let source = row.input.parent()?.to_path_buf();
+        let folder = output.parent()?.to_path_buf();
+        // Sync refuses folders inside each other, so there is nothing to offer.
+        if source.as_os_str().is_empty()
+            || folder.as_os_str().is_empty()
+            || folder.starts_with(&source)
+            || source.starts_with(&folder)
+        {
+            return None;
+        }
+        Some((source, folder))
     }
 
     /// Does what a button on a result card or in the report panel asked for.
@@ -5363,6 +5509,15 @@ impl App {
                 Ok(())
             }
             Action::Reveal(path) => platform::reveal(&path),
+            Action::KeepUpToDate(source, output) => {
+                (self.sync_add)(&source, &output).map_err(|reason| {
+                    crate::i18n::format(
+                        self.onshape_locale,
+                        crate::i18n::Text::SyncOfferCannotOpen,
+                        &[("reason", &reason)],
+                    )
+                })
+            }
             Action::SaveStep(path) => {
                 let bytes = crate::onshape::step_bytes(&path)?.ok_or_else(|| {
                     crate::i18n::text(self.onshape_locale, crate::i18n::Text::OnshapeNoStep)
@@ -5875,6 +6030,8 @@ enum Action {
     Check(usize),
     Open(PathBuf),
     Reveal(PathBuf),
+    /// Open Dutchman Sync, keeping the first folder converted into the second.
+    KeepUpToDate(PathBuf, PathBuf),
     ReplaceResult(usize, PathBuf),
     RenameResult(usize),
     Pick(Pick),
@@ -6327,47 +6484,61 @@ fn row_ui(
         }
         if !view.components.is_empty() {
             let components = &view.components;
-            egui::CollapsingHeader::new(RichText::new(&view.loss_summary).color(p.tide))
-                .id_salt(("losses", index))
-                .show(ui, |ui| {
-                    // One component: its losses. Several: each in its own section, most that
-                    // matters first.
-                    if let [only] = components.as_slice() {
-                        for loss in &only.lines {
-                            loss_line(ui, p, loss);
-                        }
-                        return;
+            egui::CollapsingHeader::new(
+                RichText::new(crate::i18n::result_summary(&view.loss_summary)).color(p.tide),
+            )
+            .id_salt(("losses", index))
+            .show(ui, |ui| {
+                // One component: its losses. Several: each in its own section, most that
+                // matters first.
+                if let [only] = components.as_slice() {
+                    for loss in &only.lines {
+                        loss_line(ui, p, loss);
                     }
-                    for (n, component) in components.iter().enumerate() {
-                        let colour = match component.severity_rank {
-                            0 => p.danger,
-                            1 => p.lantern_text,
-                            _ => p.tide,
-                        };
-                        egui::CollapsingHeader::new(wrapped_heading(
-                            ui,
-                            &component.heading,
-                            colour,
-                        ))
+                    return;
+                }
+                for (n, component) in components.iter().enumerate() {
+                    let colour = match component.severity_rank {
+                        0 => p.danger,
+                        1 => p.lantern_text,
+                        _ => p.tide,
+                    };
+                    egui::CollapsingHeader::new(wrapped_heading(ui, &component.heading, colour))
                         .id_salt(("component", index, n))
                         .show(ui, |ui| {
                             for loss in &component.lines {
                                 loss_line(ui, p, loss);
                             }
                         });
-                    }
-                });
+                }
+            });
         }
         if !view.details.is_empty() {
             // The raw subject, code and message of the notes above that lead with a plain
             // sentence. Notes that change nothing are only in the saved full log.
-            egui::CollapsingHeader::new(RichText::new("Details").color(p.tide))
-                .id_salt(("details", index))
-                .show(ui, |ui| {
-                    for loss in &view.details {
-                        loss_line(ui, p, loss);
-                    }
-                });
+            egui::CollapsingHeader::new(
+                RichText::new(crate::i18n::board_text("Details")).color(p.tide),
+            )
+            .id_salt(("details", index))
+            .show(ui, |ui| {
+                for loss in &view.details {
+                    loss_line(ui, p, loss);
+                }
+            });
+        }
+        if !view.developer_details.is_empty() {
+            egui::CollapsingHeader::new(format!(
+                "{} ({})",
+                crate::i18n::board_text("Developer details"),
+                view.developer_details.len()
+            ))
+            .id_salt(("developer-details", index))
+            .default_open(false)
+            .show(ui, |ui| {
+                for loss in &view.developer_details {
+                    loss_line(ui, p, loss);
+                }
+            });
         }
         theme::control_row(ui, |ui| {
             if view.has_log && ui.button("Save the full log…").clicked() {
@@ -6971,6 +7142,23 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn selected_target_warns_in_desktop_solidcraft_report() {
+        let harness = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1120.0, 680.0))
+            .build_eframe(|cc| {
+                let mut app = App::new(cc);
+                app.preview_solidcraft(Some("0.52.0"));
+                app.options.solidcraft_version = Some(Default::default());
+                app
+            });
+        let report = harness.state().solidcraft_report();
+        assert_eq!(report["solidcraft"]["status"], "older_than_target");
+        assert!(dutchman::json::solidcraft_notice(&report)
+            .unwrap()
+            .contains("older than 0.60"));
+    }
 
     #[test]
     fn no_bodies_choice_survives_saved_settings() {
@@ -8664,7 +8852,8 @@ mod tests {
         };
         let view = row.view();
         let lines = &view.components[0].lines;
-        assert_eq!(lines.len(), 3);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(view.developer_details.len(), 1);
         for width in [520.0, 1000.0] {
             let mut installed = false;
             let mut harness = egui_kittest::Harness::builder()
@@ -9350,6 +9539,18 @@ mod sync_activation_tests {
             Ok(())
         })
         .unwrap();
+    }
+
+    #[test]
+    fn the_keep_up_to_date_button_starts_sync_with_both_folders() {
+        let command = sync_add_command(
+            Path::new("/apps/dutchman-sync"),
+            Path::new("/cad/Parts"),
+            Path::new("/cad/Parts (SolidCraft)"),
+        );
+        assert_eq!(command.get_program(), "/apps/dutchman-sync");
+        let args: Vec<_> = command.get_args().collect();
+        assert_eq!(args, ["--add", "/cad/Parts", "/cad/Parts (SolidCraft)"]);
     }
 }
 

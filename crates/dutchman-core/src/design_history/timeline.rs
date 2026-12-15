@@ -159,7 +159,7 @@ fn side_root(
 ) -> Result<bool, String> {
     if depth > MAX_DEPTH || !seen.insert(id.to_owned()) {
         return Err(format!(
-            "the side root container {id} is repeated, cyclic or nested too deeply"
+            "the side root container {id} is repeated, cyclic, or nested too deeply"
         ));
     }
     let container = containers

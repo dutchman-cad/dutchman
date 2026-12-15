@@ -237,19 +237,90 @@ pub fn plain_view(loss: &Value) -> dutchman_core::PlainView {
 /// person sees.
 pub fn is_shown(loss: &Value) -> bool {
     plain_view(loss).shown
+        && !(loss.get("level").and_then(Value::as_str) == Some("Info")
+            && loss.get("subject").and_then(Value::as_str) == Some("history")
+            && loss
+                .get("message")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.starts_with("flattened: ")))
 }
 
-/// A report's losses as the default text view lists them: all of them with `verbose`, else
-/// without the notes that change nothing.
-pub fn listed_losses(report: &Value, verbose: bool) -> Vec<Value> {
+/// Raw codes, decoder identities and implementation terminology belong in developer details.
+/// Plain rewritten summaries remain visible; named bodies and features remain ordinary losses.
+/// Named bodies and features deliberately stay in the main report.
+pub fn developer_detail(loss: &Value) -> bool {
+    let subject = loss.get("subject").and_then(Value::as_str).unwrap_or("");
+    let subject = subject.rsplit(": ").next().unwrap_or(subject);
+    if subject.contains('"') {
+        return false;
+    }
+    let code = loss.get("code").and_then(Value::as_str).unwrap_or("");
+    let message = loss
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    if code.contains('/')
+        || subject.contains('/')
+        || message
+            .split(|c: char| !c.is_alphanumeric() && c != '_')
+            .any(|word| matches!(word, "delta_state" | "carrier"))
+    {
+        return true;
+    }
+    let numeric = |s: &str| !s.is_empty() && s.chars().all(|c| c.is_ascii_digit());
+    ["face ", "edge ", "vertex ", "entity ", "face#", "edge#"]
+        .iter()
+        .any(|prefix| subject.strip_prefix(prefix).is_some_and(numeric))
+        || (subject.contains(":model:") && subject.contains('#') && !subject.contains(' '))
+}
+
+/// Stable priority for missing and open bodies; reasons remain attached to each note.
+pub fn body_priority(loss: &Value) -> u8 {
+    let subject = loss
+        .get("subject")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    let message = loss
+        .get("message")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_lowercase();
+    u8::from(
+        !(subject.contains("body") || subject.contains("bodies"))
+            || !(loss.get("level").and_then(Value::as_str) == Some("Dropped")
+                || ["open", "missing", "not written", "left out"]
+                    .iter()
+                    .any(|s| message.contains(s))),
+    )
+}
+
+pub fn developer_details(report: &Value) -> Vec<&Value> {
     report
         .get("losses")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|loss| verbose || is_shown(loss))
-        .cloned()
+        .filter(|loss| developer_detail(loss))
         .collect()
+}
+
+/// A report's losses as the default text view lists them: all of them with `verbose`, else
+/// without the notes that change nothing.
+pub fn listed_losses(report: &Value, verbose: bool) -> Vec<Value> {
+    let mut losses: Vec<Value> = report
+        .get("losses")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|loss| {
+            verbose || (is_shown(loss) && (!developer_detail(loss) || plain_view(loss).rewritten))
+        })
+        .cloned()
+        .collect();
+    losses.sort_by_key(body_priority);
+    losses
 }
 
 /// One loss of a report as the text reports print it. With `verbose` it is the raw
@@ -275,7 +346,7 @@ pub fn loss_line(loss: &Value, verbose: bool) -> (String, bool) {
     )
 }
 
-/// Compact repeated losses for stderr while retaining every entry in JSON and logs.
+/// Compact visible losses for stderr while retaining every entry in JSON and logs.
 /// Appearance binding IDs identify individual faces, not different kinds of loss.
 pub fn loss_lines(losses: &[Value], verbose: bool) -> Vec<(String, bool)> {
     if verbose {
@@ -283,7 +354,10 @@ pub fn loss_lines(losses: &[Value], verbose: bool) -> Vec<(String, bool)> {
     }
     let mut groups: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let mut rows: Vec<(&Value, String, usize)> = Vec::new();
-    for loss in losses.iter().filter(|loss| is_shown(loss)) {
+    for loss in losses
+        .iter()
+        .filter(|loss| is_shown(loss) && (!developer_detail(loss) || plain_view(loss).rewritten))
+    {
         let field = |name| loss.get(name).and_then(Value::as_str).unwrap_or("");
         let message = field("message");
         let view = plain_view(loss);
@@ -410,7 +484,10 @@ fn components_of(report: &Value, every_note: bool) -> Vec<Component<'_>> {
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .filter(|loss| every_note || is_shown(loss))
+        .filter(|loss| {
+            every_note
+                || (is_shown(loss) && (!developer_detail(loss) || plain_view(loss).rewritten))
+        })
     {
         let file = component_of(loss);
         let component = by_file.entry(file.clone()).or_insert_with(|| Component {
@@ -439,6 +516,9 @@ fn components_of(report: &Value, every_note: bool) -> Vec<Component<'_>> {
             }
         }
         component.losses.push(loss);
+    }
+    for component in by_file.values_mut() {
+        component.losses.sort_by_key(|loss| body_priority(loss));
     }
     let mut out: Vec<Component<'_>> = by_file.into_values().collect();
     out.sort_by(|a, b| {
@@ -493,6 +573,12 @@ pub fn grouped_lines(report: &Value) -> Vec<String> {
         components.len(),
         if components.len() == 1 { "" } else { "s" }
     )];
+    for loss in listed_losses(report, false)
+        .iter()
+        .filter(|loss| body_priority(loss) == 0)
+    {
+        lines.push(format!("  {}", loss_line(loss, false).0));
+    }
     for component in components.iter().take(COMPONENTS_SHOWN) {
         let name = component.file.as_deref().unwrap_or("the design");
         lines.push(format!("  {name}: {}", component.summary()));
@@ -517,7 +603,19 @@ pub fn full_log(report: &Value, line: &str) -> String {
     for component in components(report) {
         let name = component.file.as_deref().unwrap_or("the design");
         out.push_str(&format!("\n{name}: {}\n", component.summary()));
-        for loss in component.losses {
+        for loss in component
+            .losses
+            .into_iter()
+            .filter(|loss| !developer_detail(loss))
+        {
+            let (line, _) = loss_line(loss, true);
+            out.push_str(&format!("  {line}\n"));
+        }
+    }
+    let count = developer_details(report).len();
+    if count > 0 {
+        out.push_str(&format!("Developer details ({count})\n"));
+        for loss in developer_details(report) {
             let (line, _) = loss_line(loss, true);
             out.push_str(&format!("  {line}\n"));
         }
@@ -1686,10 +1784,26 @@ pub fn solidcraft_notice(report: &Value) -> Option<String> {
         "newer" => Some(format!(
             "SolidCraft {found} is newer than this Dutchman knows. Designs are written for {target} and open fine in {found}."
         )),
+        "older_than_target" => dutchman_solidcraft::target_version_notice(
+            report_target_version(target)?,
+            report.pointer("/solidcraft/found")?.as_str()?,
+        ),
         "too_old" => Some(format!("SolidCraft {found} is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
         "older_loses_history" => Some(format!("Designs are written for SolidCraft {target}, the version you have. A newer SolidCraft keeps more of their history.")),
         _ => None,
     }
+}
+
+/// The report states its target as a minor (`0.60`) or a full version (`0.60.1`).
+fn report_target_version(target: &str) -> Option<dutchman_solidcraft::SolidCraftVersion> {
+    if let Ok(version) = target.parse() {
+        return Some(version);
+    }
+    let (major, minor) = target.split_once('.')?;
+    Some(dutchman_solidcraft::SolidCraftVersion::from_minor(
+        major.parse().ok()?,
+        minor.parse().ok()?,
+    ))
 }
 
 /// Add the pre-read estimate and choices, including Standard's actual history decision.
@@ -1859,14 +1973,15 @@ mod tests {
     #[test]
     fn installed_version_notices_are_pure_and_non_blocking() {
         for (found, status, notice) in [
-            (Some("0.64.0"), "newer", Some("SolidCraft 0.64 is newer than this Dutchman knows. Designs are written for 0.52 and open fine in 0.64.")),
+            (Some("0.65.0"), "newer", Some("SolidCraft 0.65 is newer than this Dutchman knows. Designs are written for 0.60 and open fine in 0.65.")),
             (Some("0.59.0"), "current", None),
             (Some("0.60.0"), "current", None),
             (Some("0.61.0"), "current", None),
             (Some("0.62.0"), "current", None),
             (Some("0.63.0"), "current", None),
+            (Some("0.64.0"), "current", None),
             (Some("0.17.9"), "too_old", Some("SolidCraft 0.17 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
-            (Some("0.18.1"), "current", None),
+            (Some("0.18.1"), "too_old", Some("SolidCraft 0.18 is too old to open Dutchman's designs. Install a newer SolidCraft to open them.")),
             (Some("0.50.9"), "older_loses_history", Some("Designs are written for SolidCraft 0.50, the version you have. A newer SolidCraft keeps more of their history.")),
             (Some("0.53.2"), "current", None),
             (Some("0.53.9"), "current", None),
@@ -1885,14 +2000,16 @@ mod tests {
         ] {
             let mut report = json!({"solidcraft": solidcraft_values(None, found.map(str::to_owned))});
             assert_eq!(report["solidcraft"]["status"], status);
-            assert_eq!(report["solidcraft"]["known_newest"], "0.63");
+            assert_eq!(report["solidcraft"]["known_newest"], "0.64");
             assert_eq!(solidcraft_notice(&report).as_deref(), notice);
             report["error"] = json!({"message": "conversion failed"});
             assert!(solidcraft_notice(&report).is_none());
         }
         let report = json!({"solidcraft": solidcraft_values(Some(Default::default()), Some("0.24.0".into()))});
-        assert_eq!(report["solidcraft"]["status"], "current");
-        assert!(solidcraft_notice(&report).is_none());
+        assert_eq!(report["solidcraft"]["status"], "older_than_target");
+        assert!(solidcraft_notice(&report)
+            .unwrap()
+            .contains("older than 0.60"));
     }
 
     #[test]
@@ -1920,7 +2037,7 @@ mod tests {
         conversion_choices(&mut report, Path::new("missing.ipt"), &options);
         assert_eq!(
             report["solidcraft"],
-            json!({"target": "0.25", "found": null, "known_newest": "0.63", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.64", "status": "none_found", "target_reason": "explicit"})
         );
     }
 
@@ -1946,7 +2063,7 @@ mod tests {
         assert_eq!(writer.resolved_version(), target);
         assert_eq!(
             solidcraft_info(&options).unwrap(),
-            json!({"target": "0.25", "found": null, "known_newest": "0.63", "status": "none_found", "target_reason": "explicit"})
+            json!({"target": "0.25", "found": null, "known_newest": "0.64", "status": "none_found", "target_reason": "explicit"})
         );
         assert!(options.reported_solidcraft_version().is_none());
         assert!(!dir.path().join("solidcraft-cli.spawned").exists());
@@ -1963,6 +2080,14 @@ mod tests {
             solidcraft_notice(&report).as_deref(),
             Some(expected.as_str())
         );
+    }
+
+    #[test]
+    fn older_than_target_notice_reads_a_minor_target() {
+        let report = json!({"solidcraft": {
+            "target": "0.60", "found": "0.52.0", "status": "older_than_target"
+        }});
+        assert!(solidcraft_notice(&report).is_some(), "report={report}");
     }
 
     #[test]
@@ -1991,7 +2116,7 @@ mod tests {
             solidcraft_values(None, Some("0.26.0".into()))["target"],
             "0.26"
         );
-        assert_eq!(solidcraft_values(None, None)["target"], "0.52");
+        assert_eq!(solidcraft_values(None, None)["target"], "0.60");
         for to in [
             crate::OutputFormat::Freecad,
             crate::OutputFormat::Fcstd,
@@ -2302,11 +2427,10 @@ mod tests {
         assert_eq!(
             grouped_lines(&report),
             [
-                "losses: 5 in 4 components",
-                "  the design: history flattened (the design carries no feature history); 1 Info",
+                "losses: 3 in 3 components",
                 "  pin.ipt: 1 Dropped",
                 "  arm.ipt: 1 Degraded",
-                "  base.ipt: history flattened (feature \"Fillet1\": fillet is not mapped yet); 1 Degraded, 1 Info",
+                "  base.ipt: history flattened (feature \"Fillet1\": fillet is not mapped yet); 1 Info",
             ]
         );
         let log = full_log(&report, "converted  top.iam -> top.solidcraft");
@@ -2984,15 +3108,12 @@ mod plain_note_tests {
             .into_iter()
             .map(|(line, _)| line)
             .collect();
-        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert_eq!(lines.len(), 1, "{lines:?}");
         assert!(lines[0].starts_with("Degraded: This part's feature history couldn't be read"));
         assert!(!lines[0].contains("delta_state"));
-        // A note the table does not cover keeps its own text.
-        assert_eq!(
-            lines[1],
-            "Info: f3d/new.thing: Words nobody has translated."
-        );
-        assert_eq!(listed_losses(&report, false).len(), 2);
+        // Unknown internal codes wait under Developer details.
+        assert_eq!(listed_losses(&report, false).len(), 1);
+        assert_eq!(developer_details(&report).len(), 4);
     }
 
     #[test]
@@ -3066,9 +3187,10 @@ mod plain_note_tests {
             "Words.",
         ));
         let report = json!({"ok": true, "losses": list});
-        assert_eq!(listed_losses(&report, false).len(), 1);
+        assert!(listed_losses(&report, false).is_empty());
         assert_eq!(listed_losses(&report, true).len(), 15);
-        assert_eq!(grouped_lines(&report)[0], "losses: 1 in 1 component");
+        assert_eq!(grouped_lines(&report), ["losses: 0 in 0 components"]);
+        assert_eq!(developer_details(&report).len(), 15);
         assert_eq!(components(&report)[0].losses.len(), 15);
     }
 
@@ -3230,5 +3352,81 @@ mod integration_contract_tests {
             ("losses", "array"),
         ]);
         assert_eq!(actual, expected);
+    }
+}
+
+#[cfg(test)]
+mod missing_first_tests {
+    use super::*;
+    #[test]
+    fn missing_bodies_precede_named_changes_and_ids_fold_without_changing_json() {
+        let report = json!({"ok": true, "losses": [
+            {"level":"Degraded", "subject":"face 42", "message":"surface changed"},
+            {"level":"Degraded", "subject":"feature \"Fillet\"", "message":"radius changed"},
+            {"level":"Dropped", "subject":"body \"Pin\"", "message":"no writable geometry"},
+            {"level":"Degraded", "subject":"body \"Shell\"", "message":"open shell"}
+        ]});
+        let original = report.clone();
+        let listed = listed_losses(&report, false);
+        assert_eq!(listed.len(), 3);
+        assert_eq!(listed[0]["subject"], "body \"Pin\"");
+        assert_eq!(listed[1]["subject"], "body \"Shell\"");
+        let view = crate::present::FileView::from_report(&report);
+        assert_eq!(view.developer_details.len(), 1);
+        assert!(view.components[0].lines[0].text.contains("Pin"));
+        let log = full_log(&report, "converted");
+        assert!(log.find("Pin").unwrap() < log.find("Fillet").unwrap());
+        assert!(log.contains("Developer details (1)\n  Degraded: face 42: surface changed\n"));
+        assert_eq!(report, original);
+        assert_eq!(listed_losses(&report, true).len(), 4);
+    }
+    #[test]
+    fn flattened_info_is_only_in_the_outcome() {
+        let report = json!({"mode":"import","losses":[{"level":"Info","subject":"history","message":"flattened: the design carries no feature history"}]});
+        assert!(listed_losses(&report, false).is_empty());
+        assert_eq!(listed_losses(&report, true).len(), 1);
+        assert!(crate::present::outcome(&report).contains("the design carries no feature history"));
+    }
+
+    #[test]
+    fn raw_internal_notes_fold_at_every_severity_but_summaries_stay() {
+        for level in ["Info", "Degraded", "Dropped"] {
+            for (subject, message) in [
+                ("inventor/source.new", "record"),
+                ("history", "delta_state chain"),
+                ("history", "kernel carrier"),
+            ] {
+                assert!(developer_detail(
+                    &json!({"level":level,"subject":subject,"message":message})
+                ));
+            }
+        }
+        let report = json!({"losses":[{"level":"Degraded","code":"inventor/source.kernel-history-unclosed","subject":"history","message":"kernel carrier"}]});
+        assert_eq!(listed_losses(&report, false).len(), 1);
+        assert_eq!(developer_details(&report).len(), 1);
+        assert!(crate::present::FileView::from_report(&report)
+            .details
+            .is_empty());
+    }
+    #[test]
+    fn only_internal_changed_subjects_fold() {
+        for subject in ["face 1", "edge#2", "f3d:model:face#123:0"] {
+            assert!(developer_detail(
+                &json!({"level":"Degraded","subject":subject})
+            ));
+            assert!(developer_detail(
+                &json!({"level":"Dropped","subject":subject})
+            ));
+        }
+        for subject in [
+            "body \"Body 1\"",
+            "feature \"face 1\"",
+            "face plate",
+            "history",
+        ] {
+            assert!(!developer_detail(
+                &json!({"level":"Degraded","subject":subject})
+            ));
+        }
     }
 }

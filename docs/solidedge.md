@@ -109,7 +109,7 @@ limits. Directories saved on another machine are not used. Keep linked files bes
 assembly or provide their project/search folders. A missing or unreadable reference name
 keeps an empty occurrence and reports the Solid Edge reference and folder searched.
 
-For SolidCraft 0.53.0 or newer, resolved one-sided revolve history preserves literal
+For SolidCraft 0.60.0 or newer, resolved one-sided revolve history preserves literal
 negative angles by reversing the proven sweep direction. Zero angles, turns beyond
 a full revolution, and signed two-sided ends without a proven angular start retain
 the stored geometry. Chamfer reference
