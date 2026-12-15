@@ -775,6 +775,16 @@ are kept and reported as a conflict. Single-file output paths are unchanged.
 
 [Convert a whole folder: convert-all](command-line.md#convert-a-whole-folder-convert-all)
 
+### Long Windows paths
+
+`convert` and `convert-all` accept input and output paths longer than 260
+characters on Windows, including deep folders and long file names. Use ordinary
+absolute or relative paths; you do not need to add a `\\?\` prefix. Quote paths
+that contain spaces. Each folder or file name must still fit the filesystem's
+component limit (usually 255 characters). If Windows rejects a name or path as
+too long, shorten the file name or move the input and output folders closer to
+the drive root, for example `C:\CAD` and `C:\out`.
+
 ### Watch a folder
 
 [Watch a folder](command-line.md#watch-a-folder)
