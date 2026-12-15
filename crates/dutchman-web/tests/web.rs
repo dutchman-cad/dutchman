@@ -844,3 +844,108 @@ async fn a_failed_file_offers_the_private_steps_with_its_message() {
     let message = message.split('"').next().unwrap();
     assert!(!message.contains("Secret"), "{message}");
 }
+
+/// Checks the headers every response carries, whatever its status, and returns its type.
+fn check_headers(what: &str, headers: &axum::http::HeaderMap, body: &[u8]) -> String {
+    assert_eq!(
+        headers[header::X_CONTENT_TYPE_OPTIONS],
+        "nosniff",
+        "{what}: nosniff"
+    );
+    let policy = headers[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+    for part in [
+        "default-src 'none'",
+        "frame-ancestors 'none'",
+        "base-uri 'none'",
+        "form-action 'self'",
+    ] {
+        assert!(policy.contains(part), "{what}: {policy} lacks {part}");
+    }
+    for loose in ["*", "http:", "https:", "'unsafe-eval'"] {
+        assert!(!policy.contains(loose), "{what}: {policy} allows {loose}");
+    }
+    let kind = headers
+        .get(header::CONTENT_TYPE)
+        .map(|v| v.to_str().unwrap().to_owned());
+    if body.is_empty() {
+        return kind.unwrap_or_default();
+    }
+    let kind = kind.unwrap_or_else(|| panic!("{what}: a body without a Content-Type"));
+    if kind.starts_with("text/") {
+        assert!(kind.contains("charset=utf-8"), "{what}: {kind}");
+    }
+    kind
+}
+
+#[tokio::test]
+async fn every_response_sets_its_type_and_security_headers() {
+    let data = tempfile::tempdir().unwrap();
+    let app = server(data.path());
+    let cube = std::fs::read(fixture("generated_unit_cube.f3d")).unwrap();
+    let (status, headers, body) = send(
+        &app,
+        post(
+            "/api/convert",
+            form(&[("to", "solidcraft")], &[("files", "cube.f3d", cube)]),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "{}", text(&body));
+    assert_eq!(
+        check_headers("api convert", &headers, &body),
+        "application/json"
+    );
+    let report: Value = serde_json::from_slice(&body).unwrap();
+    let job = report["job"].as_str().unwrap();
+    let link = report["results"][0]["output"]["download"].as_str().unwrap();
+
+    let html = "text/html; charset=utf-8";
+    let missing = "0123456789abcdef0123456789abcdef";
+    let pages = [
+        ("index", "/".to_owned(), html),
+        ("health", "/healthz".to_owned(), "text/plain; charset=utf-8"),
+        ("job", format!("/jobs/{job}"), html),
+        (
+            "report",
+            format!("/jobs/{job}/report.json"),
+            "application/json",
+        ),
+        ("download", format!("/{link}"), ""),
+        ("archive", format!("/jobs/{job}/designs.zip"), ""),
+        ("missing job", format!("/jobs/{missing}"), html),
+        (
+            "missing report",
+            format!("/jobs/{missing}/report.json"),
+            "application/json",
+        ),
+        ("missing file", format!("/jobs/{job}/files/none.sc"), html),
+        ("unknown path", "/nothing-here".to_owned(), ""),
+    ];
+    for (what, uri, expected) in pages {
+        let (_, headers, body) = send(&app, get(&uri)).await;
+        let kind = check_headers(what, &headers, &body);
+        if !expected.is_empty() {
+            assert_eq!(kind, expected, "{what}");
+        }
+    }
+
+    // Refusals are typed too: an empty upload, from a page and from the API.
+    let (status, headers, body) = send(&app, post("/convert", form(&[], &[]))).await;
+    assert!(status.is_client_error(), "{status}");
+    assert_eq!(check_headers("empty page upload", &headers, &body), html);
+    let (status, headers, body) = send(&app, post("/api/convert", form(&[], &[]))).await;
+    assert!(status.is_client_error(), "{status}");
+    assert_eq!(
+        check_headers("empty api upload", &headers, &body),
+        "application/json"
+    );
+
+    let locked = dutchman_web::router(Config {
+        data_dir: data.path().to_path_buf(),
+        login: Some(("me".to_owned(), "s3cret".to_owned())),
+        ..Config::default()
+    });
+    let (status, headers, body) = send(&locked, get("/")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    check_headers("sign in", &headers, &body);
+}
