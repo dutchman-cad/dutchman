@@ -349,6 +349,8 @@ fn write_unrecorded(
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .push(registered.0.clone());
+    #[cfg(debug_assertions)]
+    pause_test_conversion(path, temporary.as_file_mut())?;
     fill(temporary.as_file_mut())?;
     // A temporary file is private to its owner; the design is not. A replaced file keeps its mode.
     #[cfg(not(unix))]
@@ -433,6 +435,23 @@ fn write_bytes(file: &mut std::fs::File, _path: &Path, bytes: &[u8]) -> std::io:
         }
     }
     file.write_all(bytes)
+}
+
+// An opt-in debug hook lets the CLI regression test interrupt a real conversion with
+// bytes on disk, before publication. Match the exact output so side files never pause.
+#[cfg(debug_assertions)]
+fn pause_test_conversion(path: &Path, file: &mut std::fs::File) -> std::io::Result<()> {
+    use std::io::{Seek, Write};
+    if std::env::var_os("DUTCHMAN_TEST_SLOW_OUTPUT").as_deref() != Some(path.as_os_str()) {
+        return Ok(());
+    }
+    file.write_all(b"partial test design")?;
+    file.sync_all()?;
+    // Bound the hook so an accidentally inherited test setting cannot hang forever.
+    std::thread::sleep(std::time::Duration::from_secs(30));
+    file.set_len(0)?;
+    file.rewind()?;
+    Ok(())
 }
 
 /// For a file Dutchman owns outright (a report it regenerates): replaced in one atomic step, with
