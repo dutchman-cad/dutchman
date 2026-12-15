@@ -30361,7 +30361,7 @@ fn split_unread_options_compare_the_immediate_state_before_later_geometry() {
 }
 
 #[test]
-fn split_unread_options_refuse_a_target_without_side_removal() {
+fn split_unread_options_refuse_a_target_before_0_60() {
     let Some(cli) = split_history_cli() else {
         return;
     };
@@ -30370,7 +30370,7 @@ fn split_unread_options_refuse_a_target_without_side_removal() {
         &model,
         &SolidCraftWriter::new()
             .verification(Verification::With(cli))
-            .target_version(Some("0.18.2".parse().unwrap())),
+            .target_version(Some("0.59.0".parse().unwrap())),
     );
     assert!(!has_strict_split_note(&report));
     assert!(history_line(&report).contains("split native_options is not supported yet"));

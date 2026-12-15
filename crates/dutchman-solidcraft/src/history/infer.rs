@@ -1250,6 +1250,9 @@ fn strict_split(
     check: &mut Check<'_>,
 ) -> Result<Mapped, String> {
     let refusal = || "split native_options is not supported yet".to_owned();
+    if ctx.target_version < crate::SolidCraftVersion::V0_60_0 {
+        return Err(refusal());
+    }
     let id = feature
         .get("id")
         .and_then(Value::as_str)
@@ -1258,9 +1261,6 @@ fn strict_split(
         .split_state_count(id, final_state)
         .ok_or_else(refusal)?;
     let sides: &[Option<bool>] = if count == 1 {
-        if !crate::VersionGate::RemoveBody.supported(ctx.target_version) {
-            return Err(refusal());
-        }
         &[Some(false), Some(true)]
     } else {
         &[None]
@@ -1380,7 +1380,7 @@ mod strict_split_tests {
         for fits in [[matched(), matched()], [matched(), Fit::Unknown]] {
             let model = json!({"features":[],"bodies":[]});
             let mut ctx = Context::testing(&model);
-            ctx.target_version = crate::SolidCraftVersion::V0_40_0;
+            ctx.target_version = crate::SolidCraftVersion::V0_60_0;
             ctx.named_bodies.push(("body".into(), "Block".into()));
             ctx.planes.insert(
                 "plane".into(),
