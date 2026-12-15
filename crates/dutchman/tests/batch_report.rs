@@ -324,14 +324,11 @@ fn synthetic_folder_markdown_matches_golden() {
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let markdown =
-        std::fs::read_to_string(converted.join("dutchman-batch-report.md")).unwrap();
+    let markdown = std::fs::read_to_string(converted.join("dutchman-batch-report.md")).unwrap();
     // Paths are normalized by the production writer to folder-relative names;
     // timings are omitted. Normalize only the build-dependent identity line.
     let identity = dutchman::identity::header(&json!({"results": [full, partial, unsupported]}));
-    let normalized = markdown
-        .strip_prefix(&format!("{identity}\n"))
-        .unwrap();
+    let normalized = markdown.strip_prefix(&format!("{identity}\n")).unwrap();
     assert_eq!(normalized, include_str!("fixtures/batch-report.md"));
 }
 
