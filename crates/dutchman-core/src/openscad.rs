@@ -139,8 +139,22 @@ pub(crate) fn read(path: &Path, bytes: &[u8], report: &mut Report) -> Result<Mod
 
 /// Turns the reader's short error text into a sentence that says what happened and what to do.
 fn explain(message: &str) -> String {
-    let next =
-        "Fix that line and convert again, or export a STEP file from OpenSCAD and convert that.";
+    let lower = message.to_ascii_lowercase();
+    let may_be_incomplete = [
+        "expected",
+        "unexpected",
+        "unterminated",
+        "unclosed",
+        "end of",
+        "eof",
+    ]
+    .iter()
+    .any(|word| lower.contains(word));
+    let next = if may_be_incomplete {
+        "The file may be incomplete. Check that line and save the complete script from OpenSCAD, then convert it again."
+    } else {
+        "Fix that line and convert again, or export a STEP file from OpenSCAD and convert that."
+    };
     let limit = "The script is larger or more deeply nested than Dutchman reads. Split it into smaller parts, or export a STEP file from OpenSCAD and convert that.";
     let message = message.trim().trim_end_matches('.');
     if let Some(what) = message.strip_prefix("expected ") {
@@ -192,6 +206,9 @@ fn explain(message: &str) -> String {
         | "CSG nodes limit"
         | "tokens limit"
         | "source bytes limit" => limit.to_owned(),
+        _ if may_be_incomplete => {
+            format!("the script stops making sense here. {next}")
+        }
         other => format!("{other}. {next}"),
     }
 }
@@ -502,6 +519,39 @@ mod tests {
         }
     }
 
+    // These scripts are synthetic and deliberately stop in unfinished statements.
+    #[test]
+    fn truncated_scripts_name_the_line_and_suggest_a_complete_file() {
+        for (name, text, line) in [
+            ("brace", "module peg() {\n  cube(2);\n", 3),
+            ("string", "cube(2);\nlabel = \"unfinished", 2),
+            ("call", "module peg(h) { cube(h); }\npeg(\n  h =", 3),
+        ] {
+            let mut report = Report::default();
+            let result = read(Path::new("truncated.scad"), text.as_bytes(), &mut report);
+            let Err(Error::Decode(message)) = result else {
+                panic!("{name}: expected a readable decoding error");
+            };
+            assert!(
+                message.contains(&format!("line {line},")),
+                "{name}: {message}"
+            );
+            assert!(
+                message.contains("file may be incomplete"),
+                "{name}: {message}"
+            );
+            assert!(
+                message.contains("save the complete script"),
+                "{name}: {message}"
+            );
+            assert!(
+                !message.to_ascii_lowercase().contains("invalid"),
+                "{name}: {message}"
+            );
+            assert!(!message.contains("Eof"), "{name}: {message}");
+        }
+    }
+
     #[test]
     fn a_huge_file_and_a_binary_file_are_refused() {
         let dir = tempfile::tempdir().unwrap();
@@ -564,7 +614,18 @@ mod tests {
                 .any(|n| message.contains(&format!("line {n},")));
             assert!(near, "{name}: {message}");
             assert!(message.contains(wanted), "{name}: {message}");
-            assert!(message.contains("STEP file"), "{name}: {message}");
+            if name == "unknown.scad" {
+                assert!(message.contains("STEP file"), "{name}: {message}");
+            } else {
+                assert!(
+                    message.contains("file may be incomplete"),
+                    "{name}: {message}"
+                );
+                assert!(
+                    message.contains("save the complete script"),
+                    "{name}: {message}"
+                );
+            }
             for banned in ["invalid", "corrupt"] {
                 assert!(
                     !message.to_lowercase().contains(banned),

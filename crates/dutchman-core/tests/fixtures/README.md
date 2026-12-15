@@ -506,3 +506,7 @@ parameters, timelines and evaluations are synthetic and built in the tests.
 The missing OpenSCAD dependency tests in `src/openscad.rs` and
 `crates/dutchman/tests/cli.rs` generate scripts in code with a missing
 `include` or `use` on line 3 and a generic cube. No external designs are used.
+
+The truncated-script tests in `src/openscad.rs` build synthetic OpenSCAD text inline:
+an unclosed module body, an unterminated string, and a call ending after an argument's
+equals sign. No external designs or files are used.
