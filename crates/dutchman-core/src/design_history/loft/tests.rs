@@ -32,6 +32,7 @@ fn operand(doc: &Value) -> Result<Value, String> {
     let positions = BTreeMap::from([("a", 0), ("b", 1), ("loft", 2)]);
     let projected = Sketches::new(design);
     let selections = Selections {
+        profile: &|_| Err("this document has no mapped profile".to_owned()),
         faces: &|_| Err("this document has no input topology".to_owned()),
         projected: &projected,
         sketches: &sketches,
@@ -87,4 +88,87 @@ fn selected_section_regions_survive_projection_and_keep_timeline_checks() {
     );
     doc["design"]["sketches"][0]["owner"] = json!("loft");
     assert!(operand(&doc).unwrap_err().contains("not available before"));
+}
+
+#[test]
+fn named_native_regions_reuse_the_extrude_profile_proof() {
+    use super::super::tests::{feature_id, sketch_id, square_sketch};
+    let (sketch, entities) = square_sketch(1, 1);
+    let design = json!({"scopes":[{"definition":"part","roots":["root"]}],
+        "containers":[{"kind":"ordered","value":{"id":"root","members":[
+            {"kind":"feature","value":feature_id(1)},
+            {"kind":"feature","value":feature_id(2)}]}}],
+        "features":[{"id":feature_id(1),"definition":{"operation":{"kind":"sketch","value":sketch_id(1)}}},
+            {"id":feature_id(2),"definition":{"operation":{"kind":"loft","value":{}}}}],
+        "sketches":[sketch],"sketch_entities":entities});
+    let plan = Plan::new(&design).unwrap();
+    let projected = Sketches::new(&design);
+    let profile = |selection: &Value| {
+        let (sketch, _) = super::super::ops::profile(
+            Some(selection),
+            &feature_id(2),
+            &plan,
+            &projected,
+        )?;
+        let selection = projected.profile_selection(selection, sketch)?;
+        Ok(projected.selected(&selection, sketch))
+    };
+    let selections = Selections {
+        profile: &profile,
+        faces: &|_| Err("no topology".into()),
+        projected: &projected,
+        sketches: &BTreeMap::new(),
+        entities: &BTreeMap::new(),
+        positions: &BTreeMap::new(),
+        consumer: 1,
+    };
+    let mut selection = json!({"at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"sketch","value":sketch_id(1)}},
+        {"target":{"kind":"native","value":{"codec":"inventor","value":{"kind":"text","value":"synthetic-region"}}}}]}});
+    assert_eq!(
+        selections.selection(&selection, false).unwrap(),
+        json!({"kind":"sketch_selection","value":{"sketch":sketch_id(1),"selections":["synthetic-region"]}})
+    );
+    selection["picks"]["value"][0]["target"]["value"] = json!("missing-sketch");
+    assert!(selections.selection(&selection, false).is_err());
+    selection["picks"]["value"][0]["target"]["value"] = json!(sketch_id(1));
+    selection["picks"]["value"][1]["context"] = json!({});
+    assert!(selections.selection(&selection, false).is_err());
+}
+
+#[test]
+fn unresolved_selection_kinds_have_distinct_stops() {
+    let cases = [
+        (json!({"kind":"profile","at":{"kind":"current"},"picks":{"kind":"unread"}}), "not selected in its input state"),
+        (json!({"kind":"profile","at":{"kind":"input"}}), "has no picks"),
+        (json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"unread"}}), "has unread picks"),
+        (json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"rule","terms":[],"excluded":[]}}), "selection rules are not supported yet"),
+        (json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[]}}), "selection is empty"),
+        (json!({"kind":"profile","at":{"kind":"input"},"native":["synthetic"],"picks":{"kind":"named","value":[]}}), "native selection record"),
+        (json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"sketch","value":"a"}},{"target":{"kind":"sketch","value":"b"}}]}}), "several loft sketch picks"),
+        (json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"entity","value":{}}}]}}), "pick of kind entity"),
+        (json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[{"target":{"kind":"principal","value":{"entity":{"kind":"origin"}}}}]}}), "pick of kind principal"),
+    ];
+    for (form, reason) in cases {
+        let mut doc = document();
+        doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] = form;
+        assert!(operand(&doc).unwrap_err().contains(reason), "{reason}");
+    }
+}
+
+#[test]
+fn ambiguous_regions_contexts_and_unproven_faces_still_stop() {
+    let mut doc = document();
+    let form = &mut doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"];
+    *form = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
+        {"target":{"kind":"sketch_region","value":{"sketch":"test:design:sketch#1","region":{"outer":[],"holes":[[]]}}}}]}});
+    assert!(operand(&doc).unwrap_err().contains("regions with holes"));
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] =
+        json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"sketch","value":"test:design:sketch#1"},"context":{}}]}});
+    assert!(operand(&doc).unwrap_err().contains("selection contexts"));
+    doc["design"]["features"][2]["definition"]["operation"]["value"]["sections"][0]["form"] =
+        json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":[
+            {"target":{"kind":"entity","value":{}},"resolved":[{}]}]}});
+    assert_eq!(operand(&doc).unwrap_err(), "this document has no input topology");
 }

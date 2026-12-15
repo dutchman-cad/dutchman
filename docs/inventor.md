@@ -283,3 +283,10 @@ use its stated resolved value. Missing resolved values keep a refusal naming the
 parameter. Edge-flange height, angle, and radius retain an unambiguous bound
 parameter as an expression; numeric sheet-rule values retain the resolved value
 and the source binding in the report.
+
+Loft sections that name one earlier sketch and native profile names use the same
+profile selection proof as extrusions. The selected profile must still pass replay
+and geometry verification. Native selection records without a mapped profile
+meaning, unread picks, selection rules, contexts, and ambiguous sketch picks remain
+not supported yet, with separate reasons. Face sections still require their input
+topology proof; a face, face loop, or point is not inferred to be a sketch profile.
