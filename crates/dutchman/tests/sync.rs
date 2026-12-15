@@ -217,6 +217,62 @@ fn a_changed_source_replaces_the_design_and_keeps_every_name_and_id() {
 }
 
 #[test]
+fn changes_to_both_copies_name_the_design_and_explain_the_choice() {
+    let (dir, input, output) = converted();
+    let saved = dir.path().join("saved.f3d");
+    resave(&input, &saved);
+    std::fs::rename(&saved, &input).unwrap();
+
+    // Edit the synthetic destination's document while retaining its Dutchman mark.
+    let edited = dir.path().join("edited.sc");
+    let mut archive = zip::ZipArchive::new(std::fs::File::open(&output).unwrap()).unwrap();
+    let mut writer = zip::ZipWriter::new(std::fs::File::create(&edited).unwrap());
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index).unwrap();
+        if entry.name().unwrap() == "document.json" {
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes).unwrap();
+            bytes.push(b' ');
+            writer
+                .start_file("document.json", zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(&bytes).unwrap();
+        } else {
+            writer.raw_copy_file(entry).unwrap();
+        }
+    }
+    writer.finish().unwrap();
+    drop(archive);
+    std::fs::rename(&edited, &output).unwrap();
+    let record_path = output.with_file_name("part.link.json");
+    let source_before = std::fs::read(&input).unwrap();
+    let destination_before = std::fs::read(&output).unwrap();
+    let record_before = std::fs::read(&record_path).unwrap();
+
+    for extra in [vec![], vec!["--json"]] {
+        let result = sync(&dir, &extra);
+        assert!(!result.status.success());
+        let message = if extra.is_empty() {
+            text(&result)
+        } else {
+            let event: Value = serde_json::from_str(text(&result).trim()).unwrap();
+            assert_eq!(event["event"], "failed");
+            event["message"].as_str().unwrap().to_owned()
+        };
+        assert!(message.contains(output.to_str().unwrap()), "{message}");
+        assert!(message.contains("Neither copy was overwritten"), "{message}");
+        assert!(message.contains("To keep the destination"), "{message}");
+        assert!(message.contains("different output path"), "{message}");
+        assert!(message.contains("To use the source instead"), "{message}");
+        assert!(message.contains("back up the destination"), "{message}");
+        assert!(message.contains("--replace"), "{message}");
+        assert_eq!(std::fs::read(&input).unwrap(), source_before);
+        assert_eq!(std::fs::read(&output).unwrap(), destination_before);
+        assert_eq!(std::fs::read(&record_path).unwrap(), record_before);
+    }
+}
+
+#[test]
 fn a_failing_conversion_keeps_the_previous_design_and_record() {
     let (dir, input, output) = converted();
     let record_path = output.with_file_name("part.link.json");
