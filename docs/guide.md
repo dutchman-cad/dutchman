@@ -226,6 +226,10 @@ we send it directly to that module in the desktop app and CLI. We keep the proje
 archive route for every other ZIP, including when the module is missing, does not
 support ZIP detection yet, or cannot answer within its query limit.
 
+A project ZIP may wrap its files in a single top-level folder. ZIPs inside a project
+ZIP are not supported yet: the report names each one and asks you to extract it
+and pass its folder separately. Supported files beside nested ZIPs are still planned.
+
 Folders and project ZIPs can be passed directly to `dutchman convert` or `convert-all`.
 The default output is a new `Project (SolidCraft)` folder beside the input. Project planning
 selects top-level Inventor and SolidWorks assemblies by their references, converts them
