@@ -1706,3 +1706,40 @@ fit must use their original source with the private-send card's DM/upload-link r
 the review identifies those files rather than silently sending only their summaries.
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
+
+### Saved desktop settings
+
+The desktop app remembers the following choices between launches. The names in
+backticks are the saved field names; use the app's controls to change them.
+Defaults below apply before you make a choice. See also the [desktop guide](desktop.md).
+
+| Field | What it does and default |
+| --- | --- |
+| `preset` | Chooses conversion detail; Standard by default. |
+| `custom` | Remembers whether you customized the conversion choices; off by default. |
+| `import_only` | Keeps geometry without rebuilding feature history; off by default. |
+| `no_sketches` | Leaves sketches out of the converted design; off by default. |
+| `no_joints` | Leaves assembly joints out; off by default. |
+| `no_verify` | Turns off checking the result in SolidCraft; off by default, so checking is enabled. |
+| `part_positions` | Chooses how assembly parts are positioned; Smart by default. |
+| `up_axis` | Chooses the output's up direction; Auto by default, standing up sources that declare Y-up and keeping other axes. |
+| `copper` | Chooses board copper layers; the outer layers by default. |
+| `board_mask` | Chooses the board's solder mask shape; conformal (following copper) by default. |
+| `board_bodies` | Chooses component bodies; uses models from the file, filling missing models with stand-ins, by default. Saved only after an explicit choice. |
+| `models_dir` | Adds a folder to search for board component models; no folder by default. |
+| `solidcraft_cli` | Remembers a manually selected SolidCraft command-line program; absent by default, which uses automatic discovery. |
+| `onshape_min_interval` | Sets the minimum spacing between Onshape requests in seconds; zero by default. |
+| `onshape_assembly_step` | Uses the assembly STEP export route for Onshape; off by default. |
+| `onshape_keys_saved` | Remembers whether Onshape credentials have been stored; false by default. This marker contains no keys. |
+| `report_ids` | Remembers report identifiers associated with report consent; empty by default. |
+| `dismissed_unfinished` | Remembers the unfinished conversion notice you dismissed; absent by default. |
+| `update` | Groups the remembered update and header-link choices below. |
+| `update.automatic` | Checks for updates automatically; on by default. |
+| `update.skipped` | Remembers a skipped app release; empty by default. |
+| `update.remind_at` | Remembers when an app update reminder may reappear; zero (no delay) by default. |
+| `update.show_donate` | Shows the donation link in the header; on by default. |
+| `update.show_discord` | Shows the Discord link in the header; on by default. |
+| `report_policy` | Caches reporting instructions so reporting can use the bundled policy before a refresh. |
+| `report_policy.text` | Stores fetched reporting instructions; none by default, using the bundled instructions. |
+| `report_policy.etag` | Remembers the server's cache tag for reporting instructions; none by default. |
+| `report_policy.next` | Remembers when reporting instructions may refresh; zero (no delay) by default. |
