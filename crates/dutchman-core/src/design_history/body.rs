@@ -17,7 +17,20 @@ pub(super) fn project(
     let mut dependencies = Vec::new();
     let row = match label {
         "combine" | "split" => {
-            let normalized = normalize(operation)?;
+            let unread = (label == "split")
+                .then(|| value.get("native_options").and_then(Value::as_object))
+                .flatten()
+                .filter(|options| !options.is_empty());
+            let mut candidate = operation.clone();
+            if unread.is_some() {
+                if let Some(fields) = candidate.get_mut("value").and_then(Value::as_object_mut) {
+                    fields.insert("native_options".into(), json!({}));
+                    if let Some(mode) = fields.get_mut("mode").and_then(Value::as_object_mut) {
+                        mode.remove("kept");
+                    }
+                }
+            }
+            let normalized = normalize(&candidate)?;
             let label = kind(&normalized).ok_or("its split kind is missing")?;
             let mut row = payload(&normalized).clone();
             if label == "combine" {
@@ -96,6 +109,9 @@ pub(super) fn project(
                         })?})
                     }
                     Some("sketch") => {
+                        if unread.is_some() {
+                            return Err("split native_options is not supported yet".into());
+                        }
                         let sketch = payload(tool)
                             .as_str()
                             .ok_or("its splitting sketch is not resolved")?;
@@ -111,6 +127,14 @@ pub(super) fn project(
                 if let Some(fields) = row.as_object_mut() {
                     fields.insert("targets".into(), targets);
                     fields.insert("tool".into(), tool);
+                }
+            }
+            if let Some(options) = unread {
+                if label != "split_body" {
+                    return Err("split native_options is not supported yet".into());
+                }
+                if let Some(fields) = row.as_object_mut() {
+                    fields.insert("needs_strict_proof".into(), json!(options));
                 }
             }
             json!({"kind":label,"value":row})

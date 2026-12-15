@@ -40,6 +40,20 @@ pub(crate) struct Measure {
 /// the final source is also this feature's state; `compare` also loads the source's solid
 /// beside the replay, when it has one body, for the distance between their surfaces.
 pub(crate) trait Host {
+    fn split_state_count(&mut self, _id: &str, _final_state: bool) -> Option<usize> {
+        None
+    }
+
+    fn split_fit(
+        &mut self,
+        _prefix: &History,
+        _id: &str,
+        _final_state: bool,
+        _budget: Duration,
+    ) -> Fit {
+        Fit::Unknown
+    }
+
     /// Complete final-body measurements and a surface comparison for every body.
     fn extent_fit(&mut self, _prefix: &History, _budget: Duration) -> Fit {
         Fit::Unknown
@@ -112,6 +126,21 @@ pub(super) fn map(
     final_state: bool,
     check: &mut Check<'_>,
 ) -> Option<Result<Mapped, String>> {
+    if super::operation_kind(feature) == Some("split_body")
+        && super::operation(feature)
+            .get("needs_strict_proof")
+            .is_some()
+    {
+        return Some(strict_split(
+            feature,
+            ctx,
+            report,
+            history,
+            params,
+            final_state,
+            check,
+        ));
+    }
     if final_state {
         if let Some(found) = circular_start(feature, ctx, report, history, params, check) {
             return Some(found);
@@ -1206,5 +1235,187 @@ mod tests {
         assert!(choices(8, 2).is_err());
         assert!(choices(usize::MAX, 1).is_err());
         assert!(choices(usize::MAX, 2).is_err());
+    }
+}
+
+/// Unread split options are admitted only after a unique, complete state proof.
+/// Every trial owns its mapping state, including generated names and body removals.
+fn strict_split(
+    feature: &Value,
+    ctx: &mut Context,
+    report: &mut Report,
+    history: &mut History,
+    params: &[Value],
+    final_state: bool,
+    check: &mut Check<'_>,
+) -> Result<Mapped, String> {
+    let refusal = || "split native_options is not supported yet".to_owned();
+    let id = feature
+        .get("id")
+        .and_then(Value::as_str)
+        .ok_or_else(refusal)?;
+    let count = check
+        .split_state_count(id, final_state)
+        .ok_or_else(refusal)?;
+    let sides: &[Option<bool>] = if count == 1 {
+        if !crate::VersionGate::RemoveBody.supported(ctx.target_version) {
+            return Err(refusal());
+        }
+        &[Some(false), Some(true)]
+    } else {
+        &[None]
+    };
+    let mut candidate = feature.clone();
+    let definition = candidate
+        .pointer_mut("/definition/value/value")
+        .and_then(Value::as_object_mut)
+        .ok_or_else(refusal)?;
+    definition.remove("needs_strict_proof");
+    let started = Instant::now();
+    let mut found = None;
+    for side in sides {
+        let mut trial =
+            Trial::map(&candidate, None, ctx, history, params, &mut None).ok_or_else(refusal)?;
+        if let Some(positive) = side {
+            let target = trial
+                .mapped
+                .get("body")
+                .and_then(Value::as_str)
+                .ok_or_else(refusal)?
+                .to_owned();
+            let piece = trial
+                .mapped
+                .pointer("/body_names/0")
+                .and_then(Value::as_str)
+                .ok_or_else(refusal)?
+                .to_owned();
+            let (kept, removed) = if *positive {
+                (target, piece)
+            } else {
+                (piece, target)
+            };
+            let remove = json!({"id":trial.ctx.id(), "name":"Keep split side",
+                "type":"remove", "suppressed":false, "bodies":[removed]});
+            trial.ctx.extra.push(trial.mapped.clone());
+            trial.mapped = remove.clone();
+            trial.prefix.features.push(remove);
+            trial.prefix.next_id = trial.ctx.next_id;
+            trial.ctx.named_bodies.retain(|(_, name)| *name != removed);
+            trial
+                .ctx
+                .generated_bodies
+                .retain(|(_, name)| *name != removed);
+            if let Some(outputs) = feature.get("outputs").and_then(Value::as_array) {
+                if let [output] = outputs.as_slice() {
+                    if let Some(output) = output.as_str() {
+                        trial.ctx.named_bodies.retain(|(id, _)| id != output);
+                        trial.ctx.named_bodies.push((output.to_owned(), kept));
+                    }
+                }
+            }
+        }
+        let budget = MEASURE_BUDGET
+            .checked_sub(started.elapsed())
+            .ok_or_else(refusal)?;
+        match check.split_fit(&trial.prefix, id, final_state, budget) {
+            Fit::Matches(_) => {
+                if found.is_some() {
+                    return Err(refusal());
+                }
+                found = Some(trial);
+            }
+            Fit::Differs(_) => {}
+            Fit::Unknown => return Err(refusal()),
+        }
+    }
+    let trial = found.ok_or_else(refusal)?;
+    *ctx = trial.ctx;
+    history.features = trial.preceding;
+    report.append(trial.notes);
+    let keys = super::operation(feature)
+        .get("needs_strict_proof")
+        .and_then(Value::as_object)
+        .map(|options| options.keys().cloned().collect::<Vec<_>>().join(", "))
+        .unwrap_or_default();
+    report.push_coded(Severity::Info, describe(feature), "history/split-options-unread",
+        format!("Split options were not read ({keys}); exactly one replay matched the recorded body count, volumes, boxes, and centers"));
+    Ok(Mapped::Feature(trial.mapped))
+}
+
+#[cfg(test)]
+mod strict_split_tests {
+    use super::*;
+
+    struct Answers(std::collections::VecDeque<Fit>);
+
+    impl Host for Answers {
+        fn fit(
+            &mut self,
+            _: &History,
+            _: Option<&[crate::verify::StoredBody]>,
+            _: bool,
+            _: bool,
+        ) -> Fit {
+            Fit::Unknown
+        }
+
+        fn split_state_count(&mut self, _: &str, _: bool) -> Option<usize> {
+            Some(1)
+        }
+
+        fn split_fit(&mut self, _: &History, _: &str, _: bool, _: Duration) -> Fit {
+            self.0.pop_front().unwrap_or(Fit::Unknown)
+        }
+    }
+
+    fn matched() -> Fit {
+        Fit::Matches(Measure {
+            against: dutchman_core::InferredAgainst::StoredBodies,
+            deviation: None,
+        })
+    }
+
+    #[test]
+    fn split_two_passing_sides_or_an_unknown_side_leave_no_mapping_state() {
+        for fits in [[matched(), matched()], [matched(), Fit::Unknown]] {
+            let model = json!({"features":[],"bodies":[]});
+            let mut ctx = Context::testing(&model);
+            ctx.target_version = crate::SolidCraftVersion::V0_40_0;
+            ctx.named_bodies.push(("body".into(), "Block".into()));
+            ctx.planes.insert(
+                "plane".into(),
+                super::super::datum::Frame {
+                    origin: [0.0, 0.0, 5.0],
+                    normal: [0.0, 0.0, 1.0],
+                    x: [1.0, 0.0, 0.0],
+                },
+            );
+            let feature = json!({"id":"split", "name":"Split", "outputs":[],
+                "definition":{"kind":"operation","value":{"kind":"split_body","value":{
+                    "targets":{"kind":"bodies","value":["body"]},
+                    "tool":{"kind":"plane","value":{"plane":"plane"}},
+                    "needs_strict_proof":{"test:side":true}}}}});
+            let next = ctx.next_id;
+            let names = ctx.named_bodies.clone();
+            let mut history = History::default();
+            let mut report = Report::default();
+            let result = strict_split(
+                &feature,
+                &mut ctx,
+                &mut report,
+                &mut history,
+                &[],
+                true,
+                &mut Answers(fits.into_iter().collect()),
+            );
+            assert!(
+                matches!(result, Err(why) if why == "split native_options is not supported yet")
+            );
+            assert_eq!(ctx.next_id, next);
+            assert_eq!(ctx.named_bodies, names);
+            assert!(ctx.extra.is_empty());
+            assert!(history.features.is_empty());
+            assert!(report.losses().is_empty());
+        }
     }
 }

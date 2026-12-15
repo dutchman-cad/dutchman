@@ -519,6 +519,12 @@ geometry or nonplanar tool in `history.features[].reason`. No report fields or c
 added for the generated Import. Targets below SolidCraft 0.40 receive a named version reason
 for the new Split history body imports and input-face tools, and the existing
 `older_loses_history` notice. Existing Base Feature imports retain their version support.
+A split accepted after strict recorded-state verification adds an Info loss with code
+`history/split-options-unread`. Its message states that the native options were not read and
+that exactly one replay matched the recorded body count, volumes, boxes, and centers. The
+existing feature outcomes and report schema remain unchanged. No such note is emitted for
+an unverified or refused candidate.
+
 A state whose source marks any body center as based on incomplete edge evidence
 (`body_centers_incomplete`) is not compared, even if every body has a center entry, so the
 history stays unverified there.

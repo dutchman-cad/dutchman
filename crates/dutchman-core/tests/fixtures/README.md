@@ -590,3 +590,7 @@ feature-result target, retaining the same resolved historical edge. Native
 selection locators have a separate schema and are not interchangeable with
 arbitrary codec/text objects. Validation assertions remain strict and put their
 diagnostic rules before the large entity census in CI failure output.
+
+The split strict-proof tests in `dutchman-solidcraft/tests/history.rs` construct generic
+10 mm boxes from `cadmpeg_ir::examples::unit_cube()`, with affine half-height body transforms
+and synthetic design operations and evaluations. No external CAD files are used or stored.
