@@ -2217,13 +2217,18 @@ fn conversion_progress_stays_on_stderr_and_quiet_suppresses_it() {
     let output = dir.path().join("progress.sc");
     for batch in [false, true] {
         for json in [false, true] {
-            for quiet in [false, true] {
-                let mut args = vec![if batch { "convert-all" } else { "convert" }, "--no-verify"];
+            for flag in [None, Some("--quiet"), Some("-q")] {
+                let quiet = flag.is_some();
+                let mut args = vec![
+                    if batch { "convert-all" } else { "convert" },
+                    "--no-verify",
+                    "--verbose",
+                ];
                 if json {
                     args.push("--json");
                 }
-                if quiet {
-                    args.push("--quiet");
+                if let Some(flag) = flag {
+                    args.push(flag);
                 }
                 let input = fixture("generated_unit_cube.f3d");
                 args.push(&input);
@@ -4799,4 +4804,92 @@ fn every_subcommand_help_fits_100_columns_without_columns() {
     }
 
     check(&[]);
+}
+
+#[test]
+fn quiet_diagnose_keeps_results_and_hides_progress() {
+    for flag in [None, Some("--quiet"), Some("-q")] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = fixture("generated_unit_cube.f3d");
+        let mut args = vec!["diagnose", &input, "--out", dir.path().to_str().unwrap()];
+        if let Some(flag) = flag {
+            args.push(flag);
+        }
+        let out = dutchman(&args);
+        assert!(out.status.success(), "{out:?}");
+        assert!(!out.stdout.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("diagnose/report.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["status"], "complete");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if flag.is_some() {
+            assert!(out.stderr.is_empty(), "{stderr}");
+        } else {
+            assert!(stderr.contains("reading the design"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn quiet_keeps_errors_on_stderr_and_preserves_exit_codes() {
+    for command in ["convert", "convert-all", "diagnose"] {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.f3d");
+        let mut args = vec![command, missing.to_str().unwrap()];
+        match command {
+            "convert" => {
+                args.push("--no-verify");
+                args.push("--no-memory-check");
+                args.push("-o");
+                args.push(dir.path().to_str().unwrap());
+            }
+            "convert-all" => {
+                args.extend(["--to", "dxf"]);
+                args.push("--out-dir");
+                args.push(dir.path().to_str().unwrap());
+            }
+            _ => {
+                args.extend(["--memory-limit", "0"]);
+                args.push("--out");
+                args.push(dir.path().to_str().unwrap());
+            }
+        }
+        let baseline = dutchman(&args);
+        assert!(!baseline.status.success(), "{command}: {baseline:?}");
+        for flag in ["--quiet", "-q"] {
+            let mut quiet_args = args.clone();
+            quiet_args.insert(0, flag);
+            let out = dutchman(&quiet_args);
+            assert_eq!(out.status.code(), baseline.status.code(), "{command}");
+            assert!(out.stdout.is_empty(), "{command}: {out:?}");
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(error.contains("dutchman:"), "{command}: {error}");
+            assert!(!error.contains("reading the design"), "{error}");
+            assert!(!error.contains("s elapsed"), "{error}");
+            assert_eq!(
+                error.lines().last(),
+                String::from_utf8_lossy(&baseline.stderr).lines().last(),
+                "{command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn quiet_short_flag_accepts_shorthand_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = fixture("generated_unit_cube.f3d");
+    let output = dir.path().join("quiet.sc");
+    let out = dutchman(&[
+        "-q",
+        &input,
+        output.to_str().unwrap(),
+        "--no-verify",
+        "--json",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty());
+    assert_eq!(json_of(&out)["ok"], true);
 }
