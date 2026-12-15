@@ -57,8 +57,14 @@ mod tests {
     #[test]
     fn header_names_all_three_versions() {
         let line = header(&json!({"solidcraft": {"target": "0.53"}}));
-        assert!(line.contains(&format!("Dutchman {}", crate::BUILD_VERSION)), "{line}");
-        assert!(line.contains(&format!("cadmpeg {}", crate::anon::CADMPEG_VERSION)), "{line}");
+        assert!(
+            line.contains(&format!("Dutchman {}", crate::BUILD_VERSION)),
+            "{line}"
+        );
+        assert!(
+            line.contains(&format!("cadmpeg {}", crate::anon::CADMPEG_VERSION)),
+            "{line}"
+        );
         assert!(line.contains("SolidCraft target 0.53"), "{line}");
     }
     #[test]
