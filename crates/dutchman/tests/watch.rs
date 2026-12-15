@@ -48,6 +48,8 @@ struct Drained {
     child: std::process::Child,
     stdout: Option<std::thread::JoinHandle<Vec<u8>>>,
     stderr: Option<std::thread::JoinHandle<Vec<u8>>>,
+    /// Stdout so far, for waiting on an event line before stopping the service.
+    seen: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
 }
 
 impl Drained {
@@ -59,20 +61,42 @@ impl Drained {
             .stderr(Stdio::piped())
             .spawn()
             .unwrap();
-        fn read(mut pipe: impl Read + Send + 'static) -> std::thread::JoinHandle<Vec<u8>> {
+        fn read(
+            mut pipe: impl Read + Send + 'static,
+            seen: std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+        ) -> std::thread::JoinHandle<Vec<u8>> {
             std::thread::spawn(move || {
                 let mut bytes = Vec::new();
-                pipe.read_to_end(&mut bytes).unwrap();
+                let mut chunk = [0u8; 4096];
+                loop {
+                    let n = pipe.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    bytes.extend_from_slice(&chunk[..n]);
+                    seen.lock().unwrap().extend_from_slice(&chunk[..n]);
+                }
                 bytes
             })
         }
-        let stdout = read(child.stdout.take().unwrap());
-        let stderr = read(child.stderr.take().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let stdout = read(child.stdout.take().unwrap(), seen.clone());
+        let stderr = read(child.stderr.take().unwrap(), Default::default());
         Drained {
             child,
             stdout: Some(stdout),
             stderr: Some(stderr),
+            seen,
         }
+    }
+
+    /// How many stdout lines so far contain `text`.
+    fn stdout_lines_with(&self, text: &str) -> usize {
+        let seen = self.seen.lock().unwrap();
+        String::from_utf8_lossy(&seen)
+            .lines()
+            .filter(|line| line.contains(text))
+            .count()
     }
 
     /// Waits for the service to end and returns everything it wrote.
@@ -557,9 +581,15 @@ fn inbox_polling_waits_for_size_changes_and_handles_rename_and_deletion() {
         out.join("growing.report.json").exists()
             && out.join("pièce 日本語 with spaces.report.json").exists()
     });
+    // The report file can appear before its event line reaches stdout; on Windows a kill
+    // right then loses the line. Wait for both events before stopping the service.
+    let announced = wait_until(FILE_WAIT, || {
+        service.stdout_lines_with("\"event\":\"converted\"") >= 2
+    });
     service.child.kill().unwrap();
     let result = service.output();
     assert!(finished, "{}", String::from_utf8_lossy(&result.stderr));
+    assert!(announced, "{}", String::from_utf8_lossy(&result.stderr));
     let lines = events(&result);
     assert_eq!(lines.len(), 2, "{lines:?}");
     for path in ["growing.scad", name] {
