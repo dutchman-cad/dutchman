@@ -956,7 +956,7 @@ fn plan_with_zip_detection(
                 problems.push(report::failure(
                     report::CONVERT,
                     report::input(&path),
-                    &format!("over Dutchman's limit of {max_files} files in one run"),
+                    &format!("over Dutchman's limit of {max_files} files in one run; split the inputs into separate folders of at most {max_files} files and run each folder separately"),
                 ));
                 continue;
             }
@@ -1985,6 +1985,39 @@ fn make_folder(job: &Job) -> Option<Value> {
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folder_batch_reports_files_beyond_the_documented_cap() {
+        // Empty synthetic STEP placeholders exercise planning without decoding CAD data.
+        let dir = tempfile::tempdir().unwrap();
+        let inputs = dir.path().join("inputs");
+        std::fs::create_dir(&inputs).unwrap();
+        for index in 0..MAX_FILES {
+            std::fs::write(inputs.join(format!("part-{index:05}.step")), []).unwrap();
+        }
+        let out = dir.path().join("out");
+        let planned = plan(std::slice::from_ref(&inputs), &out);
+        assert_eq!(planned.jobs.len(), MAX_FILES);
+        assert!(planned.problems.is_empty());
+        assert_eq!(planned.skipped, 0);
+        let accepted = input_names(&planned.jobs);
+
+        for index in MAX_FILES..MAX_FILES + 2 {
+            std::fs::write(inputs.join(format!("part-{index:05}.step")), []).unwrap();
+        }
+        let planned = plan(&[inputs], &out);
+        assert_eq!(planned.jobs.len(), MAX_FILES);
+        assert_eq!(input_names(&planned.jobs), accepted);
+        assert_eq!(planned.skipped, 0);
+        assert_eq!(planned.problems.len(), 2);
+        for problem in &planned.problems {
+            assert_eq!(problem["ok"], false);
+            assert_eq!(
+                problem["error"]["message"],
+                "over Dutchman's limit of 10000 files in one run; split the inputs into separate folders of at most 10000 files and run each folder separately"
+            );
+        }
+    }
 
     fn named_job(name: &str) -> Job {
         Job {
