@@ -488,9 +488,9 @@ impl Md {
         let text = if text.contains(['{', '}', '_'])
             || text.contains("::")
             || text.contains("0x")
-            || text.split_whitespace().any(|word| {
-                word.len() > 40 || word.chars().filter(|c| *c == '-').count() >= 4
-            })
+            || text
+                .split_whitespace()
+                .any(|word| word.len() > 40 || word.chars().filter(|c| *c == '-').count() >= 4)
         {
             "Technical details are in the private conversion report."
         } else {
