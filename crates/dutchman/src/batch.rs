@@ -601,7 +601,7 @@ pub fn text(report: &Value, verbose: bool) -> String {
     if cut {
         out.push_str(&format!("({})\n", report::CUT_NOTE));
     }
-    out
+    crate::human_paths::text(&out)
 }
 
 fn revision_skip_text(report: &Value) -> String {
@@ -652,7 +652,7 @@ pub fn full_log(report: &Value) -> String {
         count("failed"),
         count("skipped")
     ));
-    out
+    crate::human_paths::text(&out)
 }
 
 /// One file's line of the text reports: what it became, or why it failed.
@@ -670,10 +670,11 @@ pub fn line(result: &Value) -> String {
         Some(note) => format!("{base}\n           {note}"),
         None => base,
     };
-    match result.get("note").and_then(Value::as_str) {
+    let text = match result.get("note").and_then(Value::as_str) {
         Some(note) => format!("{base}\n           {note}"),
         None => base,
-    }
+    };
+    crate::human_paths::text(&text)
 }
 
 fn line_of(result: &Value) -> String {

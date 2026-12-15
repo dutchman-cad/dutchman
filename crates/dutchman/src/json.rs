@@ -620,7 +620,7 @@ pub fn full_log(report: &Value, line: &str) -> String {
             out.push_str(&format!("  {line}\n"));
         }
     }
-    out
+    crate::human_paths::text(&out)
 }
 
 /// What the text reports say once when they cut a note short.
