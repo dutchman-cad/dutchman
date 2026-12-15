@@ -1710,5 +1710,6 @@ rebuilt history are not labeled perfect; their detailed result cards remain avai
 When checking a conversion or running `doctor`, a SolidCraft CLI below 0.18.2 or
 above the newest supported minor produces an advisory with the full discovered
 version, supported range, and recovery steps. Install a supported SolidCraft for
-an older CLI; for a newer CLI, update Dutchman or choose a supported CLI.
+an older CLI. Designs still open in a newer SolidCraft; if a check fails there, update
+Dutchman or choose a supported CLI.
 The advisory does not change the selected output target or block a newer CLI.
