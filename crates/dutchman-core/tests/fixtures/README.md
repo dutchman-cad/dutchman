@@ -528,3 +528,8 @@ The incomplete STEP tests in `tests/decode.rs` generate
 `cadmpeg_ir::examples::unit_cube()` through cadmpeg's STEP AP214 encoder entirely
 in memory. They cut the resulting text halfway through DATA or immediately
 before `END-ISO-10303-21;`; no fixture file or external design is used.
+
+The DXF in `synthetic_dxf_report_explains_that_reading_sheets_is_not_supported_yet`
+(`crates/dutchman/tests/drawings.rs`) is authored in code from generic DXF group
+pairs: a line, an arc, a circle, a text note, and a block definition. It uses no
+external design.
