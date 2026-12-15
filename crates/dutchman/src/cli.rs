@@ -2287,6 +2287,26 @@ mod output_tests {
     use super::*;
 
     #[test]
+    fn thread_boundaries_parse_on_all_conversion_commands() {
+        let huge = usize::MAX.to_string();
+        let overflow = format!("{huge}0");
+        for command in ["convert", "convert-all", "watch"] {
+            let base = match command {
+                "convert" => vec!["dutchman", command, "in.f3d", "out.sc"],
+                _ => vec!["dutchman", command, "input", "--out-dir", "output"],
+            };
+            for value in ["0", "1", huge.as_str()] {
+                let args = base.iter().copied().chain(["--threads", value]);
+                assert!(Cli::try_parse_from(args).is_ok(), "{command}: {value}");
+            }
+            for value in ["many", "1.5", "-1", overflow.as_str()] {
+                let args = base.iter().copied().chain(["--threads", value]);
+                assert!(Cli::try_parse_from(args).is_err(), "{command}: {value}");
+            }
+        }
+    }
+
+    #[test]
     fn from_solidcraft_parses_one_design_path() {
         let cli =
             Cli::try_parse_from(["dutchman", "from-solidcraft", "design with spaces.sc"]).unwrap();

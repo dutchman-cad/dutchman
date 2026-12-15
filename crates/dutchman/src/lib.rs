@@ -190,7 +190,7 @@ pub struct ConvertOptions {
     /// Part positions: smart, last-shown, or first-placed.
     #[arg(long, value_name = "MODE", default_value_t = dutchman_core::PartPositions::Smart)]
     pub part_positions: dutchman_core::PartPositions,
-    /// Maximum assembly part workers (0: automatic, at most two; 1: serial), capped by free memory.
+    /// Maximum assembly part workers (0: automatic, at most two; 1: serial), capped by available CPU cores and free memory.
     #[arg(long, value_name = "N", default_value_t = 0)]
     pub threads: usize,
     /// Append an anonymous live diagnostic log, including progress while a conversion runs.
