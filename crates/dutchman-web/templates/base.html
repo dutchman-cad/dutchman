@@ -71,6 +71,10 @@
   td { padding: 4px 8px 4px 0; vertical-align: top; border-top: 1px solid var(--hairline); }
   td:first-child { white-space: nowrap; font-weight: 600; }
   footer { color: var(--tide); font-size: 12px; margin-top: 36px; }
+  @media print {
+    button, input, select, textarea, a.button, .download, .summary a { display: none !important; }
+    tr { break-inside: avoid; page-break-inside: avoid; }
+  }
 </style>
 </head>
 <body>
