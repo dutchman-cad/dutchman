@@ -448,9 +448,12 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
     let binder = parameters::Binder::new(&design);
     for id in &plan.order.members {
         let geometry_free = plan.features.get(id).is_some_and(|feature| {
-            feature.pointer("/definition/operation/kind").and_then(Value::as_str)
+            feature
+                .pointer("/definition/operation/kind")
+                .and_then(Value::as_str)
                 == Some("native")
-                && feature.pointer("/definition/operation/value/kind")
+                && feature
+                    .pointer("/definition/operation/value/kind")
                     .and_then(Value::as_str)
                     .is_some_and(|kind| kind.starts_with("sldprt:") && kind != "sldprt:tree_node")
                 && unsupported_envelope(feature).is_none()
@@ -462,9 +465,8 @@ fn project_design(ir: &CadIr, design: &Value, report: &mut Report) -> Option<(Va
                             contains_reference(record.get(key).unwrap_or(&Value::Null), id)
                         })
                 })
-                && !json::rows(&plan.design, "sketches").any(|sketch| {
-                    text(sketch, "owner") == Some(id.as_str())
-                })
+                && !json::rows(&plan.design, "sketches")
+                    .any(|sketch| text(sketch, "owner") == Some(id.as_str()))
                 && outputs_index.unchanged(id)
         });
         if geometry_free {

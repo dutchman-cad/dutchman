@@ -3177,13 +3177,23 @@ fn sheet_metal_side_roots_keep_the_main_timeline() {
 
 #[test]
 fn geometry_free_native_requires_equal_stored_states_and_no_consumers() {
-    for case in ["equal", "different", "missing", "consumer", "stale", "duplicate"] {
+    for case in [
+        "equal",
+        "different",
+        "missing",
+        "consumer",
+        "stale",
+        "duplicate",
+    ] {
         let mut later = feature(2, "Later", native("test:tree_node"));
         if case == "consumer" {
             later["driven_by"] = json!({"kind":"feature","value":feature_id(1)});
         }
         let ir = design_only(
-            vec![feature(1, "Editable display name", native("sldprt:unknown")), later],
+            vec![
+                feature(1, "Editable display name", native("sldprt:unknown")),
+                later,
+            ],
             vec![],
             None,
         );
@@ -3221,13 +3231,18 @@ fn geometry_free_native_requires_equal_stored_states_and_no_consumers() {
             assert_eq!(projected.unprojected, 0);
             assert_eq!(rows["features"][0]["id"], feature_id(2));
             assert!(report.losses().iter().any(|loss| {
-                loss.detail.contains("left out because it makes no solid geometry")
+                loss.detail
+                    .contains("left out because it makes no solid geometry")
             }));
         } else {
             assert_eq!(projected.unprojected, 1, "{case}");
-            assert!(report.losses().iter().any(|loss| {
-                loss.detail.contains("the source states only its own kind")
-            }), "{case}");
+            assert!(
+                report
+                    .losses()
+                    .iter()
+                    .any(|loss| { loss.detail.contains("the source states only its own kind") }),
+                "{case}"
+            );
         }
     }
 }
