@@ -502,3 +502,8 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The written reproduction-kit privacy test in `crates/dutchman/src/repro/tests.rs` uses
+`seam_model`, built from `generated_unit_cube.f3d` with synthetic repeated bodies,
+private-name sentinels, and a generated periodic NURBS use-curve. All names, paths,
+and dimensions are invented in code; no additional native file is stored.
