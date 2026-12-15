@@ -22,6 +22,9 @@ struct Args {
     /// The address and port to listen on. 0.0.0.0 listens on every network.
     #[arg(long, env = "DUTCHMAN_WEB_LISTEN", default_value = "127.0.0.1:8080")]
     listen: SocketAddr,
+    /// The port to listen on, overriding the port in --listen.
+    #[arg(long)]
+    port: Option<u16>,
     /// The folder uploads and designs are kept in while their job is kept (default: a
     /// `dutchman-web` folder in the system's temporary folder).
     #[arg(long, env = "DUTCHMAN_WEB_DATA", value_name = "DIR")]
@@ -204,7 +207,11 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    match runtime.block_on(serve(args.listen, config)) {
+    let mut listen = args.listen;
+    if let Some(port) = args.port {
+        listen.set_port(port);
+    }
+    match runtime.block_on(serve(listen, config)) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("dutchman-web: {err}");
@@ -215,7 +222,15 @@ pub fn run(args: Vec<std::ffi::OsString>) -> ExitCode {
 
 async fn serve(listen: SocketAddr, config: Config) -> std::io::Result<()> {
     let listener = tokio::net::TcpListener::bind(listen).await.map_err(|err| {
-        std::io::Error::new(err.kind(), format!("cannot listen on {listen}: {err}"))
+        let message = if err.kind() == std::io::ErrorKind::AddrInUse {
+            format!(
+                "cannot listen on {listen}: another program uses port {}; choose another port with --port <PORT>",
+                listen.port()
+            )
+        } else {
+            format!("cannot listen on {listen}: {err}")
+        };
+        std::io::Error::new(err.kind(), message)
     })?;
     if config.login.is_none() && !listen.ip().is_loopback() {
         eprintln!(

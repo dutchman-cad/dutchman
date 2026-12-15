@@ -62,11 +62,17 @@ the original geometry and report the required version.
 
 ## Settings
 
+If another program uses the selected port, startup exits with code 1 and names the port.
+Choose a different port with `dutchman web --port 8081` (combined executable) or
+`dutchman-web --port 8081` (standalone executable). Other startup failures also exit
+with code 1; command-line argument errors exit with code 2.
+
 Each setting is an option, or the environment variable beside it. `dutchman-web --help` lists
 them.
 
 | Option | Environment | Default | What it sets |
 |---|---|---|---|
+| `--port` | none | port from `--listen` | Override the port while keeping the listen address |
 | `--listen` | `DUTCHMAN_WEB_LISTEN` | `127.0.0.1:8080` (`0.0.0.0:8080` in the Docker image) | The address and port to listen on |
 | | `DUTCHMAN_WEB_PASSWORD` | none | Ask every browser for a user name and password. Environment only, so it never shows in a process listing |
 | `--user` | `DUTCHMAN_WEB_USER` | `dutchman` | The user name asked for with the password |
