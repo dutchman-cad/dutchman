@@ -20,7 +20,7 @@ or saved report. Nothing is sent without asking. See [desktop usage](desktop.md#
 ## Look into a conversion that went wrong: investigate
 
 ```sh
-dutchman investigate design.f3d [--out FOLDER] [--report FILE] [--no-compare] [--yes | --no-send] [--json]
+dutchman investigate design.f3d --out findings --report design.report.json --no-compare --no-send --json
 ```
 
 One command for the AI a user asks for help. It reads the report the desktop app saved beside
@@ -155,7 +155,7 @@ or remove otherwise retainable history. `--no-memory-check` forces the requested
 ## Find what breaks in a large file: diagnose
 
 ```sh
-dutchman diagnose big.f3z --out findings [--time-limit 5m] [--memory-limit 16] [--json]
+dutchman diagnose big.f3z --out findings --time-limit 5m --memory-limit 16 --json
 ```
 
 Reads the design once, converts each part on its own under a time and memory limit, and
@@ -166,7 +166,7 @@ share; the key is not. `dutchman convert big.f3z --part N` then converts one par
 [Find what breaks in a large private file](diagnose.md).
 
 ```sh
-dutchman diagnose --narrow big.f3z --out findings [--step-time-limit 2h]
+dutchman diagnose --narrow big.f3z --out findings --step-time-limit 2h
 dutchman diagnose --same-failure small.f3d --out findings
 dutchman diagnose --make-report small.f3d --out findings
 ```
@@ -498,8 +498,8 @@ in place.
 ## Keep designs up to date: sync
 
 ```sh
-dutchman sync FOLDER [--json] [--no-verify] [--timeout SECONDS]
-dutchman sync FOLDER --watch [--interval SECONDS] [--settle SECONDS]
+dutchman sync converted --json --no-verify --timeout 900
+dutchman sync converted --watch --interval 5 --settle 10
 ```
 
 Finds every link record under `FOLDER`, compares its source's SHA-256 with the record, and

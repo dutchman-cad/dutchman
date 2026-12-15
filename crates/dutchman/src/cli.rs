@@ -2840,3 +2840,97 @@ mod integration_exit_contract {
         assert!(value["formats"].is_array());
     }
 }
+
+#[cfg(test)]
+mod documented_examples_tests {
+    use super::*;
+
+    // Examples are standalone command lines. Inline command names in prose are references,
+    // not complete invocations (for example, `dutchman diagnose` needs an input).
+    fn examples(text: &str) -> impl Iterator<Item = &str> {
+        text.lines()
+            .map(str::trim)
+            .filter(|line| line.starts_with("dutchman "))
+    }
+
+    fn check_example(example: &str) {
+        let mut args: Vec<OsString> = example.split_whitespace().map(OsString::from).collect();
+        // Mirror the CLI's syntactic shortcuts without looking for files or installed tools.
+        solidcraft_version_alias(&mut args);
+        json_after_command(&mut args);
+        let name = args.get(1).unwrap().to_str().unwrap();
+        if !name.starts_with('-')
+            && name != "help"
+            && !Cli::command()
+                .get_subcommands()
+                .any(|command| command.get_name() == name)
+            && Path::new(name).extension().is_some()
+        {
+            args.insert(1, "convert".into());
+        }
+        match Cli::try_parse_from(args) {
+            Ok(cli) => assert!(
+                !matches!(cli.command, Command::External(_)),
+                "example fell through to an external command: {example}"
+            ),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+                ) => {}
+            Err(error) => panic!("example does not parse: {example}\n{error}"),
+        }
+    }
+
+    fn check_help(command: &mut clap::Command) -> usize {
+        let mut count = 0;
+        for help in [command.render_help(), command.render_long_help()] {
+            for example in examples(&help.to_string()) {
+                check_example(example);
+                count += 1;
+            }
+        }
+        for child in command.get_subcommands_mut() {
+            count += check_help(child);
+        }
+        count
+    }
+
+    #[test]
+    fn documented_examples_parse() {
+        assert!(
+            check_help(&mut Cli::command()) >= 3,
+            "missing help examples"
+        );
+        let mut fence = None;
+        let mut count = 0;
+        for line in include_str!("../../../docs/command-line.md").lines() {
+            if line.starts_with("```") {
+                fence = match fence {
+                    Some(_) => None,
+                    None => Some(matches!(line, "```sh" | "```shell" | "```bash" | "```")),
+                };
+                continue;
+            }
+            if fence == Some(true) {
+                for example in examples(line) {
+                    check_example(example);
+                    count += 1;
+                }
+            }
+        }
+        assert!(count >= 10, "missing command-line page examples");
+    }
+
+    #[test]
+    #[should_panic(expected = "example does not parse")]
+    fn removed_example_option_fails() {
+        check_example("dutchman convert part.f3d --removed-example-option");
+    }
+
+    #[test]
+    #[should_panic(expected = "external command")]
+    fn removed_example_command_fails() {
+        check_example("dutchman removed-example-command");
+    }
+}
