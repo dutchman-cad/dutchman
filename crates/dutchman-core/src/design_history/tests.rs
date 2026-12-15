@@ -468,6 +468,40 @@ fn revolves_state_a_full_and_a_partial_turn() {
 }
 
 #[test]
+fn each_readers_full_turn_projects_as_the_same_revolve() {
+    let turn = json!({"kind": "amount", "value": lit(json!(std::f64::consts::TAU))});
+    let all = json!({"kind": "through_all"});
+    for (reader, end) in [
+        ("fusion", &turn),
+        ("inventor", &turn),
+        ("onshape", &all),
+        // CADIR also permits this form from the first two readers.
+        ("fusion", &all),
+        ("inventor", &all),
+    ] {
+        let span = json!({"kind": "between", "start": {"kind": "at_origin"}, "end": end});
+        let mut ring = revolve(1, span);
+        ring["value"]["source_settings"] =
+            json!({format!("{reader}:synthetic"): {"kind": "bool", "value": lit(json!(true))}});
+        let mut ir = design_only(
+            vec![feature(1, "Ring", ring)],
+            vec![square_sketch(1, 1)],
+            None,
+        );
+        project(&mut ir, &mut Report::default()).unwrap();
+        let rows = rows(&ir);
+        let construction = &operation(&rows[1])["value"]["construction"];
+        assert_eq!(construction["kind"], "resolved", "{reader} {end}");
+        assert_eq!(
+            construction["value"]["extent"],
+            json!({"kind": "one_sided",
+                "termination": {"kind": "angle", "angle": std::f64::consts::TAU}}),
+            "{reader} {end}"
+        );
+    }
+}
+
+#[test]
 fn a_suppressed_feature_stays_suppressed() {
     let mut suppressed = feature(1, "Block", extrude(1, Some(blind(5.0)), new_body()));
     suppressed["suppressed"] = lit(json!(true));
