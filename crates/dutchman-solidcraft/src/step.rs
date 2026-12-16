@@ -689,6 +689,8 @@ mod tests {
                 (wire["geometry"][key].as_array_mut(), values.as_array())
             {
                 target.extend(extra.iter().cloned());
+                // cadmpeg requires every arena in id order.
+                target.sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
             }
         }
         model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
@@ -857,11 +859,22 @@ mod tests {
         }
         let losses: Vec<cadmpeg_ir::report::loss::LossNote> =
             serde_json::from_value(losses).unwrap();
+        let cavity = model
+            .ir
+            .geometry
+            .regions
+            .iter()
+            .find(|region| {
+                region
+                    .stated_shells()
+                    .any(|shell| shell.as_str() == "f3d:brep:shell#999999")
+            })
+            .unwrap()
+            .body
+            .to_string();
         assert_eq!(
             void_bodies(&model.ir, &losses),
-            [model.ir.geometry.bodies[0].id.to_string()]
-                .into_iter()
-                .collect()
+            [cavity].into_iter().collect()
         );
     }
 

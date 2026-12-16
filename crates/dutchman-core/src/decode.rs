@@ -1828,24 +1828,52 @@ pub fn body_owners(
             }
         }
     }
-    let mut owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    let mut budget = 1_000_000usize;
-    for body in &ir.geometry.bodies {
-        let mut pending = vec![body.id.to_string()];
-        let mut visited = BTreeSet::new();
-        while let Some(id) = pending.pop() {
-            if !visited.insert(id.clone()) {
-                continue;
+    // Topology refers upwards (face to shell, shell to region, region to body), so a record
+    // belongs to the bodies its references reach. Carriers (surfaces, curves, edges, vertices,
+    // points) reach no body; they belong to the bodies of the records that use them.
+    let mut owners: BTreeMap<String, BTreeSet<String>> = ir
+        .geometry
+        .bodies
+        .iter()
+        .map(|body| (body.id.to_string(), BTreeSet::from([body.id.to_string()])))
+        .collect();
+    let mut budget = 20_000_000usize;
+    let mut spread = |owners: &mut BTreeMap<String, BTreeSet<String>>,
+                      reached: Option<&BTreeSet<String>>|
+     -> Option<bool> {
+        let mut changed = false;
+        for (id, refs) in &edges {
+            for target in refs.iter().filter(|target| edges.contains_key(*target)) {
+                budget = budget.checked_sub(1)?;
+                let (from, to) = match reached {
+                    // Downwards: only into records that reach no body themselves.
+                    Some(reached) if reached.contains(target) => continue,
+                    Some(_) => (id, target),
+                    None => (target, id),
+                };
+                let Some(bodies) = owners.get(from).cloned() else {
+                    continue;
+                };
+                let entry = owners.entry(to.clone()).or_default();
+                let before = entry.len();
+                entry.extend(bodies);
+                changed |= entry.len() != before;
             }
-            budget = budget.checked_sub(1)?;
-            owners
-                .entry(id.clone())
-                .or_default()
-                .insert(body.id.to_string());
-            if let Some(refs) = edges.get(&id) {
-                budget = budget.checked_sub(refs.len())?;
-                pending.extend(refs.iter().filter(|id| edges.contains_key(*id)).cloned());
-            }
+        }
+        Some(changed)
+    };
+    let mut rounds = 0usize;
+    while spread(&mut owners, None)? {
+        rounds += 1;
+        if rounds > 64 {
+            return None;
+        }
+    }
+    let reached: BTreeSet<String> = owners.keys().cloned().collect();
+    while spread(&mut owners, Some(&reached))? {
+        rounds += 1;
+        if rounds > 128 {
+            return None;
         }
     }
     Some(owners)
@@ -2772,39 +2800,30 @@ mod tests {
                 .unwrap()
                 .extend(rows.as_array().unwrap().clone());
         }
+        // cadmpeg requires every arena in id order.
+        for rows in wire.as_object_mut().unwrap().values_mut() {
+            rows.as_array_mut()
+                .unwrap()
+                .sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
+        }
         ir.geometry = serde_json::from_value(wire).unwrap();
         ir
     }
 
+    // Point one face of body `at` at a surface that does not exist; the check names the face.
     fn break_body(ir: &mut cadmpeg_ir::CadIr, at: usize) {
-        // Replace a topology reference, keeping enum tags and scalar fields intact.
-        let geometry = serde_json::to_value(&ir.geometry).unwrap();
-        let ids: Vec<String> = geometry
-            .as_object()
-            .unwrap()
-            .iter()
-            .filter(|(arena, _)| arena.as_str() != "bodies")
-            .flat_map(|(_, rows)| rows.as_array().unwrap())
-            .map(|row| row["id"].as_str().unwrap().to_owned())
-            .collect();
-        let mut wire = serde_json::to_value(&ir.geometry.bodies[at]).unwrap();
-        fn break_reference(value: &mut serde_json::Value, ids: &[String]) -> bool {
-            match value {
-                serde_json::Value::String(id) if ids.contains(id) => {
-                    id.push_str("-missing");
-                    true
-                }
-                serde_json::Value::Array(values) => {
-                    values.iter_mut().any(|v| break_reference(v, ids))
-                }
-                serde_json::Value::Object(values) => {
-                    values.values_mut().any(|v| break_reference(v, ids))
-                }
-                _ => false,
-            }
-        }
-        assert!(break_reference(&mut wire, &ids));
-        ir.geometry.bodies[at] = serde_json::from_value(wire).unwrap();
+        let owners = body_owners(ir).unwrap();
+        let body = ir.geometry.bodies[at].id.to_string();
+        let face = ir
+            .geometry
+            .faces
+            .iter_mut()
+            .find(|face| owners[face.id.as_str()].contains(&body))
+            .unwrap();
+        let mut wire = serde_json::to_value(&*face).unwrap();
+        let missing = format!("{}-missing", wire["surface"].as_str().unwrap());
+        wire["surface"] = serde_json::json!(missing);
+        *face = serde_json::from_value(wire).unwrap();
     }
 
     #[test]
@@ -2883,11 +2902,11 @@ mod tests {
             .unwrap()
             .push(serde_json::json!({
                 "id":"test:product:definition#root", "storage":{"kind":"file"},
-                "occurrences":["test:occurrence#good", "test:occurrence#partial"]
+                "occurrences":["test:model:occurrence#good", "test:model:occurrence#partial"]
             }));
         wire["model"]["occurrences"] = serde_json::json!([
-            {"id":"test:occurrence#good", "prototype":"test:product:definition#good", "transform":[[1.,0.,0.,12.],[0.,1.,0.,3.],[0.,0.,1.,5.]]},
-            {"id":"test:occurrence#partial", "prototype":"test:product:definition#partial", "transform":[[1.,0.,0.,27.],[0.,1.,0.,7.],[0.,0.,1.,2.]]}
+            {"id":"test:model:occurrence#good", "prototype":"test:product:definition#good", "transform":[[1.,0.,0.,12.],[0.,1.,0.,3.],[0.,0.,1.,5.]]},
+            {"id":"test:model:occurrence#partial", "prototype":"test:product:definition#partial", "transform":[[1.,0.,0.,27.],[0.,1.,0.,7.],[0.,0.,1.,2.]]}
         ]);
         ir = crate::test_products::read(&wire);
         assert_eq!(ir.model.occurrences.len(), 2);
