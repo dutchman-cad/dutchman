@@ -494,8 +494,6 @@ fn resolved_blend_state(ir: &cadmpeg_ir::CadIr, design: &Value, id: &str) -> Opt
 #[allow(clippy::unwrap_used, clippy::indexing_slicing)]
 mod tests {
     use super::*;
-    use crate::{Format, Report};
-    use std::path::Path;
     #[test]
     fn unranged_lines_require_two_distinct_endpoints_on_the_carrier() {
         let carrier = json!({"kind":"line","origin":{"x":1.,"y":2.,"z":3.},"direction":{"x":0.,"y":0.,"z":1.}});
