@@ -569,34 +569,6 @@ fn convert_json_reports_what_was_written() {
 }
 
 #[test]
-fn missing_openscad_include_or_use_writes_no_output() {
-    let dir = tempfile::tempdir().unwrap();
-    for directive in ["include", "use"] {
-        let input = dir.path().join("main.scad");
-        let output = dir.path().join("design.sc");
-        std::fs::write(
-            &input,
-            format!("// Synthetic missing dependency.\n\n{directive} <missing.scad>\ncube(2);\n"),
-        )
-        .unwrap();
-        let out = dutchman(&[
-            "convert",
-            "--no-verify",
-            input.to_str().unwrap(),
-            output.to_str().unwrap(),
-        ]);
-        let message = String::from_utf8_lossy(&out.stderr);
-        assert!(!out.status.success(), "{message}");
-        assert!(message.contains("missing.scad"), "{message}");
-        assert!(message.contains("line 3,"), "{message}");
-        assert!(
-            !output.exists(),
-            "a failed conversion must not write a design"
-        );
-    }
-}
-
-#[test]
 fn convert_writes_an_openscad_script_as_parameters_and_features() {
     let output = scratch("openscad.sc");
     let out = dutchman(&[

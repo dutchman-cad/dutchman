@@ -80,7 +80,7 @@ Each of these is a named loss in the report (`code` in `dutchman convert --json`
 
 | Code | Level | Meaning |
 |---|---|---|
-| `openscad/library-missing` | Degraded | An included file cannot be used as text, so it was not read. |
+| `openscad/library-missing` | Degraded | An `include` or `use` file is not in the script's folder (a library such as MCAD or BOSL2). The modules it defines are left out. |
 | `openscad/include-refused` | Degraded | An include path is absolute, uses `..`, or is a link out of the script's folder, so it was not read. |
 | `openscad/<construct>` | Degraded | The reader does not evaluate the construct (`hull`, `minkowski`, `offset`, `text`, `surface`, `import`, an unknown module). |
 | `openscad/unsupported-kept` | Degraded | The solids inside such a construct are kept as they are, without the construct applied. |
@@ -105,10 +105,6 @@ Each of these is a named loss in the report (`code` in `dutchman convert --json`
 An `intersection` whose parts do not overlap leaves nothing, and SolidCraft reports that feature as an error in the written design.
 
 `echo` and `assert` messages appear as Info notes. A failed `assert` stops the conversion.
-
-A missing `include` or `use` file stops conversion before any design is written. The error
-names the file and the line that requests it. Copy the file into the script's folder tree
-(for example, restore the named MCAD or BOSL2 library path), and try again.
 
 ## Limits
 
