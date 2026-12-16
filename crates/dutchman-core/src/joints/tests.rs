@@ -369,3 +369,29 @@ fn exporting_an_unsuppressed_placement_keeps_the_scopes_grounding() {
     // The strict rollout reader still requires explicit suppression evidence.
     assert_eq!(read(&view, "assembly").source, Source::Declined);
 }
+
+#[test]
+fn rigid_group_keeps_a_stated_nested_member_pose() {
+    let at = |x: f64| json!([[1., 0., 0., x], [0., 1., 0., 0.], [0., 0., 1., 0.]]);
+    let step = |id: &str| json!({"occurrence":{"kind":"occurrence","value":id}});
+    let mut group = feature("group", joint(json!({"kind":"rigid"})));
+    group["definition"]["operation"] = json!({"kind":"rigid_group","value":{
+        "members":[[step("anchor")],[step("link"),step("holder"),step("child")]]}});
+    let mut wire = document(vec![group]);
+    wire["model"]["occurrences"] = json!([
+        {"id":"anchor","transform":at(7.)},
+        {"id":"link","transform":at(40.)},
+        {"id":"holder","transform":at(13.)},
+        {"id":"child","transform":at(9.)}
+    ]);
+    let result = read_for_export(&ReadView::from_test_document(wire), "assembly");
+    assert_eq!(result.source, Source::Design);
+    assert_eq!(result.rows.len(), 1);
+    let connectors = &result.rows[0]["operands"]["value"]["connectors"];
+    assert_eq!(connectors[0]["frame"], at(-7.));
+    assert_eq!(connectors[1]["frame"], at(-62.));
+    assert_eq!(
+        connectors[1]["operand"]["container"]["occurrence_path"],
+        json!(["holder", "child"])
+    );
+}
