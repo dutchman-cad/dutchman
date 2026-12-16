@@ -1201,6 +1201,14 @@ impl Report {
                 None => message,
             });
         }
+        // Replay only proves the retained bodies, not omitted geometry.
+        if self.losses.iter().any(|loss| {
+            loss.code.as_deref() == Some("body.check-failed") && loss.severity == Severity::Dropped
+        }) {
+            outcome.check = Check::Partial(
+                "one or more bodies failed the model check and were left out; see body.check-failed losses".into(),
+            );
+        }
         self.outcome = Some(outcome);
     }
 

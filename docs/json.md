@@ -2590,6 +2590,13 @@ The detail includes the codec’s refusal reason, even if the fallback also fail
 
 Doctor file summaries also include `solidcraft_notice`: a compatibility advisory string, or null when no advisory applies.
 
+The loss code `body.check-failed` has stage `project` and severity `dropped`.
+Its subject names the omitted body (its CADIR identity if unnamed); its detail says
+`left out: <check> failed; not supported yet`. It is emitted once per omitted body,
+only after the retained model passes cadmpeg's checks. Multiple failed checks for one
+body are listed together. We mark the outcome check as partial even when the retained
+bodies pass replay verification. No report fields are added.
+
 Appearance mapping losses under `dutchman/appearance.other` also name omitted source
 appearance fields, including shader property keys, textures, and library/material
 identities. We retain a complete representable opaque PBR response and report

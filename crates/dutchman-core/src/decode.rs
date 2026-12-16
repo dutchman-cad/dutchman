@@ -2028,6 +2028,26 @@ fn validate_decoded_inner(
                 "candidate",
             );
         }
+        // Existing recipe recovery takes priority: never drop geometry from a design
+        // that already converted. A speculative recipe candidate cannot drop bodies.
+        if localize {
+            if let Some((candidate, losses)) =
+                recover_checked_bodies(ir, &validation.findings, policy, input_bytes)
+            {
+                *ir = candidate;
+                for (body, checks) in losses {
+                    report.saw(&body);
+                    report.push_coded_at(
+                        Stage::Project,
+                        Severity::Dropped,
+                        format!("body {body}"),
+                        "body.check-failed",
+                        format!("left out: {checks} failed; not supported yet"),
+                    );
+                }
+                return validate_decoded_inner(ir, depth, policy, input_bytes, report, false);
+            }
+        }
         let first = validation
             .findings
             .iter()
@@ -2049,6 +2069,122 @@ fn validate_decoded_inner(
     }
 
     Ok(())
+}
+
+/// Try only attributed failures, then check the entire retained document again.
+/// Bounds keep recovery work finite even for a document with many shared carriers.
+fn recover_checked_bodies(
+    ir: &cadmpeg_ir::CadIr,
+    findings: &[cadmpeg_ir::report::check::Finding],
+    policy: &DecodePolicy,
+    input_bytes: u64,
+) -> Option<(cadmpeg_ir::CadIr, Vec<(String, String)>)> {
+    use serde_json::Value;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    fn strings(value: &Value, out: &mut BTreeSet<String>) {
+        match value {
+            Value::String(text) => {
+                out.insert(text.clone());
+            }
+            Value::Array(values) => {
+                for value in values {
+                    strings(value, out);
+                }
+            }
+            Value::Object(values) => {
+                for (key, value) in values {
+                    if key != "id" {
+                        strings(value, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if ir.geometry.bodies.len() < 2 || ir.geometry.bodies.len() > 256 {
+        return None;
+    }
+    let geometry = serde_json::to_value(&ir.geometry).ok()?;
+    let mut edges = BTreeMap::new();
+    for rows in geometry.as_object()?.values() {
+        for row in rows.as_array()? {
+            let id = row.get("id")?.as_str()?;
+            let mut refs = BTreeSet::new();
+            strings(row, &mut refs);
+            // Duplicate identities cannot be attributed safely.
+            if edges.insert(id.to_owned(), refs).is_some() {
+                return None;
+            }
+        }
+    }
+    let mut owners: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    let mut budget = 1_000_000usize;
+    for body in &ir.geometry.bodies {
+        let mut pending = vec![body.id.to_string()];
+        let mut visited = BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if !visited.insert(id.clone()) {
+                continue;
+            }
+            budget = budget.checked_sub(1)?;
+            owners
+                .entry(id.clone())
+                .or_default()
+                .insert(body.id.to_string());
+            if let Some(refs) = edges.get(&id) {
+                pending.extend(refs.iter().filter(|id| edges.contains_key(*id)).cloned());
+            }
+        }
+    }
+    let mut failed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    for finding in findings
+        .iter()
+        .filter(|f| f.severity >= CadmpegSeverity::Error)
+    {
+        let bodies = owners.get(finding.entity.as_ref()?)?;
+        for body in bodies {
+            failed
+                .entry(body.clone())
+                .or_default()
+                .insert(finding.check.to_string());
+        }
+    }
+    if failed.is_empty() || failed.len() == ir.geometry.bodies.len() {
+        return None;
+    }
+    let mut candidate = ir.clone();
+    crate::ir_retain::retain_geometry(&mut candidate.geometry, &|id| {
+        owners
+            .get(id)
+            .is_none_or(|bodies| bodies.iter().any(|body| !failed.contains_key(body)))
+    });
+    for definition in &mut candidate.model.product_definitions {
+        definition
+            .bodies
+            .retain(|body| !failed.contains_key(body.as_str()));
+    }
+    let arena = DecodeArena::new();
+    let ctx = DecodeContext::for_loaded_input(&arena, policy, input_bytes).ok()?;
+    let validation = validate_neutral_for_decode(&ctx, &candidate).ok()?;
+    ctx.finish_session().ok()?;
+    if !validation.is_ok() {
+        return None;
+    }
+    let losses = ir
+        .geometry
+        .bodies
+        .iter()
+        .filter_map(|body| {
+            let checks = failed.get(body.id.as_str())?;
+            Some((
+                body.name.clone().unwrap_or_else(|| body.id.to_string()),
+                checks.iter().cloned().collect::<Vec<_>>().join(", "),
+            ))
+        })
+        .collect();
+    Some((candidate, losses))
 }
 
 /// Index selection identities and their consumers, not just `id` fields nested in recipes.
@@ -3073,6 +3209,159 @@ mod tests {
             .losses()
             .iter()
             .any(|loss| loss.code.as_deref() == Some(crate::report::HISTORY_LEFT_OUT)));
+    }
+
+    // Two independent copies of generic synthetic geometry, with disjoint identities.
+    fn two_checked_bodies() -> cadmpeg_ir::CadIr {
+        let mut ir = cube().ir;
+        geometry_only(&mut ir);
+        let mut wire = serde_json::to_value(&ir.geometry).unwrap();
+        let original = wire.clone();
+        let ids: Vec<String> = original
+            .as_object()
+            .unwrap()
+            .values()
+            .flat_map(|rows| rows.as_array().unwrap())
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect();
+        fn rename(value: &mut serde_json::Value, ids: &[String]) {
+            match value {
+                serde_json::Value::String(s) if ids.contains(s) => s.push_str("-second"),
+                serde_json::Value::Array(values) => {
+                    for value in values {
+                        rename(value, ids);
+                    }
+                }
+                serde_json::Value::Object(values) => {
+                    for value in values.values_mut() {
+                        rename(value, ids);
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut second = original;
+        rename(&mut second, &ids);
+        for (arena, rows) in second.as_object().unwrap() {
+            wire[arena]
+                .as_array_mut()
+                .unwrap()
+                .extend(rows.as_array().unwrap().clone());
+        }
+        ir.geometry = serde_json::from_value(wire).unwrap();
+        ir
+    }
+
+    fn break_body(ir: &mut cadmpeg_ir::CadIr, at: usize) {
+        // Replace a topology reference, keeping enum tags and scalar fields intact.
+        let geometry = serde_json::to_value(&ir.geometry).unwrap();
+        let ids: Vec<String> = geometry
+            .as_object()
+            .unwrap()
+            .iter()
+            .filter(|(arena, _)| arena.as_str() != "bodies")
+            .flat_map(|(_, rows)| rows.as_array().unwrap())
+            .map(|row| row["id"].as_str().unwrap().to_owned())
+            .collect();
+        let mut wire = serde_json::to_value(&ir.geometry.bodies[at]).unwrap();
+        fn break_reference(value: &mut serde_json::Value, ids: &[String]) -> bool {
+            match value {
+                serde_json::Value::String(id) if ids.contains(id) => {
+                    id.push_str("-missing");
+                    true
+                }
+                serde_json::Value::Array(values) => {
+                    values.iter_mut().any(|v| break_reference(v, ids))
+                }
+                serde_json::Value::Object(values) => {
+                    values.values_mut().any(|v| break_reference(v, ids))
+                }
+                _ => false,
+            }
+        }
+        assert!(break_reference(&mut wire, &ids));
+        ir.geometry.bodies[at] = serde_json::from_value(wire).unwrap();
+    }
+
+    #[test]
+    fn passing_checks_leave_the_document_unchanged() {
+        let mut ir = two_checked_bodies();
+        let before = serde_json::to_vec(&ir).unwrap();
+        let mut report = Report::default();
+        validate_decoded(&mut ir, DecodeDepth::Design, &policy(), 0, &mut report).unwrap();
+        assert_eq!(serde_json::to_vec(&ir).unwrap(), before);
+        assert!(report
+            .losses()
+            .iter()
+            .all(|loss| loss.code.as_deref() != Some("body.check-failed")));
+    }
+
+    #[test]
+    fn one_failed_body_keeps_the_other_and_reports_one_loss() {
+        let mut ir = two_checked_bodies();
+        break_body(&mut ir, 1);
+        let kept = serde_json::to_value(&ir.geometry.bodies[0]).unwrap();
+        let omitted = ir.geometry.bodies[1]
+            .name
+            .clone()
+            .unwrap_or_else(|| ir.geometry.bodies[1].id.to_string());
+        let mut report = Report::default();
+        validate_decoded(&mut ir, DecodeDepth::Geometry, &policy(), 0, &mut report).unwrap();
+        assert_eq!(ir.geometry.bodies.len(), 1);
+        assert_eq!(serde_json::to_value(&ir.geometry.bodies[0]).unwrap(), kept);
+        let losses: Vec<_> = report
+            .losses()
+            .iter()
+            .filter(|loss| loss.code.as_deref() == Some("body.check-failed"))
+            .collect();
+        assert_eq!(losses.len(), 1);
+        assert!(losses[0].detail.contains("failed; not supported yet"));
+        assert_eq!(losses[0].subject, format!("body {omitted}"));
+        assert_eq!(losses[0].severity, Severity::Dropped);
+        assert_eq!(losses[0].stage, Stage::Project);
+        for check in [
+            crate::report::Check::Verified,
+            crate::report::Check::NotApplicable("no history".into()),
+        ] {
+            report.set_outcome(crate::report::Outcome {
+                mode: crate::report::Mode::Import,
+                check,
+                features: Vec::new(),
+            });
+            assert!(matches!(
+                report.outcome().map(|outcome| &outcome.check),
+                Some(crate::report::Check::Partial(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn all_failed_bodies_still_refuse() {
+        let mut ir = two_checked_bodies();
+        break_body(&mut ir, 0);
+        break_body(&mut ir, 1);
+        let mut report = Report::default();
+        assert!(matches!(
+            validate_decoded(&mut ir, DecodeDepth::Geometry, &policy(), 0, &mut report),
+            Err(Error::Checks { .. })
+        ));
+        assert_eq!(ir.geometry.bodies.len(), 2);
+        assert!(report.losses().is_empty());
+    }
+
+    #[test]
+    fn unattributed_check_does_not_remove_bodies() {
+        use cadmpeg_ir::report::check::{Check, Finding, RuleName};
+        let ir = two_checked_bodies();
+        let finding = Finding {
+            check: Check::ParameterDomain,
+            rule: RuleName::from_static("eval.parameter-domain"),
+            severity: CadmpegSeverity::Error,
+            entity: None,
+            related: Vec::new(),
+            message: "a document-wide failure".into(),
+        };
+        assert!(recover_checked_bodies(&ir, &[finding], &policy(), 0).is_none());
     }
 
     #[test]
