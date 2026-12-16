@@ -1766,7 +1766,7 @@ mod tests {
     fn whole_sketch_caps_need_no_stored_regions_but_need_every_edge() {
         for (duplicate, selected) in [(false, false), (true, false), (false, true), (true, true)] {
             let ids = ["a", "b", "c", "d"];
-            let entities: Vec<_> = ids
+            let mut entities: Vec<_> = ids
                 .iter()
                 .map(|id| {
                     json!({
@@ -1775,6 +1775,13 @@ mod tests {
                     })
                 })
                 .collect();
+            // Some sources keep a line's end points as rows of their own, with no curve.
+            for role in ["start", "end"] {
+                entities.push(json!({
+                    "id": format!("a-{role}"), "sketch": "s", "construction": false,
+                    "geometry": {"kind": "point"}
+                }));
+            }
             let mut model = json!({
                 "features": [{"id":"base", "ordinal":0, "definition":{
                     "kind":"operation", "value":{"kind":"extrude", "value":{
@@ -2269,6 +2276,13 @@ fn design_entry(feature: &Value, sketch: &Mapped, ctx: &Context) -> Option<Plana
     let mut high = [f64::NEG_INFINITY; 2];
     for entity in super::profile::sketch_entities(ctx, &id) {
         if entity.get("construction").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        // Some sources keep each line's end points as rows of their own.
+        if matches!(
+            entity.pointer("/geometry/kind").and_then(Value::as_str),
+            Some("point" | "reference_line")
+        ) {
             continue;
         }
         let curve = base.curve(entity.get("id")?.as_str()?)?;
