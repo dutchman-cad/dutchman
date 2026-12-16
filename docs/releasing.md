@@ -115,7 +115,10 @@ Release notes get a "Breaking changes" section whenever there is a breaking chan
    `python3 scripts/release-notes.py X.Y.Z`; it adds the downloads, install commands, and
    a link to the CHANGELOG on `main` (its entry for the release is added after the tag, step 7;
    once it exists, the link points at the entry). Documentation-only, so it starts no full build.
-4. Tag a candidate and push it: `git tag vX.Y.Z-rc.1 <commit> && git push origin vX.Y.Z-rc.1`.
+4. Compare the candidate with earlier releases first: convert the public FreeCAD files and check each
+   against the best result any release reached. A file that does worse blocks the tag unless
+   `corpus/below-best.toml` lists it with a reason, so a pull request reviews every exception.
+   Then tag a candidate and push it: `git tag vX.Y.Z-rc.1 <commit> && git push origin vX.Y.Z-rc.1`.
    `release-build.yml` runs the full build (see "Release candidates" below) and keeps the
    release files for 30 days. If it finds a problem, fix it in a pull request and tag
    `vX.Y.Z-rc.2` on the new `main` commit; each candidate keeps its own build. Candidates install over each other (the MSI allows same-version upgrades).
