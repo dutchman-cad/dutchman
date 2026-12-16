@@ -61,14 +61,28 @@ pub(super) fn project(
         }
         Some("extrude") => extrude(payload(operation), feature, plan, sketches, binder),
         Some("revolve") => revolve(payload(operation), feature, plan, sketches, binder),
-        Some(kind @ ("fillet" | "chamfer")) => blend(
-            kind,
-            payload(operation),
-            feature,
-            &plan.input_topologies,
-            plan.unevaluated_blends.contains(feature),
-            binder,
-        ),
+        Some(kind @ ("fillet" | "chamfer")) => {
+            // A geometric carrier proves an edge's shape, not which of several
+            // independent Onshape bodies owns it. Do not let replay pick the
+            // preceding feature when the codec supplied no input evaluation.
+            if feature.starts_with("onshape:")
+                && plan.unevaluated_blends.contains(feature)
+                && plan.order.members.iter().take_while(|id| id.as_str() != feature)
+                    .filter_map(|id| plan.features.get(id))
+                    .filter_map(|row| row.pointer("/definition/operation"))
+                    .filter(|op| matches!(super::json::kind(op), Some("extrude" | "revolve"))
+                        && op.pointer("/value/output/boolean/kind").and_then(Value::as_str) == Some("new_body"))
+                    .take(2).count() > 1
+                && payload(operation).get("sets").and_then(Value::as_array)
+                    .into_iter().flatten().filter_map(|set| set.get("edges"))
+                    .filter_map(blend_picks).flatten()
+                    .any(|pick| pick.pointer("/target/kind").and_then(Value::as_str) == Some("native"))
+            {
+                return Err("its topology producer is ambiguous: an edge carrier does not identify its input body".into());
+            }
+            blend(kind, payload(operation), feature, &plan.input_topologies,
+                plan.unevaluated_blends.contains(feature), binder)
+        }
         Some("hole") => {
             let operation = payload(operation);
             let datum = operation
@@ -195,6 +209,18 @@ pub(super) fn project(
         // Readers retain tree structure as a native operation in design. It has no
         // geometry recipe; parameters are read independently from the design arena.
         Some("native") if super::timeline::builds_nothing(operation) => {
+            if feature.starts_with("onshape:") && text(payload(operation), "kind") == Some("onshape:assignVariable") {
+                let mut owned = super::json::rows(&plan.design, "parameters")
+                    .filter(|row| row.pointer("/owner/kind").and_then(Value::as_str) == Some("feature")
+                        && row.pointer("/owner/value").and_then(Value::as_str) == Some(feature));
+                let parameter = owned.next().ok_or("unresolved latest binding: the variable assignment has no parameter")?;
+                if owned.next().is_some() {
+                    return Err("unresolved latest binding: the variable assignment is ambiguous".into());
+                }
+                let id = text(parameter, "id").ok_or("unresolved latest binding: the variable has no identity")?;
+                super::parameters::bound(&plan.design, &json!({"kind":"parameter","value":id}))
+                    .map_err(|reason| format!("unresolved latest binding: {reason}"))?;
+            }
             Ok((json!({"kind": "tree_node", "value": {}}), Vec::new()))
         }
         Some("native")

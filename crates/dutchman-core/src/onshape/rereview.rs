@@ -466,8 +466,8 @@ fn ambiguous_topology_producers_remain_native_instead_of_selecting_the_previous_
         .losses()
         .iter()
         .any(
-            |loss| loss.code.as_deref() == Some("onshape/history.not-supported")
-                && loss.detail.contains("ambiguous")
+            |loss| loss.code.as_deref() == Some(crate::design_history::CODE_FEATURE)
+                && loss.detail.contains("topology producer is ambiguous")
         ));
     validate(result);
 }

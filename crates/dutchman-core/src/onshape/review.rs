@@ -201,14 +201,28 @@ fn latest_refused_variable_binding_blocks_later_consumers() {
         });
         let result = decode(&bytes);
         let wire = wire(&result);
-        assert_eq!(kind(&wire, 2), "native");
-        assert_eq!(kind(&wire, 3), "native");
+        if replacement == "2 mm" {
+            assert_eq!(kind(&wire, 2), "tree_node");
+            assert_eq!(kind(&wire, 3), "extrude");
+            assert_eq!(
+                wire["model"]["features"][3]["definition"]["value"]["value"]["extent"]["side"]
+                    ["termination"]["length"],
+                2.0
+            );
+            validate(result);
+            continue;
+        }
+        assert_eq!(kind(&wire, 2), "native", "{replacement}");
+        assert_eq!(kind(&wire, 3), "native", "{replacement}");
         assert!(result
             .report()
             .losses()
             .iter()
             .any(|l| l.detail.contains("unresolved latest binding")));
-        assert!(loss(&result, "onshape/history.not-supported"));
+        assert!(
+            loss(&result, "onshape/history.not-supported")
+                || loss(&result, crate::design_history::CODE_FEATURE)
+        );
         validate(result);
     }
 }
