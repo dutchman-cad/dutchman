@@ -1943,7 +1943,6 @@ fn recover_checked_bodies(
     policy: &DecodePolicy,
     input_bytes: u64,
 ) -> Option<(cadmpeg_ir::CadIr, Vec<(String, String)>)> {
-    use serde_json::Value;
     use std::collections::{BTreeMap, BTreeSet};
 
     if ir.geometry.bodies.len() < 2 {
@@ -1989,10 +1988,10 @@ fn recover_checked_bodies(
                 .find(|definition| definition.bodies.contains(&body.id))
                 // Name the part only by the name people see; an internal id helps no one.
                 .and_then(|definition| {
-                    let value = serde_json::to_value(definition).ok()?;
-                    value
-                        .get("name")
-                        .and_then(Value::as_str)
+                    definition
+                        .label
+                        .as_deref()
+                        .or(definition.source_name.as_deref())
                         .filter(|name| !name.is_empty())
                         .map(str::to_owned)
                 });
@@ -2938,13 +2937,13 @@ mod tests {
         let second = ir.geometry.bodies[1].id.clone();
         // These definitions replace the cube's own, so the document has one root.
         ir.model.product_definitions.clear();
-        for (id, body) in [
-            ("test:product:definition#good", first.clone()),
-            ("test:product:definition#partial", second.clone()),
+        for (id, name, body) in [
+            ("test:product:definition#good", "Base", first.clone()),
+            ("test:product:definition#partial", "Bracket", second.clone()),
         ] {
             ir.model.product_definitions.push(
                 serde_json::from_value(serde_json::json!({
-                    "id": id, "kind": "part", "bodies": [body],
+                    "id": id, "source_name": name, "kind": "part", "bodies": [body],
                     "bom_properties": {}, "storage": {"kind": "embedded"},
                     "occurrences": [], "instance_bodies": []
                 }))
@@ -2979,7 +2978,8 @@ mod tests {
             .losses()
             .iter()
             .any(|loss| loss.code.as_deref() == Some("body.check-failed")
-                && loss.subject.contains("test:product:definition#partial")));
+                && loss.subject.ends_with(" in part Bracket")
+                && !loss.subject.contains("test:product:definition")));
     }
 
     #[test]
