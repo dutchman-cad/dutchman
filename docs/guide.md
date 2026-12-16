@@ -1718,8 +1718,9 @@ rebuilt history are not labeled perfect; their detailed result cards remain avai
 ## Activity log
 
 Use `dutchman convert part.step out.sc --activity-log activity.log` to choose where
-Dutchman appends its timestamped process, file, and network activity. Folder runs default
-to `activity.log` beside `dutchman.log`; other commands use the current folder.
+Dutchman appends its timestamped process, file, and network activity. Command-line
+recording is off unless requested. With `DUTCHMAN_FEATURE_ACTIVITY_LOG=1`, folder runs
+use `activity.log` beside `dutchman.log`. `DUTCHMAN_ACTIVITY_LOG` can also select a file.
 The desktop app offers an **Activity** view and includes these lines in its saved full
 text log. See [Desktop activity](desktop-app.md) for storage and privacy details.
 

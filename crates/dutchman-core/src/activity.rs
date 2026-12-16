@@ -5,7 +5,7 @@
 //! It never holds a file's contents, a command's arguments or environment, or a key. Recording
 //! never fails the work it records: a log that cannot be written is skipped.
 //!
-//! Recording is enabled by default. The file is the one `DUTCHMAN_ACTIVITY_LOG`
+//! Recording requires a chosen destination. The file is the one `DUTCHMAN_ACTIVITY_LOG`
 //! names, else the one the program chose with [`set_default`] (the command line's next to
 //! `dutchman.log`, Sync's in its own folder). Processes Dutchman starts are told the same file
 //! with [`pass_on`], so the worker processes of a run write one log.
@@ -57,7 +57,7 @@ static DEFAULT: OnceLock<PathBuf> = OnceLock::new();
 
 /// Chooses where this program's activity goes when [`PATH_VAR`] names no file: the command
 /// line's next to `dutchman.log`, Sync's in its own folder. The first choice stays. Records
-/// nothing unless [`FLAG`] turns recording on.
+/// nothing when [`FLAG`] explicitly disables recording.
 pub fn set_default(path: PathBuf) {
     let _ = DEFAULT.set(path);
 }
@@ -85,7 +85,7 @@ pub fn destination() -> Option<PathBuf> {
     destination_with(
         flag.as_deref(),
         path.as_deref(),
-        Some(DEFAULT.get().map_or(Path::new(FILE_NAME), PathBuf::as_path)),
+        DEFAULT.get().map(PathBuf::as_path),
     )
 }
 
@@ -604,6 +604,7 @@ mod tests {
         );
         assert_eq!(destination_with(Some("0"), None, Some(chosen)), None);
         assert_eq!(destination_with(Some("1"), None, None), None);
+        assert_eq!(destination_with(None, None, None), None);
     }
 
     #[test]

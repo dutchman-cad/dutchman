@@ -2272,6 +2272,9 @@ fn memory_refusal(report: &Value) -> bool {
 
 /// Puts a folder run's activity log, when it is recorded, next to its `dutchman.log`.
 fn activity_next_to(log: Option<&std::path::Path>, out_dir: &std::path::Path) {
+    if std::env::var(dutchman_core::activity::FLAG).as_deref() != Ok("1") {
+        return;
+    }
     let folder = log.map_or(out_dir, |log| {
         log.parent().unwrap_or(std::path::Path::new(""))
     });
