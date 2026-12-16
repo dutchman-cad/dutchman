@@ -2831,6 +2831,20 @@ mod tests {
                 .sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
         }
         ir.geometry = serde_json::from_value(wire).unwrap();
+        // The copy belongs to whichever definition holds the original, so the document stays whole.
+        let mut definitions = serde_json::to_value(&ir.model.product_definitions).unwrap();
+        for definition in definitions.as_array_mut().unwrap() {
+            if let Some(bodies) = definition["bodies"].as_array_mut() {
+                let copies: Vec<_> = bodies
+                    .iter()
+                    .filter_map(|body| body.as_str())
+                    .filter(|body| ids.iter().any(|id| id == body))
+                    .map(|body| serde_json::json!(format!("{body}-second")))
+                    .collect();
+                bodies.extend(copies);
+            }
+        }
+        ir.model.product_definitions = serde_json::from_value(definitions).unwrap();
         ir
     }
 
@@ -2923,6 +2937,8 @@ mod tests {
         let mut ir = two_checked_bodies();
         let first = ir.geometry.bodies[0].id.clone();
         let second = ir.geometry.bodies[1].id.clone();
+        // These definitions replace the cube's own, so the document has one root.
+        ir.model.product_definitions.clear();
         for (id, body) in [
             ("test:product:definition#good", first.clone()),
             ("test:product:definition#partial", second.clone()),
