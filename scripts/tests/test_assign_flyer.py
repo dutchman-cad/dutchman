@@ -31,7 +31,7 @@ class AssignFlyer(unittest.TestCase):
 
     def test_jobs_that_will_not_run_take_no_slot(self):
         self.assertEqual(self.assign(CODE="true", FREE="9", **OWN),
-                         ["test", "clippy", "solidcraft-roundtrip newest", "solidcraft-roundtrip 0.54", "solidcraft-roundtrip 0.18.2", "fmt"])
+                         ["test", "clippy", "solidcraft-roundtrip newest", "solidcraft-roundtrip 0.18.2", "fmt"])
         self.assertEqual(self.assign(CODE="false", FREE="9", **OWN), ["docs"])
 
     def test_a_pull_request_leaves_one_slot_for_the_queue(self):

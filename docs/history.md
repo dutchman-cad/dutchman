@@ -846,5 +846,4 @@ and face-operation fixes do not require a writer command change.
 
 SolidCraft 0.66.0 saves `solidcraft/93` and still opens our format 23 designs.
 We keep the default target at 0.60, the 0.18.2 floor, and every writer gate.
-Six public designs written for 0.60 and one for 0.65 measure the same in
-0.65 and 0.66. No command we write changed.
+No command we write changed.

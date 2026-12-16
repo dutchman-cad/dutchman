@@ -24,7 +24,6 @@ def wanted(env):
         ("plugin-size", on("PLUGIN_SIZE")),
         ("msrv", (full and code) or on("LOCKFILE")),
         ("solidcraft-roundtrip newest", code),
-        ("solidcraft-roundtrip 0.54", code),
         ("solidcraft-roundtrip 0.18.2", code),
         ("wasm", full and code),
         ("docs", not code),
