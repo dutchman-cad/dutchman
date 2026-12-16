@@ -22,11 +22,12 @@ on:
 permissions:
   contents: read
 
-# Main commits have separate groups so a stuck run cannot hold up newer commits,
-# and every commit still finishes. PRs and merge groups keep their ref-based groups.
+# One push run on main at a time, and at most one waiting: a newer commit's run replaces the one
+# that waits, and it covers that commit's changes too. The run that started always finishes, and every
+# job has a time limit, so it cannot hold up main for good. A run started by hand has its own group.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref == 'refs/heads/main' && github.sha || github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || 'run' }}
-  # Every commit on main finishes its run; a newer push cancels an older one elsewhere.
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name == 'schedule' && 'schedule' || github.ref == 'refs/heads/main' && github.event_name == 'workflow_dispatch' && github.run_id || 'run' }}
+  # A started run on main finishes; a newer push cancels an older one elsewhere.
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 env:
@@ -84,6 +85,13 @@ jobs:
       gui: ${{ steps.diff.outputs.gui }}
       rust: ${{ steps.diff.outputs.rust }}
       code: ${{ steps.diff.outputs.code }}
+      # On a push to main, the jobs the merge queue already passed on this same commit. They are
+      # skipped; the platform tests, the jobs the queue lacks and the cache savers run.
+      queue_passed: ${{ steps.queue.outputs.queue_passed }}
+      fmt_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'fmt') }}
+      clippy_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'clippy') }}
+      test_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'test') }}
+      roundtrip_passed: ${{ contains(fromJSON(steps.queue.outputs.queue_passed || '[]'), 'solidcraft-roundtrip') }}
       docker: ${{ steps.diff.outputs.docker }}
       # A pull request that moves the cadmpeg pin or changes assembly code also runs the two
       # small placement sets, so a part that moves shows on the pull request, not first in the queue.
@@ -102,9 +110,9 @@ jobs:
       # A pull request that touches macOS-specific code or packaging runs the macOS test; others
       # leave it to the merge queue and main, since GitHub's hosted macOS capacity is small.
       macos: ${{ steps.diff.outputs.macos }}
-      # The jobs that run on our 'flyer' runners: scripts/assign-flyer.py gives each free slot to
+      # The jobs that run on our 'flyer' runners: scripts/assign-flyer.py gives each free place to
       # one job, most useful first, and the rest run on GitHub's. Merge groups and main may take
-      # every free slot, a pull request from this repository leaves one, and a fork's or a bot's
+      # every free place, a pull request from this repository leaves one, and a fork's or a bot's
       # gets none. FLYER=off sends everything to GitHub.
       flyer_jobs: ${{ steps.assign.outputs.flyer_jobs }}
     steps:
@@ -119,16 +127,20 @@ jobs:
       - uses: actions/checkout@v7
         with:
           fetch-depth: 0
-      # Our self-hosted runners supplement GitHub's: a job uses ours only when ours is idle.
+      # Our self-hosted runners supplement GitHub's: scripts/pick-runners.sh says when.
       - id: runners
         env:
           GH_TOKEN: ${{ github.token }}
           FLYER_SLOTS: ${{ vars.FLYER_SLOTS }}
+          FLYER_PLACES: ${{ vars.FLYER_PLACES }}
           FLYER_ONLINE: ${{ vars.FLYER_ONLINE }}
         run: bash scripts/pick-runners.sh
+      # A pull request is checked out merged into main, so its first parent is main as it is now.
+      # The event's own base stays the commit an older pull request was opened on, and everything
+      # main changed since then would count as this pull request's change.
       - id: diff
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: |
           git cat-file -e "$BASE^{commit}" 2>/dev/null || [ "${{ github.event_name }}" != pull_request ]
           # Screenshot builds only accompany GUI pull requests (or manual dispatch).
@@ -234,13 +246,18 @@ jobs:
       - name: Decide whether Windows tests run
         id: platform
         env:
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+          BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
           WINDOWS_LABEL: ${{ contains(github.event.pull_request.labels.*.name, 'windows') }}
         run: |
           args=()
           if [ "$WINDOWS_LABEL" = true ]; then args+=(--windows-label); fi
           python3 scripts/ci-platform-tests.py --base "$BASE" "${args[@]}" >> "$GITHUB_OUTPUT"
-      - name: Hand out the free flyer slots
+      - name: Find the jobs the merge queue passed on this commit
+        id: queue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/queue-passed.py
+      - name: Hand out the free flyer places
         id: assign
         env:
           FREE: ${{ steps.runners.outputs.flyer_free }}
@@ -255,8 +272,8 @@ jobs:
           LOCKFILE: ${{ steps.diff.outputs.lockfile }}
           PLUGIN: ${{ steps.diff.outputs.plugin }}
           PLUGIN_SIZE: ${{ steps.diff.outputs.code == 'true' && ((github.event_name != 'pull_request' && github.event_name != 'merge_group') || steps.diff.outputs.plugin == 'true' || contains(github.event.pull_request.labels.*.name, 'plugin-size')) }}
-          PLACEMENTS: ${{ steps.diff.outputs.placements }}
           PLATFORM: ${{ steps.platform.outputs.platform }}
+          QUEUE_PASSED: ${{ steps.queue.outputs.queue_passed }}
         run: python3 scripts/assign-flyer.py | tee -a "$GITHUB_OUTPUT"
 
   # Optional screenshots: deliberately excluded from the required ci gate below.
@@ -316,7 +333,7 @@ jobs:
 
   fmt:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.fmt_passed != 'true'
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'fmt') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 5
     steps:
@@ -353,9 +370,11 @@ jobs:
       - name: Check SolidCraft version gates
         env:
           GITHUB_TOKEN: ${{ github.token }}
-          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
+          BASE: ${{ github.event_name == 'merge_group' && github.event.merge_group.base_sha || github.event.before }}
         run: |
-          if [ "${{ github.event_name }}" = workflow_dispatch ]; then
+          # GitHub keeps the main commit an older pull request was opened on as its base, so gates
+          # that reached main since then would count as new. Compare with main as it is now.
+          if [ "${{ github.event_name }}" = workflow_dispatch ] || [ "${{ github.event_name }}" = pull_request ]; then
             BASE=$(git merge-base origin/main HEAD)
           fi
           # A first push without a base still audits against HEAD; PR and queue bases must exist.
@@ -363,10 +382,13 @@ jobs:
             BASE=HEAD
           fi
           python3 scripts/check-version-gates.py --base "$BASE"
+      - run: python3 scripts/check-version-claims.py
       - run: python3 scripts/check-test-accept.py
+      - run: python3 scripts/check-doc-anchors.py
       - run: python3 scripts/changelog.py check
       - run: python3 scripts/check-safe-output.py
       - run: python3 scripts/check-american-english.py
+      - run: python3 scripts/check-message-wording.py
       - run: python3 scripts/check-oxford-comma.py
       - run: python3 scripts/check-release-notes.py
       # The installed guidance (docs/, skills/) the archives and installer carry: a change to docs/
@@ -375,7 +397,7 @@ jobs:
 
   clippy:
     needs: changes
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.clippy_passed != 'true'
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'clippy') && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), 'clippy') && 20 || 10 }}
     steps:
@@ -625,7 +647,8 @@ jobs:
       fail-fast: false
       matrix:
         # ARM64 is test-arm below, which gets a second try when its runner is shut down.
-        os: ${{ fromJSON((github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.platform != 'true')) && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+        # On main the merge queue has already passed the Linux leg.
+        os: ${{ fromJSON(needs.changes.outputs.test_passed == 'true' && '["windows-latest"]' || (github.event_name == 'merge_group' || (github.event_name == 'pull_request' && needs.changes.outputs.platform != 'true')) && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
     # The Linux leg takes a flyer slot first when one is free. It can run longer there than on an
     # idle hosted runner, so its time limit allows for that.
     runs-on: ${{ matrix.os == 'ubuntu-latest' && contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && fromJSON('["self-hosted", "flyer"]') || matrix.os }}
@@ -1151,7 +1174,7 @@ jobs:
     needs: changes
     # These history tests run only with a SolidCraft. Pull requests run both versions, merged with
     # main, so a change that breaks one fails there and not in the merge queue.
-    if: needs.changes.outputs.code == 'true'
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.roundtrip_passed != 'true'
     runs-on: ${{ contains(fromJSON(needs.changes.outputs.flyer_jobs), format('solidcraft-roundtrip {0}', matrix.solidcraft.version)) && fromJSON('["self-hosted", "flyer"]') || 'ubuntu-latest' }}
     timeout-minutes: 30
     strategy:
@@ -1276,9 +1299,9 @@ jobs:
     uses: ./.github/workflows/placements.yml
     permissions:
       contents: read
+      actions: read
     with:
       smoke-only: ${{ github.event_name == 'merge_group' || github.event_name == 'pull_request' }}
-      flyer-jobs: ${{ needs.changes.outputs.flyer_jobs }}
 
   release-build:
     # Tags build directly in release-build.yml; main has the nightly builds. Queue groups
@@ -1321,6 +1344,8 @@ jobs:
           event = os.environ["EVENT"]
           outputs = needs["changes"]["outputs"]
           full = outputs.get("full") == "true"
+          # Passed by the merge queue on this same commit (scripts/queue-passed.py), so not repeated on main.
+          again = set() if event != "push" else set(json.loads(outputs.get("queue_passed") or "[]"))
           code = outputs.get("code") == "true"
           plugin_size = code and (full or outputs.get("plugin") == "true" or os.environ["PLUGIN_SIZE_LABEL"] == "true")
           native = full and code
@@ -1336,6 +1361,8 @@ jobs:
               "release-build": event == "workflow_dispatch" and os.environ["RELEASE_BUILDS"] == "true",
           }
           bad = {}
+          # "test" still runs its Windows leg.
+          required.update({job: False for job in again & required.keys() if job != "test"})
           for job, run in required.items():
               expected = "success" if run else "skipped"
               result = needs[job]["result"]
@@ -1359,7 +1386,7 @@ jobs:
           '
 
   main-ci-signal:
-    needs: [test, test-arm, test-arm-again, test-macos, wasm, msrv, solidcraft-roundtrip, placements, docker]
+    needs: [changes, test, test-arm, test-arm-again, test-macos, wasm, msrv, solidcraft-roundtrip, placements, docker]
     if: (github.event_name != 'schedule' || vars.RELEASE_WINDOW != '1') && (always() && github.event_name == 'push' && github.ref == 'refs/heads/main')
     runs-on: ${{ vars.FLYER_LIGHT == '1' && (github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.type != 'Bot')) && fromJSON('["self-hosted", "flyer-light"]') || 'ubuntu-latest' }}
     timeout-minutes: 5

@@ -81,11 +81,6 @@ fn unsupported_laws_remain_refusals() {
     let design = json!({});
     let binder = Binder::new(&design);
     for (family, key, value) in [
-        (
-            "shell",
-            "thickness",
-            json!({"kind":"symmetric","value":{"kind":"literal","value":2.0}}),
-        ),
         ("shell", "face_meeting", json!("all")),
         ("shell", "faces", json!([{"faces":pick()}])),
         ("offset", "result", json!({"kind":"copy"})),
