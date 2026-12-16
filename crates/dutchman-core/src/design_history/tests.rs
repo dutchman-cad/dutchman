@@ -3363,6 +3363,15 @@ fn fragment_closure_uses_only_the_uniquely_selected_cadir_boundary() {
 
 #[test]
 fn no_effect_options_preserve_projected_geometry() {
+    // The sketch has a row of its own before the sweep; compare the sweep.
+    let swept = |ir: &CadIr| {
+        let rows = rows(ir);
+        let row = rows
+            .iter()
+            .find(|row| matches!(operation(row)["kind"].as_str(), Some("extrude" | "revolve")))
+            .unwrap();
+        operation(row).clone()
+    };
     for (name, option, value) in [
         ("extrude", "outside", lit(json!(false))),
         (
@@ -3402,8 +3411,8 @@ fn no_effect_options_preserve_projected_geometry() {
         let mut report = Report::default();
         assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
         assert_eq!(
-            operation(&rows(&ir)[0]),
-            operation(&rows(&baseline)[0]),
+            swept(&ir),
+            swept(&baseline),
             "{name}/{option} must leave the projected geometry unchanged"
         );
         assert!(report
@@ -3423,11 +3432,8 @@ fn no_effect_options_preserve_projected_geometry() {
             // Unlike outside=false, outside=true sweeps the complement of the
             // profile regions and must survive projection.
             assert_eq!(result.unprojected, 0);
-            assert_eq!(
-                operation(&rows(&ir)[0])["value"]["outside"],
-                lit(json!(true))
-            );
-            assert_ne!(operation(&rows(&ir)[0]), operation(&rows(&baseline)[0]));
+            assert_eq!(swept(&ir)["value"]["outside"], lit(json!(true)));
+            assert_ne!(swept(&ir), swept(&baseline));
         } else {
             assert_eq!(result.unprojected, 1);
         }
