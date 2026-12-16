@@ -1,4 +1,3 @@
 ### History
 
-- Bind FreeCAD fillet and chamfer picks to their resolved stored input edges, including
-  native references saved by FreeCAD 1.1.4. Edges still need a unique match on the rebuilt body.
+- FreeCAD fillets and chamfers convert as editable features again. Since 0.5.0 they kept only their shape.

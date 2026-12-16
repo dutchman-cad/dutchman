@@ -357,12 +357,14 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins `raykholo/cadmpeg` at `1dab55aa135a966d1ba5b6417237de71568fa1d7`: tag
+Dutchman pins `raykholo/cadmpeg` at `846e41ab470f87ec4fa070436f2906bb07b865d7`: tag
 `dutchman-pin-2026-12-09` with its two Fusion two-sided through-all Extrude commits reverted
 (the taper-owner binding and the decoding backport). Each mapped a two-sided extrude in a
 Fusion design by a route that left the rebuilt body short of the original's volume, which
 stopped that design's history at its first extrude; without them the design rebuilds as it did
-before the pin, and the public corpus, RailCore, and placements are unchanged. The tag
+before the pin, and the public corpus, RailCore, and placements are unchanged. One FreeCAD commit
+is added: it resolves fillet and chamfer edge picks in the stored shape each one starts from
+(https://github.com/cadmpeg/cadmpeg/pull/3039). The tag
 `dutchman-pin-2026-12-09` is `dutchman-pin-2026-12-08d` plus Fusion two-sided through-all Extrude
 decoding (#2933), attributed legacy placements with leading path elements (#3124) and SolidWorks
 revolve profiles and axes from their stored references (#2927, #2829, #2904), with the Fusion
