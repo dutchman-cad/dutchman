@@ -118,8 +118,16 @@ pub(crate) fn sample(ir: &cadmpeg_ir::CadIr, id: &str, body: &str) -> Option<Val
                 )?;
             }
         }
-        let sample = json!({"edge": id, "interior": placed(interior)?, "tangent": tangent,
+        let mut sample = json!({"edge": id, "interior": placed(interior)?, "tangent": tangent,
             "curve_kind": kind, "faces": [], "supports": [], "start": start, "end": end});
+        // Keep the exact carrier beside its samples: closed blends must prove
+        // circularity from the source curve, not from three coincident samples.
+        if let Some(carrier) =
+            cadmpeg_ir::geometry::placement::placed_curve(transform, curve.geometry.solved()?)
+                .and_then(|curve| serde_json::to_value(curve).ok())
+        {
+            sample["carrier"] = json!({"curve": carrier, "range": [a, b]});
+        }
         ctx.finish_session().ok()?;
         Some(sample)
     }))
@@ -309,6 +317,21 @@ mod curved_tests {
     }
 
     #[test]
+    fn closed_circle_samples_retain_the_analytic_carrier() {
+        let circle = json!({"kind":"circle","center":point(0.,0.),
+            "axis":{"x":0.,"y":0.,"z":1.},"ref_direction":point(1.,0.),"radius":4.});
+        let range = json!([0., std::f64::consts::TAU]);
+        let ir = model(
+            circle.clone(),
+            range.clone(),
+            [point(4., 0.), point(4., 0.)],
+        );
+        let sample = sampled(&ir).unwrap();
+        assert_eq!(sample["carrier"]["curve"], circle);
+        assert_eq!(sample["carrier"]["range"], range);
+    }
+
+    #[test]
     fn curved_edges_forward_reversed_and_closed() {
         let mut cases = vec![(
             ellipse(),
@@ -340,6 +363,17 @@ mod curved_tests {
                 };
                 let ir = model(curve.clone(), range.clone(), ends);
                 let sample = sampled(&ir).unwrap();
+                assert_eq!(sample["carrier"]["range"], range);
+                let carrier = ir
+                    .geometry
+                    .curves
+                    .iter()
+                    .find(|curve| Some(&curve.id) == ir.geometry.edges[0].curve())
+                    .unwrap();
+                assert_eq!(
+                    sample["carrier"]["curve"],
+                    serde_json::to_value(carrier.geometry.solved().unwrap()).unwrap()
+                );
                 for axis in ["x", "y", "z"] {
                     assert!(
                         (sample["interior"][axis].as_f64().unwrap()

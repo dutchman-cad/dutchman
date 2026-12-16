@@ -2473,6 +2473,7 @@ fn map_into(
                         extra: None,
                         trimmed: false,
                         path: false,
+                        chain: false,
                     });
                 }
 

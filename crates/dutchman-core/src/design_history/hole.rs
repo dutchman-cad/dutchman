@@ -46,6 +46,7 @@ pub(super) fn project(
     refuse_stated(operation, HOLE_KEYS, &[("series", "a series of stages")])?;
     // Recover an explicitly unread target only with unique input-body or
     // rebuilt entry-face proof, never by selecting every input body.
+    let design_body = design_target_body(operation, feature, plan)?;
     let infer_body = unread_target_body(operation.get("targets"), feature, plan)?;
     let infer_target = !infer_body
         && operation.pointer("/targets/kind").and_then(Value::as_str) == Some("selected")
@@ -61,13 +62,15 @@ pub(super) fn project(
         && operation.pointer("/shape/kind").and_then(Value::as_str) == Some("bore")
         && operation.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
         && operation.get("start").is_none_or(Value::is_null);
-    if let Some(targets) = operation
-        .get("targets")
-        .filter(|targets| !infer_target && !infer_body && super::ops::stated(targets))
-    {
+    if let Some(targets) = operation.get("targets").filter(|targets| {
+        !design_body && !infer_target && !infer_body && super::ops::stated(targets)
+    }) {
         super::ops::all_input_bodies(targets, feature, plan)?;
     }
     let mut row = Map::new();
+    if design_body {
+        row.insert("prove_design_entry".to_owned(), json!(true));
+    }
     if infer_body {
         row.insert("infer_target_body".to_owned(), json!(true));
     }
@@ -543,6 +546,26 @@ fn start_face(selection: &Value, feature: &str, plan: &Plan) -> Result<Value, St
     }
     if plan.input_topologies.len() > 10_000 {
         return Err("its input topology exceeds the face resolution limit".to_owned());
+    }
+    // A datum is a start plane, not a bounded entry face. Preserve its identity
+    // so the writer intersects directed placements with the earlier plane.
+    if let Some([pick]) = selection
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    {
+        if let Some(target) = pick
+            .get("target")
+            .filter(|target| kind(target) == Some("datum"))
+        {
+            if pick
+                .as_object()
+                .is_some_and(|fields| fields.keys().all(|key| key == "target"))
+                && selection.get("native").is_none()
+            {
+                return Ok(target.clone());
+            }
+        }
     }
     if let Some(faces) = resolved_faces(selection) {
         let states: Vec<_> = plan
@@ -1052,4 +1075,86 @@ mod native_reason_tests {
             );
         }
     }
+}
+
+/// A native body pick within the sole earlier body producer needs no cached evaluation.
+/// The writer still has to prove a bounded cap and its inward direction.
+fn design_target_body(operation: &Value, feature: &str, plan: &Plan) -> Result<bool, String> {
+    if kind(operation.get("positions").unwrap_or(&Value::Null)) != Some("points")
+        || operation.pointer("/extent/kind").and_then(Value::as_str) != Some("through_all")
+        || operation.pointer("/shape/kind").and_then(Value::as_str) != Some("bore")
+        || operation.get("start").is_some_and(|v| !v.is_null())
+        || operation.get("direction").is_some_and(|v| !v.is_null())
+        || plan
+            .input_topologies
+            .iter()
+            .any(|s| s.get("input_of").and_then(Value::as_str) == Some(feature))
+    {
+        return Ok(false);
+    }
+    let Some(targets) = operation.get("targets") else {
+        return Ok(false);
+    };
+    if kind(targets) != Some("selected")
+        || targets.get("at") != Some(&json!({"kind":"input"}))
+        || targets.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+    {
+        return Ok(false);
+    }
+    let Some([pick]) = targets
+        .pointer("/picks/value")
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+    else {
+        return Ok(false);
+    };
+    if pick.pointer("/target/kind").and_then(Value::as_str) != Some("native")
+        || pick.pointer("/target/within/kind").and_then(Value::as_str) != Some("feature")
+        || pick.get("native").is_none()
+        || ["context", "domain", "witness", "resolved"]
+            .iter()
+            .any(|k| pick.get(*k).is_some())
+    {
+        return Ok(false);
+    }
+    super::ops::refuse_stated(targets, &["kind", "at", "picks"], &[])?;
+    super::ops::refuse_stated(pick, &["target", "native"], &[])?;
+    let producer = pick
+        .pointer("/target/within/value")
+        .and_then(Value::as_str)
+        .ok_or("its target producer is missing")?;
+    let before = plan
+        .positions
+        .get(feature)
+        .ok_or("its timeline position is missing")?;
+    let bodies: Vec<_> = plan
+        .features
+        .iter()
+        .filter(|(id, row)| {
+            plan.positions.get(*id).is_some_and(|p| p < before)
+                && plan.owners.get(*id) == plan.owners.get(feature)
+                && !matches!(
+                    row.pointer("/definition/operation/kind")
+                        .and_then(Value::as_str),
+                    Some("sketch" | "datum")
+                )
+        })
+        .collect();
+    if bodies.len() != 1 {
+        return Err("its target body is ambiguous before the hole".into());
+    }
+    let (id, row) = bodies.first().ok_or("its target body is missing")?;
+    if id.as_str() != producer
+        || row
+            .pointer("/definition/operation/kind")
+            .and_then(Value::as_str)
+            != Some("extrude")
+        || row
+            .pointer("/definition/operation/value/output/boolean/kind")
+            .and_then(Value::as_str)
+            != Some("new_body")
+    {
+        return Err("its target is not the unique earlier extrusion body".into());
+    }
+    Ok(true)
 }

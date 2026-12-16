@@ -5605,6 +5605,11 @@ fn holes_refuse_unproven_faces_and_unsupported_geometry() {
         ),
     ] {
         let model = holed_cube(4.0, |hole| {
+            if change.get("placements").is_some() {
+                // Exercise the missing face, rather than conflicting sketch and spatial locations.
+                hole.as_object_mut().unwrap().remove("profile");
+                hole.as_object_mut().unwrap().remove("profile_filter");
+            }
             hole.as_object_mut()
                 .unwrap()
                 .extend(change.as_object().unwrap().clone());
@@ -6423,7 +6428,8 @@ fn solidcraft_replays_regions_resolved_by_a_shared_circle() {
 
 /// A 20 mm square beside the cube's sketch with a 5 mm circle inside it that touches its right
 /// side at (40, 10). As Fusion states it, the region between them is one boundary pinched at the
-/// touch: the right side is split there and the circle is run round clockwise from it.
+/// touch: the right side is split there. State outer and hole membership separately,
+/// since typed design boundaries do not promise a traversal through the shared junction.
 fn tangent_hole_history() -> Model {
     let line_use = |key: u32| {
         json!({"entity": format!("f3d:model:sketch-entity#{key}"),
@@ -6433,8 +6439,8 @@ fn tangent_hole_history() -> Model {
         "parameter_range": [0.0, std::f64::consts::TAU], "reversed": true});
     let profile = json!({"kind": "sketch_regions", "value": {"sketch": SKETCH,
     "regions": [{"kind": "trimmed", "outer_boundary": [
-        line_use(5), line_use(6), circle_use, line_use(8), line_use(9), line_use(10)
-    ], "hole_boundaries": []}]}});
+        line_use(5), line_use(6), line_use(8), line_use(9), line_use(10)
+    ], "hole_boundaries": [[circle_use]]}]}});
     let mut wire = cube_wire_with_history(2.0, profile, None);
     wire["model"]["sketch_entities"]
         .as_array_mut()
@@ -9991,8 +9997,7 @@ fn a_base_feature_imports_its_own_body_when_the_source_keeps_it() {
         .is_some_and(|blob| blob.starts_with("blobs/")));
     assert!(first.get("_step").is_none() && first.get("_bodies").is_none());
     // A second history body for the same base feature leaves it unclear which is its own.
-    let mut doubled = based_cube_changed_later(true);
-    let wire = dutchman_core::ir_wire::to_value(&doubled.ir).unwrap();
+    let (mut doubled, wire) = based_cube_changed_later_fixture(true);
     doubled = with_alternative_capture(
         &doubled,
         wire["model"]["history_bodies"][0]["produced_by"]
@@ -29595,7 +29600,7 @@ fn cylindrical_draft(flipped: bool) -> Model {
     for (i, z) in [0.0, 10.0].into_iter().enumerate() {
         rows.push(json!({"edge":format!("ring{i}"),"faces":if i == 0 {vec![wall, base]} else {vec![wall]},"supports":[],
             "start":{"x":3.0,"y":0.0,"z":z},"end":{"x":3.0,"y":0.0,"z":z},
-            "interior":{"x":-3.0,"y":0.0,"z":z},"tangent":{"x":0.0,"y":1.0,"z":0.0}}));
+            "interior":{"x":-3.0,"y":0.0,"z":z},"tangent":{"x":0.0,"y":-1.0,"z":0.0}}));
     }
     rows.push(json!({"edge":"seam","faces":[wall],"supports":[],
         "start":{"x":3.0,"y":0.0,"z":0.0},"end":{"x":3.0,"y":0.0,"z":10.0},
@@ -29613,6 +29618,35 @@ fn cylindrical_draft(flipped: bool) -> Model {
         ir: common::legacy::from_str(&wire.to_string()).unwrap(),
         ..model
     }
+}
+
+#[test]
+fn sketch_only_edits_refresh_the_unchanged_extrusions_profile() {
+    let mut model = cube_with_history(10.0, whole_sketch(), None);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].clone();
+    wire["model"]["sketch_constraints"] = json!([]);
+    wire["model"]["sketch_entities"] = json!([circle(1, [5.0, 5.0], 3.0)]);
+    wire["model"]["sketches"][0]["profiles"] =
+        json!([[{"entity":"f3d:model:sketch-entity#1","reversed":false}]]);
+    assert_eq!(wire["model"]["features"], features);
+    model.ir = common::legacy::from_value(wire).unwrap();
+    let (document, report) = convert(
+        &model,
+        &SolidCraftWriter::new().verification(Verification::Off),
+    );
+    assert!(
+        history_line(&report).starts_with("2 of 2 features rebuilt"),
+        "{report:?}"
+    );
+    assert_eq!(
+        document["features"][0]["sketch"]["curves"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(document["features"][1]["type"], "extrude");
 }
 
 #[test]
@@ -31111,12 +31145,21 @@ fn consecutive_outside_fixture(symmetric: bool, mismatch: bool) -> Model {
         .clone();
     second["id"] = json!("synthetic:outside:feature#second");
     second["name"] = json!("Second outside cut");
-    second["ordinal"] = json!(second["ordinal"].as_u64().unwrap() + 1);
+
     if symmetric {
         second["definition"]["operation"]["value"]["span"] =
             json!({"kind":"symmetric","limit":{"kind":"through_all"}});
     }
     features.push(second);
+    for container in wire["design"]["containers"].as_array_mut().unwrap() {
+        let members = container["value"]["members"].as_array_mut().unwrap();
+        if members.iter().any(|member| {
+            member["kind"] == "feature" && member["value"] == "synthetic:outside:feature#cut"
+        }) {
+            members.push(json!({"kind":"feature","value":"synthetic:outside:feature#second"}));
+        }
+    }
+
     Model {
         ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
         ..model
@@ -31150,4 +31193,107 @@ fn solidcraft_refuses_consecutive_outside_cuts_with_a_different_final_body() {
         !history_line(&report).starts_with("5 of 5 features rebuilt"),
         "{report:?}"
     );
+}
+
+/// A 40 x 20 x 10 mm box with a variable fillet of its edge from (0, 0, 10) to (40, 0, 10),
+/// its radius law starting at the end at (40, 0, 10) when `reversed`.
+fn variable_fillet_box(radii: &[(f64, f64)], law: &str, reversed: bool) -> Model {
+    let mut wire = cube_wire_with_history(10.0, first_profile(), None);
+    let m = &mut wire["model"];
+    m["sketch_entities"] = json!([
+        line(1, [0.0, 0.0], [40.0, 0.0]),
+        line(2, [40.0, 0.0], [40.0, 20.0]),
+        line(3, [40.0, 20.0], [0.0, 20.0]),
+        line(4, [0.0, 20.0], [0.0, 0.0]),
+    ]);
+    m["sketch_constraints"] = json!([]);
+    m["parameters"].as_array_mut().unwrap().truncate(1);
+    m["features"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id": "f3d:model:feature#3", "ordinal": 2,
+        "name": "Round", "suppressed": false, "dependencies": ["f3d:model:feature#2"],
+        "outputs": ["synthetic:cube:body#0"], "source_properties": {}, "source_content": [],
+        "definition": {"kind": "operation", "value": {"kind": "fillet", "value": {"groups": [{
+            "edges": {"kind": "historical", "value": {"state": "f3d:model:feature-input-topology#1",
+                "edges": ["test:input:entity#top"], "native": "synthetic input edge"}},
+            "radius": {"kind": "constant", "radius": 1.0}}]}}}}));
+    m["feature_input_topologies"] = json!([{"id": "f3d:model:feature-input-topology#1",
+        "input_of": "f3d:model:feature#3", "edges": ["test:input:entity#top"], "faces": [],
+        "bodies": [], "face_owners": [], "face_geometry": [], "body_writers": [], "vertices": [],
+        "edge_geometry": [{"edge": "test:input:entity#top", "supports": [], "faces": [],
+            "start": {"x": 0.0, "y": 0.0, "z": 10.0}, "end": {"x": 40.0, "y": 0.0, "z": 10.0},
+            "interior": {"x": 20.0, "y": 0.0, "z": 10.0},
+            "tangent": {"x": 1.0, "y": 0.0, "z": 0.0}}]}]);
+    let base = cube_model(&wire);
+    // The row view has no variable radius: state it on the design layer's fillet set. The
+    // input state's vertices are numbered in the order its samples' ends first appear.
+    let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
+    let feature = wire["design"]["features"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|feature| feature["id"] == "f3d:model:feature#3")
+        .unwrap();
+    let points: Vec<_> = radii
+        .iter()
+        .map(|(at, radius)| {
+            json!({"at": {"kind": "parameter", "value": {"along": {"kind": "chain"},
+                    "fraction": {"kind": "literal", "value": at}}},
+                "value": {"kind": "literal", "value": radius}})
+        })
+        .collect();
+    let vertex = format!("test:input-0:vertex#{}", usize::from(reversed));
+    feature["definition"]["operation"]["value"]["sets"][0]["section"]["size"] = json!({
+        "kind": "variable", "value": {"points": points, "law": {"kind": law},
+            "chain_start": {"at": {"kind": "input"}, "picks": {"kind": "named",
+                "value": [{"target": {"kind": "vertex", "value": vertex}}]}}}});
+    Model {
+        ir: dutchman_core::ir_wire::from_value(wire).unwrap(),
+        ..base
+    }
+}
+
+/// The measured volumes of SolidCraft 0.60's own variable fillet on this box; the two
+/// directions of one law have the same volume, so the centre of mass tells them apart: it lies
+/// away from the end with the wider round.
+#[test]
+fn solidcraft_replays_variable_fillets_from_their_stated_start() {
+    let Some(cli) = closed_blend_cli() else {
+        return;
+    };
+    let version = std::process::Command::new(&cli)
+        .arg("--version")
+        .output()
+        .unwrap();
+    let text = String::from_utf8(version.stdout).unwrap();
+    let version: dutchman_solidcraft::SolidCraftVersion =
+        text.split_whitespace().last().unwrap().parse().unwrap();
+    if version < dutchman_solidcraft::SolidCraftVersion::V0_60_0 {
+        eprintln!("skipped: variable fillet replay needs SolidCraft 0.60.0 or newer");
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let writer = replaying(&cli).target_version(Some("0.60.0".parse().unwrap()));
+    let ends = [(0.0, 1.0), (1.0, 4.0)];
+    let mid = [(0.0, 1.0), (0.25, 3.0), (1.0, 4.0)];
+    for (name, radii, law, reversed, volume) in [
+        ("fwd", &ends[..], "linear", false, 7940.0227),
+        ("rev", &ends[..], "linear", true, 7940.0227),
+        ("mid", &mid[..], "smooth", false, 7905.7779),
+    ] {
+        let model = variable_fillet_box(radii, law, reversed);
+        let (bytes, report) = written_with(&model, &writer);
+        assert!(
+            !history_line(&report).starts_with("flattened"),
+            "{report:?}"
+        );
+        let path = dir.path().join(format!("{name}.sc"));
+        std::fs::write(&path, bytes).unwrap();
+        let body = blend_measurement(&cli, &path, &dir.path().join(format!("{name}.json")));
+        let got = body["volume_mm3"].as_f64().unwrap();
+        assert!((got - volume).abs() < 1e-3, "{name}: {got}");
+        let x = body["center_of_mass"][0].as_f64().unwrap();
+        assert_eq!(x > 20.0, reversed, "{name}: {body}");
+    }
 }
