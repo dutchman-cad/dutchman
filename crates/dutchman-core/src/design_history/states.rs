@@ -406,13 +406,16 @@ impl<'a> StateIndex<'a> {
     /// `before` selects the input boundary; otherwise select the feature's result.
     pub fn feature_records(&self, feature: &str, before: bool) -> Option<Rc<Topology>> {
         use cadmpeg_ir::design::evaluation::EvaluationStatus;
+        let input = if before {
+            Some(&self.outputs.places.get(feature)?.before)
+        } else {
+            None
+        };
         let mut candidates = self.ir.design.evaluations.iter().filter(|evaluation| {
             evaluation.status == EvaluationStatus::Current
                 && evaluation.configuration.is_none()
                 && match &evaluation.of {
-                    Evaluated::State(Position::Before(Member::Feature(id))) if before => {
-                        id.as_str() == feature
-                    }
+                    Evaluated::State(position) if before => Some(position) == input,
                     Evaluated::State(Position::After(Member::Feature(id))) if !before => {
                         id.as_str() == feature
                     }

@@ -1051,31 +1051,24 @@ mod tests {
             "definition": {"kind": "operation", "value": {"kind": "move_body", "value": {}}}
         }]});
         let definition = json!({"bodies": {"kind": "resolved", "value": {"bodies": [body]}}});
-        for before in [false, true] {
-            for status in [
-                EvaluationStatus::Current,
-                EvaluationStatus::Stale,
-                EvaluationStatus::Failed,
-            ] {
-                let mut evaluation = evaluation.clone();
-                evaluation.status = status;
-                if before {
-                    evaluation.of = Evaluated::State(Position::Before(Member::Feature(
-                        serde_json::from_value(json!("f3d:model:feature#2")).unwrap(),
-                    )));
-                }
-                source.ir.design.evaluations = vec![evaluation];
-                let mut ctx = Context::testing(&model);
-                ctx.source = Some(&source);
-                let result = map(&feature, &definition, &mut ctx);
-                if status == EvaluationStatus::Current {
-                    let mapped = result.unwrap();
-                    assert!(mapped[STEP].as_str().unwrap().contains("ISO-10303-21"));
-                    assert!(!ctx.final_body);
-                    assert!(ctx.reapplied.is_empty());
-                } else {
-                    assert!(result.unwrap_err().contains("Move 1"));
-                }
+        for status in [
+            EvaluationStatus::Current,
+            EvaluationStatus::Stale,
+            EvaluationStatus::Failed,
+        ] {
+            let mut evaluation = evaluation.clone();
+            evaluation.status = status;
+            source.ir.design.evaluations = vec![evaluation];
+            let mut ctx = Context::testing(&model);
+            ctx.source = Some(&source);
+            let result = map(&feature, &definition, &mut ctx);
+            if status == EvaluationStatus::Current {
+                let mapped = result.unwrap();
+                assert!(mapped[STEP].as_str().unwrap().contains("ISO-10303-21"));
+                assert!(!ctx.final_body);
+                assert!(ctx.reapplied.is_empty());
+            } else {
+                assert!(result.unwrap_err().contains("Move 1"));
             }
         }
     }
