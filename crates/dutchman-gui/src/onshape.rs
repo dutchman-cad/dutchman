@@ -239,7 +239,7 @@ impl Panel {
         self.generation = self.generation.saturating_add(1);
         let generation = self.generation;
         match dutchman::onshape::oauth::Authorization::start() {
-            Err(e) => self.outcome = Some((false, e.message.into())),
+            Err(e) => self.outcome = Some((false, e.message)),
             Ok(flow) => {
                 self.oauth_url = flow.url.clone();
                 let _ = (self.browser)(&flow.url);
