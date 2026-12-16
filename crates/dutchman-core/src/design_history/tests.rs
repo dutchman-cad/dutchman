@@ -3600,8 +3600,8 @@ fn no_effect_options_preserve_projected_geometry() {
         let mut report = Report::default();
         assert_eq!(project(&mut ir, &mut report).unwrap().unprojected, 0);
         assert_eq!(
-            swept(&ir),
-            swept(&baseline),
+            operation(&rows(&ir)[0]),
+            operation(&rows(&baseline)[0]),
             "{name}/{option} must leave the projected geometry unchanged"
         );
         assert!(report
