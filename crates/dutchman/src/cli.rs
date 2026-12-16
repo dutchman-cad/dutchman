@@ -413,9 +413,6 @@ fn json_after_command(args: &mut Vec<OsString>) {
     }
 }
 
-/// The exit status of a command whose output reader went away (128 + SIGPIPE).
-const READER_CLOSED: i32 = 141;
-
 /// Whether a panic message is the standard library's report that stdout's reader went away.
 fn is_closed_stdout(message: &str) -> bool {
     message.contains("failed printing to stdout")
@@ -436,7 +433,7 @@ pub(crate) fn quiet_when_stdout_closes() {
             .or_else(|| payload.downcast_ref::<&str>().copied())
             .unwrap_or("");
         if is_closed_stdout(message) {
-            share_scratch::exit(READER_CLOSED);
+            share_scratch::exit(i32::from(crate::exit_codes::READER_CLOSED));
         }
         eprintln!("{}", dutchman::identity::header(&serde_json::Value::Null));
         report(info);
@@ -457,7 +454,9 @@ pub fn run(args: Vec<OsString>) -> ExitCode {
             move || run_cli(args)
         }) {
         // A panic was already reported by the panic hook; exit as Rust does for one.
-        Ok(thread) => thread.join().unwrap_or(ExitCode::from(101)),
+        Ok(thread) => thread
+            .join()
+            .unwrap_or(ExitCode::from(crate::exit_codes::PANIC)),
         Err(_) => run_cli(args),
     }
 }
@@ -1478,7 +1477,7 @@ fn diagnose_settings(
     time_limit: Option<std::time::Duration>,
     memory_limit: Option<f64>,
     options: ConvertOptions,
-) -> Result<dutchman::diagnose::Settings, &'static str> {
+) -> Result<dutchman::diagnose::Settings, String> {
     let mut settings = dutchman::diagnose::Settings {
         options,
         ..dutchman::diagnose::Settings::default()
@@ -1488,9 +1487,13 @@ fn diagnose_settings(
     }
     if let Some(gb) = memory_limit {
         if !gb.is_finite() || gb <= 0.0 {
-            return Err("--memory-limit must be above zero (gigabytes)");
+            return Err("--memory-limit must be finite and above zero (gigabytes)".into());
         }
-        settings.memory_limit = Some((gb * 1e9) as u64);
+        let bytes = gb * 1e9;
+        if bytes < 1.0 || bytes >= u64::MAX as f64 {
+            return Err("--memory-limit must allow at least one byte and fit in 64 bits".into());
+        }
+        settings.memory_limit = Some(bytes as u64);
     }
     Ok(settings)
 }
@@ -2099,22 +2102,22 @@ fn contents(
 /// Success when the report says the run succeeded.
 fn exit(report: &Value) -> ExitCode {
     if report.get("ok") == Some(&Value::Bool(true)) {
-        ExitCode::SUCCESS
+        ExitCode::from(crate::exit_codes::SUCCESS)
     } else if report
         .pointer("/verification/status")
         .and_then(Value::as_str)
         == Some("partial")
     {
-        ExitCode::from(3)
+        ExitCode::from(crate::exit_codes::PARTIAL)
     } else if memory_refusal(report)
         || report
             .get("results")
             .and_then(Value::as_array)
             .is_some_and(|results| results.iter().any(memory_refusal))
     {
-        ExitCode::from(2)
+        ExitCode::from(crate::exit_codes::USAGE)
     } else {
-        ExitCode::FAILURE
+        ExitCode::from(crate::exit_codes::FAILURE)
     }
 }
 
@@ -2288,6 +2291,21 @@ fn onshape_status() -> ExitCode {
 #[cfg(test)]
 mod output_tests {
     use super::*;
+
+    #[test]
+    fn memory_limit_rejects_unrepresentable_gigabytes() {
+        for gb in [0.0, -1.0, 1e-12, f64::MAX, f64::INFINITY, f64::NAN] {
+            let error = diagnose_settings(None, Some(gb), ConvertOptions::default())
+                .err()
+                .unwrap();
+            assert!(error.contains("--memory-limit"));
+        }
+        let settings = diagnose_settings(None, Some(0.0000015), ConvertOptions::default()).unwrap();
+        assert_eq!(settings.memory_limit, Some(1500));
+        // A ceiling above installed RAM does not reserve or allocate that memory.
+        let settings = diagnose_settings(None, Some(1e10), ConvertOptions::default()).unwrap();
+        assert_eq!(settings.memory_limit, Some(10_000_000_000_000_000_000));
+    }
 
     #[test]
     fn from_solidcraft_parses_one_design_path() {

@@ -201,3 +201,12 @@ run in the screenshot workflow's `--test ui` target; the Sync unit tests remain 
 Memory ranges whose lower end rounds to zero say **up to 1.8 GB**
 (**bis zu 1,8 GB** in German), rather than starting at 0.0 GB.
 Decimal commas apply only to numeric estimates; design names and extensions stay unchanged.
+
+The SolidCraft plugin keeps its own dialog catalogs in
+`crates/dutchman-plugin/locales/en.json` and `de.json`. All option titles, help text,
+and axis choices have English and German entries. The dialog uses the host's explicit
+`locale` (`de`, including regional variants, or `en`); switching back to English restores
+the English labels. Hosts that supply no locale keep the English manifest text.
+Product names, file names, and option values stay unchanged. These fields contain no
+formatted decimal numbers. Tests check both catalogs recursively for matching keys,
+nonempty text, and unchanged choice values. The plugin has no screenshot test.
