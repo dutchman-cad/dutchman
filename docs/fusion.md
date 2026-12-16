@@ -6,7 +6,7 @@ gives and which upstream gaps remain. Improvements land in cadmpeg and reach Dut
 pin is bumped.
 
 State at the cadmpeg commit pinned in `Cargo.toml` (`dff3e1bcd7`, cadmpeg 0.7.8 with fixes from our fork):
-tagged Fusion-history fork stack.
+
 More thread and hole forms, healed Delete Face operations, shell wall selections, loft
 sections and rails, circular pipes, and pattern placements decode for history mapping.
 More extrude profiles and face ends, fillet edge selections, body moves, and component

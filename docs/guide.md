@@ -352,6 +352,8 @@ The design-history path maps attached plates and their paired bends when cadmpeg
 the plate profile, thickness side, attachment edges, and the bend’s explicit plate reference.
 Native features without these operands retain geometry with a named history reason.
 
+Replacing a design is atomic: a failed conversion keeps the old design.
+
 Inventor attached sheet-metal plates and their bends can keep editable history on an unchanged
 L-shaped or notched base. The plate must span one proven straight profile edge at 90 degrees;
 see [sheet-metal limits](history.md#sheet-metal). Unproven picks or base perimeters with curved,
