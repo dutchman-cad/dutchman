@@ -1201,6 +1201,17 @@ impl Report {
                 None => message,
             });
         }
+        // Checking retained geometry cannot prove that omitted source bodies converted.
+        if let Some(loss) = self
+            .losses
+            .iter()
+            .find(|loss| loss.code.as_deref() == Some("body.check-failed"))
+        {
+            outcome.check = Check::Partial(format!(
+                "{} was left out after a model-check failure",
+                loss.subject
+            ));
+        }
         self.outcome = Some(outcome);
     }
 
@@ -1361,6 +1372,30 @@ impl Report {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn omitted_checked_body_keeps_every_writer_outcome_partial() {
+        for check in [
+            Check::Verified,
+            Check::NotApplicable("geometry only".into()),
+            Check::Unverified("replay unavailable".into()),
+        ] {
+            let mut report = Report::default();
+            report.push_coded_at(
+                Stage::Project,
+                Severity::Dropped,
+                "body Sample",
+                "body.check-failed",
+                "left out: reference failed; not supported yet",
+            );
+            report.set_outcome(Outcome {
+                mode: Mode::History,
+                check,
+                features: Vec::new(),
+            });
+            assert!(matches!(report.outcome().unwrap().check, Check::Partial(_)));
+        }
+    }
 
     #[test]
     fn missing_inserted_designs_are_named_one_each_with_one_summary() {
