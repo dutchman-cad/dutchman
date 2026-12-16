@@ -515,6 +515,8 @@ mod tests {
 #[cfg(test)]
 mod curved_tests {
     use super::*;
+    use crate::{Format, Report};
+    use std::path::Path;
 
     fn point(x: f64, y: f64) -> Value {
         json!({"x": x, "y": y, "z": 0.0})
