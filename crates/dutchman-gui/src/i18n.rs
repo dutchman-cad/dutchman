@@ -1369,11 +1369,6 @@ fn check_text_in(locale: Locale, source: &str) -> String {
     source.to_owned()
 }
 
-/// Draw a catalog key using the explicit app language override.
-pub(crate) fn current_text(key: Text) -> &'static str {
-    text(current_locale(), key)
-}
-
 pub(crate) fn board_text(source: &str) -> String {
     board_text_in(current_locale(), source)
 }
