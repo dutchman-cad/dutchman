@@ -30770,8 +30770,8 @@ fn outside_cut_replay_fixture(stock: &str, blind: bool, selected: bool, mismatch
             wire["model"]["sketches"][0]["placement"]["frame"]["origin"]["z"] = json!(5.0);
             cube_model(&wire)
         }
-        "behind" => cube_with_history(10.0, whole_sketch(), None),
-        other => panic!("unknown case {other}"),
+        // "behind": a plain cube the cut sits behind.
+        _ => cube_with_history(10.0, whole_sketch(), None),
     };
     let mut wire = dutchman_core::ir_wire::to_value(&base.ir).unwrap();
     let body = wire["geometry"]["bodies"][0]["id"].clone();
