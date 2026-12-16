@@ -706,7 +706,7 @@ prints the call count; a failed fetch prints only its error category and count.
 An inaccessible document or missing configuration fails the check rather than
 silently skipping it. Captures and conversion outputs are temporary files in Cargo's
 target folder and are removed when the test completes. Do not publish captured bundles,
-URLs, credentials or conversion diagnostics from private documents.
+URLs, credentials, or conversion diagnostics from private documents.
 
 ## Without an API key: CAD Lifeboat
 
