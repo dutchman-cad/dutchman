@@ -621,7 +621,9 @@ impl Panel {
                 if ui
                     .add_enabled(
                         configured && !self.busy,
-                        egui::Button::new("Sign in with Onshape (recommended)"),
+                        egui::Button::new(crate::i18n::current_text(
+                            crate::i18n::Text::OnshapeSignIn,
+                        )),
                     )
                     .clicked()
                 {
@@ -629,24 +631,45 @@ impl Panel {
                 }
             });
             if configured {
-                ui.label("Opens your browser; no keys to create.");
+                ui.label(crate::i18n::current_text(
+                    crate::i18n::Text::OnshapeSignInNote,
+                ));
             } else {
-                ui.label("Sign-in with Onshape is coming soon. Use API keys for now.");
+                ui.label(crate::i18n::current_text(
+                    crate::i18n::Text::OnshapeSignInSoon,
+                ));
             }
         }
         if self.oauth_cancel.is_some() || self.oauth_oob.is_some() {
-            ui.hyperlink_to("Open Onshape sign-in", &self.oauth_url);
+            ui.hyperlink_to(
+                crate::i18n::current_text(crate::i18n::Text::OnshapeSignInOpen),
+                &self.oauth_url,
+            );
         }
         if let Some(cancel) = &self.oauth_cancel {
-            ui.label("Finish signing in in your browser…");
-            if ui.button("Cancel").clicked() {
+            ui.label(crate::i18n::current_text(
+                crate::i18n::Text::OnshapeSignInWaiting,
+            ));
+            if ui
+                .button(crate::i18n::current_text(
+                    crate::i18n::Text::OnshapeBatchCancel,
+                ))
+                .clicked()
+            {
                 cancel.store(true, std::sync::atomic::Ordering::Relaxed);
             }
         }
         if self.oauth_oob.is_some() {
-            ui.label("Paste the authorization code from Onshape:");
+            ui.label(crate::i18n::current_text(
+                crate::i18n::Text::OnshapeSignInCode,
+            ));
             ui.add(egui::TextEdit::singleline(&mut self.oauth_code).password(true));
-            if ui.button("Finish signing in").clicked() {
+            if ui
+                .button(crate::i18n::current_text(
+                    crate::i18n::Text::OnshapeSignInFinish,
+                ))
+                .clicked()
+            {
                 if let Some(flow) = self.oauth_oob.take() {
                     let code = std::mem::take(&mut self.oauth_code);
                     let generation = self.generation;
@@ -673,7 +696,12 @@ impl Panel {
                     });
                 }
             }
-            if ui.button("Cancel").clicked() {
+            if ui
+                .button(crate::i18n::current_text(
+                    crate::i18n::Text::OnshapeBatchCancel,
+                ))
+                .clicked()
+            {
                 self.oauth_oob = None;
                 self.oauth_code.clear();
             }
@@ -682,7 +710,12 @@ impl Panel {
             && self.bearer
             && !self.external_bearer
             && ui
-                .add_enabled(!self.busy, egui::Button::new("Disconnect"))
+                .add_enabled(
+                    !self.busy,
+                    egui::Button::new(crate::i18n::current_text(
+                        crate::i18n::Text::OnshapeDisconnect,
+                    )),
+                )
                 .clicked()
         {
             let store = self.store.clone();
@@ -1642,7 +1675,7 @@ pub(crate) mod tests {
 
     #[test]
     fn the_window_text_reads_as_before_in_a_language_with_every_string_pending() {
-        for locale in [i18n::Locale::En, i18n::Locale::De] {
+        for locale in [i18n::Locale::En, i18n::Locale::Pending] {
             for (text, values, english) in LINES {
                 assert_eq!(i18n::format(locale, *text, values), *english, "{text:?}");
             }
@@ -1667,28 +1700,28 @@ pub(crate) mod tests {
             );
         h.run_steps(3);
         for english in [
-            "Connect Onshape",
-            "Dutchman reads your Onshape keys from the Keychain to fetch from Onshape.",
-            "Paste your Onshape document link (Part Studio or assembly)",
-            "Connected to Onshape as Test designer",
-            "Onshape host for saved API keys",
-            "Open",
-            "Use bearer token file",
+            "Onshape verbinden",
+            "Dutchman liest deine Onshape-Schlüssel aus dem Schlüsselbund zum Abrufen aus Onshape.",
+            "Onshape-Dokumentlink einfügen (Part Studio oder Baugruppe)",
+            "Mit Onshape als Test designer verbunden",
+            "Onshape-Host der gespeicherten API-Schlüssel",
+            "Öffnen",
+            "Bearer-Token-Datei verwenden",
         ] {
             h.get_by_label(english);
         }
-        assert!(h.query_by_label("Access key").is_none());
-        h.get_by_label("Change keys").click_accesskit();
+        assert!(h.query_by_label("Zugriffsschlüssel").is_none());
+        h.get_by_label("Schlüssel ändern").click_accesskit();
         h.run_steps(3);
         for english in [
-            "Create them in Onshape under My account > Developer > API keys, with two permissions: read your profile information, and read your documents.",
-            "Open the API keys page",
-            "Company Onshape address (Enterprise only)",
-            "Access key",
-            "Secret key",
-            "Keys stay on this computer, in its credential store. They are never sent to Dutchman.",
-            "Test connection",
-            "Save",
+            "In Onshape unter My account > Developer > API keys erstellen. Erlaube das Lesen deines Profils und deiner Dokumente.",
+            "API-Schlüsselseite öffnen",
+            "Onshape-Firmenadresse (nur Enterprise)",
+            "Zugriffsschlüssel",
+            "Geheimer Schlüssel",
+            "Schlüssel bleiben im Anmeldespeicher dieses Computers. Sie werden nie an Dutchman gesendet.",
+            "Verbindung testen",
+            "Speichern",
         ] {
             h.get_by_label(english);
         }
@@ -1698,10 +1731,10 @@ pub(crate) mod tests {
             .unwrap();
         h.state_mut().poll();
         h.run_steps(3);
-        h.get_by_label("The keys work. Connected as Test designer.");
+        h.get_by_label("Schlüssel funktionieren. Verbunden als Test designer.");
         h.state_mut().preview(None);
         h.run_steps(3);
-        h.get_by_label("Paste your Onshape document link");
+        h.get_by_label("Onshape-Dokumentlink einfügen");
     }
 }
 

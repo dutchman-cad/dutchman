@@ -1,5 +1,8 @@
 # Getting started
 
+Use `dutchman --help` to list commands and `dutchman <command> --help`
+to read the command’s arguments and options.
+
 Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
 `product-<n>` ids in file order), keeping product names unchanged. Partial history
 imports are labeled **Rest of the design**. Source names and hashes in
@@ -1490,6 +1493,8 @@ the next check.
 Dutchman Sync gives each source its own converted design, including parts used by an assembly.
 Its badged icon distinguishes it from Convert. Copied designs with their link records can
 find their source at its original location; keep that source available when updating.
+If Dutchman cannot read the SolidCraft version in a link record, convert the source file
+again to recreate the record before updating the design.
 
 On macOS, `dutchman from-solidcraft` also finds Dutchman Convert in
 `~/Applications`, as well as `/Applications` and the command's own app bundle.
