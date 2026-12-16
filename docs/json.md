@@ -2799,6 +2799,12 @@ roughness floor of 0.045; their mapped metallic and roughness do not add a loss.
 The upstream `step/appearance.reduced-to-base-color` describes the embedded STEP
 payload, rather than the resolved looks stored alongside it.
 
+Preflight's existing `detail` field includes observed usage, the ceiling, and
+the CLI option for byte, time, feature count, and decoder resource budget stops.
+Byte and feature observations can be lower bounds after an early stop. Decoder
+resource diagnostics are retained, including fixed limits that CLI options
+cannot raise. No fields or reason codes change.
+
 ### Loss-code vocabulary
 
 Dutchman-defined loss codes are described throughout this reference; the tables
@@ -2867,9 +2873,3 @@ and `Minkowski sum` become `openscad/hull` and `openscad/minkowski-sum`.
 These codes identify evaluator operations or limitations described by the message;
 the fixed OpenSCAD writer codes above describe how the evaluated result maps to
 the output design.
-
-Preflight's existing `detail` field includes observed usage, the ceiling, and
-the CLI option for byte, time, feature count, and decoder resource budget stops.
-Byte and feature observations can be lower bounds after an early stop. Decoder
-resource diagnostics are retained, including fixed limits that CLI options
-cannot raise. No fields or reason codes change.
