@@ -1,4 +1,4 @@
 ### Reports
 
-- Convert the rest of a design when one solid fails the model checks. The report names the solid that is left out and the check it failed, and the result is partial (exit code 3).
-- Convert the other solids of a SolidWorks part when the voids in one of them can't be written. The report names the solid that is left out.
+- Report a result with missing faces or bodies as partial (exit code 3), and say how many are missing and from which part. This also holds for a solid that opens as an open surface, or that SolidCraft can't measure a volume for. Some files that we reported as converted before are now reported as partial.
+- Convert the rest of a design when one solid fails the model checks, or when the voids in one solid of a SolidWorks part can't be written. The report names the solid that is left out, and the result is partial.

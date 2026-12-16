@@ -682,7 +682,7 @@ fn line_of(result: &Value) -> String {
         .and_then(Value::as_str)
         .unwrap_or("?");
     if result.get("ok") == Some(&json!(true))
-        || (report::unplaced_message(result).is_some() && result.get("error").is_none())
+        || (report::incomplete_message(result).is_some() && result.get("error").is_none())
     {
         if let Some(pages) = result.get("pages").and_then(Value::as_array) {
             let paths = pages
@@ -751,7 +751,7 @@ fn line_of(result: &Value) -> String {
         // Designs missing from the file are the larger cause: say so first.
         let message = [
             report::missing_links_message(result),
-            report::unplaced_message(result),
+            report::incomplete_message(result),
         ]
         .into_iter()
         .flatten()

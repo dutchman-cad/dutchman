@@ -491,9 +491,10 @@ fn restate_with_limit(
             Stage::Write,
             Severity::Degraded,
             "geometry",
-            format!("{reduced} {what}: solid shells are incomplete or open; check the source geometry and convert again"),
+            format!("{reduced} {what}: solid shells are incomplete or open"),
         );
     }
+    crate::missing::written(model, reduced, report);
     if plan
         .report()
         .losses

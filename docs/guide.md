@@ -1737,3 +1737,13 @@ the solid and its part, and the result is partial (exit code 3). If no solid rem
 part is refused as before. If we can't tell which features depend on the missing solid, the
 others are written without history and the report says so. Designs that already convert
 don't change.
+
+### When geometry is missing
+
+When faces or bodies of the source are missing from the result, we still write the design, and
+we say so: "5 of 27 faces are missing from "Cover"; it opens as an open surface, not a solid."
+The result is partial, and the command line exits with code 3. The same holds when a solid
+opens as an open surface, or when SolidCraft can't measure a volume for it.
+
+With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
+we couldn't read. Faces that SolidCraft merges are not missing.
