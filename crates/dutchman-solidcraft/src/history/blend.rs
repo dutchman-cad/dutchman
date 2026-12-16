@@ -4540,7 +4540,8 @@ mod tests {
 
     #[test]
     fn witness_ends_give_the_whole_straight_edge() {
-        let ctx = Context::testing(&blend_edges());
+        let document = blend_edges();
+        let ctx = Context::testing(&document);
         let select = |curve: Value, ends: Value| {
             let mut edge = json!({ "curve": curve });
             if !ends.is_null() {
