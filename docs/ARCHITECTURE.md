@@ -217,10 +217,12 @@ The adapter pins format `solidcraft/23`, the first in which an Import may name a
 source. SolidCraft upgrades older formats on open and refuses newer ones, so a pinned older
 format provides the 0.18.2 compatibility floor. This stays `solidcraft/23` for 0.28
 targets too: its format 45 additions (nested Browser groups, point cloud properties and
-filters, and print faces) are not used by Dutchman. Feature mapping also respects the writer's
+filters, and print faces) are not used by Dutchman. SolidCraft 0.65 saves
+`solidcraft/92` after its format fold and still opens format 23; Dutchman keeps
+its existing representation and header. Feature mapping also respects the writer's
 target SolidCraft release: the found CLI's version capped at the default, even with verification off, else
-`DEFAULT_SOLIDCRAFT` (currently 0.52; `NEWEST_SOLIDCRAFT` is 0.62 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
-`WINDOW_OLDEST` (currently 0.43.0) marks the oldest release in the rolling 14-day window;
+`DEFAULT_SOLIDCRAFT` (currently 0.60, `NEWEST_SOLIDCRAFT` is 0.65 and stays supported, but its evaluation is slow), unless an explicit target is supplied.
+`WINDOW_OLDEST` (currently 0.46.0) marks the oldest release in the rolling 14-day window;
 older targets down to the floor remain accepted with the existing feature gates. The
 CLI's `--solidcraft-version x.y.z` selects a target on `convert`, `convert-all`, and `watch`.
 Sketch-profile helical sweeps require a target of 0.25 patch 1 or newer; older targets block them
@@ -287,7 +289,7 @@ too; ordinary histories retain their existing verification behavior.
 At the first blocking feature, the editable timeline stops. Earlier features and
 independently resolved sketches stay live in the part's own component, followed by a Remove
 of the bodies they make and the original final geometry as one visible Import named
-"Rest of the design (from <first feature not converted>)". Without SolidCraft's names for
+"Rest of the design". Without SolidCraft's names for
 those bodies (no CLI), they stay in a hidden component beside the Import instead. The original is a separate result, not an
 intermediate body on which later features could safely continue: CADIR supplies final
 geometry only. The report names the blocker and counts retained source features. If no
