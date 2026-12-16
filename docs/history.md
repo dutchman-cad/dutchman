@@ -529,6 +529,8 @@ chain is not mapped yet: more edges in a section would make a different lofted s
 A loft section that takes several loops of one sketch (the whole sketch, or a list of its
 profiles) is not mapped yet either: the source can loft the filled outer loop where the loops
 read as a ring, so whether an inner loop is a hole is not known.
+A loft section that is an open curve chain (a surface loft through arcs, for example) is not
+supported yet: SolidCraft lofts take closed profiles only.
 Selected multi-piece elliptical arcs, unbounded conics, other weighted splines,
 and text without solved outlines still prevent history replay.
 Additional coordinate, intersection, tangency, curvature, symmetry, and repeated-dimension
@@ -544,6 +546,10 @@ an `Info` note. Unsupported functions, conditionals, ambiguous references, and c
 available scalar values with a specific reason. See [FreeCAD expressions](freecad.md#spreadsheet-parameters-and-expressions)
 for decoder limitations, including named sketch constraint bindings. Verification checks
 the initial geometry; check geometry again after changing a parameter.
+
+When a typed thin extrusion disagrees with its model-history projection, its refusal
+names the field (for example, profile/curves, direction, span/extent, boolean, or
+options). The final geometry is kept when that disagreement prevents editable history.
 
 ## Sheet metal
 
