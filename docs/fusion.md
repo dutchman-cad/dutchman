@@ -595,6 +595,15 @@ timeline is in the file, but cadmpeg could not decode it, followed by what it co
 
 ## Trimmed and unresolved profile regions
 
+Loft sections retain explicitly selected outer boundaries and holes. Whole-sketch sections
+keep their sketch identity. If a section does not state which inner loops are holes,
+Dutchman refuses it with a named reason.
+
+Measured Fusion profile inference also considers selections whose outer boundary and
+holes use every sketch loop. These candidates still require source-body confirmation;
+unknown measurements, mismatches, and ambiguous matches keep the refusal.
+
+
 A through-all hole can use the proven cap of an earlier extrusion whose explicit profile
 region takes its single sketch loop. The complete cap boundary must still match; a
 face present only in the final shape does not prove an entry face for the hole.
