@@ -98,7 +98,8 @@ pub(super) fn map(
         if unified {
             unified_gate(ctx)?;
             return Err(
-                "a UNC/UNF/UNEF cosmetic thread requires a designation that names its size".to_owned(),
+                "a UNC/UNF/UNEF cosmetic thread requires a designation that names its size"
+                    .to_owned(),
             );
         }
         if pitch >= diameter {
