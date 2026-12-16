@@ -16554,7 +16554,9 @@ fn multibody_blends_keep_unsupported_dimensions_refused() {
         (
             "fillet",
             json!({"kind": "asymmetric", "offset_one": 1.0, "offset_two": 2.0}),
-            "other than constant-radius",
+            // Two offsets now map as a two-distance fillet; this synthetic one states no
+            // tangency weight, so it is still refused, for that reason.
+            "two-offset fillets without a tangency weight of 1",
         ),
         (
             "fillet",
@@ -16946,7 +16948,9 @@ fn blends_refuse_unsupported_dimensions() {
         (
             "fillet",
             json!({"kind": "asymmetric", "offset_one": 1.0, "offset_two": 2.0}),
-            "other than constant-radius",
+            // Two offsets now map as a two-distance fillet; this synthetic one states no
+            // tangency weight, so it is still refused, for that reason.
+            "two-offset fillets without a tangency weight of 1",
         ),
     ] {
         let (_, report) = convert(
