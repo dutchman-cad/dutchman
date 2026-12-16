@@ -63,3 +63,8 @@ resolved datum and origin axes use their stated line, while named sketch-curve
 axes can retain a sketch-line reference. Projection refusals distinguish missing
 whole-sketch identities, region owners, entity identities, and unresolved entity
 ownership; axis sketch-reference failures are labeled separately.
+
+Generated-face selections for curvature-continuous fillets must resolve uniquely on the
+replayed input body. Their edges must be straight, with planar adjacent and end faces;
+otherwise history stops with a geometry-specific reason. Source face indexes and
+unmapped generators still require proven correspondence before they can be replayed.
