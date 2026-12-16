@@ -59,10 +59,16 @@ A minor release, `0.X.0`, carries any of:
 Release notes get a "Breaking changes" section whenever there is a breaking change. Version
 1.0.0 is when Dutchman promises stability; until then the rule above applies.
 
+Run `python3 scripts/check-version-claims.py` after changing SolidCraft versions or version
+claims. The release-notes CI job checks the README, format guides, installed skills, and
+pending changelog fragments against `NEWEST_SOLIDCRAFT` and `DEFAULT_SOLIDCRAFT` in
+`crates/dutchman-solidcraft/src/verify.rs`. Describe older supported targets without calling
+them the newest or the default. Published changelog entries are not checked.
+
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 60]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 65]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -223,7 +229,8 @@ It also publishes the identical `dutchman-X.Y.Z.zip` and `dutchman-X.Y.Z.zip.sha
 for SolidCraft updates. Each checksum uses `sha256sum` format (hex digest, two spaces,
 filename). The manifest must name `updates.github` as `dutchman-cad/dutchman`.
 The release check requires both versioned ZIP names and their checksums, and checks
-the update repository in every plugin ZIP. App archives have platform suffixes, so
+the update repository in every main plugin ZIP. The `solidcraft-0.52-0.54` ZIP names no update
+repository: SolidCraft picks the update by asset name alone, and that package needs 0.55. App archives have platform suffixes, so
 only the plugin matches the exact `dutchman-X.Y.Z.zip` update asset name. The
 candidate builds (`release-build.yml`) don't build the plugin yet. A change to
 `crates/dutchman-plugin/plugin.json` or `.cargo/config.toml` starts the full build on a pull
@@ -333,9 +340,9 @@ plugin zip, the container image) is built on GitHub's hosted runners, which star
 each job. The self-hosted `flyer` runners run CI checks only (`ci.yml`: clippy,
 docs, the SolidCraft round-trip, the `wasm` and `msrv` checks and the plugin
 size and host jobs; `placements.yml`: the two small placement checks), never anything that ships.
-A Linux job runs on one of our `flyer` runners whenever one is free, and on GitHub's when ours are
-full or offline. `scripts/assign-flyer.py` gives each free slot to one job, in a fixed order that
-starts with the Linux `test` job. `.github/hosted-linux-jobs.txt` lists the Linux jobs that always
+A Linux job runs on one of our `flyer` runners while there is a place in their short line, and on
+GitHub's when the line is full or ours are offline. `scripts/assign-flyer.py` gives each free place
+to one job, in a fixed order that starts with the Linux `test` job. `.github/hosted-linux-jobs.txt` lists the Linux jobs that always
 stay on GitHub and why.
 The `wasm`, `msrv`, and plugin jobs need the runners labeled `flyer-wasm`, which carry the 1.88
 toolchain beside stable, both wasm targets, `wasm-tools`, and a permanent swap file, so the jobs
@@ -345,13 +352,17 @@ push to `main`, or a pull request from this repository (not a fork) whose author
 and every run while the repository variable `FLYER` is `off`, uses GitHub's runners. ARM, Windows,
 Docker and root-needing jobs stay on GitHub.
 
-Our self-hosted runners supplement GitHub's; they never make a run wait. At the start of each run,
+Our self-hosted runners supplement GitHub's. At the start of each run,
 `scripts/pick-runners.sh` reads the repository's queued and running jobs: a macOS job (tests, the
 first-run check, the nightly Mac builds) uses our Mac runner only when no other job is running on
-it or waiting for it. The free `flyer` slots are `FLYER_SLOTS` (repository variable, default 4), or the number of
-runners online when that is lower, less the jobs that hold or wait for one. The repository variable
-`FLYER_ONLINE`, kept current by the fleet, counts the runners online, and unset counts as none, so
-an offline flyer never queues a job. Merge groups and `main` may take every free slot; a pull request
+it or waiting for it. Each `flyer` runner has two places, one for a running job and one for a
+waiting job, less the jobs that hold or wait for one. The runner is chosen before a job starts, so
+without the waiting place a runner whose job ends early stands idle while jobs wait at GitHub. Set
+the repository variable `FLYER_PLACES` to 1 to drop the waiting place. The
+runners counted are `FLYER_SLOTS` (repository variable, default 4), and never more than those online
+now: the repository variable `FLYER_ONLINE`, kept current by the fleet, where unset counts as none,
+so an offline flyer never queues a job. The two small placement checks choose later, when their
+build is done. Merge groups and `main` may take every free place; a pull request
 or a run started by hand leaves one for them. Otherwise, and whenever the check fails, the
 job runs on GitHub's hosted runners (`macos-latest`, `ubuntu-latest`). Pull requests from forks
 always use GitHub's runners. Moving a release
@@ -360,7 +371,7 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins `raykholo/cadmpeg` at `bc22fcddabcd0e0a47be44924c938a901a57dfd2`: tag
+Dutchman pins `raykholo/cadmpeg` at `ca79146b3a0394d3db1ff1950dc46290d88b9d21`: tag
 `dutchman-pin-2026-12-09` with its two Fusion two-sided through-all Extrude commits reverted
 (the taper-owner binding and the decoding backport). Each mapped a two-sided extrude in a
 Fusion design by a route that left the rebuilt body short of the original's volume, which
