@@ -98,7 +98,7 @@ pub(super) fn map(
         if unified {
             unified_gate(ctx)?;
             return Err(
-                "a UNC/UNF cosmetic thread requires a designation that names its size".to_owned(),
+                "a UNC/UNF/UNEF cosmetic thread requires a designation that names its size".to_owned(),
             );
         }
         if pitch >= diameter {
@@ -1132,6 +1132,21 @@ mod tests {
                 assert_eq!(out.get("length").and_then(Value::as_str), length);
             }
         }
+    }
+
+    #[test]
+    fn explicit_unef_standard_requires_a_designation() {
+        let model = model();
+        let mut d = unified_definition("3/8-32 UNEF-2A", 9.525, 32.0);
+        d["standard"] = json!("UNEF");
+        d.as_object_mut().unwrap().remove("designation");
+        let mut ctx = Context::testing(&model);
+        ctx.target_version = "0.63.0".parse().unwrap();
+        let reason = map(&json!({}), &d, &mut ctx, &mut Report::default()).unwrap_err();
+        assert_eq!(
+            reason,
+            "a UNC/UNF/UNEF cosmetic thread requires a designation that names its size"
+        );
     }
 
     #[test]
