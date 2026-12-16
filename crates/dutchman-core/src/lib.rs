@@ -16,7 +16,7 @@ pub mod camtools;
 mod companion;
 pub mod contents;
 mod decode;
-pub use decode::mesh_only_refusal;
+pub use decode::{body_owners, mesh_only_refusal, omit_bodies};
 pub mod design_history;
 #[cfg(feature = "design-port-tests")]
 #[doc(hidden)]

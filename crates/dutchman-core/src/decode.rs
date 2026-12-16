@@ -1784,17 +1784,12 @@ pub(crate) fn validate_decoded(
     Ok(())
 }
 
-/// Try only attributed failures, then check the entire retained document again.
-/// Bounds keep recovery work finite even for a document with many shared carriers.
-fn recover_checked_bodies(
+/// Bounded ownership map shared by failed-check and STEP void recovery.
+pub fn body_owners(
     ir: &cadmpeg_ir::CadIr,
-    findings: &[cadmpeg_ir::report::check::Finding],
-    policy: &DecodePolicy,
-    input_bytes: u64,
-) -> Option<(cadmpeg_ir::CadIr, Vec<(String, String)>)> {
+) -> Option<std::collections::BTreeMap<String, std::collections::BTreeSet<String>>> {
     use serde_json::Value;
     use std::collections::{BTreeMap, BTreeSet};
-
     fn strings(value: &Value, out: &mut BTreeSet<String>, budget: &mut usize) -> Option<()> {
         let mut pending = vec![value];
         while let Some(value) = pending.pop() {
@@ -1816,7 +1811,7 @@ fn recover_checked_bodies(
         Some(())
     }
 
-    if ir.geometry.bodies.len() < 2 || ir.geometry.bodies.len() > 256 {
+    if ir.geometry.bodies.len() > 256 {
         return None;
     }
     let geometry = serde_json::to_value(&ir.geometry).ok()?;
@@ -1853,6 +1848,56 @@ fn recover_checked_bodies(
             }
         }
     }
+    Some(owners)
+}
+
+/// Remove exclusively omitted geometry and memberships before consumers inspect the model.
+pub fn omit_bodies(
+    ir: &mut cadmpeg_ir::CadIr,
+    owners: &std::collections::BTreeMap<String, std::collections::BTreeSet<String>>,
+    failed: &std::collections::BTreeSet<String>,
+) {
+    let keep = |id: &str| {
+        owners
+            .get(id)
+            .is_none_or(|bodies| bodies.iter().any(|body| !failed.contains(body)))
+    };
+    crate::ir_retain::retain_geometry(&mut ir.geometry, &keep);
+    for definition in &mut ir.model.product_definitions {
+        definition
+            .bodies
+            .retain(|body| !failed.contains(body.as_str()));
+    }
+    for configuration in &mut ir.model.configurations {
+        if let Some(bodies) = &mut configuration.bodies {
+            bodies.retain(|body| !failed.contains(body.as_str()));
+        }
+    }
+    ir.model
+        .appearance_bindings
+        .retain(|binding| match &binding.target.entity {
+            cadmpeg_ir::appearance::AppearanceTarget::Body(id) => keep(id.as_str()),
+            cadmpeg_ir::appearance::AppearanceTarget::Face(id) => keep(id.as_str()),
+            cadmpeg_ir::appearance::AppearanceTarget::Edge(id) => keep(id.as_str()),
+            _ => true,
+        });
+}
+
+/// Try only attributed failures, then check the entire retained document again.
+/// Bounds keep recovery work finite even for a document with many shared carriers.
+fn recover_checked_bodies(
+    ir: &cadmpeg_ir::CadIr,
+    findings: &[cadmpeg_ir::report::check::Finding],
+    policy: &DecodePolicy,
+    input_bytes: u64,
+) -> Option<(cadmpeg_ir::CadIr, Vec<(String, String)>)> {
+    use serde_json::Value;
+    use std::collections::{BTreeMap, BTreeSet};
+
+    if ir.geometry.bodies.len() < 2 {
+        return None;
+    }
+    let owners = body_owners(ir)?;
     let mut failed: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for finding in findings
         .iter()
@@ -1870,16 +1915,7 @@ fn recover_checked_bodies(
         return None;
     }
     let mut candidate = ir.clone();
-    crate::ir_retain::retain_geometry(&mut candidate.geometry, &|id| {
-        owners
-            .get(id)
-            .is_none_or(|bodies| bodies.iter().any(|body| !failed.contains_key(body)))
-    });
-    for definition in &mut candidate.model.product_definitions {
-        definition
-            .bodies
-            .retain(|body| !failed.contains_key(body.as_str()));
-    }
+    omit_bodies(&mut candidate, &owners, &failed.keys().cloned().collect());
     let arena = DecodeArena::new();
     let ctx = DecodeContext::for_loaded_input(&arena, policy, input_bytes).ok()?;
     let validation = validate_neutral_for_decode(&ctx, &candidate, Vec::new()).ok()?;
@@ -2841,6 +2877,20 @@ mod tests {
                 .unwrap(),
             );
         }
+        let mut wire = crate::ir_wire::to_value(&ir).unwrap();
+        wire["model"]["product_definitions"]
+            .as_array_mut()
+            .unwrap()
+            .push(serde_json::json!({
+                "id":"test:product:definition#root", "storage":{"kind":"file"},
+                "occurrences":["test:occurrence#good", "test:occurrence#partial"]
+            }));
+        wire["model"]["occurrences"] = serde_json::json!([
+            {"id":"test:occurrence#good", "prototype":"test:product:definition#good", "transform":[[1.,0.,0.,12.],[0.,1.,0.,3.],[0.,0.,1.,5.]]},
+            {"id":"test:occurrence#partial", "prototype":"test:product:definition#partial", "transform":[[1.,0.,0.,27.],[0.,1.,0.,7.],[0.,0.,1.,2.]]}
+        ]);
+        ir = crate::test_products::read(&wire);
+        assert_eq!(ir.model.occurrences.len(), 2);
         let occurrences = serde_json::to_vec(&ir.model.occurrences).unwrap();
         break_body(&mut ir, 1);
         let mut report = Report::default();

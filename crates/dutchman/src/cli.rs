@@ -2858,3 +2858,30 @@ mod integration_exit_contract {
         assert!(value["formats"].is_array());
     }
 }
+
+#[cfg(test)]
+mod partial_body_exit_tests {
+    #[test]
+    fn omitted_bodies_return_exit_code_three() {
+        for code in ["body.check-failed", "body.voids-not-closed"] {
+            let mut report = dutchman_core::Report::default();
+            report.push_coded(
+                dutchman_core::Severity::Dropped,
+                "body Synthetic in part Synthetic",
+                code,
+                "left out; not supported yet",
+            );
+            report.set_outcome(dutchman_core::Outcome {
+                mode: dutchman_core::Mode::Import,
+                check: dutchman_core::Check::Verified,
+                features: vec![],
+            });
+            assert!(matches!(
+                report.outcome().map(|outcome| &outcome.check),
+                Some(dutchman_core::Check::Partial(_))
+            ));
+            let json = serde_json::json!({"ok": false, "verification": {"status": "partial"}});
+            assert_eq!(super::exit(&json), std::process::ExitCode::from(3));
+        }
+    }
+}

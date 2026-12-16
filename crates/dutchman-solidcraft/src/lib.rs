@@ -479,6 +479,8 @@ impl SolidCraftWriter {
     /// with, when it has no geometry SolidCraft can import (for an assembly, when none of its
     /// parts has). Plans the STEP restatement without writing anything.
     pub fn convertible(&self, model: &Model) -> Result<(), String> {
+        let recovered = step::recover_voids(model, &mut Report::default());
+        let model = recovered.as_ref().unwrap_or(model);
         if model.openscad.is_some() {
             return Ok(());
         }
@@ -525,6 +527,8 @@ impl SolidCraftWriter {
 
     /// Maps history without writing output or replaying geometry.
     pub fn plan(&self, model: &Model, report: &mut Report) -> Outcome {
+        let recovered = step::recover_voids(model, report);
+        let model = recovered.as_ref().unwrap_or(model);
         if self.import_only {
             report.mark_history_not_asked();
         }
@@ -2298,6 +2302,8 @@ impl Writer for SolidCraftWriter {
         report: &mut Report,
         progress: Option<&dutchman_core::Progress<'_>>,
     ) -> Result<(), Error> {
+        let recovered = step::recover_voids(model, report);
+        let model = recovered.as_ref().unwrap_or(model);
         if self.import_only {
             report.mark_history_not_asked();
         }

@@ -2561,3 +2561,11 @@ Its subject names the omitted body and its owning part when recorded (their CADI
 only after the retained model passes cadmpeg's checks. Multiple failed checks for one
 body are listed together. We mark the outcome check as partial even when the retained
 bodies pass replay verification. No report fields are added.
+
+When a SolidWorks part has solids whose cavity shells cannot be written as closed
+STEP shells, we can leave those bodies out and write the remaining solids. Each
+omitted body has a dropped `body.voids-not-closed` loss naming the body and part.
+We mark the result partial (CLI exit code 3). If no solid remains, we keep the
+existing refusal. Where independent stored history states cannot be proven safe,
+we write the remaining geometry without history and explain why. Closed cavity
+shells and designs that already convert keep their existing output.
