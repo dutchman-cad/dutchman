@@ -2020,6 +2020,9 @@ fn map_into(
     }
     let mut document = dutchman_core::ir_wire::to_value(&model.ir)
         .map_err(|err| format!("cannot read the model: {err}"))?;
+    // The JSON history view projects with a temporary report. Keep source-option
+    // diagnostics in the conversion report as well as the projected operands.
+    let _ = dutchman_core::design_history::project(&model.ir, report);
     check_version(&document)?;
     restore_sketch_feature_profiles(&mut document, &model.ir);
     let source_ir = &model.ir;

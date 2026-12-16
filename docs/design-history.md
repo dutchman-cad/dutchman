@@ -338,3 +338,7 @@ A dimension whose source states only an expression takes the value of that expre
 stays unresolved, and the feature keeps its final geometry, when the expression reads an
 unresolved parameter or when a configuration overrides a parameter. The value must also have
 the unit the field takes: a length for a length field, and an angle for an angle field.
+
+SolidCraft conversion keeps design-layer loft source-option diagnostics in its report,
+including when verification is turned off and the rebuilt history stays hidden beside
+its original geometry.

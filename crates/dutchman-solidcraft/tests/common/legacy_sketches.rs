@@ -476,6 +476,18 @@ fn stored_outputs(source: &Value, wire: &mut Value) {
             }
             continue;
         }
+        // outputs::translate already built the complete checkpoint, including
+        // bodies held from earlier features. An output-only cache must not
+        // replace it: that would make an unchanged body look newly generated.
+        let after = json!({"kind":"state","value":{"kind":"after",
+            "value":{"kind":"feature","value":feature["id"]}}});
+        if history.is_none()
+            && evaluations
+                .iter()
+                .any(|evaluation| evaluation["of"] == after && evaluation.get("content").is_some())
+        {
+            continue;
+        }
         let container = wire["design"]["containers"].as_array().and_then(|rows| {
             rows.iter().find(|c| {
                 c["value"]["members"].as_array().is_some_and(|members| {
@@ -963,5 +975,24 @@ mod axis_angle_regressions {
             assert_eq!(relations[1]["relation"]["kind"], "fixed");
             assert_eq!(relations[1]["relation"]["value"]["of"]["value"], line["id"]);
         }
+    }
+}
+
+#[cfg(test)]
+mod checkpoint_regression {
+    use super::*;
+
+    #[test]
+    fn output_cache_keeps_previously_held_bodies() {
+        let source = json!({"model":{"features":[{"id":"test:feature#2",
+            "outputs":["test:body#second"]}]}});
+        let checkpoint = json!({"id":"test:evaluation#2",
+            "of":{"kind":"state","value":{"kind":"after",
+                "value":{"kind":"feature","value":"test:feature#2"}}},
+            "content":{"base":{"kind":"empty"},"delta":{"records":{"bodies":[
+                {"id":"test:body#first"},{"id":"test:body#second"}]}}}});
+        let mut wire = json!({"design":{"evaluations":[checkpoint.clone()]}});
+        stored_outputs(&source, &mut wire);
+        assert_eq!(wire["design"]["evaluations"], json!([checkpoint]));
     }
 }

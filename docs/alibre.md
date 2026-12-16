@@ -38,7 +38,13 @@ A diagnostic bundle for an assembly includes the component files beside it.
 Whole, hole-free profile boundaries use the existing sketch profile nesting proof,
 including boundaries made of lines and arcs. Trimmed boundaries retain their region proof.
 An extrusion with a stated join and unread targets can use a uniquely recorded single
-input body. Multiple possible target bodies still stop with a named refusal.
+input body. Multiple possible targets with unread members still stop with a named refusal.
+When the source explicitly states targets as `all`, joins, cuts, and sweeps use
+every body present before that feature in its part, including parts with several
+bodies. We use the equivalent unscoped SolidCraft operation; explicit sweep body
+lists still require SolidCraft 0.60 or newer. Other unsupported target forms keep
+their named refusal. Variable fillets still require a proven chain start and
+direction and retain their existing refusal.
 
 For a revolve, the axis can be an edge of its closed half-profile. Removing that
 edge would open the region and change what is revolved. A separate construction

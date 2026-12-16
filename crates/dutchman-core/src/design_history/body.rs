@@ -36,6 +36,18 @@ pub(super) fn project(
                 let targets = if label == "split_face" {
                     historical(row.get("targets"), feature, plan)
                         .unwrap_or_else(|_| json!({"kind":"unresolved"}))
+                } else if row
+                    .pointer("/targets/picks/value")
+                    .and_then(Value::as_array)
+                    .is_some_and(|picks| {
+                        matches!(picks.as_slice(), [pick]
+                        if kind(pick.get("target").unwrap_or(&Value::Null)) == Some("native")
+                            && pick.get("resolved").is_none())
+                    })
+                {
+                    // Keep the unresolved target for the mapper's unique consumed
+                    // body proof. It must not be guessed from the final geometry.
+                    json!({"kind":"native"})
                 } else {
                     let bodies = selection(row.get("targets"))?;
                     if let Some(state) = plan.input_topologies.iter().find(|state| {
@@ -87,6 +99,14 @@ pub(super) fn project(
                                 json!({"kind":"faces","value":{"kind":"historical_partial"}})
                             }
                         }
+                    }
+                    Some("faces")
+                        if tool.pointer("/value/at/kind").and_then(Value::as_str)
+                            == Some("current") =>
+                    {
+                        return Err(
+                            "a splitting face selection in this form is not supported yet".into(),
+                        );
                     }
                     Some("faces") => {
                         json!({"kind":"faces","value":historical(Some(payload(tool)), feature, plan).map_err(|reason| {
@@ -577,7 +597,7 @@ fn normalize(operation: &Value) -> Result<Value, String> {
         .and_then(Value::as_str)
         .ok_or("its split target kind is missing")?;
     let label = match target_kind {
-        "body" => "split_body",
+        "body" | "native" => "split_body",
         "face" => "split_face",
         _ => return Err("its split targets are not supported yet".into()),
     };
