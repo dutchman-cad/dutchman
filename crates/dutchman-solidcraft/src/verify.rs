@@ -3480,7 +3480,7 @@ mod tests {
 
     #[test]
     fn a_prefix_inside_the_final_shape_is_not_a_step_towards_it() {
-        // A 6.5 mm tube centerd like the 15 mm block it was taken for: only rounds follow.
+        // A 6.5 mm tube centered like the 15 mm block it was taken for: only rounds follow.
         let tube = super::Extent {
             volume: 353.0,
             bounds: ([4.25, 4.25, 0.0], [10.75, 10.75, 15.0]),

@@ -2191,13 +2191,18 @@ fn conversion_progress_stays_on_stderr_and_quiet_suppresses_it() {
     let output = dir.path().join("progress.sc");
     for batch in [false, true] {
         for json in [false, true] {
-            for quiet in [false, true] {
-                let mut args = vec![if batch { "convert-all" } else { "convert" }, "--no-verify"];
+            for flag in [None, Some("--quiet"), Some("-q")] {
+                let quiet = flag.is_some();
+                let mut args = vec![
+                    if batch { "convert-all" } else { "convert" },
+                    "--no-verify",
+                    "--verbose",
+                ];
                 if json {
                     args.push("--json");
                 }
-                if quiet {
-                    args.push("--quiet");
+                if let Some(flag) = flag {
+                    args.push(flag);
                 }
                 let input = fixture("generated_unit_cube.f3d");
                 args.push(&input);
@@ -4717,4 +4722,147 @@ fn convert_writes_the_synthetic_fusion_sketch_only_fixture() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "import"));
+}
+
+#[test]
+fn every_subcommand_help_fits_100_columns_without_columns() {
+    fn check(path: &[String]) {
+        let mut children = Vec::new();
+        for flag in ["-h", "--help"] {
+            let output = Command::new(env!("CARGO_BIN_EXE_dutchman"))
+                .args(path)
+                .arg(flag)
+                .env_remove("COLUMNS")
+                .env("NO_COLOR", "1")
+                .test_output()
+                .unwrap();
+            assert!(output.status.success(), "{path:?} {flag}: {output:?}");
+            let help = String::from_utf8(output.stdout).unwrap();
+            for line in help.lines() {
+                assert!(
+                    line.chars().count() <= 100,
+                    "{path:?} {flag}: line exceeds 100 columns: {line}",
+                );
+            }
+            if flag == "--help" {
+                let mut in_commands = false;
+                for line in help.lines() {
+                    if line == "Commands:" {
+                        in_commands = true;
+                    } else if !line.is_empty() && !line.starts_with(' ') {
+                        in_commands = false;
+                    } else if in_commands && line.starts_with("  ") {
+                        // Command rows start in column three; wrapped descriptions do not.
+                        if let Some(name) = line.strip_prefix("  ") {
+                            if !name.starts_with(' ') {
+                                if let Some(name) = name.split_whitespace().next() {
+                                    if name != "help" {
+                                        children.push(name.to_owned());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if path.is_empty() {
+            assert!(children.iter().any(|name| name == "convert"));
+            assert!(children.iter().any(|name| name == "onshape"));
+        }
+        for child in children {
+            let mut path = path.to_vec();
+            path.push(child);
+            check(&path);
+        }
+    }
+
+    check(&[]);
+}
+
+#[test]
+fn quiet_diagnose_keeps_results_and_hides_progress() {
+    for flag in [None, Some("--quiet"), Some("-q")] {
+        let dir = tempfile::tempdir().unwrap();
+        let input = fixture("generated_unit_cube.f3d");
+        let mut args = vec!["diagnose", &input, "--out", dir.path().to_str().unwrap()];
+        if let Some(flag) = flag {
+            args.push(flag);
+        }
+        let out = dutchman(&args);
+        assert!(out.status.success(), "{out:?}");
+        assert!(!out.stdout.is_empty());
+        let report: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(dir.path().join("diagnose/report.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(report["status"], "complete");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if flag.is_some() {
+            assert!(out.stderr.is_empty(), "{stderr}");
+        } else {
+            assert!(stderr.contains("reading the design"), "{stderr}");
+        }
+    }
+}
+
+#[test]
+fn quiet_keeps_errors_on_stderr_and_preserves_exit_codes() {
+    for command in ["convert", "convert-all", "diagnose"] {
+        let dir = tempfile::tempdir().unwrap();
+        let missing = dir.path().join("missing.f3d");
+        let mut args = vec![command, missing.to_str().unwrap()];
+        match command {
+            "convert" => {
+                args.push("--no-verify");
+                args.push("--no-memory-check");
+                args.push("-o");
+                args.push(dir.path().to_str().unwrap());
+            }
+            "convert-all" => {
+                args.extend(["--to", "dxf"]);
+                args.push("--out-dir");
+                args.push(dir.path().to_str().unwrap());
+            }
+            _ => {
+                args.push("--out");
+                args.push(dir.path().to_str().unwrap());
+            }
+        }
+        let baseline = dutchman(&args);
+        assert!(!baseline.status.success(), "{command}: {baseline:?}");
+        for flag in ["--quiet", "-q"] {
+            let mut quiet_args = args.clone();
+            quiet_args.insert(0, flag);
+            let out = dutchman(&quiet_args);
+            assert_eq!(out.status.code(), baseline.status.code(), "{command}");
+            assert!(out.stdout.is_empty(), "{command}: {out:?}");
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert!(error.contains("dutchman:"), "{command}: {error}");
+            assert!(!error.contains("reading the design"), "{error}");
+            assert!(!error.contains("s elapsed"), "{error}");
+            assert_eq!(
+                error.lines().last(),
+                String::from_utf8_lossy(&baseline.stderr).lines().last(),
+                "{command}"
+            );
+        }
+    }
+}
+
+#[test]
+fn quiet_short_flag_accepts_shorthand_conversion() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = fixture("generated_unit_cube.f3d");
+    let output = dir.path().join("quiet.sc");
+    let out = dutchman(&[
+        "-q",
+        &input,
+        output.to_str().unwrap(),
+        "--no-verify",
+        "--json",
+    ]);
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stderr.is_empty());
+    assert_eq!(json_of(&out)["ok"], true);
 }

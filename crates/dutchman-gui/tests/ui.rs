@@ -4670,7 +4670,7 @@ fn the_default_window_is_never_taller_than_wide() {
 }
 
 #[test]
-fn the_default_size_is_centerd_and_capped_at_the_monitor() {
+fn the_default_size_is_centered_and_capped_at_the_monitor() {
     assert_eq!(
         dutchman_gui::fit_size([1920.0, 1080.0]),
         dutchman_gui::FIT_SIZE
@@ -6473,7 +6473,7 @@ mod paste_inputs {
             std::thread::sleep(Duration::from_millis(20));
             h.step();
         }
-        // The window is centerd on the app window.
+        // The window is centered on the app window.
         let at = h
             .get_by_label_contains("This document needs about 120")
             .rect()
@@ -10263,4 +10263,54 @@ fn a_dropped_file_that_is_not_a_design_is_named_and_left_out_of_the_list() {
     drop_on_window(&mut harness, &[&image, &design, &note]);
     harness.get_by_label("photo.png and 1 more are not supported designs, so they were not added.");
     assert_eq!(harness.state().inputs_for_test(), [design]);
+}
+
+/// Copy the conversion's full text, including notes hidden in the panel, through egui's
+/// clipboard output hook. Convert the same synthetic design with the CLI for comparison.
+#[test]
+fn copy_report_matches_convert_text_report() {
+    let (mut harness, work) = ai_result_card(ThemePreference::Light);
+    let row = &harness.state().rows()[0];
+    let log = work.path().join("convert.txt");
+    assert_eq!(
+        dutchman::cli::run(vec![
+            "dutchman".into(),
+            "convert".into(),
+            row.input.clone().into_os_string(),
+            row.output.as_ref().unwrap().clone().into_os_string(),
+            "--no-verify".into(),
+            "--replace".into(),
+            "--log".into(),
+            log.clone().into_os_string(),
+        ]),
+        std::process::ExitCode::SUCCESS,
+    );
+    let heading = "Is there a problem? Is something missing?";
+    harness.get_by_label(heading).scroll_to_me();
+    harness.run_steps(8);
+    let pos = harness.get_by_label(heading).rect().center();
+    harness.event(egui::Event::PointerMoved(pos));
+    for pressed in [true, false] {
+        harness.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        harness.step();
+    }
+    harness.run_steps(2);
+    let copy_report = if std::env::var("DUTCHMAN_LANGUAGE")
+        .is_ok_and(|language| language == "de" || language == "de-DE")
+    {
+        "Bericht kopieren"
+    } else {
+        "Copy report"
+    };
+    harness.get_by_label(copy_report).click_accesskit();
+    harness.step();
+    assert_eq!(
+        copied_texts(&harness),
+        vec![std::fs::read_to_string(log).unwrap()]
+    );
 }

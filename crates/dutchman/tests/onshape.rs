@@ -3697,12 +3697,18 @@ fn retry_after_is_still_honored_under_a_min_interval() {
 }
 
 #[test]
-fn min_interval_must_be_from_zero_to_six_hundred_seconds() {
-    for good in [0.0, 0.5, 600.0] {
+fn min_interval_must_be_from_zero_to_one_year_of_seconds() {
+    for good in [0.0, 0.5, 601.0, 31_536_000.0] {
         assert!(parse_min_interval(good).is_ok(), "{good}");
     }
-    for bad in [-1.0, 600.1, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+    for bad in [
+        -1.0,
+        31_536_000.1,
+        f64::NAN,
+        f64::INFINITY,
+        f64::NEG_INFINITY,
+    ] {
         let error = parse_min_interval(bad).unwrap_err();
-        assert!(error.message.contains("0 to 600"), "{bad}");
+        assert!(error.message.contains("0 to 31536000"), "{bad}");
     }
 }

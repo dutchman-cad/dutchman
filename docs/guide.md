@@ -2,6 +2,7 @@
 
 Use `dutchman --help` to list commands and `dutchman <command> --help`
 to read the command’s arguments and options.
+CLI help wraps descriptions within 100 columns, including when `COLUMNS` is unset.
 
 Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
 `product-<n>` ids in file order), keeping product names unchanged. Partial history
@@ -321,6 +322,12 @@ or `editable history, unverified`). After progress updates, the lines on stderr 
 replaced: the design is written to the next free name (`part (2).sc`), and its reports
 beside it carry the same number. `--replace` replaces it. Nothing is written when the
 conversion fails.
+
+Use `--quiet` or `-q` before or after any subcommand to hide progress lines.
+This includes `convert`, `convert-all`, and `diagnose`, and suppresses progress even
+with `--verbose` or `--json`. Conversion results and loss reports remain visible;
+the volunteer invitation is hidden. Errors still go to stderr in text mode
+(JSON mode keeps errors in the JSON report), and exit codes stay the same.
 
 Replacing a design is atomic: a failed conversion keeps the old design.
 
@@ -1727,3 +1734,16 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+Numeric resource options reject nonnumbers, negative values, and values outside their
+supported range before conversion starts. The error names the option and its range.
+Worker counts (`--jobs`, `--threads`, web `--uploads`, and web `--runs`) are capped at
+65,536. Integer time limits and scan intervals allow 1–31,536,000 seconds; duration
+options also accept positive fractional seconds and `s`, `m`, or `h` suffixes, up to
+the same limit. Memory and storage limits allow up to 1,073,741,824 MiB;
+`diagnose --memory-limit` allows 0.000001–1,048,576 GB. Onshape `--max-calls`
+allows 0–4,294,967,295 (0 reads only the cache), `--min-interval` allows 0–31,536,000
+seconds, and web `--keep` allows 1–525,600 minutes. Existing defaults stay the same. Zero still means automatic
+for `--threads`, unlimited for `--max-memory`, and no added delay for
+`--min-interval`; `--settle` and web `--min-free` also continue to accept zero.
+Part numbers and feature indices keep their existing meaning, including zero.

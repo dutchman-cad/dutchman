@@ -23,6 +23,7 @@ use crate::share_scratch;
     about,
     verbatim_doc_comment,
     allow_external_subcommands = true,
+    term_width = 100,
     after_help = "Examples:\n  dutchman part.f3d\n  dutchman part.f3d out.sc\n  dutchman convert part.f3d out.sc"
 )]
 struct Cli {
@@ -33,7 +34,7 @@ struct Cli {
     #[arg(verbatim_doc_comment)]
     verbose: bool,
     /// Hide conversion progress and the volunteer invitation after conversion results.
-    #[arg(long, global = true)]
+    #[arg(short = 'q', long, global = true)]
     #[arg(verbatim_doc_comment)]
     quiet: bool,
     /// Never prompt to switch presets; refuse a conversion that exceeds free memory.
@@ -148,15 +149,15 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         out: Option<PathBuf>,
         /// Maximum concurrent designs, capped by available CPUs.
-        #[arg(long)]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::jobs, long)]
         #[arg(verbatim_doc_comment)]
         jobs: Option<std::num::NonZeroUsize>,
         /// Total converter memory budget in MiB, shared across jobs.
-        #[arg(long, default_value_t = 8192)]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::memory_mb, long, default_value_t = 8192)]
         #[arg(verbatim_doc_comment)]
         memory_mb: u64,
         /// Longest one part may take.
-        #[arg(long, value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_parser = dutchman::diagnose::parse_duration)]
         #[arg(verbatim_doc_comment)]
         time_limit: Option<std::time::Duration>,
         /// Matching STEP for a project with one design; otherwise discovered beside each file.
@@ -174,9 +175,10 @@ enum Command {
         #[command(flatten)]
         options: ConvertOptions,
     },
-    /// Look into a conversion that went wrong, for the user's AI: reads the report saved beside
-    /// the design (or converts once), narrows a failure, writes one shareable summary.md and
-    /// asks once whether to send it to the Dutchman team.
+    /// Investigate a conversion problem and prepare a shareable summary.
+    ///
+    /// Read the report beside the design (or convert once), narrow the failure for your AI,
+    /// and write summary.md. Ask once whether to send it to the Dutchman team.
     #[command(verbatim_doc_comment)]
     Investigate {
         /// The design file the conversion was made from.
@@ -200,7 +202,7 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         fresh: bool,
         /// The longest narrowing a failed conversion may take in all.
-        #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
         #[arg(verbatim_doc_comment)]
         step_time_limit: Option<std::time::Duration>,
         /// Don't download the newest nightly and candidate builds to compare with.
@@ -208,7 +210,7 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         no_compare: bool,
         /// The longest one newer build may take to convert the design (default 30m).
-        #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
         #[arg(verbatim_doc_comment)]
         compare_time_limit: Option<std::time::Duration>,
         /// Print one machine-readable result on stdout instead of the summary.
@@ -238,8 +240,9 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         json: bool,
     },
-    /// Find which parts of a large design fail, run slowly or take the memory, on this machine,
-    /// and write a ranked report that names parts by number only; nothing leaves the machine.
+    /// Find parts that fail, run slowly, or use the most memory.
+    ///
+    /// Write a ranked local report with part numbers only. Nothing leaves this machine.
     #[command(verbatim_doc_comment)]
     Diagnose {
         /// Matching STEP export; a same-name export beside the file is found automatically.
@@ -275,7 +278,7 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         make_report: Option<PathBuf>,
         /// With --narrow or --same-failure: the longest isolating or bisecting may take in all.
-        #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
         #[arg(verbatim_doc_comment)]
         step_time_limit: Option<std::time::Duration>,
         /// Fresh folder to write `diagnose/report.json`, `report.txt` and `local-key.json` in
@@ -284,12 +287,12 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         out: Option<PathBuf>,
         /// The longest one part may take: seconds, or a number with s, m or h.
-        #[arg(long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
+        #[arg(allow_hyphen_values = true, long, value_name = "TIME", value_parser = dutchman::diagnose::parse_duration)]
         #[arg(verbatim_doc_comment)]
         time_limit: Option<std::time::Duration>,
         /// The most memory, in gigabytes, the converter may hold while it works on one part
         /// (default: four fifths of what is free).
-        #[arg(long, value_name = "GB")]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::memory_limit, long, value_name = "GB")]
         #[arg(verbatim_doc_comment)]
         memory_limit: Option<f64>,
         /// The project folder an assembly's part files are searched in when they are not at
@@ -404,16 +407,16 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         out_dir: Option<PathBuf>,
         /// How many files to convert at once (default: the machine's cores, at most 8).
-        #[arg(long, value_name = "N")]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::jobs, long, value_name = "N")]
         #[arg(verbatim_doc_comment)]
         jobs: Option<std::num::NonZeroUsize>,
         /// Seconds one file may take before it is stopped and reported as failed.
-        #[arg(long, value_name = "SECONDS", default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::timeout, long, value_name = "SECONDS", default_value_t = worker::DEFAULT_TIMEOUT.as_secs())]
         #[arg(verbatim_doc_comment)]
         timeout: u64,
         /// Megabytes of memory one file may hold before it is stopped and reported as failed
         /// (0: no limit).
-        #[arg(long, value_name = "MB", default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
+        #[arg(allow_hyphen_values = true, value_parser = crate::numeric_options::max_memory, long, value_name = "MB", default_value_t = worker::DEFAULT_MAX_MEMORY_MB)]
         #[arg(verbatim_doc_comment)]
         max_memory: u64,
         /// Record each file's result in FILE as it finishes; files already recorded there,
@@ -478,8 +481,9 @@ enum Command {
         #[arg(verbatim_doc_comment)]
         board: Option<String>,
     },
-    /// List a native CAD file's bodies, features and parameters, and what Dutchman can map of
-    /// each feature, without converting or writing anything.
+    /// List bodies, features, parameters, and what can convert.
+    ///
+    /// Read the native CAD file without converting or writing anything.
     #[command(verbatim_doc_comment)]
     Contents {
         /// The native design file to read.
@@ -637,12 +641,9 @@ fn run_cli(mut args: Vec<OsString>) -> ExitCode {
     let cli_args = args.clone();
     solidcraft_version_alias(&mut args);
     json_after_command(&mut args);
-    if let Some((index, arg)) = args
-        .iter()
-        .enumerate()
-        .skip(1)
-        .find(|(_, arg)| *arg != "--verbose" && *arg != "--quiet" && *arg != "--yes")
-    {
+    if let Some((index, arg)) = args.iter().enumerate().skip(1).find(|(_, arg)| {
+        *arg != "--verbose" && *arg != "--quiet" && *arg != "-q" && *arg != "--yes"
+    }) {
         let name = arg.to_str().unwrap_or("");
         let builtin = Cli::command()
             .get_subcommands()
@@ -2438,6 +2439,48 @@ mod output_tests {
     }
 
     #[test]
+    fn subcommand_help_preserves_option_descriptions() {
+        fn normalized(text: &str) -> String {
+            text.split_whitespace().collect::<Vec<_>>().join(" ")
+        }
+
+        fn check(command: &mut clap::Command) {
+            for long in [false, true] {
+                let help = if long {
+                    command.render_long_help()
+                } else {
+                    command.render_help()
+                }
+                .to_string();
+                let help = normalized(&help);
+                for arg in command.get_arguments().filter(|arg| !arg.is_hide_set()) {
+                    let description = if long {
+                        arg.get_long_help().or_else(|| arg.get_help())
+                    } else {
+                        arg.get_help()
+                    };
+                    if let Some(description) = description {
+                        let description = normalized(&description.to_string());
+                        assert!(
+                            help.contains(&description),
+                            "{}: description for {} was cut off: {description}\n{help}",
+                            command.get_name(),
+                            arg.get_id(),
+                        );
+                    }
+                }
+            }
+            for subcommand in command.get_subcommands_mut() {
+                check(subcommand);
+            }
+        }
+
+        let mut command = Cli::command();
+        command.build();
+        check(&mut command);
+    }
+
+    #[test]
     fn from_solidcraft_parses_one_design_path() {
         let cli =
             Cli::try_parse_from(["dutchman", "from-solidcraft", "design with spaces.sc"]).unwrap();
@@ -2989,6 +3032,125 @@ mod integration_exit_contract {
             .unwrap()
             .contains(&serde_json::json!("dutchman.convert/1")));
         assert!(value["formats"].is_array());
+    }
+}
+
+#[cfg(test)]
+mod numeric_range_tests {
+    use super::*;
+
+    #[test]
+    fn onshape_resource_limits_accept_large_values_and_their_boundaries() {
+        for (option, accepted, rejected) in [
+            ("--min-interval", ["0", "601", "31536000"], "31536001"),
+            ("--max-calls", ["0", "1000001", "4294967295"], "4294967296"),
+        ] {
+            for value in accepted {
+                let cli = Cli::try_parse_from([
+                    "dutchman",
+                    "onshape",
+                    "fetch",
+                    "synthetic",
+                    option,
+                    value,
+                ])
+                .unwrap();
+                if let Command::Onshape {
+                    command: OnshapeCommand::Fetch(options),
+                } = cli.command
+                {
+                    // Prove the fetch-time validator accepts the CLI's full range too.
+                    assert!(crate::onshape::parse_min_interval(options.min_interval).is_ok());
+                } else {
+                    panic!("expected Onshape fetch options");
+                }
+            }
+            let error = Cli::try_parse_from([
+                "dutchman",
+                "onshape",
+                "fetch",
+                "synthetic",
+                option,
+                rejected,
+            ])
+            .err()
+            .unwrap()
+            .to_string();
+            assert!(error.contains(option), "{error}");
+            assert!(error.contains("range"), "{error}");
+        }
+    }
+
+    #[test]
+    fn numeric_cli_options_enforce_ranges_and_accept_defaults() {
+        // Parses one value through the option's own declaration, as the command line does.
+        fn parse(arg: &clap::Arg, long: &str, value: &str) -> Result<(), String> {
+            clap::Command::new("check")
+                .arg(arg.clone())
+                .try_get_matches_from(["check".to_owned(), format!("--{long}={value}")])
+                .map(|_| ())
+                .map_err(|error| error.to_string())
+        }
+
+        fn check(command: clap::Command, mut path: Vec<String>) {
+            path.push(command.get_name().to_owned());
+            for arg in command.get_arguments() {
+                let Some(long) = arg.get_long() else { continue };
+                if !matches!(
+                    long,
+                    "jobs"
+                        | "threads"
+                        | "memory-mb"
+                        | "max-memory"
+                        | "memory-limit"
+                        | "timeout"
+                        | "freecad-timeout"
+                        | "verify-timeout"
+                        | "interval"
+                        | "settle"
+                        | "max-calls"
+                        | "min-interval"
+                        | "max-upload"
+                        | "max-data"
+                        | "min-free"
+                        | "max-unzipped"
+                        | "keep"
+                        | "uploads"
+                        | "runs"
+                        | "time-limit"
+                        | "step-time-limit"
+                        | "compare-time-limit"
+                ) {
+                    continue;
+                }
+                let zero_allowed = matches!(
+                    long,
+                    "threads" | "max-memory" | "settle" | "min-interval" | "max-calls"
+                );
+                let mut values = vec!["-1", "NaN", "9999999999999999999999999999999999999999"];
+                if !zero_allowed {
+                    values.push("0");
+                }
+                for value in values {
+                    let error = parse(arg, long, value).unwrap_err();
+                    assert!(error.contains(long), "{path:?} {long}: {error}");
+                    assert!(error.contains("range"), "{path:?} {long}: {error}");
+                }
+                for default in arg.get_default_values() {
+                    let default = default.to_str().unwrap();
+                    assert!(parse(arg, long, default).is_ok(), "{long}");
+                }
+                if zero_allowed {
+                    assert!(parse(arg, long, "0").is_ok(), "{long}");
+                }
+            }
+            for subcommand in command.get_subcommands() {
+                check(subcommand.clone(), path.clone());
+            }
+        }
+        let mut command = Cli::command();
+        command.build();
+        check(command, Vec::new());
     }
 }
 

@@ -733,7 +733,7 @@ mod tests {
     }
 
     #[test]
-    fn symmetric_directions_are_centerd_on_the_original() {
+    fn symmetric_directions_are_centered_on_the_original() {
         let mut symmetric = json!({"kind": "linear", "direction": {"x": -1.0, "y": 0.0, "z": 0.0},
             "spacing": 2.0, "count": 4, "symmetric": true,
             "second": {"direction": {"x": 0.0, "y": 1.0, "z": 0.0}, "spacing": 3.0, "count": 3,

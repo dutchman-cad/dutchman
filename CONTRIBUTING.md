@@ -258,8 +258,8 @@ release case; the 0.50 window capture checks the warning about losing feature hi
 ### Desktop control text
 
 Keep English and German button labels and column headers within **43 Unicode characters**
-(`str::chars().count()`, not UTF-8 bytes). This budget is the current catalog maximum of
-35 characters, **Open with CAD Lifeboat (no API key)**, plus eight characters of margin.
+(`str::chars().count()`, not UTF-8 bytes). The longest current
+label, the German **In CAD Lifeboat öffnen (ohne API-Schlüssel)**, is exactly 43 characters.
 The `button_and_column_header_strings_stay_within_length_budget` test in
 `crates/dutchman-gui/src/i18n.rs` checks the control inventory in both displayed languages,
 including English fallback for pending translations. Add new button and column-header IDs
@@ -268,7 +268,7 @@ catalog; user data, such as design names and formatted counts, can be longer.
 
 Keep labels concise instead of raising the budget to make a failing test pass. A character
 budget is an early warning, not a pixel-width guarantee: review English and German screenshots
-when changing control text, especially labels with placeholders. The same test checks controls still written with English literals in both locales. Update
+when changing control text, especially labels with placeholders. The same test checks controls still written with English literals. Update
 the literal inventory when changing those labels, and use catalog IDs for new controls.
 
 ### Flaky and known-failing tests
