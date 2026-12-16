@@ -641,7 +641,7 @@ fn placement(
                 // placement, which mirrors an outward direction into the body. Use the
                 // sketch-point side control when the preceding body proves this is a no-op.
                 if definition.pointer("/extent/kind").and_then(Value::as_str) == Some("through_all")
-                    && crate::VersionGate::HoleSketchPointSide.supported(ctx.target_version)
+                    && crate::VersionGate::DirectedThroughHoleSide.supported(ctx.target_version)
                 {
                     let normal = direction.map(|c| -c);
                     let helper = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
