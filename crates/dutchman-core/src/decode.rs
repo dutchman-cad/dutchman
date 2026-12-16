@@ -17,7 +17,11 @@ use cadmpeg_registry::{
 
 use crate::{Error, Format, Model, Report, Severity, Stage, FILE_DID_NOT_CONVERT, MAX_INPUT_BYTES};
 
-/// Construction roles currently arrive as decode loss notes, rather than CADIR roles.
+/// cadmpeg states no construction role in CADIR: a Solid Edge construction body arrives as a
+/// `body.construction` note, "the body of node N is a construction body". The body's id key holds
+/// the node in its low 32 bits. A note that names exactly one body hides it (kept, not dropped);
+/// a note that names none or several changes nothing and stays in the report as it was.
+/// Returns the messages of the notes it acted on.
 fn hide_solid_edge_construction(
     format: Format,
     ir: &mut cadmpeg_ir::CadIr,
@@ -30,49 +34,64 @@ fn hide_solid_edge_construction(
     ) {
         return Vec::new();
     }
-    let mut retained = Vec::new();
-    let mut names = Vec::new();
+    let mut acted = Vec::new();
+    let mut hidden = 0usize;
     for note in notes {
         if note.code.to_string().rsplit('/').next() != Some("body.construction") {
             continue;
         }
-        for body in ir.geometry.bodies.iter_mut() {
-            // Match whole entity identifiers, never a prefix (body#1 versus body#10).
-            let named = note
-                .message
-                .split(|c: char| {
-                    c.is_whitespace() || matches!(c, '\'' | '"' | '`' | ',' | '(' | ')')
-                })
-                .any(|word| word == body.id.as_str());
-            let named = named
-                || body.name.as_ref().is_some_and(|name| {
-                    [
-                        format!("\"{name}\""),
-                        format!("'{name}'"),
-                        format!("`{name}`"),
-                    ]
-                    .iter()
-                    .any(|quoted| note.message.contains(quoted))
-                });
-            if named {
+        let Some(node) = construction_node(&note.message) else {
+            continue;
+        };
+        let named: Vec<usize> = ir
+            .geometry
+            .bodies
+            .iter()
+            .enumerate()
+            .filter(|(_, body)| solid_edge_body_node(body.id.as_str()) == Some(node))
+            .map(|(at, _)| at)
+            .collect();
+        let [at] = named.as_slice() else {
+            continue;
+        };
+        if let Some(body) = ir.geometry.bodies.get_mut(*at) {
+            if body.visible != Some(false) {
                 body.visible = Some(false);
-                if !names.contains(&body.id.to_string()) {
-                    names.push(body.id.to_string());
-                }
-                if !retained.contains(&note.message) {
-                    retained.push(note.message.clone());
-                }
+                hidden = hidden.saturating_add(1);
+            }
+            if !acted.contains(&note.message) {
+                acted.push(note.message.clone());
             }
         }
     }
-    if !names.is_empty() {
-        let noun = if names.len() == 1 { "body" } else { "bodies" };
-        report.push(Severity::Info, "bodies", format!(
-            "{} construction {noun} placed hidden: Solid Edge marks it as construction geometry, not part of the design ({})",
-            names.len(), names.join(", ")
-        ));
+    if hidden > 0 {
+        let (noun, verb) = if hidden == 1 {
+            ("body", "it")
+        } else {
+            ("bodies", "them")
+        };
+        report.push(
+            Severity::Info,
+            "bodies",
+            format!("{hidden} construction {noun} placed hidden: Solid Edge marks {verb} as construction geometry, not part of the design; show {verb} in SolidCraft to use {verb}"),
+        );
     }
-    retained
+    acted
+}
+
+/// N in "the body of node N is a construction body".
+fn construction_node(message: &str) -> Option<u32> {
+    let rest = message.strip_prefix("the body of node ")?;
+    let (number, tail) = rest.split_once(' ')?;
+    tail.starts_with("is a construction body")
+        .then(|| number.parse().ok())
+        .flatten()
+}
+
+/// The node a Solid Edge B-rep body id was made from: the low 32 bits of its key.
+fn solid_edge_body_node(id: &str) -> Option<u32> {
+    let key: u64 = id.strip_prefix("solidedge:brep:body#")?.parse().ok()?;
+    u32::try_from(key & u64::from(u32::MAX)).ok()
 }
 
 /// Uses cadmpeg's bounded detector to distinguish Creo and NX part files.
@@ -2190,59 +2209,97 @@ mod tests {
     fn solid_edge_construction_is_retained_hidden_once() {
         use cadmpeg_ir::report::loss::{LossNote, LossTaxonomy, NamespacedLossKind};
         let mut model = cube();
-        let mut second = model.ir.geometry.bodies[0].clone();
-        second.id = serde_json::from_value(serde_json::json!("test:geometry:body#1")).unwrap();
-        let mut sheet = second.clone();
-        sheet.id = serde_json::from_value(serde_json::json!("test:geometry:body#2")).unwrap();
+        let id = |key: u64| -> cadmpeg_ir::ids::BodyId {
+            serde_json::from_value(serde_json::json!(format!("solidedge:brep:body#{key}"))).unwrap()
+        };
+        let mut solid = model.ir.geometry.bodies[0].clone();
+        solid.id = id((1 << 32) | 7);
+        let mut sheet = solid.clone();
+        sheet.id = id((1 << 32) | 9);
         sheet.name = Some("Construction surface".into());
         sheet.kind = cadmpeg_ir::topology::BodyKind::Sheet;
-        model.ir.geometry.bodies.push(second);
-        model.ir.geometry.bodies.push(sheet);
-        let note = LossNote::new(
-            NamespacedLossKind::new(
-                cadmpeg_ir::report::loss::LossNamespace::new("solidedge").unwrap(),
-                "body.construction",
-                LossTaxonomy::ProceduralReduced,
-            ),
-            "body test:geometry:body#2 is a construction body, not design geometry",
-        );
+        model.ir.geometry.bodies = vec![solid, sheet];
+        let note = |node: u32| {
+            LossNote::new(
+                NamespacedLossKind::new(
+                    cadmpeg_ir::report::loss::LossNamespace::new("solidedge").unwrap(),
+                    "body.construction",
+                    LossTaxonomy::MetadataNotTransferred,
+                ),
+                format!("the body of node {node} is a construction body, not design geometry"),
+            )
+        };
+        let unchanged = crate::ir_wire::to_value(&model.ir).unwrap();
         let mut report = Report::default();
-        let unchanged = model.ir.clone();
-        assert!(hide_solid_edge_construction(
+        // No note, another format, or a node no body has: nothing changes.
+        for (format, notes) in [
+            (Format::SolidEdgePart, vec![]),
+            (Format::InventorPart, vec![note(9)]),
+            (Format::SolidEdgePart, vec![note(8)]),
+        ] {
+            assert!(
+                hide_solid_edge_construction(format, &mut model.ir, &notes, &mut report).is_empty()
+            );
+            assert_eq!(crate::ir_wire::to_value(&model.ir).unwrap(), unchanged);
+        }
+        assert!(report.losses().is_empty());
+        // Node 9 names the sheet once, however often the note repeats.
+        let acted = hide_solid_edge_construction(
             Format::SolidEdgePart,
             &mut model.ir,
-            &[],
-            &mut report
-        )
-        .is_empty());
-        assert_eq!(
-            crate::ir_wire::to_value(&model.ir).unwrap(),
-            crate::ir_wire::to_value(&unchanged).unwrap()
-        );
-        assert!(hide_solid_edge_construction(
-            Format::InventorPart,
-            &mut model.ir,
-            std::slice::from_ref(&note),
-            &mut report
-        )
-        .is_empty());
-        assert_eq!(
-            crate::ir_wire::to_value(&model.ir).unwrap(),
-            crate::ir_wire::to_value(&unchanged).unwrap()
-        );
-        let retained = hide_solid_edge_construction(
-            Format::SolidEdgePart,
-            &mut model.ir,
-            &[note.clone(), note],
+            &[note(9), note(9)],
             &mut report,
         );
-        assert_eq!(retained.len(), 1);
-        assert_eq!(model.ir.geometry.bodies.len(), 3);
-        assert_eq!(model.ir.geometry.bodies[2].visible, Some(false));
+        assert_eq!(acted.len(), 1);
+        assert_eq!(model.ir.geometry.bodies.len(), 2);
+        assert_eq!(model.ir.geometry.bodies[1].visible, Some(false));
         assert_ne!(model.ir.geometry.bodies[0].visible, Some(false));
-        assert_ne!(model.ir.geometry.bodies[1].visible, Some(false));
         assert_eq!(report.losses().len(), 1);
         assert_eq!(report.losses()[0].severity, Severity::Info);
+        assert!(report.losses()[0]
+            .detail
+            .contains("1 construction body placed hidden"));
+        // Two bodies from different streams share node 9: ambiguous, so nothing is hidden.
+        let mut twin = model.ir.geometry.bodies[1].clone();
+        twin.id = id((2 << 32) | 9);
+        twin.visible = None;
+        model.ir.geometry.bodies[1].visible = None;
+        model.ir.geometry.bodies.push(twin);
+        let mut report = Report::default();
+        assert!(hide_solid_edge_construction(
+            Format::SolidEdgePart,
+            &mut model.ir,
+            &[note(9)],
+            &mut report
+        )
+        .is_empty());
+        assert!(model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .all(|body| body.visible.is_none()));
+    }
+
+    #[test]
+    fn construction_nodes_are_read_only_from_the_construction_message() {
+        assert_eq!(
+            construction_node("the body of node 12 is a construction body, not design geometry"),
+            Some(12)
+        );
+        assert_eq!(
+            construction_node("the body of node x is a construction body"),
+            None
+        );
+        assert_eq!(
+            construction_node("body role 4 is read as design geometry"),
+            None
+        );
+        assert_eq!(
+            solid_edge_body_node("solidedge:brep:body#4294967305"),
+            Some(9)
+        );
+        assert_eq!(solid_edge_body_node("inventor:brep:body#9"), None);
     }
 
     fn cube() -> Model {
