@@ -509,6 +509,17 @@ The CLI watch inbox lifecycle tests build small OpenSCAD scripts (`cube([2, 3, 4
 and unreadable archive placeholders in temporary directories. These synthetic inputs
 exercise settling, renames, deletion, output-name collisions, and Unicode paths.
 
+The `from_solidcraft` tests in `dutchman-gui/src/send_to_app.rs` generate minimal
+SolidCraft ZIPs with `container.json` and an empty `document.json`, including a
+synthetic future container format, plain text named `.sc`, and Unicode paths.
+The desktop interaction tests also generate these minimal containers in code.
+
+The repro JSON golden in `crates/dutchman/tests/golden/repro-anonymous.json` is generated
+by `repro::tests::repro_anonymous_json_golden` from `seam_model(1)`: copies of the
+synthetic `generated_unit_cube.f3d` with an in-memory periodic NURBS use-curve range
+crossing its carrier domain. No private design is used. Version strings alone are
+normalized. Refresh with `DUTCHMAN_UPDATE_GOLDEN=1` when running that test.
+
 The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is produced
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
