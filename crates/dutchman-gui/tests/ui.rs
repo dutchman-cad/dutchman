@@ -1882,7 +1882,7 @@ fn solidcraft_and_onshape_panels_keep_their_own_state() {
             .click_accesskit();
             h.run_steps(8);
             if connected {
-                h.get_by_label("Onshape: Test designer");
+                h.get_by_label("Connected to Onshape as Test designer");
             } else {
                 h.get_by_label("Company Onshape address (Enterprise only)");
             }

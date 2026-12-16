@@ -922,6 +922,9 @@ impl Panel {
         self.busy = false;
         // A preview stands in for a read that already happened.
         self.store_read = true;
+        self.bearer = false;
+        self.external_bearer = false;
+        self.bearer_token_file = None;
         self.connected = user.is_some();
         self.user = user.map(str::to_owned);
     }
@@ -1309,6 +1312,26 @@ impl dutchman::report_send::BundleSource for ReportBundle {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    #[test]
+    fn preview_replaces_bearer_state_without_looking_up_credentials() {
+        let ctx = egui::Context::default();
+        let mut panel = Panel::blank();
+        panel.bearer = true;
+        panel.external_bearer = true;
+        panel.bearer_token_file = Some("synthetic-token-file".into());
+        panel.preview(Some("Test designer"));
+        panel.toggle(&ctx, "");
+        assert!(panel.open);
+        assert!(panel.connected);
+        assert!(!panel.bearer);
+        assert!(!panel.external_bearer);
+        assert!(panel.bearer_token_file.is_none());
+        assert_eq!(panel.user.as_deref(), Some("Test designer"));
+        assert!(panel.store_read);
+        assert!(!panel.busy);
+        assert!(panel.receiver.try_recv().is_err());
+    }
 
     #[test]
     fn company_address_validation_and_saved_host_mismatch() {
