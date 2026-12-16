@@ -59,10 +59,16 @@ A minor release, `0.X.0`, carries any of:
 Release notes get a "Breaking changes" section whenever there is a breaking change. Version
 1.0.0 is when Dutchman promises stability; until then the rule above applies.
 
+Run `python3 scripts/check-version-claims.py` after changing SolidCraft versions or version
+claims. The release-notes CI job checks the README, format guides, installed skills, and
+pending changelog fragments against `NEWEST_SOLIDCRAFT` and `DEFAULT_SOLIDCRAFT` in
+`crates/dutchman-solidcraft/src/verify.rs`. Describe older supported targets without calling
+them the newest or the default. Published changelog entries are not checked.
+
 1. Refresh the SolidCraft window alongside the cadmpeg pin. `WINDOW_OLDEST` records the
    exact oldest release from the rolling 14-day window, never below the internal
    `OLDEST_SOLIDCRAFT` floor (0.18.2). `NEWEST_SOLIDCRAFT` names only the newest known
-   minor, currently `[0, 60]`; a patch release requires no Dutchman constant or docs update.
+   minor, currently `[0, 65]`; a patch release requires no Dutchman constant or docs update.
    Choose the oldest release and newest minor from SolidCraft's release dates, then run
    `GITHUB_TOKEN=... scripts/solidcraft-window.sh 0.40.0 0.50` with a read-only GitHub token.
    The script reads the authenticated GitHub releases list, selects the highest published
@@ -115,7 +121,10 @@ Release notes get a "Breaking changes" section whenever there is a breaking chan
    `python3 scripts/release-notes.py X.Y.Z`; it adds the downloads, install commands, and
    a link to the CHANGELOG on `main` (its entry for the release is added after the tag, step 7;
    once it exists, the link points at the entry). Documentation-only, so it starts no full build.
-4. Tag a candidate and push it: `git tag vX.Y.Z-rc.1 <commit> && git push origin vX.Y.Z-rc.1`.
+4. Compare the candidate with earlier releases first: convert the public FreeCAD files and check each
+   against the best result any release reached. A file that does worse blocks the tag unless
+   `corpus/below-best.toml` lists it with a reason, so a pull request reviews every exception.
+   Then tag a candidate and push it: `git tag vX.Y.Z-rc.1 <commit> && git push origin vX.Y.Z-rc.1`.
    `release-build.yml` runs the full build (see "Release candidates" below) and keeps the
    release files for 30 days. If it finds a problem, fix it in a pull request and tag
    `vX.Y.Z-rc.2` on the new `main` commit; each candidate keeps its own build. Candidates install over each other (the MSI allows same-version upgrades).
@@ -220,7 +229,8 @@ It also publishes the identical `dutchman-X.Y.Z.zip` and `dutchman-X.Y.Z.zip.sha
 for SolidCraft updates. Each checksum uses `sha256sum` format (hex digest, two spaces,
 filename). The manifest must name `updates.github` as `dutchman-cad/dutchman`.
 The release check requires both versioned ZIP names and their checksums, and checks
-the update repository in every plugin ZIP. App archives have platform suffixes, so
+the update repository in every main plugin ZIP. The `solidcraft-0.52-0.54` ZIP names no update
+repository: SolidCraft picks the update by asset name alone, and that package needs 0.55. App archives have platform suffixes, so
 only the plugin matches the exact `dutchman-X.Y.Z.zip` update asset name. The
 candidate builds (`release-build.yml`) don't build the plugin yet. A change to
 `crates/dutchman-plugin/plugin.json` or `.cargo/config.toml` starts the full build on a pull
@@ -361,12 +371,18 @@ to match bit for bit first.
 
 ## Stable and nightly
 
-Dutchman pins `raykholo/cadmpeg` at `1dab55aa135a966d1ba5b6417237de71568fa1d7`: tag
+Dutchman pins `raykholo/cadmpeg` at `ca79146b3a0394d3db1ff1950dc46290d88b9d21`: tag
 `dutchman-pin-2026-12-09` with its two Fusion two-sided through-all Extrude commits reverted
 (the taper-owner binding and the decoding backport). Each mapped a two-sided extrude in a
 Fusion design by a route that left the rebuilt body short of the original's volume, which
 stopped that design's history at its first extrude; without them the design rebuilds as it did
-before the pin, and the public corpus, RailCore, and placements are unchanged. The tag
+before the pin, and the public corpus, RailCore, and placements are unchanged. Two sets of
+commits are added. The Solid Edge set reads geometry from files saved by more Solid Edge versions,
+solves swept surfaces with a stated scale, and reports what it can't read instead of refusing the
+whole file (https://github.com/cadmpeg/cadmpeg/pull/3649,
+https://github.com/cadmpeg/cadmpeg/pull/3706, https://github.com/cadmpeg/cadmpeg/pull/3746). The
+FreeCAD commit resolves fillet and chamfer edge picks in the stored shape each one starts from
+(https://github.com/cadmpeg/cadmpeg/pull/3039). The tag
 `dutchman-pin-2026-12-09` is `dutchman-pin-2026-12-08d` plus Fusion two-sided through-all Extrude
 decoding (#2933), attributed legacy placements with leading path elements (#3124) and SolidWorks
 revolve profiles and axes from their stored references (#2927, #2829, #2904), with the Fusion
