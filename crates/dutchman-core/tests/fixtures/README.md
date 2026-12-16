@@ -158,7 +158,9 @@ For archives whose root places other designs, a copy of the cube gains a synthet
 `RedirectionsStream.dat` with authored `XREF` rows to two unchanged leaf cubes, following
 cadmpeg `8460f16`'s public `test_support/assembly_fixture.rs` recipe; the names, identifiers
 and lineage strings are placeholders. No archive is written to disk or added to the
-repository.
+repository. The archive link placement regression reuses this synthetic archive to
+check that resolved member occurrences remain placed when their original link records
+do not repeat a pose; separate placement tests retain explicit decoder refusals.
 
 The on-demand measurement in `crates/dutchman-core/tests/archive_parallel.rs` builds larger
 archives the same way: a root copy of `generated_unit_cube.f3d` whose synthetic
@@ -502,3 +504,8 @@ cannot be restated as an importable body; it is not a Solid Edge sketch-only par
 The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
+
+The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is produced
+entirely in code by `contents_json_matches_golden`, using cadmpeg's public
+`examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
+No native design file is used.
