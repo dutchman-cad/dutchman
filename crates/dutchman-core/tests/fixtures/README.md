@@ -620,3 +620,9 @@ The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is prod
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
 No native design file is used.
+
+The thin-wall writer regressions in `dutchman-solidcraft/tests/onshape.rs` use the
+public synthetic plate STEP only as a verification transport. Their typed design
+rows build a 20 by 10 mm rectangle or a radius 5 mm circle, a 2 mm extrusion,
+and one-sided, symmetric, or unequal wall thicknesses directly in code. The circle
+replay compares the kernel volume with the analytic annulus volume.
