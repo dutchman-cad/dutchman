@@ -764,3 +764,8 @@ Captured derived Part Studios retain their linked companion designs when read th
 cadmpeg's typed design history. Reusing a captured studio preserves its design for
 each insert. A reference that was not captured keeps a named message and the final
 geometry; fetch a new bundle with its referenced studio to include the companion.
+
+We can rebuild a plain through-all hole without a stored input evaluation when its
+native body pick names the sole earlier extrusion and its sketch point and plane
+prove a bounded rectangular cap. Ambiguous bodies, points outside the cap, and
+planes that do not establish an inward drilling direction remain unsupported.

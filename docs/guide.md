@@ -14,6 +14,8 @@ imports are labeled **Rest of the design**. Source names and hashes in
 
 
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
+When it doesn't, the report gives SolidCraft's reason, such as too little free memory; open and save
+the design in SolidCraft to create the picture.
 
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
@@ -1459,12 +1461,13 @@ feature reports success. These geometry losses name the import feature and prese
 SolidCraft's warning. Compare the result with a matching STEP export before using it.
 Ordinary healing notices and open-sheet warnings alone do not establish geometry loss.
 
-Variable-radius fillets with an unproven chain direction report `variable fillets need
-a proven chain direction: their radius stations are not bound to a source start vertex,
-which is not supported yet`. Mapping a radius law requires
-an ordered, directed input chain with its radius positions bound to that traversal.
-Carrier sample order alone does not supply that binding. The editable prefix and original
-final geometry are retained when the direction is unresolved.
+A variable-radius fillet whose source states its chain start vertex becomes a SolidCraft
+variable fillet (0.60 or newer) along one open tangent chain. Without a stated start it reports
+`variable fillets need a proven chain direction: their radius stations are not bound to a
+source start vertex, which is not supported yet`: carrier sample order alone does not supply a
+direction. Other unmet conditions report their own reason starting with `variable fillets`
+(closed, branched, separate, or partial chains, stations outside the chain, or an older
+target). The editable prefix and original final geometry are retained on a refusal.
 
 The SolidCraft plugin checks estimated memory and time before native decoding. When it
 says the design is too large to open inside SolidCraft, use the
@@ -1949,3 +1952,12 @@ When a source explicitly targets all bodies for a join, cut or sweep, we keep
 that operation editable using every body in its part before the feature.
 An explicit sweep body list still needs SolidCraft 0.60 or newer; unsupported
 target forms keep the original geometry with a named reason.
+
+Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
+RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
+uses decimal GB, accepts fractions, and truncates fractional bytes; values below
+one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
+requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
+Neither alias wins: supplying both non-null values is refused with
+"Choose memory_mb or memory_limit_mb, not both", even if they agree.
+Errors name the option so you can choose a smaller or supported value.

@@ -163,7 +163,8 @@ fn payload(ir: &CadIr, feature: &str, op: &Value) -> Result<String, String> {
     Ok(json!({"schema":"dutchman.design-reference/1","ir":crate::ir_wire::to_value(&source).map_err(|e|e.to_string())?,"step":step,"name":name,"bodies":bodies}).to_string())
 }
 
-#[cfg(all(test, feature = "onshape"))]
+#[cfg(test)]
+#[cfg(feature = "onshape")]
 mod tests {
     use super::*;
 

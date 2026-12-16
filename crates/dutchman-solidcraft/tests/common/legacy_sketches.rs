@@ -116,24 +116,7 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
                         Some(json!({"target":{"kind":"sketch_region","value":{"sketch":sketch,"region":{"outer":outer,"holes":[]}}}}))
                     }).collect::<Option<Vec<Value>>>())
                     };
-                    if let Some(mut picks) = picks {
-                        if profile["kind"] == "sketch_profiles" {
-                            // Curve-list sections and region sections have distinct
-                            // neutral selections, even when both use whole curves.
-                            picks = picks
-                                .iter()
-                                .flat_map(|pick| {
-                                    pick["target"]["value"]["region"]["outer"]
-                                        .as_array()
-                                        .into_iter()
-                                        .flatten()
-                                        .map(|edge| {
-                                            json!({"target":{
-                                        "kind":"sketch_entity","value":edge["entity"]}})
-                                        })
-                                })
-                                .collect();
-                        }
+                    if let Some(picks) = picks {
                         section["form"] = json!({"kind":"profile","at":{"kind":"input"},"picks":{"kind":"named","value":picks}});
                     }
                 }
@@ -183,29 +166,48 @@ pub(super) fn translate(source: &Value, wire: &mut Value) {
             let Some(indices) = profile["value"]["profiles"].as_array() else {
                 continue;
             };
-            // A loop list names whole carriers, as in loft sections above.
-            // A region pick instead asks the projector to recover a region
-            // boundary, which loses retraced or non-analytic source loops.
+            // Keep loop grouping so the projector can recover profile indices and
+            // the writer can classify curves outside the selected boundaries.
+            // Retraced carriers cannot name a region; keep their entity selection
+            // so the existing ambiguity checks still see the complete operand.
+            let retraced_selection = indices.iter().any(|index| {
+                index
+                    .as_u64()
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| sketch_row["profiles"].get(i))
+                    .and_then(Value::as_array)
+                    .is_some_and(|edges| {
+                        edges.iter().enumerate().any(|(i, edge)| {
+                            edges
+                                .iter()
+                                .skip(i + 1)
+                                .any(|other| other["entity"] == edge["entity"])
+                        })
+                    })
+            });
             let mut picks = Vec::new();
             for index in indices {
                 let boundary = index
                     .as_u64()
                     .and_then(|i| usize::try_from(i).ok())
                     .and_then(|i| sketch_row["profiles"].get(i))
-                    .and_then(Value::as_array)
-                    .filter(|boundary| !boundary.is_empty());
-                let Some(boundary) = boundary else {
-                    // Preserve a missing loop as a region with no boundary, so
-                    // the mapper reports the absent profile in its own sketch.
-                    picks.push(json!({"target":{"kind":"sketch_region","value":{
-                        "sketch":sketch,"region":{"outer":[],"holes":[]}}}}));
-                    continue;
-                };
-                for edge in boundary {
-                    let pick = json!({"target":{"kind":"sketch_entity","value":edge["entity"]}});
-                    if !picks.contains(&pick) {
-                        picks.push(pick);
+                    .and_then(Value::as_array);
+                let edges = boundary.map_or(&[][..], Vec::as_slice);
+                if retraced_selection && !edges.is_empty() {
+                    for edge in edges {
+                        let pick =
+                            json!({"target":{"kind":"sketch_entity","value":edge["entity"]}});
+                        if !picks.contains(&pick) {
+                            picks.push(pick);
+                        }
                     }
+                } else {
+                    let outer: Vec<_> = edges
+                        .iter()
+                        .map(|edge| json!({"entity":edge["entity"]}))
+                        .collect();
+                    picks.push(json!({"target":{"kind":"sketch_region","value":{
+                        "sketch":sketch,"region":{"outer":outer,"holes":[]}}}}));
                 }
             }
             Some(picks)
@@ -619,6 +621,39 @@ mod tests {
                     {"target":{"kind":"sketch_entity","value":b}}])
                 );
             }
+        }
+    }
+
+    #[test]
+    fn listed_loops_keep_separate_region_picks() {
+        let sketch = "test:design:sketch#1";
+        let feature = "test:design:feature#1";
+        let source = json!({"model":{
+            "sketches":[{"id":sketch,"profiles":[
+                [{"entity":"test:design:sketch-entity#a"}],
+                [{"entity":"test:design:sketch-entity#b"}]]}],
+            "features":[{"id":feature,"outputs":[],"definition":{"value":{
+                "kind":"extrude","value":{
+                    "profile":{"kind":"planar","value":{"kind":"sketch_profiles",
+                        "value":{"sketch":sketch,"profiles":[0,1]}}},
+                    "direction":{"kind":"profile_normal"},"start":{"kind":"profile_plane"},
+                    "extent":{"kind":"one_sided","side":{"termination":{"kind":"blind","length":10.0}}},
+                    "op":"new_body"}}}}]}});
+        let mut wire = json!({"design":{"features":[{"id":feature}],"sketch_entities":[]}});
+        translate(&source, &mut wire);
+        let selection =
+            &wire["design"]["features"][0]["definition"]["operation"]["value"]["profile"];
+        let _: cadmpeg_ir::design::selection::OrderedSelection =
+            serde_json::from_value(selection.clone()).unwrap();
+        let picks = selection["picks"]["value"].as_array().unwrap();
+        assert_eq!(picks.len(), 2);
+        for (pick, suffix) in picks.iter().zip(["a", "b"]) {
+            assert_eq!(pick["target"]["kind"], "sketch_region");
+            assert_eq!(pick["target"]["value"]["sketch"], sketch);
+            assert_eq!(
+                pick["target"]["value"]["region"]["outer"],
+                json!([{"entity":format!("test:design:sketch-entity#{suffix}")}])
+            );
         }
     }
 

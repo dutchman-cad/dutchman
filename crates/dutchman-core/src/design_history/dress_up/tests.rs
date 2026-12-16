@@ -162,3 +162,15 @@ fn resolved_draft_faces_keep_input_membership_checks() {
     state["faces"] = json!([]);
     assert!(project("draft", &op, "f", &[state], &Binder::new(&json!({}))).is_err());
 }
+
+#[test]
+fn symmetric_shell_keeps_the_whole_thickness_on_both_sides() {
+    let design = json!({});
+    let binder = Binder::new(&design);
+    let mut op = operands("shell");
+    op["thickness"] = json!({"kind":"symmetric","value":{"kind":"literal","value":2.0}});
+    let (row, _) = project("shell", &op, "f", &[state()], &binder).unwrap();
+    assert_eq!(row["value"]["mode"], "both_sides");
+    assert_eq!(row["value"]["thickness"], 2.0);
+    assert!(row["value"].get("outward").is_none());
+}

@@ -52,6 +52,7 @@ mod primitive;
 #[cfg(feature = "onshape")]
 mod reference;
 pub mod retention;
+mod shape_binder;
 mod sheet;
 mod sketch;
 mod spatial;
