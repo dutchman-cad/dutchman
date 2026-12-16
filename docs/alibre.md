@@ -63,3 +63,10 @@ resolved datum and origin axes use their stated line, while named sketch-curve
 axes can retain a sketch-line reference. Projection refusals distinguish missing
 whole-sketch identities, region owners, entity identities, and unresolved entity
 ownership; axis sketch-reference failures are labeled separately.
+
+Generated-face selections for curvature-continuous fillets must resolve uniquely on the
+replayed input body. Their edges must be straight, with planar adjacent and end faces;
+otherwise the geometry proof refuses them with a specific reason. Source face indexes
+and unmapped generators still require proven correspondence. Curvature fillet replay
+also retains its SolidCraft support gate: no currently supported release accepts the
+source fullness, so these features still stop with the existing named refusal.
