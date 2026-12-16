@@ -1551,3 +1551,12 @@ When running the CLI as a process, exit code `3` means **converted with unplaced
 parts**. Keep the output and report the part names and counts in
 `completeness.unplaced`. Codes `0` and `3` both produce a design; see the
 [exit-code table](https://github.com/dutchman-cad/dutchman/blob/main/docs/command-line.md#calling-dutchman-from-another-application).
+
+Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
+RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
+uses decimal GB, accepts fractions, and truncates fractional bytes; values below
+one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
+requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
+Neither alias wins: supplying both non-null values is refused with
+"Choose memory_mb or memory_limit_mb, not both", even if they agree.
+Errors name the option so you can choose a smaller or supported value.

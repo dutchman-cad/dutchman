@@ -12,6 +12,8 @@ Large-design conversion streams container JSON while writing. Decoder memory
 limits still apply.
 
 With verification enabled and a SolidCraft CLI available, conversions targeting SolidCraft 0.51 or newer include a Parts library picture when rendering succeeds.
+When it doesn't, the report gives SolidCraft's reason, such as too little free memory; open and save
+the design in SolidCraft to create the picture.
 
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
@@ -1714,3 +1716,12 @@ When running the CLI as a process, exit code `3` means **converted with unplaced
 parts**. Keep the output and report the part names and counts in
 `completeness.unplaced`. Codes `0` and `3` both produce a design; see the
 [exit-code table](command-line.md#calling-dutchman-from-another-application).
+
+Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
+RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
+uses decimal GB, accepts fractions, and truncates fractional bytes; values below
+one byte, zero, negatives, and nonfinite values are refused. MCP `memory_limit_mb`
+requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB.
+Neither alias wins: supplying both non-null values is refused with
+"Choose memory_mb or memory_limit_mb, not both", even if they agree.
+Errors name the option so you can choose a smaller or supported value.
