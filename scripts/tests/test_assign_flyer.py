@@ -12,7 +12,7 @@ from test_ci_flyer_jobs import ROOT, WORKFLOWS, can_use_flyer, jobs
 SCRIPT = ROOT / "scripts/assign-flyer.py"
 OWN = {"EVENT": "pull_request", "OWN_BRANCH": "true", "AUTHOR_TYPE": "User"}
 ALL = {"FULL": "true", "CODE": "true", "PLUGIN": "true", "PLUGIN_SIZE": "true", "LOCKFILE": "true",
-       "PLACEMENTS": "true", "FLOOR": "true", "PLATFORM": "true", "GUI": "true"}
+       "PLACEMENTS": "true", "PLATFORM": "true", "GUI": "true"}
 
 
 class AssignFlyer(unittest.TestCase):
@@ -30,7 +30,8 @@ class AssignFlyer(unittest.TestCase):
                          ["test", "clippy", "plugin-host", "plugin-size", "msrv"])
 
     def test_jobs_that_will_not_run_take_no_slot(self):
-        self.assertEqual(self.assign(CODE="true", FREE="9", **OWN), ["test", "clippy", "fmt"])
+        self.assertEqual(self.assign(CODE="true", FREE="9", **OWN),
+                         ["test", "clippy", "solidcraft-roundtrip newest", "solidcraft-roundtrip 0.18.2", "fmt"])
         self.assertEqual(self.assign(CODE="false", FREE="9", **OWN), ["docs"])
 
     def test_a_pull_request_leaves_one_slot_for_the_queue(self):
@@ -73,6 +74,13 @@ class AssignFlyer(unittest.TestCase):
         self.assertNotRegex(test, r"(?m)^    name:")
         self.assertIn("\"ubuntu-latest\"", test)
         self.assertIn("contains(fromJSON(needs.changes.outputs.flyer_jobs), 'test') && 90 || 45", test)
+
+    def test_jobs_the_queue_passed_take_no_slot_on_main(self):
+        run = dict(EVENT="push", REF="refs/heads/main", FULL="true", CODE="true", FREE="99")
+        again = '["clippy", "fmt", "solidcraft-roundtrip", "test"]'
+        left = set(self.assign(**run)) - set(self.assign(**run, QUEUE_PASSED=again))
+        self.assertEqual(left, {"test", "clippy", "fmt", "solidcraft-roundtrip newest", "solidcraft-roundtrip 0.18.2"})
+        self.assertEqual(self.assign(**run), self.assign(**run, QUEUE_PASSED=""))
 
 
 if __name__ == "__main__":

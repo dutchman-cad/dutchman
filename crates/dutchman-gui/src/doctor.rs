@@ -583,9 +583,9 @@ mod tests {
     }
 
     #[test]
-    fn german_occurrences_use_translation_with_english_fallback_for_pending_strings() {
+    fn a_language_with_every_string_pending_shows_the_english_page() {
         let mut page = Page::new(None);
-        page.locale = Locale::De;
+        page.locale = Locale::Pending;
         page.report = Some(serde_json::json!({
             "files": [{"file": 2, "converted": false}],
             "report": {
@@ -607,7 +607,7 @@ mod tests {
         harness.get_by_label("Matching STEP");
         harness.get_by_label("Body 1: Review difference");
         harness.get_by_label("Volume difference 1.25%; position difference 0.040 mm");
-        harness.get_by_label("Vorkommen: 3 (Conversion stopped)");
+        harness.get_by_label("Occurrences: 3 (Conversion stopped)");
     }
 
     #[test]
