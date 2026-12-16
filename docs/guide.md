@@ -11,14 +11,6 @@ Converted `.sc` files use neutral embedded STEP PRODUCT ids (`root` and stable
 imports are labeled **Rest of the design**. Source names and hashes in
 `dutchman.json`, and parameter names, remain unchanged.
 
-STEP inputs retain their original unit declarations in the converted design.
-Inches and meters keep their physical size; millimeter inputs keep the same
-geometry and STEP payload as before. The conversion report names each assigned
-length unit. A context-dependent length unit without a conversion scale stops
-conversion with “not supported yet” and names the unit. Export that design in
-millimeters from the source application, then convert it again. A named unit
-with an explicit supported conversion factor, such as inches, is accepted.
-
 Large-design conversion streams container JSON while writing. Decoder memory
 limits still apply.
 
@@ -457,6 +449,10 @@ designs remain empty occurrences with a loss explaining how to include them. Des
 already contain geometry keep their existing placements and report unavailable links.
 Each empty leaf adds a Degraded line naming its anonymous part number, as used by
 `diagnose` and `--part`. An assembly holder of children is not an empty leaf.
+If an Inventor `.ipt` file is truncated or its compound-file header cannot be read,
+Dutchman says the file looks incomplete. Open the original in Inventor, save it again,
+and retry. The message also keeps cadmpeg's original diagnostic for troubleshooting.
+
 An Inventor, SolidWorks, or Solid Edge assembly that ends with no placed component, no body and no
 feature, after the decoder reported a record it could not read (`decode/record.undecoded`), is
 refused with that reason rather than written as an empty design; the conversion fails like any
@@ -1560,6 +1556,11 @@ features or sketches." In a folder run it counts as converted, and the desktop a
 note without an error or a report button. Today this applies to Solid Edge parts (`.par`,
 `.psm`).
 
+If a Solid Edge part (`.par`) cannot be read because its container is truncated or
+its compound-file header is damaged, Dutchman says the file looks incomplete.
+Save it again in Solid Edge and try converting the new copy. The message keeps
+cadmpeg's diagnostic details after the recovery advice.
+
 Empty sketch placeholders carry an explanation in the history report and history
 notes. When cadmpeg supplies no drawable geometry or cause, Dutchman says so;
 it does not assume the original sketch was empty.
@@ -1730,6 +1731,27 @@ the review identifies those files rather than silently sending only their summar
 Logs stay on this computer, and the files are never used as public tests. Files without verification or
 rebuilt history are not labeled perfect; their detailed result cards remain available.
 
+When a STEP file ends before reading finishes, Dutchman says the file looks
+incomplete and asks you to export it again from the source application. The
+message keeps cadmpeg's explanation, including the line where reading stopped
+when cadmpeg supplies one.
+
+STEP files containing only points, curves, or empty assembly records cannot produce a design.
+Conversion leaves the final output unwritten and asks for usable geometry; exports with no
+shapes retain the existing empty-export explanation.
+Export solid bodies or surfaces from the source CAD program, then convert the new STEP file.
+
+For a Rhino `.3dm` that looks incomplete, open the original in Rhino and save it again,
+then convert the new copy. See [Troubleshooting](troubleshooting.md) for recovery messages.
+
+Zero-byte inputs are reported as empty files. Unreadable headers or truncated files
+may be reported as incomplete. Re-export the design from the original CAD program
+or re-copy the file, then try again. Both `convert` and `convert-all` return exit
+code 1 when conversion fails; no converted design is written for that input.
+
+For unreadable nonempty inputs, `Details:` preserves the underlying failure reason
+after the recovery advice. Zero-byte inputs need no additional decoder details.
+
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
 RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
 uses decimal GB, accepts fractions, and truncates fractional bytes; values below
@@ -1738,6 +1760,7 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
 If a CATPart file looks incomplete, open it in CATIA and save it again, then retry
 conversion. Dutchman gives this advice when cadmpeg reports an unreadable CATPart
 container; unsupported capabilities still retain cadmpeg's explanation.

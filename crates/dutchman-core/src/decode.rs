@@ -56,6 +56,52 @@ pub(crate) fn policy() -> DecodePolicy {
     }
 }
 
+/// Keep the upstream diagnostic as detail after the recovery advice.
+fn incomplete_solid_edge_part(cause: &str) -> Error {
+    Error::Decode(format!(
+        "This Solid Edge file looks incomplete; save it again in Solid Edge and try converting the new copy. Details: {cause}"
+    ))
+}
+
+/// Preserve cadmpeg's diagnostic, including any upstream terminology, after plain recovery advice.
+fn incomplete_inventor_error(cause: String) -> Error {
+    Error::Decode(format!(
+        "This Inventor file looks incomplete. Open the original in Inventor, save it again, and retry. {cause}"
+    ))
+}
+
+/// Translate container failures reported by cadmpeg without inspecting native bytes.
+fn freecad_container_error(cause: &str) -> Error {
+    let message = if cause.contains("Document.xml") {
+        "Document.xml is missing or could not be read from this FreeCAD document"
+    } else {
+        "the FreeCAD ZIP container could not be read; a .FCStd file needs a readable ZIP container"
+    };
+    Error::Decode(format!(
+        "{message}. Open the original in FreeCAD and save a new .FCStd copy, then convert that copy"
+    ))
+}
+
+/// Recovery advice when detection cannot identify a readable input.
+fn incomplete_input(format: Format, cause: impl std::fmt::Display) -> Error {
+    let cause = cause.to_string();
+    match format {
+        Format::CatiaPart => return catia_incomplete_error(),
+        Format::FreeCadDocument => return freecad_container_error(&cause),
+        Format::InventorPart => return incomplete_inventor_error(cause),
+        Format::SolidEdgePart => return incomplete_solid_edge_part(&cause),
+        Format::AlibrePart | Format::SolidWorksPart | Format::Rhino | Format::Step => {
+            return decode_failure(format, CodecError::Malformed(cause).into());
+        }
+        _ => {}
+    }
+    Error::Decode(format!(
+        "This file may be incomplete or not a {} file. Re-export it from {} or re-copy it, then try again. Details: {cause}",
+        format.name(),
+        format.family()
+    ))
+}
+
 /// Decodes `bytes`, the contents of the `format` file at `path`, into the neutral model.
 ///
 /// cadmpeg is third-party code run on hostile input, so a panic inside it is caught and
@@ -129,6 +175,7 @@ fn explain_cut_short(
     match result {
         Err(Error::Decode(_))
             if matches!(format, Format::FusionArchive | Format::FusionMultiDocument)
+                && !original.is_empty()
                 && crate::fusion_archive::cut_short(original) =>
         {
             Err(Error::EmptyExport(
@@ -510,6 +557,11 @@ fn decode_unguarded(
     if let Some(planning) = planning {
         planning.check_time()?;
     }
+    if bytes.is_empty() {
+        return Err(Error::Decode(
+            "This file is empty (0 bytes). Re-export it from the original CAD program or re-copy it, then try again.".to_owned(),
+        ));
+    }
     if format == Format::OpenScad {
         return crate::openscad::read(path, bytes, report);
     }
@@ -642,6 +694,9 @@ fn decode_unguarded(
     {
         if format == Format::Step && step_holds_no_shapes(bytes) {
             return Err(Error::EmptyExport(EMPTY_STEP_MESSAGE.to_owned()));
+        }
+        if format == Format::Step {
+            return Err(Error::Decode(NO_STEP_SHAPES_MESSAGE.to_owned()));
         }
         if format == Format::FusionArchive {
             if let Some(why) = crate::fusion_archive::missing_geometry(bytes) {
@@ -791,6 +846,9 @@ fn mesh_only_error(
         Error::Decode(message)
     })
 }
+
+/// Advice for a decoded STEP file without writable geometry.
+pub(crate) const NO_STEP_SHAPES_MESSAGE: &str = "No solids or surfaces were found in this STEP file. Export solid bodies or surfaces from the source CAD program, then convert the new STEP file";
 
 /// What to tell the user when a STEP file's writer exported a design with nothing in it.
 pub const EMPTY_STEP_MESSAGE: &str = "This STEP file contains no shapes: it has a product but no solids, surfaces, or curves, so the program that wrote it exported an empty design. Check the design has bodies, then export it again; mesh bodies are not written to STEP, so turn a design's meshes into solid bodies before exporting (in Fusion: Mesh > Modify > Convert Mesh), or export the mesh as STL and open that in SolidCraft directly.";
@@ -1926,6 +1984,13 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
             CodecError::Malformed(_) | CodecError::WrongFormat(_) | CodecError::Truncated { .. }
         )
     );
+    let solid_edge_input_failure =
+        recovery || matches!(&err, DecodeFailure::Codec(CodecError::InvalidInput(_)));
+    if format == Format::Rhino && recovery {
+        return Error::Decode(format!(
+            "This Rhino file looks incomplete; open the original in Rhino and save it again. {err}"
+        ));
+    }
     if recovery && format == Format::CatiaPart {
         return catia_incomplete_error();
     }
@@ -1945,12 +2010,33 @@ fn decode_failure(format: Format, err: DecodeFailure) -> Error {
             "{cause}. The ACIS body could not be read from this Alibre file; export a STEP file from Alibre Design and convert that instead"
         ));
     }
+    if recovery && format == Format::Step {
+        return Error::Decode(format!(
+            "{cause}. This STEP file looks incomplete; export it again from the source application and convert the new export"
+        ));
+    }
+    if solid_edge_input_failure && format == Format::SolidEdgePart {
+        return incomplete_solid_edge_part(&cause);
+    }
+    if recovery && format == Format::SolidWorksPart {
+        return Error::Decode(format!(
+            "This SolidWorks file looks incomplete. Open the original in SolidWorks, save it again, \
+             and convert the saved copy. Reader detail: {cause}"
+        ));
+    }
+    if recovery && format == Format::InventorPart {
+        return incomplete_inventor_error(cause);
+    }
+    if recovery && format == Format::FreeCadDocument {
+        return freecad_container_error(&cause);
+    }
     if recovery {
         Error::Decode(format!(
-            "{cause}. The file may be incomplete or not a {} file; download or copy it again, \
-             or check its extension. If the original opens in {}, report it with the file's \
-             anonymous report: {FILE_DID_NOT_CONVERT}",
+            "This file may be incomplete or not a {} file; download or copy it again, \
+             or re-export it from {}. If the original opens in {}, report it with the file's \
+             anonymous report: {FILE_DID_NOT_CONVERT}. Details: {cause}",
             format.name(),
+            format.family(),
             format.family()
         ))
     } else {
@@ -1997,7 +2083,7 @@ fn select_codec<'a>(
     };
     ctx.finish_session()
         .map_err(|err| Error::Decode(err.to_string()))?;
-    match resolved.map_err(|err| Error::Decode(err.to_string()))? {
+    match resolved.map_err(|err| incomplete_input(format, err))? {
         ResolvedSource::Native { codec, .. } if codec.id().as_str() == codec_id => Ok(codec),
         ResolvedSource::Native { codec, .. } => {
             let found = Format::from_codec_id(codec.id().as_str()).map_or_else(
@@ -2012,10 +2098,10 @@ fn select_codec<'a>(
         ResolvedSource::Cadir | ResolvedSource::Unrecognized if format == Format::CatiaPart => {
             Err(catia_incomplete_error())
         }
-        ResolvedSource::Cadir | ResolvedSource::Unrecognized => Err(Error::Decode(format!(
-            "its contents are not {}",
-            format.name()
-        ))),
+        ResolvedSource::Cadir | ResolvedSource::Unrecognized => Err(incomplete_input(
+            format,
+            format!("its contents are not {}", format.name()),
+        )),
     }
 }
 
@@ -2144,16 +2230,30 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_step_keeps_cadmpegs_cause_and_line() {
+        let cause = "STEP reading stopped at line 42: unexpected end of input";
+        let error = decode_failure(Format::Step, CodecError::Malformed(cause.to_owned()).into());
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "cannot read this design: {cause}. This STEP file looks incomplete; export it again from the source application and convert the new export"
+            )
+        );
+    }
+
+    #[test]
     fn recovery_advice_is_for_unreadable_containers_not_missing_capabilities() {
         for cause in [
             CodecError::Malformed("ZIP end record is absent".to_owned()),
             CodecError::WrongFormat("not a Fusion archive".to_owned()),
         ] {
+            let details = format!("Details: {cause}");
             let message = decode_failure(Format::FusionArchive, cause.into());
             assert_eq!(message.stage(), Stage::Decode);
             assert_eq!(message.upstream(), Some("cadmpeg"));
             let message = message.to_string();
             assert!(message.contains("download or copy it again"), "{message}");
+            assert!(message.ends_with(&details), "{message}");
             assert!(
                 message.contains("If the original opens in Fusion"),
                 "{message}"
@@ -2179,6 +2279,18 @@ mod tests {
             error.to_string(),
             "cannot read this design: not implemented yet: a new container version"
         );
+    }
+
+    #[test]
+    fn input_detection_recovery_preserves_the_reason() {
+        for cause in [
+            "permission denied",
+            "a newer format version is not supported yet",
+        ] {
+            let message = incomplete_input(Format::FusionArchive, cause).to_string();
+            assert!(message.contains("Re-export"), "{message}");
+            assert!(message.ends_with(&format!("Details: {cause}")), "{message}");
+        }
     }
 
     fn cube() -> Model {

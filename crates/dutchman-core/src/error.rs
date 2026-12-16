@@ -17,7 +17,10 @@ pub enum Error {
     #[error("{}: not a file", path.display())]
     NotAFile { path: PathBuf },
     /// The input is larger than Dutchman will open.
-    #[error("{}: the file is {bytes} bytes, over Dutchman's {limit}-byte limit", path.display())]
+    #[error(
+        "{}: the file is {bytes} bytes, over Dutchman's {limit}-byte limit. Split the design into smaller files in the source CAD program, then try again.",
+        path.display()
+    )]
     TooLarge {
         path: PathBuf,
         bytes: u64,

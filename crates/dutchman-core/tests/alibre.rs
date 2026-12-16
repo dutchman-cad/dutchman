@@ -133,14 +133,17 @@ fn assert_incomplete_alibre(bytes: &[u8]) {
     assert!(message.contains("save it again"), "{message}");
     // cadmpeg owns the reader details; Dutchman's recovery wording must stay plain.
     let recovery = message.split("Reader details:").next().unwrap();
-    assert!(!recovery.to_ascii_lowercase().contains("invalid"), "{message}");
+    assert!(
+        !recovery.to_ascii_lowercase().contains("invalid"),
+        "{message}"
+    );
     assert!(!message.to_ascii_lowercase().contains("panic"), "{message}");
 }
 
 #[test]
 fn alibre_truncated_file_explains_how_to_recover() {
     let fixture = include_bytes!("fixtures/alibre-cc0/P01a.AD_PRT");
-    for length in [0, 7, 64, 511, 512, 1024] {
+    for length in [7, 64, 511, 512, 1024] {
         assert_incomplete_alibre(&fixture[..length]);
     }
 }

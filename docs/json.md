@@ -4,12 +4,6 @@ Embedded STEP PRODUCT ids use neutral identifiers, and partial-history imports
 are labeled "Rest of the design". These output labels do not change `source.name`
 or source hashes in `dutchman.json`, parameter names, or the report schema.
 
-STEP conversions add an informational `step/source.length-unit` entry in the
-existing losses list for each distinct assigned length unit. Its detail names
-the source unit retained in the STEP payload. No report fields or schema versions
-change. Context-dependent length units without a conversion scale stop conversion
-with a message naming the unit and advising a millimeter export.
-
 Component catalogs follow assembly nesting, including repeated insertions.
 Assembly files claim their referenced parts, so a project converts its roots
 and then its unused parts. Nested placement, visibility, and suppression

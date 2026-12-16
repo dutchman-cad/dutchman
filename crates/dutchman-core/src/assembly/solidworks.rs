@@ -474,11 +474,14 @@ mod tests {
             assert_eq!(loss.severity, Severity::Dropped);
             assert!(loss.detail.contains(&dir.path().display().to_string()));
             assert!(loss.detail.contains("looked beside the assembly"));
-            assert!(loss.detail.contains("copy the referenced parts beside the assembly"));
+            assert!(loss
+                .detail
+                .contains("copy the referenced parts beside the assembly"));
             assert!(loss.detail.contains("zip the project with its parts"));
-            assert!(result.left_out.iter().any(|part| {
-                part.file.as_deref() == Some(name) && part.reason == loss.detail
-            }));
+            assert!(result
+                .left_out
+                .iter()
+                .any(|part| { part.file.as_deref() == Some(name) && part.reason == loss.detail }));
         }
     }
 

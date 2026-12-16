@@ -4,6 +4,10 @@ Every file here is a synthetic test input from cadmpeg (<https://github.com/cadm
 Apache-2.0; its donated FreeCAD corpus is CC0-1.0), or a CC0 CAD Fixture Recipes model.
 None is a real design.
 
+The CLI test `oversized_input_reports_size_cap_and_next_step` creates a sparse,
+zero-filled file one byte over `MAX_INPUT_BYTES` at runtime using `File::set_len`.
+It contains no CAD design or third-party data.
+
 The CLI test `convert_synthetic_igs_directs_to_solidcraft_without_writing_files`
 authors an empty IGES envelope in code with start and terminate records and no
 geometry. It uses no external design or fixture file.
@@ -109,6 +113,10 @@ The STEP and Rhino conversion tests generate inputs in temporary folders with th
 pinned cadmpeg encoders from `cadmpeg_ir::examples::unit_cube()`. Face names are cleared,
 as in cadmpeg's Rhino measured-geometry tests, because that writer does not carry face
 names. No generated interchange files are stored here.
+
+The Rhino incomplete-input regression in `tests/decode.rs` uses that same encoder-generated
+synthetic cube, truncates it at several lengths in memory, and overwrites its header in
+memory. It stores no damaged files and copies no external design data.
 
 The circular extrude-extent tests in `dutchman-solidcraft/tests/history.rs` build
 CADIR in Rust on cadmpeg's example cube, adding generic circle/arc/line trims and
@@ -512,6 +520,42 @@ The design dress-up reader tests construct their input evaluation geometry with
 `cadmpeg_ir::examples::unit_cube` at the workspace pin. Draft and shell selections,
 parameters, timelines and evaluations are synthetic and built in the tests.
 
+The incomplete STEP tests in `tests/decode.rs` generate
+`cadmpeg_ir::examples::unit_cube()` through cadmpeg's STEP AP214 encoder entirely
+in memory. They cut the resulting text halfway through DATA or immediately
+before `END-ISO-10303-21;`; no fixture file or external design is used.
+
+The Solid Edge incomplete-input tests in `../decode.rs` author their bytes entirely
+in memory: prefixes of the compound-file signature and a 512-byte version-3
+compound-file header with independently damaged signature, byte order, or sector
+size. They contain no native design and use no external fixture.
+
+The SolidWorks incomplete-file tests in `tests/decode.rs` cut
+`solidworks_cube.sldprt` at several byte counts and damage storage-header bytes in
+memory. They use the generated fixture documented above and add no native files.
+
+The Onshape bundle recovery tests in `src/onshape/tests.rs` build ZIP containers in
+memory with an empty JSON manifest or a text attachment, then cut off the archive
+or omit the manifest. They use no downloaded documents or CAD geometry.
+
+The incomplete Inventor input regressions in `tests/decode.rs` cut
+`synthetic_cube.ipt` at several lengths and damage its compound-file byte-order
+marker in memory. They use only the generated synthetic fixture listed above;
+no additional native files are stored.
+
+### FreeCAD input error containers
+
+`tests/freecad_input_errors.rs` builds ZIP containers and minimal two-object
+`Document.xml` content in code. Its present shape is `Box.Shape.brp` from the
+CC0 `core_design_product.FCStd` fixture documented above; the second shape is
+intentionally absent. The non-ZIP and missing-document inputs are built entirely
+in code. No additional CAD files are stored.
+
+The CLI test `empty_and_truncated_inputs_give_recovery_advice` creates zero-byte
+files, authored STEP and ZIP header prefixes, an authored OLE signature for `.par`,
+and 32-byte prefixes of `solidworks_cube.sldprt` and `synthetic_cube.ipt` above.
+These are generated in the test directory; no private designs are used.
+
 The contents JSON golden in `crates/dutchman/tests/golden/contents.json` is produced
 entirely in code by `contents_json_matches_golden`, using cadmpeg's public
 `examples::unit_cube()` with a synthetic body name, parameter, and mapping verdict.
@@ -529,7 +573,6 @@ The incomplete-bundle regression in `tests/onshape.rs` rebuilds the synthetic
 `onshape-derived.onshape-bundle` and `onshape-plate-fillet.onshape-bundle` archives
 in memory, removing reference members or truncating the root features response.
 It uses no external CAD data.
-The SolidCraft `end_to_end::step_input_units_are_reported_and_preserved_in_mm`
 The SolidCraft `end_to_end::step_input_units_keep_their_size_in_mm`
 test generates STEP from `cadmpeg_ir::examples::unit_cube()` at runtime. It changes
 only synthetic unit declarations to exercise millimeters, meters, conversion-based
@@ -537,12 +580,6 @@ inches (25.4 mm), and an unspecified length unit. No external design is used.
 The test reads the embedded STEP payload back through cadmpeg and checks its extent
 in millimeters. Unit reporting is not asserted until the STEP reader exposes the
 declared unit and any default assumption.
-STEP length-unit regressions in `dutchman-solidcraft/src/step.rs` build a unit cube
-with `cadmpeg_ir::examples::unit_cube()` and cadmpeg's AP214 encoder entirely in
-memory. They replace its millimeter declaration with meters or a conversion-based
-inch declaration, adding a synthetic millimeter conversion measure. The unmapped
-unit case uses an authored context-dependent unit named `workshop_length`.
-No external STEP file or design is used.
 The missing OpenSCAD dependency tests in `src/openscad.rs` and
 `crates/dutchman/tests/cli.rs` generate scripts in code with a missing
 `include` or `use` on line 3 and a generic cube. No external designs are used.
@@ -550,3 +587,6 @@ The DXF in `synthetic_dxf_report_explains_that_reading_sheets_is_not_supported_y
 (`crates/dutchman/tests/drawings.rs`) is authored in code from generic DXF group
 pairs: a line, an arc, a circle, a text note, and a block definition. It uses no
 external design.
+
+The STEP no-solids conversion regression authors a product, point, and optional line
+in code and uses a recording writer. It adds no external design or fixture.
