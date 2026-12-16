@@ -61,18 +61,77 @@ class ReleaseCiTests(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 ci.wait("owner/repo", "abc", "v1.0.0", timeout=0)
 
-    def test_merge_group_success_passes(self):
-        run = self.make_run(event="merge_group", head_branch="gh-readonly-queue/main/group")
-        with self.fake_gh(run, [self.make_job()]):
-            ci.wait("owner/repo", "abc", "v1.0.0")
+    LEGS = ("test (windows-latest)", "test (macos-latest)", "test (ubuntu-24.04-arm)")
 
-    def test_any_success_passes(self):
-        runs = [self.make_run(id=1, head_branch="main"),
-                self.make_run(id=2, event="merge_group")]
-        jobs = {1: [self.make_job(conclusion="failure")], 2: [self.make_job()]}
-        with self.fake_gh(runs, jobs), patch.object(ci.time, "sleep") as sleep:
-            ci.wait("owner/repo", "abc", "v1.0.0")
-            sleep.assert_not_called()
+    def release(self, main=(), jobs=None, ahead=("new",), timeout=21600):
+        """Ask for `abc`, which the merge queue passed, with these CI runs on main. Returns the error, or None."""
+        group = self.make_run(id=1, event="merge_group", head_branch="gh-readonly-queue/main/group", created_at="T")
+        main = [self.make_run(head_branch="main", **run) for run in main]
+        jobs = {1: [self.make_job()], **(jobs or {})}
+
+        def check_output(cmd):
+            path = cmd[2]
+            if "/jobs?" in path:
+                return json.dumps([{"jobs": jobs.get(int(path.split("/runs/")[1].split("/")[0]), [])}]).encode()
+            if "/compare/abc..." in path:
+                head = path.split("...")[1].split("?")[0]
+                return json.dumps({"status": "ahead" if head in ahead else "diverged"}).encode()
+            if "head_sha=abc" in path:
+                return json.dumps([{"workflow_runs": [group] + [run for run in main if run["head_sha"] == "abc"]}]).encode()
+            self.assertIn("branch=main&event=", path)
+            return json.dumps([{"workflow_runs": main if "event=push" in path else []}]).encode()
+        with patch.object(ci.subprocess, "check_output", side_effect=check_output), \
+                patch.object(ci.time, "sleep", side_effect=TimeoutError):
+            try:
+                ci.wait("owner/repo", "abc", "v1.0.0", timeout=timeout)
+            except (SystemExit, TimeoutError) as error:
+                return error
+
+    def legs(self, **results):
+        return [self.make_job(name, conclusion=results.get(name.split("(")[1].split("-")[0], "success"), id=n)
+                for n, name in enumerate(self.LEGS)]
+
+    REPLACED = {"id": 2, "head_sha": "abc", "status": "completed", "conclusion": "cancelled"}
+
+    def test_a_commit_whose_main_run_was_replaced_passes_on_a_newer_commits_platform_tests(self):
+        self.assertIsNone(self.release([self.REPLACED, {"id": 3, "head_sha": "new"}], {3: self.legs()}))
+
+    def test_the_queue_alone_is_not_enough(self):
+        error = self.release([self.REPLACED])
+        self.assertIsInstance(error, SystemExit)
+        for system in ("ARM", "Windows", "macOS"):
+            self.assertIn(system, str(error))
+
+    def test_each_platform_must_be_green_somewhere(self):
+        for system, name in (("windows", "Windows"), ("macos", "macOS"), ("ubuntu", "ARM")):
+            for result in ("failure", "cancelled", "skipped"):
+                error = self.release([self.REPLACED, {"id": 3, "head_sha": "new"}], {3: self.legs(**{system: result})})
+                self.assertIsInstance(error, SystemExit, (system, result))
+                self.assertIn(f"no green {name} tests", str(error))
+
+    def test_platforms_may_pass_on_different_newer_commits(self):
+        runs = [self.REPLACED, {"id": 3, "head_sha": "new"}, {"id": 4, "head_sha": "newer"}]
+        jobs = {3: self.legs(macos="failure"), 4: self.legs(windows="failure")}
+        self.assertIsNone(self.release(runs, jobs, ahead=("new", "newer")))
+
+    def test_the_second_arm_try_counts(self):
+        jobs = [*self.legs(ubuntu="failure"), self.make_job("test (ubuntu-24.04-arm, again)", id=9)]
+        self.assertIsNone(self.release([{"id": 3, "head_sha": "new"}], {3: jobs}))
+
+    def test_a_commit_that_does_not_contain_the_release_does_not_count(self):
+        runs = [self.REPLACED, {"id": 3, "head_sha": "older"}]
+        self.assertIsInstance(self.release(runs, {3: self.legs()}), SystemExit)
+
+    def test_waits_while_a_newer_main_run_is_unfinished(self):
+        runs = [self.REPLACED, {"id": 3, "head_sha": "new", "status": "in_progress", "conclusion": None}]
+        self.assertIsInstance(self.release(runs, {3: self.legs(macos=None)}), TimeoutError)
+        self.assertIsNone(self.release(runs, {3: self.legs()}))
+
+    def test_its_own_failed_main_run_can_be_made_up_only_by_green_platforms(self):
+        failed = {"id": 2, "head_sha": "abc", "conclusion": "failure"}
+        red = [self.make_job(conclusion="failure"), *self.legs(windows="failure")]
+        self.assertIsInstance(self.release([failed], {2: red}), SystemExit)
+        self.assertIsNone(self.release([failed, {"id": 3, "head_sha": "new"}], {2: red, 3: self.legs()}))
 
     def test_all_failed_lists_every_run(self):
         runs = [self.make_run(id=1, html_url="https://example/1"),
