@@ -47,6 +47,53 @@ macro_rules! texts {
 }
 
 texts! {
+    PlainNote0 => "result.note_0",
+    PlainNote1 => "result.note_1",
+    PlainNote2 => "result.note_2",
+    PlainNote3 => "result.note_3",
+    PlainNote4 => "result.note_4",
+    PlainNote5 => "result.note_5",
+    PlainNote6 => "result.note_6",
+    PlainNote7 => "result.note_7",
+    PlainNote8 => "result.note_8",
+    PlainNote9 => "result.note_9",
+    PlainNote10 => "result.note_10",
+    PlainNote11 => "result.note_11",
+    PlainNote12 => "result.note_12",
+    PlainNote13 => "result.note_13",
+    PlainNote14 => "result.note_14",
+    PlainNote15 => "result.note_15",
+    PlainNote16 => "result.note_16",
+    PlainNote18 => "result.note_18",
+    PlainNote20 => "result.note_20",
+    PlainNote21 => "result.note_21",
+    PlainNote22 => "result.note_22",
+    PlainNote23 => "result.note_23",
+    PlainNote24 => "result.note_24",
+    PlainNote25 => "result.note_25",
+    PlainNote26 => "result.note_26",
+    ResultReportFile => "result.reportfile",
+    ResultJoinTitle => "result.jointitle",
+    ResultJoinButton => "result.joinbutton",
+    ResultJoinNote => "result.joinnote",
+    ResultDmTitle => "result.dmtitle",
+    ResultDmButton => "result.dmbutton",
+    ResultStepTitle => "result.steptitle",
+    ResultDrag => "result.drag",
+    ResultGeometry => "result.geometry",
+    ResultDmLink => "result.dm_link" [limit],
+    ResultDmTools => "result.dm_tools" [hours],
+    LeftLabel2 => "left.label_2",
+    LeftLabel6 => "left.label_6",
+    LeftLabel9 => "left.label_9",
+    LeftLabel31 => "left.label_31",
+    LeftLabel32 => "left.label_32",
+    LeftLabel36 => "left.label_36",
+    LeftLabel37 => "left.label_37",
+    LeftCounts => "left.counts" [converted, failed],
+    LeftChecker => "left.checker" [path],
+    LeftNoChecker => "left.no_checker" [env],
+    LeftCustom => "left.custom" [preset],
     SolidCraftTitle => "solidcraft_panel.title",
     SolidCraftMissing => "solidcraft_panel.missing",
     SolidCraftPlaces => "solidcraft_panel.places",
@@ -1242,12 +1289,79 @@ pub(crate) fn current_text(key: Text) -> &'static str {
     text(current_locale(), key)
 }
 
+pub(crate) fn result_text(source: &str) -> String {
+    result_text_in(current_locale(), source)
+}
+
+fn result_text_in(locale: Locale, source: &str) -> String {
+    for (prefix, suffix, id, arg) in [
+        (
+            "Paste the message. Dutchy replies with a private upload link (up to ",
+            ").",
+            Text::ResultDmLink,
+            "limit",
+        ),
+        (
+            "Paste the message. Dutchy replies with a private upload link for the tool library (",
+            " hours).",
+            Text::ResultDmTools,
+            "hours",
+        ),
+    ] {
+        if let Some(value) = source
+            .strip_prefix(prefix)
+            .and_then(|s| s.strip_suffix(suffix))
+        {
+            return format(locale, id, &[(arg, value)]);
+        }
+    }
+    if let Some(subject) = source.strip_suffix(": geometry not supported yet") {
+        return std::format!("{subject}: {}", text(locale, Text::ResultGeometry));
+    }
+    board_text_in(locale, source)
+}
+
 pub(crate) fn board_text(source: &str) -> String {
     board_text_in(current_locale(), source)
 }
 
 fn board_text_in(locale: Locale, source: &str) -> String {
     let ids = [
+        Text::PlainNote0,
+        Text::PlainNote1,
+        Text::PlainNote2,
+        Text::PlainNote3,
+        Text::PlainNote4,
+        Text::PlainNote5,
+        Text::PlainNote6,
+        Text::PlainNote7,
+        Text::PlainNote8,
+        Text::PlainNote9,
+        Text::PlainNote10,
+        Text::PlainNote11,
+        Text::PlainNote12,
+        Text::PlainNote13,
+        Text::PlainNote14,
+        Text::PlainNote15,
+        Text::PlainNote16,
+        Text::PlainNote18,
+        Text::PlainNote20,
+        Text::PlainNote21,
+        Text::PlainNote22,
+        Text::PlainNote23,
+        Text::PlainNote24,
+        Text::PlainNote25,
+        Text::PlainNote26,
+        Text::ResultReportFile,
+        Text::ResultJoinTitle,
+        Text::ResultJoinButton,
+        Text::ResultJoinNote,
+        Text::ResultDmTitle,
+        Text::ResultDmButton,
+        Text::ResultStepTitle,
+        Text::ResultDrag,
+        Text::ResultGeometry,
+        Text::SaveTheFullLog,
         Text::ResultLosses,
         Text::ResultDetails,
         Text::ResultDeveloper,
@@ -1296,9 +1410,82 @@ pub(crate) fn result_summary(source: &str) -> String {
         .join(" ")
 }
 
+/// Localize the completed conversion count without changing the shared report text.
+pub(crate) fn left_summary(source: &str) -> String {
+    if let Some((converted, failed)) = source.split_once(" converted, ") {
+        if let Some(failed) = failed.strip_suffix(" failed") {
+            return format(
+                current_locale(),
+                Text::LeftCounts,
+                &[("converted", converted), ("failed", failed)],
+            );
+        }
+    }
+    source.to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::indexing_slicing, clippy::panic)]
+
+    #[test]
+    fn result_notes_translate_owned_sentences_and_preserve_external_text() {
+        for note in dutchman_core::PLAIN_NOTES {
+            assert_eq!(
+                super::result_text_in(super::Locale::En, note.sentence),
+                note.sentence
+            );
+            assert_ne!(
+                super::result_text_in(super::Locale::De, note.sentence),
+                note.sentence
+            );
+        }
+        let external = "body: a message from SolidCraft";
+        for source in ["part.step", "unknown result sentence", "{file}.sldprt"] {
+            assert_eq!(result_text_in(Locale::De, source), source);
+            assert_eq!(result_text_in(Locale::En, source), source);
+        }
+        assert_eq!(super::result_text_in(super::Locale::De, external), external);
+        assert_eq!(
+            super::result_text_in(super::Locale::De, "body: geometry not supported yet"),
+            "body: Geometrie wird noch nicht unterstützt"
+        );
+        assert_eq!(
+            super::result_text_in(
+                super::Locale::De,
+                "Paste the message. Dutchy replies with a private upload link (up to 300 MB)."
+            ),
+            format(Locale::De, Text::ResultDmLink, &[("limit", "300 MB")])
+        );
+    }
+
+    #[test]
+    fn result_row_actions_and_help_cards_have_german_text() {
+        for source in [
+            "Losses",
+            "Details",
+            "Developer details",
+            "Dropped",
+            "Degraded",
+            "Info",
+            "Save the full log…",
+            "Report this file…",
+            "Join our Discord",
+            "Open invite",
+            "Already in? Skip this step.",
+            "DM Dutchy",
+            "Copy and open DM",
+            "Please add a STEP export",
+            "Drag the file in (its folder is open).",
+        ] {
+            assert_eq!(result_text_in(Locale::En, source), source);
+            assert_ne!(result_text_in(Locale::De, source), source, "{source}");
+        }
+        assert_eq!(
+            result_text_in(Locale::De, "Paste the message. Dutchy replies with a private upload link for the tool library (24 hours)."),
+            format(Locale::De, Text::ResultDmTools, &[("hours", "24")])
+        );
+    }
 
     use std::collections::BTreeSet;
 

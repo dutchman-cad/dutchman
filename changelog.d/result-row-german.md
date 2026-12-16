@@ -1,4 +1,4 @@
 ### Desktop app
 
-- Show German loss labels, plain-language notes, and report actions in German mode.
-- Translate help cards, input controls, conversion controls, the footer, and the problem panel; wrap longer controls.
+- Translate plain-language result notes, report actions, and help cards into German.
+- Translate input source headings, completion counts, checker hints, and the footer into German.

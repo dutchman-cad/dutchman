@@ -305,7 +305,7 @@
   },
   "result.note_0": {
     "source": "This part's feature history couldn't be read, so it was imported as a solid shape you can look at but not edit feature by feature.",
-    "text": "Der Feature-Verlauf dieses Teils konnte nicht gelesen werden. Es wurde als Volumenkörper importiert, den Sie ansehen, aber nicht Feature für Feature bearbeiten können."
+    "text": "Der Feature-Verlauf dieses Teils konnte nicht gelesen werden. Es wurde als Volumenkörper importiert, den du ansehen, aber nicht Feature für Feature bearbeiten kannst."
   },
   "result.note_1": {
     "source": "A feature couldn't be rebuilt from its sketch, so its stored result was imported as a solid shape; that feature can't be edited, and later features continue on it.",
@@ -317,7 +317,7 @@
   },
   "result.note_3": {
     "source": "Rebuilding this history did not reproduce the original shape, so the original shape was kept; compare the result with your source before relying on it.",
-    "text": "Der neu aufgebaute Verlauf ergab nicht die ursprüngliche Form. Die ursprüngliche Form wurde beibehalten; vergleichen Sie das Ergebnis mit der Quelle, bevor Sie sich darauf verlassen."
+    "text": "Der neu aufgebaute Verlauf ergab nicht die ursprüngliche Form. Die ursprüngliche Form wurde beibehalten; vergleiche das Ergebnis mit der Quelle, bevor du dich darauf verlässt."
   },
   "result.note_4": {
     "source": "SolidCraft couldn't rebuild a feature, so that part of the editable history is missing and the original shape is kept instead.",
@@ -329,11 +329,11 @@
   },
   "result.note_6": {
     "source": "Dutchman worked out which part of a sketch a feature uses and the result matched the source; check it if the shape looks wrong.",
-    "text": "Dutchman hat den von einem Feature verwendeten Skizzenbereich ermittelt. Das Ergebnis stimmt mit der Quelle überein; prüfen Sie es, falls die Form falsch aussieht."
+    "text": "Dutchman hat den von einem Feature verwendeten Skizzenbereich ermittelt. Das Ergebnis stimmt mit der Quelle überein; prüfe es, falls die Form falsch aussieht."
   },
   "result.note_7": {
     "source": "Dutchman worked out which part of a sketch a feature uses by trying the candidates in SolidCraft; check it if the shape looks wrong.",
-    "text": "Dutchman hat den von einem Feature verwendeten Skizzenbereich durch Ausprobieren in SolidCraft ermittelt; prüfen Sie ihn, falls die Form falsch aussieht."
+    "text": "Dutchman hat den von einem Feature verwendeten Skizzenbereich durch Ausprobieren in SolidCraft ermittelt; prüfe ihn, falls die Form falsch aussieht."
   },
   "result.note_8": {
     "source": "A modeled thread was kept in the shape but is not an editable thread feature yet.",
@@ -341,11 +341,11 @@
   },
   "result.note_9": {
     "source": "Dutchman confirmed which bodies a feature acts on; there is nothing to do.",
-    "text": "Dutchman hat bestätigt, auf welche Körper ein Feature wirkt; Sie müssen nichts tun."
+    "text": "Dutchman hat bestätigt, auf welche Körper ein Feature wirkt; du musst nichts tun."
   },
   "result.note_10": {
     "source": "The design's materials and appearances weren't carried over, so set them again in SolidCraft if you need them.",
-    "text": "Materialien und Erscheinungsbilder wurden nicht übernommen. Legen Sie diese bei Bedarf in SolidCraft erneut fest."
+    "text": "Materialien und Erscheinungsbilder wurden nicht übernommen. Lege diese bei Bedarf in SolidCraft erneut fest."
   },
   "result.note_11": {
     "source": "A face color that repeated its body's color was not written; nothing looks different.",
@@ -353,33 +353,25 @@
   },
   "result.note_12": {
     "source": "Some colors or appearances weren't carried over to the converted design.",
-    "text": "Einige Farben oder Erscheinungsbilder wurden nicht in das konvertierte Design übernommen."
+    "text": "Einige Farben oder Erscheinungsbilder wurden nicht in das konvertierte Entwurf übernommen."
   },
   "result.note_13": {
     "source": "Bodies that belong to configurations that aren't active were left out of the converted design.",
-    "text": "Körper aus inaktiven Konfigurationen wurden im konvertierten Design weggelassen."
+    "text": "Körper aus inaktiven Konfigurationen wurden im konvertierten Entwurf weggelassen."
   },
   "result.note_14": {
     "source": "The saved configuration couldn't be read, so bodies from other configurations may be included; check them.",
-    "text": "Die gespeicherte Konfiguration konnte nicht gelesen werden. Körper aus anderen Konfigurationen könnten enthalten sein; prüfen Sie diese."
+    "text": "Die gespeicherte Konfiguration konnte nicht gelesen werden. Körper aus anderen Konfigurationen könnten enthalten sein; prüfe diese."
   },
   "result.note_15": {
     "source": "Some sketch dimensions couldn't be read and may be missing; add any you need again in SolidCraft.",
-    "text": "Einige Skizzenmaße konnten nicht gelesen werden und fehlen möglicherweise; ergänzen Sie benötigte Maße in SolidCraft."
+    "text": "Einige Skizzenmaße konnten nicht gelesen werden und fehlen möglicherweise; ergänze benötigte Maße in SolidCraft."
   },
   "result.note_16": {
     "source": "Some of the file's internal records were kept but not interpreted; the shape and features are not affected.",
     "text": "Einige interne Datensätze wurden beibehalten, aber nicht interpretiert; Form und Features sind davon nicht betroffen."
   },
-  "result.note_17": {
-    "source": "Some of the file's internal records were kept but not interpreted; the shape and features are not affected.",
-    "text": "Einige interne Datensätze wurden beibehalten, aber nicht interpretiert; Form und Features sind davon nicht betroffen."
-  },
   "result.note_18": {
-    "source": "Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
-    "text": "Einige interne Datensätze haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben; die Form ist davon nicht betroffen."
-  },
-  "result.note_19": {
     "source": "Some of the file's internal records have no STEP equivalent and were not written to the STEP copy; the shape is not affected.",
     "text": "Einige interne Datensätze haben keine STEP-Entsprechung und wurden nicht in die STEP-Kopie geschrieben; die Form ist davon nicht betroffen."
   },
@@ -405,15 +397,11 @@
   },
   "result.note_25": {
     "source": "Some parts sit at their design's origin because their placement couldn't be read, so they may not be where the source has them.",
-    "text": "Einige Teile liegen am Ursprung ihres Designs, weil ihre Platzierung nicht gelesen werden konnte. Ihre Position kann daher von der Quelle abweichen."
+    "text": "Einige Teile liegen am Ursprung ihres Entwurfs, weil ihre Platzierung nicht gelesen werden konnte. Ihre Position kann daher von der Quelle abweichen."
   },
   "result.note_26": {
     "source": "Some parts use a stored position that nothing else confirms; check them if one looks misplaced.",
-    "text": "Einige Teile verwenden eine gespeicherte Position ohne weitere Bestätigung; prüfen Sie diese, wenn ein Teil falsch platziert aussieht."
-  },
-  "result.savelog": {
-    "source": "Save the full log…",
-    "text": "Vollständiges Protokoll speichern…"
+    "text": "Einige Teile verwenden eine gespeicherte Position ohne weitere Bestätigung; prüfe diese, wenn ein Teil falsch platziert aussieht."
   },
   "result.reportfile": {
     "source": "Report this file…",
@@ -445,7 +433,7 @@
   },
   "result.drag": {
     "source": "Drag the file in (its folder is open).",
-    "text": "Ziehen Sie die Datei hinein (ihr Ordner ist geöffnet)."
+    "text": "Ziehe die Datei hinein (ihr Ordner ist geöffnet)."
   },
   "result.geometry": {
     "source": "geometry not supported yet",
@@ -453,171 +441,43 @@
   },
   "report_panel.step_hint": {
     "source": "A STEP export of the same design, at the same version and part positions, lets us check every part.",
-    "text": "Ein STEP-Export derselben Konstruktion mit gleicher Version und Bauteilposition hilft uns, jedes Teil zu prüfen."
+    "text": "Ein STEP-Export desselben Designs mit gleichem Stand und gleichen Teilpositionen erlaubt den Vergleich aller Teile."
   },
   "result.dm_link": {
     "source": "Paste the message. Dutchy replies with a private upload link (up to {limit}).",
-    "text": "Fügen Sie die Nachricht ein. Dutchy antwortet mit einem privaten Upload-Link (bis zu {limit})."
+    "text": "Füge die Nachricht ein. Dutchy antwortet mit einem privaten Upload-Link (bis zu {limit})."
   },
   "result.dm_tools": {
     "source": "Paste the message. Dutchy replies with a private upload link for the tool library ({hours} hours).",
-    "text": "Fügen Sie die Nachricht ein. Dutchy antwortet mit einem privaten Upload-Link für die Werkzeugbibliothek ({hours} Stunden)."
-  },
-  "left.label_0": {
-    "source": "1. Add your designs",
-    "text": "1. Konstruktionen hinzufügen"
-  },
-  "left.label_1": {
-    "source": "Drop design files, folders, ZIPs, or link shortcuts here",
-    "text": "Dateien, Ordner, ZIPs oder Links hier ablegen"
+    "text": "Füge die Nachricht ein. Dutchy antwortet mit einem privaten Upload-Link für die Werkzeugbibliothek ({hours} Stunden)."
   },
   "left.label_2": {
     "source": "From this computer",
     "text": "Von diesem Computer"
   },
-  "left.label_3": {
-    "source": "Add files…",
-    "text": "Dateien hinzufügen…"
-  },
-  "left.label_4": {
-    "source": "Add folder…",
-    "text": "Ordner hinzufügen…"
-  },
-  "left.label_5": {
-    "source": "Check a folder",
-    "text": "Ordner prüfen"
-  },
   "left.label_6": {
     "source": "From a link",
     "text": "Über einen Link"
-  },
-  "left.label_7": {
-    "source": "Onshape, public Fusion, or Google Drive file link",
-    "text": "Dateilink: Onshape, öffentliches Fusion oder Google Drive"
-  },
-  "left.label_8": {
-    "source": "Add link",
-    "text": "Link hinzufügen"
   },
   "left.label_9": {
     "source": "From Onshape",
     "text": "Aus Onshape"
   },
-  "left.label_10": {
-    "source": "Connect Onshape",
-    "text": "Onshape verbinden"
-  },
-  "left.label_11": {
-    "source": "Onshape connected ✓",
-    "text": "Onshape verbunden ✓"
-  },
-  "left.label_12": {
-    "source": "Drop, or paste files or links (Ctrl+V)",
-    "text": "Dateien oder Links ablegen oder einfügen (Ctrl+V)"
-  },
-  "left.label_13": {
-    "source": "Drop, or paste files or links (⌘V)",
-    "text": "Dateien oder Links ablegen oder einfügen (⌘V)"
-  },
-  "left.label_14": {
-    "source": "2. Choose where to save them",
-    "text": "2. Speicherort wählen"
-  },
-  "left.label_15": {
-    "source": "Save to",
-    "text": "Speichern in"
-  },
-  "left.label_16": {
-    "source": "Not chosen yet",
-    "text": "Noch nicht gewählt"
-  },
-  "left.label_17": {
-    "source": "Change…",
-    "text": "Ändern…"
-  },
-  "left.label_18": {
-    "source": "3. Pick how to convert them",
-    "text": "3. Konvertierung wählen"
-  },
-  "left.label_19": {
-    "source": "Preset",
-    "text": "Vorgabe"
-  },
-  "left.label_20": {
-    "source": "Standard",
-    "text": "Standard"
-  },
-  "left.label_21": {
-    "source": "Fast",
-    "text": "Schnell"
-  },
-  "left.label_22": {
-    "source": "Full",
-    "text": "Vollständig"
-  },
-  "left.label_23": {
-    "source": "Advanced",
-    "text": "Erweitert"
-  },
-  "left.label_24": {
-    "source": "Output format",
-    "text": "Ausgabeformat"
-  },
-  "left.label_25": {
-    "source": "Existing files",
-    "text": "Vorhandene Dateien"
-  },
-  "left.label_26": {
-    "source": "Replace existing files",
-    "text": "Vorhandene Dateien ersetzen"
-  },
-  "left.label_27": {
-    "source": "Checks",
-    "text": "Prüfungen"
-  },
-  "left.label_28": {
-    "source": "Check feature history in SolidCraft",
-    "text": "Feature-Verlauf in SolidCraft prüfen"
-  },
-  "left.label_29": {
-    "source": "Convert and check history even if memory is low",
-    "text": "Auch bei wenig Speicher konvertieren und Verlauf prüfen"
-  },
-  "left.label_30": {
-    "source": "Convert",
-    "text": "Konvertieren"
-  },
   "left.label_31": {
     "source": "Add designs to convert.",
-    "text": "Konstruktionen zum Konvertieren hinzufügen."
+    "text": "Entwürfe zum Konvertieren hinzufügen."
   },
   "left.label_32": {
     "source": "Choose an output folder.",
     "text": "Ausgabeordner wählen."
   },
-  "left.label_33": {
-    "source": "Formats",
-    "text": "Formate"
-  },
-  "left.label_34": {
-    "source": "Export from Fusion…",
-    "text": "Aus Fusion exportieren…"
-  },
-  "left.label_35": {
-    "source": "More",
-    "text": "Mehr"
-  },
   "left.label_36": {
     "source": "More about Dutchman and your files",
-    "text": "Mehr über Dutchman und Ihre Dateien"
+    "text": "Mehr über Dutchman und deine Dateien"
   },
   "left.label_37": {
     "source": "Dutchman is in active development and provided as is. Keep a copy of your designs somewhere else, just in case.",
-    "text": "Dutchman wird aktiv entwickelt und ohne Gewähr bereitgestellt. Bewahren Sie vorsichtshalber eine Kopie Ihrer Konstruktionen an einem anderen Ort auf."
-  },
-  "left.memory": {
-    "source": "{amount} GB of memory free",
-    "text": "{amount} GB Speicher frei"
+    "text": "Dutchman wird aktiv entwickelt und ohne Gewähr bereitgestellt. Bewahre vorsichtshalber eine Kopie deiner Entwürfe an einem anderen Ort auf."
   },
   "report_panel.question": {
     "source": "Is there a problem? Is something missing?",
@@ -629,11 +489,11 @@
   },
   "report_panel.no_file_intro": {
     "source": "Tell us on Discord, before or after you convert. A GitHub issue is the backup.",
-    "text": "Sagen Sie uns auf Discord Bescheid, vor oder nach dem Konvertieren. Alternativ geht auch ein GitHub-Issue."
+    "text": "Melde dich vor oder nach dem Konvertieren auf Discord. Alternativ geht ein GitHub-Issue."
   },
   "report_panel.running_intro": {
     "source": "Taking a long time, or stuck? Tell us while it runs.",
-    "text": "Dauert es lange oder hängt es? Melden Sie sich, während es läuft."
+    "text": "Dauert es lange oder hängt es? Melde dich, während es läuft."
   },
   "report_panel.private_attachment": {
     "source": "Private attachment: {name} (bundle)",
@@ -641,27 +501,27 @@
   },
   "report_panel.dm_general": {
     "source": "Paste the message and say what's wrong.",
-    "text": "Fügen Sie die Nachricht ein und beschreiben Sie das Problem."
+    "text": "Nachricht einfügen und das Problem beschreiben."
   },
   "report_panel.join_done": {
     "source": "The invite opened in your browser. Then go to step 2.",
-    "text": "Die Einladung wurde im Browser geöffnet. Weiter mit Schritt 2."
+    "text": "Einladung im Browser geöffnet. Weiter mit Schritt 2."
   },
   "report_panel.dm_done_drag": {
     "source": "Copied. Paste it into the DM, say what's wrong, then drag the file in.",
-    "text": "Kopiert. In die Direktnachricht einfügen, Problem beschreiben und Datei hineinziehen."
+    "text": "Kopiert. In die DM einfügen, Problem beschreiben und Datei hineinziehen."
   },
   "report_panel.dm_done_link": {
     "source": "Copied. Paste it into the DM and say what's wrong; Dutchy replies with an upload link.",
-    "text": "Kopiert. In die Direktnachricht einfügen und Problem beschreiben; Dutchy antwortet mit einem Upload-Link."
+    "text": "Kopiert. In die DM einfügen und Problem beschreiben. Dutchy antwortet mit einem Upload-Link."
   },
   "report_panel.dm_done": {
     "source": "Copied. Paste it into the DM and say what's wrong.",
-    "text": "Kopiert. In die Direktnachricht einfügen und Problem beschreiben."
+    "text": "Kopiert. In die DM einfügen und Problem beschreiben."
   },
   "report_panel.github_opened": {
     "source": "The GitHub form opened in your browser. Never attach the design.",
-    "text": "Das GitHub-Formular wurde im Browser geöffnet. Hängen Sie die Konstruktion niemals an."
+    "text": "GitHub-Formular im Browser geöffnet. Das Design niemals anhängen."
   },
   "report_panel.not_on_discord": {
     "source": "Not on Discord?",
@@ -681,7 +541,7 @@
   },
   "report_panel.updates_copied": {
     "source": "A claim code is copied. Join our Discord (step 1) if you haven't, then paste the code on its own in Dutchy's DM to get updates on this report.",
-    "text": "Ein Bestätigungscode wurde kopiert. Treten Sie unserem Discord bei (Schritt 1) und senden Sie den Code allein als Direktnachricht an Dutchy, um Neuigkeiten zu diesem Bericht zu erhalten."
+    "text": "Code kopiert. Tritt unserem Discord bei (Schritt 1) und sende den Code allein als DM an Dutchy für Neuigkeiten zum Bericht."
   },
   "left.counts": {
     "source": "{converted} converted, {failed} failed",
@@ -693,7 +553,7 @@
   },
   "left.no_checker": {
     "source": "No solidcraft-cli found, so history is written unchecked: install SolidCraft, choose its solidcraft-cli under SolidCraft version…, or set {env} to its full path.",
-    "text": "solidcraft-cli wurde nicht gefunden. Der Verlauf wird ungeprüft geschrieben. Installieren Sie SolidCraft, wählen Sie solidcraft-cli unter SolidCraft version… oder setzen Sie {env} auf den vollständigen Pfad."
+    "text": "solidcraft-cli wurde nicht gefunden. Der Verlauf wird ungeprüft geschrieben. Installiere SolidCraft, wähle solidcraft-cli unter SolidCraft version… oder setze {env} auf den vollständigen Pfad."
   },
   "left.custom": {
     "source": "Custom (based on {preset})",
@@ -1226,74 +1086,6 @@
   "diagnose.close": {
     "source": "Close",
     "text": "Schließen"
-  },
-  "report_panel.question": {
-    "source": "Is there a problem? Is something missing?",
-    "text": "Gibt es ein Problem? Fehlt etwas?"
-  },
-  "report_panel.about": {
-    "source": "About {name}",
-    "text": "Über {name}"
-  },
-  "report_panel.no_file_intro": {
-    "source": "Tell us on Discord, before or after you convert. A GitHub issue is the backup.",
-    "text": "Melde dich vor oder nach dem Konvertieren auf Discord. Alternativ geht ein GitHub-Issue."
-  },
-  "report_panel.running_intro": {
-    "source": "Taking a long time, or stuck? Tell us while it runs.",
-    "text": "Dauert es lange oder hängt es? Melde dich, während es läuft."
-  },
-  "report_panel.private_attachment": {
-    "source": "Private attachment: {name} (bundle)",
-    "text": "Privater Anhang: {name} (Paket)"
-  },
-  "report_panel.step_hint": {
-    "source": "A STEP export of the same design, at the same version and part positions, lets us check every part.",
-    "text": "Ein STEP-Export desselben Designs mit gleichem Stand und gleichen Teilpositionen erlaubt den Vergleich aller Teile."
-  },
-  "report_panel.dm_general": {
-    "source": "Paste the message and say what's wrong.",
-    "text": "Nachricht einfügen und das Problem beschreiben."
-  },
-  "report_panel.join_done": {
-    "source": "The invite opened in your browser. Then go to step 2.",
-    "text": "Einladung im Browser geöffnet. Weiter mit Schritt 2."
-  },
-  "report_panel.dm_done_drag": {
-    "source": "Copied. Paste it into the DM, say what's wrong, then drag the file in.",
-    "text": "Kopiert. In die DM einfügen, Problem beschreiben und Datei hineinziehen."
-  },
-  "report_panel.dm_done_link": {
-    "source": "Copied. Paste it into the DM and say what's wrong; Dutchy replies with an upload link.",
-    "text": "Kopiert. In die DM einfügen und Problem beschreiben. Dutchy antwortet mit einem Upload-Link."
-  },
-  "report_panel.dm_done": {
-    "source": "Copied. Paste it into the DM and say what's wrong.",
-    "text": "Kopiert. In die DM einfügen und Problem beschreiben."
-  },
-  "report_panel.github_opened": {
-    "source": "The GitHub form opened in your browser. Never attach the design.",
-    "text": "GitHub-Formular im Browser geöffnet. Das Design niemals anhängen."
-  },
-  "report_panel.not_on_discord": {
-    "source": "Not on Discord?",
-    "text": "Nicht auf Discord?"
-  },
-  "report_panel.cloud_report": {
-    "source": "Review and send report",
-    "text": "Bericht prüfen und senden"
-  },
-  "report_panel.cloud_report_wait": {
-    "source": "Available when this file finishes",
-    "text": "Verfügbar, sobald diese Datei fertig ist"
-  },
-  "report_panel.more": {
-    "source": "More",
-    "text": "Mehr"
-  },
-  "report_panel.updates_copied": {
-    "source": "A claim code is copied. Join our Discord (step 1) if you haven't, then paste the code on its own in Dutchy's DM to get updates on this report.",
-    "text": "Code kopiert. Tritt unserem Discord bei (Schritt 1) und sende den Code allein als DM an Dutchy für Neuigkeiten zum Bericht."
   },
   "doctor.title": {
     "source": "Check a folder",

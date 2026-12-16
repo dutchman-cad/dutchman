@@ -3941,7 +3941,7 @@ fn plain_notes_screenshots() {
             harness.run_steps(8);
             if language == "german" {
                 for label in [
-                    "1. KONSTRUKTIONEN HINZUFÜGEN",
+                    "1. DESIGNS HINZUFÜGEN",
                     "Von diesem Computer",
                     "Dateien hinzufügen…",
                     "Vorgabe",
