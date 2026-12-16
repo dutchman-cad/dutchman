@@ -102,7 +102,7 @@ fn retained_stop_message(
     } else if limit >= RETAINED_CAP || limit < RETAINED_FLOOR {
         "More free memory will not raise this limit."
     } else {
-        "The limit is half of free memory, at least 4 GiB and at most 32 GiB, so closing other programs or using a computer with more memory can raise it."
+        "The limit is half of free memory, with a minimum of 4 GiB and a maximum of 32 GiB. Closing other programs can raise it, and so can a computer with more memory."
     };
     let smaller = match format {
         Format::FusionMultiDocument => {
