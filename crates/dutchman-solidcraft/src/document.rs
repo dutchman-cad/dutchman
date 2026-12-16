@@ -791,9 +791,11 @@ mod history_tests {
     #[test]
     fn imports_and_partial_originals_keep_hidden_bodies() {
         let model = crate::testing::cube();
-        let mut looks = History::default();
-        looks.hidden_bodies = vec!["Construction surface".into()];
-        looks.features = vec![json!({"body_names": ["Solid", "Construction surface"]})];
+        let looks = History {
+            hidden_bodies: vec!["Construction surface".into()],
+            features: vec![json!({"body_names": ["Solid", "Construction surface"]})],
+            ..Default::default()
+        };
         for original in [false, true] {
             let mut doc = import_design(&model, "blobs/source.step", false);
             if original {
