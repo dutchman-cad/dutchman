@@ -51,8 +51,7 @@ impl Source {
             .collect();
         // The source's own bodies. A solid made of several regions may open as one body (built
         // from history) or as one per region (imported); both are whole.
-        let solids = crate::solid_bodies(model);
-        // A sheet or wire body without faces (a profile) has nothing SolidCraft could open.
+        // A body without faces (a profile) has nothing SolidCraft could open.
         let shells: std::collections::HashMap<_, _> = geometry
             .shells
             .iter()
@@ -72,6 +71,11 @@ impl Source {
                     .and_then(|region| regions.get(region))
             })
             .collect();
+        let solids = geometry
+            .bodies
+            .iter()
+            .filter(|body| body.kind == BodyKind::Solid && with_faces.contains(&&body.id))
+            .count();
         let sheets = geometry
             .bodies
             .iter()
@@ -221,6 +225,10 @@ pub(crate) fn unchecked(model: &Model, report: &mut Report) {
 /// Records a part that is left out of its assembly with all its bodies.
 pub(crate) fn left_out(part: &Model, report: &mut Report) {
     let source = Source::of(part);
+    // A part with no faces (a sketch or profile only) has no geometry to miss.
+    if source.bodies == 0 && source.faces == 0 {
+        return;
+    }
     report.record_missing_geometry(MissingGeometry {
         bodies_missing: source.bodies.max(1),
         bodies: source.bodies.max(1),

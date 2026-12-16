@@ -777,6 +777,23 @@ mod tests {
         model
     }
 
+    // The body whose region holds the cavity shell `with_bad_void` adds.
+    fn cavity_body(model: &Model) -> String {
+        model
+            .ir
+            .geometry
+            .regions
+            .iter()
+            .find(|region| {
+                region
+                    .stated_shells()
+                    .any(|shell| shell.as_str() == "f3d:brep:shell#999999")
+            })
+            .unwrap()
+            .body
+            .to_string()
+    }
+
     #[test]
     fn void_recovery_keeps_one_solid_and_reports_dropped_body() {
         let model = with_bad_void(two_cubes());
@@ -859,19 +876,7 @@ mod tests {
         }
         let losses: Vec<cadmpeg_ir::report::loss::LossNote> =
             serde_json::from_value(losses).unwrap();
-        let cavity = model
-            .ir
-            .geometry
-            .regions
-            .iter()
-            .find(|region| {
-                region
-                    .stated_shells()
-                    .any(|shell| shell.as_str() == "f3d:brep:shell#999999")
-            })
-            .unwrap()
-            .body
-            .to_string();
+        let cavity = cavity_body(&model);
         assert_eq!(
             void_bodies(&model.ir, &losses),
             [cavity].into_iter().collect()
@@ -881,10 +886,20 @@ mod tests {
     #[test]
     fn independent_good_body_history_survives_an_omitted_feature() {
         let mut model = with_bad_void(two_cubes());
+        let bad = cavity_body(&model);
+        let good = model
+            .ir
+            .geometry
+            .bodies
+            .iter()
+            .find(|body| body.id.to_string() != bad)
+            .unwrap()
+            .id
+            .to_string();
         let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
         wire["model"]["features"] = serde_json::json!([
-            {"id":"test:model:feature#bad", "ordinal":0, "name":"Bad solid", "suppressed":false, "outputs":[model.ir.geometry.bodies[0].id], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]},
-            {"id":"test:model:feature#good", "ordinal":1, "name":"Good solid", "suppressed":false, "outputs":[model.ir.geometry.bodies[1].id], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]}
+            {"id":"test:model:feature#bad", "ordinal":0, "name":"Bad solid", "suppressed":false, "outputs":[bad], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]},
+            {"id":"test:model:feature#good", "ordinal":1, "name":"Good solid", "suppressed":false, "outputs":[good], "definition":{"kind":"operation", "value":{"kind":"stored_geometry", "value":{}}}, "dependencies":[], "source_properties":{}, "source_content":[]}
         ]);
         model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
         let mut report = Report::default();

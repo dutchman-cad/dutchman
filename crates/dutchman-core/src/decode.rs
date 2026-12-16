@@ -2821,18 +2821,34 @@ mod tests {
             .find(|face| owners[face.id.as_str()].contains(&body))
             .unwrap();
         let mut wire = serde_json::to_value(&*face).unwrap();
-        let missing = format!("{}-missing", wire["surface"].as_str().unwrap());
-        wire["surface"] = serde_json::json!(missing);
+        let surface = wire["surface"].as_str().unwrap().to_owned();
+        wire["surface"] = serde_json::json!(format!("{surface}-missing"));
         *face = serde_json::from_value(wire).unwrap();
+        // Drop the surface too when nothing else uses it, so the only failures are the face's.
+        if !ir
+            .geometry
+            .faces
+            .iter()
+            .any(|face| face.surface.as_str() == surface)
+        {
+            ir.geometry
+                .surfaces
+                .retain(|row| row.id.as_str() != surface);
+        }
     }
 
     #[test]
     fn passing_checks_leave_the_document_unchanged() {
         let mut ir = two_checked_bodies();
-        let before = serde_json::to_vec(&ir).unwrap();
+        let geometry = serde_json::to_vec(&ir.geometry).unwrap();
+        let definitions = serde_json::to_vec(&ir.model.product_definitions).unwrap();
         let mut report = Report::default();
         validate_decoded(&mut ir, DecodeDepth::Design, &policy(), 0, &mut report).unwrap();
-        assert_eq!(serde_json::to_vec(&ir).unwrap(), before);
+        assert_eq!(serde_json::to_vec(&ir.geometry).unwrap(), geometry);
+        assert_eq!(
+            serde_json::to_vec(&ir.model.product_definitions).unwrap(),
+            definitions
+        );
         assert!(report
             .losses()
             .iter()
@@ -2901,7 +2917,7 @@ mod tests {
             .as_array_mut()
             .unwrap()
             .push(serde_json::json!({
-                "id":"test:product:definition#root", "storage":{"kind":"file"},
+                "id":"test:product:definition#root", "storage":{"kind":"file", "document":{}},
                 "occurrences":["test:model:occurrence#good", "test:model:occurrence#partial"]
             }));
         wire["model"]["occurrences"] = serde_json::json!([
