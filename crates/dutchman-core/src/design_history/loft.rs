@@ -28,7 +28,13 @@ pub(super) fn project(
         .map(|(k, v)| (k.as_str(), *v))
         .collect();
     let faces = |selection: &Value| super::body::historical(Some(selection), feature, plan);
+    let profile = |selection: &Value| {
+        let (sketch, _) = super::ops::profile(Some(selection), feature, plan, _sketches)?;
+        let selection = _sketches.profile_selection(selection, sketch)?;
+        Ok(_sketches.selected(&selection, sketch))
+    };
     let selections = Selections {
+        profile: &profile,
         faces: &faces,
         projected: _sketches,
         sketches: &sketches,
@@ -55,6 +61,8 @@ fn index(rows: &[Value]) -> Result<BTreeMap<&str, &Value>, String> {
 }
 
 struct Selections<'a> {
+    /// Reuses the extrude reader's sketch, boundary, and timeline proofs.
+    profile: &'a dyn Fn(&Value) -> Result<Value, String>,
     /// Proves a face section's picks against the loft's input topology.
     faces: &'a dyn Fn(&Value) -> Result<Value, String>,
     projected: &'a Sketches<'a>,
@@ -94,15 +102,27 @@ impl Selections<'_> {
         {
             return Err("a guide rail of topological edges is not mapped yet".into());
         }
-        if selection.get("at").and_then(kind) != Some("input") || selection.get("native").is_some()
-        {
-            return Err("a loft section or path has no resolved input selection".into());
+        if selection.get("at").and_then(kind) != Some("input") {
+            return Err("a loft section or path is not selected in its input state".into());
         }
         let picks = selection
             .get("picks")
             .ok_or("a loft selection has no picks")?;
-        if kind(picks) != Some("named") {
-            return Err("a loft section or path is unresolved".into());
+        match kind(picks) {
+            Some("named") => {}
+            Some("unread") => {
+                return Err(
+                    "a loft section or path has unread picks; its profile identity is not stated"
+                        .into(),
+                )
+            }
+            Some("rule") => {
+                return Err("loft section or path selection rules are not supported yet".into())
+            }
+            _ => return Err("a loft section or path has no stated pick kind".into()),
+        }
+        if selection.get("native").is_some() {
+            return Err("a loft section or path has a native selection record whose profile meaning is not supported yet".into());
         }
         let picks = payload(picks)
             .as_array()
@@ -121,6 +141,16 @@ impl Selections<'_> {
                 .insert("kind".into(), json!("historical_faces"));
             return Ok(row);
         }
+        // A sketch plus named native regions is the same profile operand used by
+        // extrude. Do not infer a sketch from a native name alone.
+        if !path
+            && picks.len() > 1
+            && picks
+                .iter()
+                .any(|pick| pick.get("target").and_then(kind) == Some("native"))
+        {
+            return (self.profile)(selection);
+        }
         let mut sketch = None;
         let mut curves = Vec::new();
         for pick in picks {
@@ -128,6 +158,9 @@ impl Selections<'_> {
                 return Err("loft selection contexts are not supported yet".into());
             }
             let target = pick.get("target").ok_or("a loft pick has no target")?;
+            if !path && kind(target) == Some("sketch_loop_region") {
+                return (self.profile)(selection);
+            }
             if !path && kind(target) == Some("sketch_region") {
                 let owner = text(payload(target), "sketch").ok_or("a loft region has no sketch")?;
                 self.sketch(owner)?;
@@ -137,19 +170,26 @@ impl Selections<'_> {
                 }) {
                     return Err("a loft section crosses sketches or mixes selection kinds".into());
                 }
-                return Ok(super::sketch::whole_loops_as_profiles(
-                    self.projected.selected(selection, owner),
+                return Ok(self.projected.selected(selection, owner));
+            }
+            if !path && kind(target) == Some("native") && picks.len() == 1 {
+                return Ok(json!({"kind":"native","value":"design native section"}));
+            }
+            if !matches!(kind(target), Some("sketch" | "sketch_entity")) {
+                return Err(format!(
+                    "a loft section or path pick of kind {} is not supported yet; it does not identify one sketch profile",
+                    kind(target).unwrap_or("unstated")
                 ));
             }
             let id = payload(target)
                 .as_str()
                 .ok_or("a loft target has no identity")?;
-            if kind(target) == Some("sketch") && picks.len() == 1 {
+            if kind(target) == Some("sketch") {
+                if picks.len() != 1 {
+                    return Err("several loft sketch picks do not identify one profile".into());
+                }
                 self.sketch(id)?;
                 return Ok(json!({"kind":"sketch","value":id}));
-            }
-            if !path || kind(target) != Some("sketch_entity") {
-                return Err("this loft section selection is not supported yet".into());
             }
             let entity = self
                 .entities
@@ -162,6 +202,12 @@ impl Selections<'_> {
             }
             sketch = Some(owner);
             curves.push(id);
+        }
+        if !path {
+            let owner = sketch.ok_or("a loft section has no sketch")?;
+            return Ok(
+                json!({"kind":"sketch_entities","value":{"sketch":owner,"entities":curves}}),
+            );
         }
         Ok(json!({"kind":"sketch_curves","value":{"sketch":sketch,"curves":curves}}))
     }
@@ -176,11 +222,7 @@ fn absent(value: &Value, keys: &[&str]) -> Result<(), String> {
 
 fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String> {
     for key in ["native_options", "source_settings"] {
-        if value
-            .get(key)
-            .and_then(Value::as_object)
-            .is_none_or(|m| !m.is_empty())
-        {
+        if value.get(key).and_then(Value::as_object).is_none() {
             return Err("loft native options are not supported yet".into());
         }
     }
@@ -202,10 +244,13 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         {
             return Err("loft point configurations are not supported yet".into());
         }
-        let v = p
-            .get("resolved")
-            .and_then(super::json::vector)
-            .ok_or("a loft point section has no resolved position")?;
+        // A point the source names without a position is refused by the writer by name.
+        let Some(position) = p.get("resolved") else {
+            return Ok(json!({"kind":"point","value":{"kind":"native_point",
+                "value":"unresolved design point"}}));
+        };
+        let v =
+            super::json::vector(position).ok_or("a loft point section has no resolved position")?;
         Ok(json!({"kind":"point","value":{"kind":"point","value":super::json::xyz(v)}}))
     };
     if let Some(start) = value.get("start") {
@@ -232,6 +277,23 @@ fn normalize(value: &Value, selections: &Selections<'_>) -> Result<Value, String
         sections.push(point(end)?);
     }
     let mut out = json!({"sections":sections});
+    if let Some(options) = value
+        .get("native_options")
+        .and_then(Value::as_object)
+        .filter(|m| !m.is_empty())
+    {
+        let names = json!(options.keys().collect::<Vec<_>>());
+        out.as_object_mut()
+            .ok_or("a loft row cannot be formed")?
+            .insert("native_option_names".into(), names);
+    }
+    if value
+        .get("source_settings")
+        .and_then(Value::as_object)
+        .is_some_and(|m| !m.is_empty())
+    {
+        return Err("loft native options are not supported yet".into());
+    }
     let object = out.as_object_mut().ok_or("a loft row cannot be formed")?;
     let shape = value
         .get("shape")

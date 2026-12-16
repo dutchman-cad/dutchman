@@ -309,6 +309,9 @@ impl Mapper<'_, '_> {
                 "spline_group" => "SolidCraft has no source spline helper group constraint",
                 "text_frame" | "text_path" | "text" => "the source text has no mapped SolidCraft text link",
                 "group" => "SolidCraft has no source construction handle constraint",
+                "native" if matches!(definition.get("native_kind").and_then(Value::as_str),
+                    Some("angle_difference" | "scalar_equality")) =>
+                    "solver scalar identities have no sketch entity binding",
                 "native" => "its native operands have no resolved neutral relation",
                 "distance" => "requires a resolved line length, point pair, point and line, or parallel line pair; nonparallel line spacing and unresolved external entities have no unambiguous distance; its value must match the solved line or endpoint measurement",
                 "coincident" => "requires resolved points or a point and curve; curve-only entity loci do not identify which points must coincide",
@@ -2283,5 +2286,22 @@ mod tests {
         let rows = vec![json!({"kind": "radius", "entity": "c", "parameter": "p"})];
         let (out, _) = run(rows);
         assert!(out[0].get("driven").is_none());
+    }
+
+    #[test]
+    fn solver_only_native_relations_keep_the_specific_binding_refusal() {
+        let (out, report) = run(vec![
+            json!({"kind":"native","native_kind":"scalar_equality","entities":[],"operands":[],"native_properties":{}}),
+            json!({"kind":"native","native_kind":"angle_difference","entities":[],"operands":[],"native_properties":{}}),
+        ]);
+        assert!(out.is_empty());
+        let loss = report.losses().first().unwrap();
+        assert_eq!(loss.severity, Severity::Degraded);
+        assert!(loss.detail.starts_with("2 of 2 constraints not carried"));
+        for kind in ["scalar_equality", "angle_difference"] {
+            assert!(loss.detail.contains(&format!(
+                "native {kind}: solver scalar identities have no sketch entity binding"
+            )));
+        }
     }
 }

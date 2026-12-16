@@ -26,26 +26,97 @@ pub(super) fn project(design: &Value, id: &str) -> Result<(Value, Vec<Value>, Ve
     if ids.len() != entities.len() {
         return Err("spatial entity identities are ambiguous".into());
     }
+    let mut references = BTreeSet::new();
+    let mut unresolved = false;
+    for feature in super::json::rows(design, "features") {
+        collect_references(feature, &mut references, &mut unresolved);
+    }
+    for entity in super::json::rows(design, "spatial_sketch_entities") {
+        for field in ["definition", "roles"] {
+            if let Some(value) = entity.get(field) {
+                collect_references(value, &mut references, &mut unresolved);
+            }
+        }
+    }
+    let unused = |e: &&Value| {
+        !unresolved
+            && !references.contains(id)
+            && text(e, "id").is_some_and(|id| !references.contains(id))
+    };
     let rows = entities
         .iter()
-        .map(|e| entity_row(e, id, &ids))
+        .map(|e| entity_row(e, id, &ids, unused(e)))
         .collect::<Result<Vec<_>, _>>()?;
     let constraints = super::json::rows(design, "spatial_sketch_constraints")
         .filter(|r| text(r, "sketch") == Some(id))
         .map(|r| constraint_row(r, id, &ids))
         .collect::<Result<Vec<_>, _>>()?;
-    let mut row = json!({"id":id,"profiles":[]});
+    let notes: Vec<_> = entities.iter().filter(|e| unused(e)).filter(|e| e.get("construction").and_then(Value::as_bool).is_none()).filter_map(|e| text(e, "id")).map(|id| format!("spatial entity {id} has no stated construction state; carried as construction because no feature picks it")).collect();
+    let mut row = json!({"id":id,"profiles":[],"construction_notes":notes});
+    if entities
+        .iter()
+        .any(|e| !unused(e) && e.get("construction").and_then(Value::as_bool).is_none())
+    {
+        if let Some(fields) = row.as_object_mut() {
+            fields.insert("construction_stated".into(), json!(false));
+        }
+    }
     if let (Some(name), Some(o)) = (text(sketch, "name"), row.as_object_mut()) {
         o.insert("name".into(), json!(name));
     }
     Ok((row, rows, constraints))
 }
-fn entity_row(entity: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Result<Value, String> {
+// A conservative reference inventory: strings outside picks may count an entity
+// as selected, but can never incorrectly establish that it is unused.
+fn collect_references<'a>(
+    value: &'a Value,
+    references: &mut BTreeSet<&'a str>,
+    unresolved: &mut bool,
+) {
+    match value {
+        Value::String(value) => {
+            references.insert(value);
+        }
+        Value::Array(values) => {
+            for value in values {
+                collect_references(value, references, unresolved);
+            }
+        }
+        Value::Object(fields) => {
+            if let Some(picks) = fields.get("picks") {
+                let members = match kind(picks) {
+                    Some("named") => payload(picks).as_array(),
+                    Some("rule") => payload(picks).get("resolved").and_then(Value::as_array),
+                    _ => None,
+                };
+                let complete = members.is_some_and(|members| {
+                    members.iter().all(|pick| {
+                        pick.get("target").is_some_and(|target| {
+                            kind(target).is_some() && payload(target).is_string()
+                        })
+                    })
+                });
+                *unresolved |= !complete;
+            }
+            for value in fields.values() {
+                collect_references(value, references, unresolved);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn entity_row(
+    entity: &Value,
+    sketch: &str,
+    entities: &BTreeSet<&str>,
+    unused: bool,
+) -> Result<Value, String> {
     let id = text(entity, "id").ok_or("a spatial entity has no id")?;
     let construction = entity
         .get("construction")
         .and_then(Value::as_bool)
-        .ok_or("a spatial entity's construction state is unknown")?;
+        .unwrap_or(unused);
     let roles = entity
         .get("roles")
         .and_then(Value::as_array)
@@ -210,6 +281,40 @@ fn constraint_row(row: &Value, sketch: &str, entities: &BTreeSet<&str>) -> Resul
             }
             json!({"kind":"point_distance","first":operand("a")?,"second":operand("b")?,"parameter":payload(dimension)})
         }
+        "parallel" if body.pointer("/b/kind").and_then(Value::as_str) == Some("model") => {
+            let selection = body
+                .pointer("/b/value")
+                .ok_or("its spatial axis is missing")?;
+            if selection.pointer("/at/kind").and_then(Value::as_str) != Some("input")
+                || selection.as_object().is_none_or(|o| o.len() != 2)
+                || selection.pointer("/picks/kind").and_then(Value::as_str) != Some("named")
+            {
+                return Err("its spatial axis is not an input principal axis".into());
+            }
+            let picks = selection
+                .pointer("/picks/value")
+                .and_then(Value::as_array)
+                .ok_or("its spatial axis pick is missing")?;
+            let [pick] = picks.as_slice() else {
+                return Err("its spatial axis pick is ambiguous".into());
+            };
+            let target = pick
+                .get("target")
+                .ok_or("its spatial axis target is missing")?;
+            if pick.as_object().is_none_or(|o| o.len() != 1)
+                || kind(target) != Some("principal")
+                || payload(target).get("container").is_some()
+            {
+                return Err("its spatial axis is not a definition principal axis".into());
+            }
+            let direction = match text(payload(target), "entity") {
+                Some("x_axis") => [1.0, 0.0, 0.0],
+                Some("y_axis") => [0.0, 1.0, 0.0],
+                Some("z_axis") => [0.0, 0.0, 1.0],
+                _ => return Err("its spatial principal pick is not an axis".into()),
+            };
+            json!({"kind":"parallel_to_direction","entity":operand("a")?,"direction":xyz(direction)})
+        }
         "coincident" | "parallel" | "perpendicular" | "collinear" | "tangent" => {
             json!({"kind":family,"first":operand("a")?,"second":operand("b")?})
         }
@@ -312,7 +417,15 @@ fn curve(curve: &Value) -> Result<Value, String> {
                     }
                     Ok(json!({"kind":"nurbs","curve":curve}))
                 }
-                _ => Err("this spatial carrier or interval is not supported yet".into()),
+                _ => Err(format!(
+                    "a spatial {} curve with {} interval is not supported yet",
+                    kind(carrier).unwrap_or("unstated"),
+                    if range.is_some() {
+                        "a bounded"
+                    } else {
+                        "an unstated"
+                    }
+                )),
             }
         }
         // Other families require their full frame and parameterization, never samples.

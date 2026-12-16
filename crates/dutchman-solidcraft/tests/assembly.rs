@@ -288,7 +288,7 @@ fn an_assembly_parts_unverified_history_can_be_kept_hidden_beside_its_original()
     for target in [
         "0.29.0", "0.30.0", "0.40.0", "0.41.0", "0.42.0", "0.43.0", "0.44.0", "0.45.0", "0.46.0",
         "0.47.0", "0.48.0", "0.49.0", "0.50.0", "0.51.0", "0.53.0", "0.54.0", "0.55.0", "0.56.0",
-        "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0",
+        "0.57.0", "0.58.0", "0.59.0", "0.60.0", "0.61.0", "0.62.0", "0.63.0", "0.64.0", "0.65.0",
     ] {
         let mut report = Report::default();
         let mut bytes = Vec::new();
@@ -2210,6 +2210,32 @@ fn mixed_histories() -> Model {
     model
 }
 
+/// Every entry of a written design, in order, except the library picture SolidCraft rendered.
+fn without_picture(design: &[u8]) -> Vec<(String, Vec<u8>)> {
+    let mut archive = ZipArchive::new(Cursor::new(design)).unwrap();
+    (0..archive.len())
+        .filter_map(|index| {
+            let mut file = archive.by_index(index).unwrap();
+            let name = file.name().unwrap().into_owned();
+            let mut bytes = Vec::new();
+            file.read_to_end(&mut bytes).unwrap();
+            (!name.starts_with("cache/thumbnail.")).then_some((name, bytes))
+        })
+        .collect()
+}
+
+/// A report's whole content, except the line about the library picture.
+fn report_without_picture(report: &Report) -> String {
+    let mut text = format!("{report:?}");
+    for loss in report.losses() {
+        if loss.subject == "Parts library picture" {
+            let line = format!("{loss:?}");
+            text = text.replace(&format!(", {line}"), "").replace(&line, "");
+        }
+    }
+    text
+}
+
 #[test]
 fn parallel_replay_checks_keep_partial_histories_and_reports_identical() {
     let Some(cli) = std::env::var_os(CLI_ENV).map(PathBuf::from) else {
@@ -2230,9 +2256,14 @@ fn parallel_replay_checks_keep_partial_histories_and_reports_identical() {
         .threads(4)
         .write(&model, &mut parallel, &mut parallel_report)
         .unwrap();
-    assert_eq!(serial, parallel);
+    // SolidCraft renders each design's library picture and can refuse one while the machine is
+    // short of memory, so the picture and its report line may differ; nothing else may.
+    assert_eq!(without_picture(&serial), without_picture(&parallel));
     parallel_report.set_threads(1, 1);
-    assert_eq!(format!("{serial_report:?}"), format!("{parallel_report:?}"));
+    assert_eq!(
+        report_without_picture(&serial_report),
+        report_without_picture(&parallel_report)
+    );
 }
 
 /// CADIR face bindings use a BREP namespace independent of the component/body ids.
@@ -2277,6 +2308,12 @@ fn bound_components(mode: &str, stored: bool) -> Model {
         }
     }
     wire["model"]["appearance_bindings"] = json!(bindings);
+    if stored {
+        // Design-layer stored features retain explicit body names. State the
+        // original product name on the body, rather than relying on the former
+        // reader to replace it with the history row's display name.
+        wire["geometry"]["bodies"][0]["name"] = json!("Stored solid");
+    }
     wire["model"]["features"] = if stored {
         json!([{"id": "synthetic:test:feature#stored", "ordinal": 0, "name": "Stored solid", "suppressed": false, "dependencies": [], "outputs": [body], "definition": {"kind": "operation", "value": {"kind": "stored_geometry", "value": {}}}, "source_properties": {}, "source_content": []}])
     } else {
@@ -3367,7 +3404,7 @@ fn saved_wire_edges_keep_the_solid_bodys_original_name() {
             .unwrap()
             .read_to_string(&mut step)
             .unwrap();
-        assert!(step.contains(&format!("PRODUCT('{expected}','{expected}'")));
+        assert!(step.contains(&format!("PRODUCT('root','{expected}'")));
     }
 }
 

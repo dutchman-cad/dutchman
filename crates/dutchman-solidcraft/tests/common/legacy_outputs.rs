@@ -91,6 +91,17 @@ pub(super) fn translate(wire: &mut Value, legacy: &Value) {
             // of the sampled input checkpoint a fixture may replace.
             return e["of"]["kind"] == "tool" && e.get("native_ref").is_none();
         }
+        // A final-body shorthand is not historical proof after that body is
+        // removed from the fixture. Keep only independently captured topology.
+        if generated.starts_with("test:design:evaluation#")
+            && e.get("native_ref").is_some_and(|body| {
+                !wire["geometry"]["bodies"]
+                    .as_array()
+                    .is_some_and(|bodies| bodies.iter().any(|row| row["id"] == *body))
+            })
+        {
+            return false;
+        }
         // A fixture may deliberately remove an output binding. Refresh only the
         // adapter-owned output cache; independently captured input states survive.
         !(generated.starts_with("test:design:evaluation#")
@@ -402,9 +413,93 @@ fn translate_records(records: &mut Value, delta: [f64; 3]) {
     }
 }
 
+/// Input snapshots replace a checkpoint's geometry, but retain its declared output names.
+pub(super) fn bind_names(wire: &mut Value, legacy: &Value) {
+    let features = legacy["model"]["features"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for evaluation in wire["design"]["evaluations"]
+        .as_array_mut()
+        .into_iter()
+        .flatten()
+    {
+        let Some(feature) = features
+            .iter()
+            .find(|feature| evaluation.pointer("/of/value/value/value") == feature.get("id"))
+        else {
+            continue;
+        };
+        // The fixture's centre inventory describes the whole checkpoint, even
+        // when its sampled input view contains only the operated body. Carry
+        // the other declared bodies as identities, without inventing topology.
+        let count = feature
+            .pointer("/source_properties/body_centers")
+            .and_then(Value::as_str)
+            .map(|text| text.split(';').filter(|entry| !entry.is_empty()).count());
+        let geometry = legacy["geometry"]["bodies"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        if count == Some(geometry.len()) {
+            let scope = evaluation["scope"].clone();
+            for body in geometry {
+                let held = evaluation["content"]["delta"]["records"]["bodies"]
+                    .as_array_mut()
+                    .unwrap();
+                if !held.iter().any(|known| known["id"] == body["id"]) {
+                    held.push(json!({"id":body["id"],"kind":body["kind"]}));
+                }
+                evaluation["content"]["delta"]["owners"][body["id"].as_str().unwrap()] =
+                    scope.clone();
+            }
+            evaluation["content"]["delta"]["records"]["bodies"]
+                .as_array_mut()
+                .unwrap()
+                .sort_by_key(|body| body["id"].as_str().unwrap().to_owned());
+        }
+        let mut names = evaluation["content"]["delta"]["names"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default();
+        for (index, body) in feature["outputs"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let entity = json!({"kind":"body","value":body});
+            names.retain(|entry| entry[0] != entity);
+            names.push(json!([entity, {"name":{"kind":"generated","value":{
+                "kind":"body","feature":feature["id"],"role":{"kind":"body"},"index":index
+            }}}]));
+        }
+        names.sort_by_key(|entry| {
+            serde_json::from_value::<cadmpeg_ir::design::refs::EntityRef>(entry[0].clone()).unwrap()
+        });
+        evaluation["content"]["delta"]["names"] = json!(names);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn removed_final_body_shorthand_is_not_a_captured_history_state() {
+        let mut wire = json!({"geometry":{"bodies":[]},"design":{"scopes":[],"containers":[],
+        "evaluations":[
+            {"id":"test:design:evaluation#implicit","native_ref":"removed"},
+            {"id":"test:design:evaluation#captured","content":{"kept":true}}
+        ]}});
+        translate(&mut wire, &json!({"model":{"features":[]}}));
+        assert_eq!(
+            wire["design"]["evaluations"],
+            json!([
+                {"id":"test:design:evaluation#captured","content":{"kept":true}}
+            ])
+        );
+    }
 
     #[test]
     fn outputs_introduce_only_the_declared_body_at_each_position() {
@@ -473,73 +568,5 @@ mod tests {
             wire["design"]["evaluations"][0]["content"]["delta"]["records"]["bodies"],
             json!([])
         );
-    }
-}
-
-/// Input snapshots replace a checkpoint's geometry, but retain its declared output names.
-pub(super) fn bind_names(wire: &mut Value, legacy: &Value) {
-    let features = legacy["model"]["features"]
-        .as_array()
-        .cloned()
-        .unwrap_or_default();
-    for evaluation in wire["design"]["evaluations"]
-        .as_array_mut()
-        .into_iter()
-        .flatten()
-    {
-        let Some(feature) = features
-            .iter()
-            .find(|feature| evaluation.pointer("/of/value/value/value") == feature.get("id"))
-        else {
-            continue;
-        };
-        // The fixture's centre inventory describes the whole checkpoint, even
-        // when its sampled input view contains only the operated body. Carry
-        // the other declared bodies as identities, without inventing topology.
-        let count = feature
-            .pointer("/source_properties/body_centers")
-            .and_then(Value::as_str)
-            .map(|text| text.split(';').filter(|entry| !entry.is_empty()).count());
-        let geometry = legacy["geometry"]["bodies"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        if count == Some(geometry.len()) {
-            let scope = evaluation["scope"].clone();
-            for body in geometry {
-                let held = evaluation["content"]["delta"]["records"]["bodies"]
-                    .as_array_mut()
-                    .unwrap();
-                if !held.iter().any(|known| known["id"] == body["id"]) {
-                    held.push(json!({"id":body["id"],"kind":body["kind"]}));
-                }
-                evaluation["content"]["delta"]["owners"][body["id"].as_str().unwrap()] =
-                    scope.clone();
-            }
-            evaluation["content"]["delta"]["records"]["bodies"]
-                .as_array_mut()
-                .unwrap()
-                .sort_by_key(|body| body["id"].as_str().unwrap().to_owned());
-        }
-        let mut names = evaluation["content"]["delta"]["names"]
-            .as_array()
-            .cloned()
-            .unwrap_or_default();
-        for (index, body) in feature["outputs"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .enumerate()
-        {
-            let entity = json!({"kind":"body","value":body});
-            names.retain(|entry| entry[0] != entity);
-            names.push(json!([entity, {"name":{"kind":"generated","value":{
-                "kind":"body","feature":feature["id"],"role":{"kind":"body"},"index":index
-            }}}]));
-        }
-        names.sort_by_key(|entry| {
-            serde_json::from_value::<cadmpeg_ir::design::refs::EntityRef>(entry[0].clone()).unwrap()
-        });
-        evaluation["content"]["delta"]["names"] = json!(names);
     }
 }

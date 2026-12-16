@@ -125,9 +125,11 @@ conversion falls back to the STEP body. Sketch dimensions and blind extrude dept
 that use `#name` retain the parameter dependency, including symmetric extrudes.
 The reader evaluates lengths in millimeters while keeping literal units in the
 written expression and a compatible display unit on design parameters. Neutral
-parameter properties explicitly request retention without sketches, and feature
-properties identify symmetric parameters measured over the total span. Readers
-without these capabilities retain their previous default output.
+design-level parameters remain available when no sketch maps when the source
+explicitly states that retention capability. Declared length
+units (millimeters, centimeters, meters, inches, or feet) are retained for display
+while evaluated lengths remain in millimeters. Feature properties identify
+symmetric parameters measured over the total span.
 
 Thin extrusions map explicit sketch-curve selections from `wallShape` in the stored
 `MODEL` domain. `midplane`, `flipWall`, `oppositeDirection`, and the active thickness
@@ -720,7 +722,7 @@ Fetch now captures `partstudios/<eid>/featurescript.json` with one pinned
 FeatureScript evaluation, replacing the separate configuration, variables and
 sketch-information requests and part-creation rollback snapshots. It retains the
 raw typed REST result (snapshot schema 1): final entity IDs and geometry,
-`createdBy` IDs for each feature, variable values, and sketch planes. The checked-in
+`featureCreations` entity IDs for each feature, variable values, and sketch planes. The checked-in
 source is `crates/dutchman/src/onshape/snapshot.fs`. Only selections whose IDs
 are absent from the final state, or query forms that cannot be proven there,
 request rollback bodydetails. If the snapshot is unavailable, the fetch records a note
@@ -747,3 +749,23 @@ The fallback REST reader uses the STEP member for final geometry only. Its snaps
 design does not replace the Part Studio timeline, sketches, or parameters. When
 REST history is retained in the Onshape namespace, that history takes precedence
 over STEP snapshot rows in the document view.
+
+When a decoded producer has both a captured state-transition output and a
+separate captured tool body, history keeps both as result evidence. Repeated
+body identities keep the state-transition witness once. A captured tool does
+not replace the proof required for a later Boolean selection.
+
+A decoded blend that explicitly supplies its complete edge list retains that
+provenance through design projection. SolidCraft must blend only those edges;
+targets older than 0.40 keep the source geometry with a named refusal. Unresolved
+propagation settings do not establish a complete edge list.
+
+Captured derived Part Studios retain their linked companion designs when read through
+cadmpeg's typed design history. Reusing a captured studio preserves its design for
+each insert. A reference that was not captured keeps a named message and the final
+geometry; fetch a new bundle with its referenced studio to include the companion.
+
+We can rebuild a plain through-all hole without a stored input evaluation when its
+native body pick names the sole earlier extrusion and its sketch point and plane
+prove a bounded rectangular cap. Ambiguous bodies, points outside the cap, and
+planes that do not establish an inward drilling direction remain unsupported.

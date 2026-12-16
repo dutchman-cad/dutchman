@@ -116,6 +116,7 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
                     "asymmetric" => {
                         json!({"kind":"offsets","value":{"first":lit(dimension.get("offset_one")?.clone()),"second":lit(dimension.get("offset_two")?.clone())}})
                     }
+                    "unresolved" => json!({"kind":"native","value":"unresolved radius"}),
                     "variable" => {
                         let points: Option<Vec<_>> = dimension.get("points")?.as_array()?.iter().map(|point| Some(json!({"at":{"kind":"parameter","value":{"along":{"kind":"chain"},"fraction":lit(point.get("parameter")?.clone())}},"value":lit(point.get("radius")?.clone())}))).collect();
                         json!({"kind":"variable","value":{"points":points?}})
@@ -162,7 +163,12 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
             json!({"sets":[{"faces":faces(value.get("faces")?)?,"angle":{"kind":angle_kind,"value":lit(json!(angle))}}],"neutral":neutral,"pull":pull})
         }
         "shell" => {
-            json!({"removed":faces(value.get("removed_faces")?)?,"faces":[],"thickness":{"kind":"one_side","value":{"value":lit(value.get("thickness")?.clone()),"side":{"kind":if value.get("outward")?.as_bool()? {"outside"} else {"inside"}}}}})
+            let thickness = if value["mode"] == "both_sides" {
+                json!({"kind":"symmetric","value":lit(value.get("thickness")?.clone())})
+            } else {
+                json!({"kind":"one_side","value":{"value":lit(value.get("thickness")?.clone()),"side":{"kind":if value.get("outward")?.as_bool()? {"outside"} else {"inside"}}}})
+            };
+            json!({"removed":faces(value.get("removed_faces")?)?,"faces":[],"thickness":thickness})
         }
         "move_face" if value.pointer("/motion/kind")?.as_str()? == "offset" => {
             json!({"sets":[{"faces":faces(value.get("faces")?)?,"distance":lit(value.pointer("/motion/distance")?.clone())}],"result":{"kind":"move"}})
@@ -189,7 +195,9 @@ pub(super) fn operation(kind: &str, value: &Value) -> Option<Value> {
                     json!({"kind":"bodies","bodies":selection(seeds.first()?.get("value")?,"body")?})
                 }
                 "faces" => {
-                    json!({"kind":"faces","value":selection(seeds.first()?.get("value")?,"face")?})
+                    let mut faces = selection(seeds.first()?.get("value")?, "face")?;
+                    faces["kind"] = json!("faces");
+                    faces
                 }
                 _ => return None,
             };
@@ -311,6 +319,18 @@ fn layout(value: &Value) -> Option<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unresolved_face_seeds_use_the_typed_selection_shape() {
+        let row = operation("pattern", &json!({
+            "seeds":[{"kind":"faces","value":{"kind":"native","value":"face"}}],
+            "pattern":{"kind":"scale","center":{"kind":"first_seed_centroid"},"final_factor":2.0,"count":3}
+        })).unwrap();
+        let _: cadmpeg_ir::design::feature::FeatureOperation =
+            serde_json::from_value(row.clone()).unwrap();
+        assert_eq!(row["value"]["seeds"]["kind"], "faces");
+        assert_eq!(row["value"]["seeds"]["picks"]["kind"], "unread");
+    }
 
     #[test]
     fn body_seeds_and_refused_scale_layout_remain_typed() {
