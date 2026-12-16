@@ -158,6 +158,14 @@ or remove otherwise retainable history. `--no-memory-check` forces the requested
 dutchman diagnose big.f3z --out findings [--time-limit 5m] [--memory-limit 16] [--json]
 ```
 
+Time options (`--time-limit`, `--step-time-limit`, and `--compare-time-limit`) accept
+positive seconds (`90`, `0.5`) or a number with `s`, `m`, or `h` (`30s`, `1.5m`,
+`2h`). Units are case-insensitive. Surrounding spaces and spaces before the unit
+are allowed; quote spaced CLI values, for example `--time-limit " 1.5 M "`.
+Zero, negative values, nonfinite values, overflow, and unrecognized text are refused
+with an accepted example. MCP `time_limit` accepts the same strings or positive
+JSON numbers in seconds. Existing accepted values keep their meaning.
+
 Reads the design once, converts each part on its own under a time and memory limit, and
 writes `findings/diagnose/report.json` (schema [`dutchman.diagnose/1`](json.md#dutchmandiagnose1)),
 `report.txt` and `local-key.json`. The first two name parts by number only and are safe to
@@ -715,7 +723,9 @@ explicitly requested. Read the actual output path from the report.
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
 | 3 | Partial conversion: an output was produced with unplaced parts (`verification.status` is `partial`). |
+| 101 | An unexpected internal panic stopped the command. Report the diagnostic to Dutchman. |
 | 130 | Handled cancellation. |
+| 141 | The program reading stdout closed the pipe early. |
 
 `dutchman --version` prints the build version. `dutchman version --json`
 returns `version` and `commit` strings (`unknown` when no commit was embedded),

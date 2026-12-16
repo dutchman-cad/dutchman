@@ -99,6 +99,13 @@ To test Dutchman on a whole library of your own without sharing a file, see
 
 ## Building and checking
 
+CLI help uses uppercase sentence openings and final periods. Add help for every
+command and argument, including positional arguments, and preserve doc comment
+punctuation with clap's `verbatim_doc_comment` attribute. The recursive
+`cli_help_is_complete_and_consistent` test checks Dutchman's declared command tree,
+including flattened options. Clap's generated help and version entries and Pilot's
+internals (maintained in its own repository) are outside this audit.
+
 You need Rust 1.88 or newer.
 
 ```sh
@@ -130,15 +137,18 @@ cargo test --workspace --locked
 Pull requests and merge groups run formatting, Linux Clippy and x86_64 tests (or the
 focused docs tests), release notes, changelog and version gates. Code merge groups also build
 the shared Linux CLI/server programs and run the small railcore and robot-arm placement checks.
-Pull requests also run Windows and macOS tests when they change tests, platform conditions,
-Cargo manifests or locks, filesystem, process or network code, or the Onshape, sharing,
-report submission or platform modules. History replay tests and writer version gates also
-select SolidCraft 0.18.2 round trips. Mock servers use `accept_blocking` from
+Pull requests run Windows when added or removed lines touch platform conditions, process
+spawning, or Windows-relevant path or file handling, when listed platform modules or Windows
+installer files change, or when labeled `windows`. Test-only, Python, workflow, and docs
+changes do not select Windows on their own. Cargo manifests and locks select it only for
+platform-specific dependency changes. Unreadable diffs select Windows conservatively.
+Every code change runs the
+SolidCraft round trips, in 0.18.2 and the newest release. Mock servers use `accept_blocking` from
 `crates/dutchman/tests/support/net.rs`; include that module by path in test targets.
 The helper bounds accepting by a deadline and restores blocking reads on every platform.
 
-Windows, macOS, ARM64, Rust 1.88, WebAssembly, SolidCraft round trips (including 0.18.2),
-Voron placements and Docker images run after merge on main, nightly, on tags and by hand.
+Windows, macOS, ARM64, Rust 1.88, WebAssembly,
+Voron placements, and Docker images run after merge on main, nightly, on tags and by hand.
 Platform-only breaks are caught on main right after merge instead of before.
 ARM CI links test programs with LLD and records link durations in the job summary.
 The required `ci-result` enforces the Linux set before merge and the full matrix elsewhere;
@@ -404,3 +414,12 @@ this audit and uploads per-file logs and `results.txt`, including exit codes and
 elapsed seconds. Exit code 124 identifies a timeout. Logs default to
 `.lane/script-tests/`. The HTTP tests mock transport, so they need no listening
 sockets or external services.
+
+### Check message wording
+
+Run `python3 scripts/check-message-wording.py` when changing messages or docs. It checks
+Rust string literals in `crates/*/src` (excluding tests and identifiers) and `docs/*.md`.
+Describe what could not be read and what the person can do next; say "not supported yet"
+for a gap. Use `--list` to audit hits. Quoted output from another program and other justified
+exceptions belong in `scripts/message-wording-allowlist.txt`, with a path, exact fragment,
+and reason separated by tabs. Keep exceptions narrow so new messages remain checked.

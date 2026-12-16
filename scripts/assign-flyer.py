@@ -15,23 +15,26 @@ def wanted(env):
     """The jobs this run will start, most useful on flyer first. Mirrors the `if:` of each job."""
     event = env.get("EVENT", "")
     on = lambda key: env.get(key) == "true"
-    full, code, queue, pr = on("FULL"), on("CODE"), event == "merge_group", event == "pull_request"
+    full, code, pr = on("FULL"), on("CODE"), event == "pull_request"
     jobs = [
+        # PLATFORM includes the Windows label and changed-line selection, even for packaging.
         ("test", code or (pr and on("PLATFORM"))),
         ("clippy", code),
         ("plugin-host", code and (full or on("PLUGIN"))),
         ("plugin-size", on("PLUGIN_SIZE")),
         ("msrv", (full and code) or on("LOCKFILE")),
-        ("solidcraft-roundtrip newest", (full or queue) and code),
-        ("solidcraft-roundtrip 0.18.2", ((full or queue) and code) or (pr and on("FLOOR"))),
+        ("solidcraft-roundtrip newest", code),
+        ("solidcraft-roundtrip 0.18.2", code),
         ("wasm", full and code),
         ("docs", not code),
         ("fmt", code),
         ("gui-shots", event == "workflow_dispatch" or (pr and on("GUI"))),
-        ("placements railcore", full or (queue and code) or (pr and on("PLACEMENTS"))),
-        ("placements robot-arm", full or (queue and code) or (pr and on("PLACEMENTS"))),
+        ("placements railcore", full or on("PLACEMENTS")),
+        ("placements robot-arm", full or on("PLACEMENTS")),
     ]
-    return [name for name, runs in jobs if runs]
+    # On main, what the merge queue already passed on this commit is not repeated.
+    again = json.loads(env.get("QUEUE_PASSED") or "[]")
+    return [name for name, runs in jobs if runs and name.split(" ")[0] not in again]
 
 
 def slots(env):
