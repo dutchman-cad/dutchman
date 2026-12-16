@@ -158,6 +158,14 @@ or remove otherwise retainable history. `--no-memory-check` forces the requested
 dutchman diagnose big.f3z --out findings [--time-limit 5m] [--memory-limit 16] [--json]
 ```
 
+Time options (`--time-limit`, `--step-time-limit`, and `--compare-time-limit`) accept
+positive seconds (`90`, `0.5`) or a number with `s`, `m`, or `h` (`30s`, `1.5m`,
+`2h`). Units are case-insensitive. Surrounding spaces and spaces before the unit
+are allowed; quote spaced CLI values, for example `--time-limit " 1.5 M "`.
+Zero, negative values, nonfinite values, overflow, and unrecognized text are refused
+with an accepted example. MCP `time_limit` accepts the same strings or positive
+JSON numbers in seconds. Existing accepted values keep their meaning.
+
 Reads the design once, converts each part on its own under a time and memory limit, and
 writes `findings/diagnose/report.json` (schema [`dutchman.diagnose/1`](json.md#dutchmandiagnose1)),
 `report.txt` and `local-key.json`. The first two name parts by number only and are safe to
@@ -590,7 +598,7 @@ Dutchman is made for the current SolidCraft (any release from the last two weeks
 older versions get simplified features, or pass `--solidcraft-version x.y.z` on
 `convert`, `convert-all`, or `watch` (at least 0.18.2).
 The target defaults to the found CLI's version, even with `--no-verify`, else the
-default minor (currently 0.60). The current window is 0.46–0.64.
+default minor (currently 0.60). The current window is 0.46–0.65.
 Constant-radius FreeCAD helices keep editable sketch-profile coils only for targets
 0.25 patch 1 or newer; older targets preserve the original geometry and report the version needed.
 Onshape fillets and chamfers blend exactly the edges Onshape blended (its tangent chain resolved
@@ -715,7 +723,9 @@ explicitly requested. Read the actual output path from the report.
 | 1 | Conversion failed. Read the JSON error. |
 | 2 | Usage error or memory-budget refusal. |
 | 3 | Partial conversion: an output was produced with unplaced parts (`verification.status` is `partial`). |
+| 101 | An unexpected internal panic stopped the command. Report the diagnostic to Dutchman. |
 | 130 | Handled cancellation. |
+| 141 | The program reading stdout closed the pipe early. |
 
 `dutchman --version` prints the build version. `dutchman version --json`
 returns `version` and `commit` strings (`unknown` when no commit was embedded),
