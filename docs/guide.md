@@ -1771,3 +1771,48 @@ requires a whole number of at least 1 MiB; `memory_mb` requires at least 256 MiB
 Neither alias wins: supplying both non-null values is refused with
 "Choose memory_mb or memory_limit_mb, not both", even if they agree.
 Errors name the option so you can choose a smaller or supported value.
+
+When cadmpeg's model checks identify failing bodies, we leave out those bodies
+and convert the rest only if the retained design passes the checks again. Each omitted
+body is named in a loss with the failed check. Failures without a body attribution, or
+failures affecting every body, still stop conversion. Designs that pass the checks are
+unchanged. A decoder failure before a model is available still stops conversion.
+
+When a void in one solid of a SolidWorks part can't be written as a closed shell, we
+leave that solid out and convert the others. A dropped `body.voids-not-closed` loss names
+the solid and its part, and the result is partial (exit code 3). If no solid remains, the
+part is refused as before. If we can't tell which features depend on the missing solid, the
+others are written without history and the report says so. Designs that already convert
+don't change.
+
+Preflight budget stops report observed usage, the ceiling, and the option to
+raise it. Use `--byte-limit <bytes>` (default 67108864) for cumulative source
+reads and the per-decode resource ceiling, `--time-limit <milliseconds>`
+(default 750), and `--feature-limit <count>` (default 10000).
+Observed bytes and features can be lower bounds when decoding stops early;
+they are not estimates of the work needed to finish. Decoder resource stops
+also retain the decoder's diagnostic. Fixed entity and nesting limits cannot
+be raised with these options.
+
+ZIP metadata readers accept at most 10,000 members and 16 MiB of directory data.
+Onshape Derived bundles retain their 4,096-member limit. If an archive exceeds these
+limits, choose a smaller archive or export it again; optional metadata is omitted
+when its archive cannot be read within the limits.
+
+Fusion archive diagnostics also cap directories at 10,000 members and 16 MiB.
+Tool-library ZIP readers retain their 1,000-member limit and check the directory
+before allocating its member table. A refusal identifies the count or size limit
+and asks you to choose a smaller archive or export it again.
+
+### When geometry is missing
+
+When faces or bodies of the source are missing from the result, we still write the design, and
+we say so: "5 of 27 faces are missing from "Cover"; it opens as an open surface, not a solid."
+The result is partial, and the command line exits with code 3. The same holds when a solid
+opens as an open surface, or when SolidCraft can't measure a volume for it.
+
+With SolidCraft installed, the opened design decides. Without it, we go by the faces and edges
+we couldn't read. Faces that SolidCraft merges are not missing.
+
+A part file that an assembly refers to, but that wasn't supplied, doesn't change the exit
+code. The result line then starts with "incomplete" and names the part.
