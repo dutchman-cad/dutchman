@@ -924,7 +924,53 @@ fn typed_thin_outputs_write_exact_curves_sides_and_thicknesses() {
 }
 
 #[test]
-fn thin_outputs_refuse_conflicting_projections_and_preserve_older_targets() {
+fn typed_one_side_wall_does_not_depend_on_the_model_projection() {
+    for (side, direction_mismatch) in [
+        ("outside", false),
+        ("inside", false),
+        ("left", false),
+        ("outside", true),
+    ] {
+        let (mut model, mut report) = thin_bundle(false, false, 0.0);
+        let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+        let feature = wire["model"]["features"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|f| f["definition"]["value"]["kind"] == "extrude")
+            .unwrap();
+        // The planar wrapper contains a sketch-entities profile with its own payload.
+        let sketch = feature["definition"]["value"]["value"]["profile"]["value"]["value"]["sketch"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        feature["definition"]["value"]["value"]["profile"] =
+            json!({"kind":"planar","value":{"kind":"sketch","value":sketch}});
+        if direction_mismatch {
+            feature["definition"]["value"]["value"]["direction"] =
+                json!({"kind":"reversed_profile_normal"});
+        }
+        wire["design"]["features"][0]["definition"]["operation"]["value"]["output"]["body"]
+            ["thickness"]["value"]["side"]["kind"] = json!(side);
+        model.ir = dutchman_core::ir_wire::from_value(wire).unwrap();
+        let doc = write_synthetic_latest(&model, &mut report);
+        let extrude = doc["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["type"] == "extrude");
+        // The typed record alone decides: a model row that disagrees on the
+        // direction does not block the thin feature. A left wall along the chain is
+        // SolidCraft's inside wall.
+        let thin = &extrude.unwrap()["thin"];
+        assert_eq!(thin["side"], if side == "left" { "inside" } else { side });
+        assert_eq!(thin["thickness"], "1 mm");
+        assert_eq!(thin["curves"].as_array().unwrap().len(), 4);
+    }
+}
+
+#[test]
+fn thin_outputs_refuse_unsupported_typed_pieces_and_preserve_older_targets() {
     let mut report = Report::default();
     // A mismatched profile in an otherwise well-formed typed record is not
     // allowed to supply output semantics to a different model projection.
@@ -942,10 +988,11 @@ fn thin_outputs_refuse_conflicting_projections_and_preserve_older_targets() {
         .unwrap()
         .iter()
         .any(|f| f["type"] == "extrude"));
-    assert!(report.outcome().unwrap().features.iter().any(|f| f
-        .reason
-        .as_deref()
-        .is_some_and(|r| r.contains("projection disagree"))));
+    assert!(report.outcome().unwrap().features.iter().any(|f| {
+        f.reason.as_deref().is_some_and(|r| {
+            r.contains("typed thin extrusion's profile/curves is not supported yet")
+        })
+    }));
     let (model, mut report) = thin_bundle(false, false, 0.0);
     let mut output = Vec::new();
     SolidCraftWriter::new()
@@ -1052,6 +1099,44 @@ fn an_open_divider_is_refused_before_writing_even_without_verification() {
             );
         }
     }
+}
+
+/// A reference image beside the sketches builds no geometry, so the design is still written
+/// as sketches instead of being refused for having no bodies.
+#[test]
+fn a_reference_image_beside_sketches_keeps_a_design_sketch_only() {
+    let (mut model, mut report) = model("plate-fillet");
+    model.source_step = None;
+    model.ir.geometry = Default::default();
+    model
+        .ir
+        .model
+        .features
+        .retain(|feature| feature.ordinal == 0);
+    let mut wire = dutchman_core::ir_wire::to_value(&model.ir).unwrap();
+    let features = wire["model"]["features"].as_array_mut().unwrap();
+    let mut image = features[0].clone();
+    image["id"] = json!("synthetic:test:feature#image");
+    image["ordinal"] = json!(1);
+    image["name"] = json!("Image");
+    image["dependencies"] = json!([]);
+    image["outputs"] = json!([]);
+    image["definition"] = json!({"kind": "operation", "value": {"kind": "reference_image", "value": {
+        "asset": "synthetic:test:asset#image", "visible": true, "mirror_u": false, "mirror_v": false,
+        "frame": {"origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "u_axis": {"x": 1.0, "y": 0.0, "z": 0.0}, "v_axis": {"x": 0.0, "y": 1.0, "z": 0.0}},
+        "bounds": [{"u": 10.0, "v": 10.0}, {"u": -10.0, "v": -10.0}]}}});
+    features.push(image);
+    model.ir = dutchman_core::ir_wire::from_str(&wire.to_string()).unwrap();
+    let writer = SolidCraftWriter::new().verification(Verification::Off);
+    writer.write(&model, &mut Vec::new(), &mut report).unwrap();
+    assert!(
+        report
+            .result_note()
+            .is_some_and(|note| note.contains("only sketches")),
+        "{:?}",
+        report.result_note()
+    );
 }
 
 /// A sketch-only design has no source bodies: a replay must run without a feature error and

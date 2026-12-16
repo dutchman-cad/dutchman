@@ -1960,7 +1960,9 @@ fn sheet_bodies(model: &Model) -> usize {
         .geometry
         .bodies
         .iter()
-        .filter(|body| matches!(body.kind, BodyKind::Sheet | BodyKind::General))
+        .filter(|body| {
+            body.visible != Some(false) && matches!(body.kind, BodyKind::Sheet | BodyKind::General)
+        })
         .count()
 }
 
@@ -2066,6 +2068,8 @@ fn sketches_only(model: &Model) -> bool {
                         | FeatureOperation::DatumPlane { .. }
                         | FeatureOperation::DatumOffsetPlane { .. }
                         | FeatureOperation::Native { .. }
+                        // A reference image is presentation and builds no geometry.
+                        | FeatureOperation::ReferenceImage { .. }
                 )
         })
         && matches!(step::geometry_restatable(model), Err(Error::NoGeometry(_)))
