@@ -127,8 +127,17 @@ fn in_tree_note(report: &Report) -> Option<String> {
 
 #[test]
 fn sketch_extrude_and_fillet_come_from_the_design_layer() {
-    let (model, report) = read(&fixture("plate-fillet"));
+    let bundle = fixture("plate-fillet");
+    let mut archive = zip::ZipArchive::new(Cursor::new(&bundle)).unwrap();
+    let mut exported = String::new();
+    archive
+        .by_name("partstudios/studio/export.step")
+        .unwrap()
+        .read_to_string(&mut exported)
+        .unwrap();
+    let (model, report) = read(&bundle);
     let model = model.unwrap();
+    assert_eq!(model.source_step.as_deref(), Some(exported.as_str()));
     assert!(read_by_codec(&model), "{:?}", report.losses());
     assert!(in_tree_note(&report).is_none());
     let kinds = design_kinds(&model);
