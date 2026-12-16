@@ -371,7 +371,10 @@ past the 4096-path limit.
 
 Both `convert` and `convert_all` accept `threads`, a whole number at least zero.
 `0` (default) selects at most two workers for assembly parts; `1`
-uses the serial path. Part count and available memory cap the actual worker count.
+uses the serial path. Positive requests are clamped to available CPU cores (one if
+core availability cannot be determined). Part count and available memory further cap
+the actual worker count. Non-integers, strings, negative values, and integers beyond
+the platform’s unsigned pointer-sized integer range are refused.
 Component slices prepare independently and identical empty holders share a model.
 SolidCraft parts also prepare independently, including checks in separate temporary folders,
 and enter the design in their original order. Designs and ordered reports are identical
@@ -1594,6 +1597,11 @@ The roles and precedence match the CLI's repeatable `--layer SOURCE=ROLE`.
 An electronics module that does not advertise layer mapping returns an error.
 
 Fetch reports include `notes` for non-fatal capture gaps, including unpinned external references.
+
+When running the CLI as a process, exit code `3` means **converted with unplaced
+parts**. Keep the output and report the part names and counts in
+`completeness.unplaced`. Codes `0` and `3` both produce a design; see the
+[exit-code table](command-line.md#calling-dutchman-from-another-application).
 
 Explicit diagnostic memory limits must fit in 64-bit bytes. Limits above installed
 RAM are accepted unchanged: they are ceilings, not allocations. CLI `--memory-limit`
