@@ -110,8 +110,8 @@ The endpoint mapping does not repair a misdecoded axis or instance set.
 Whole-sketch hole placements exclude construction geometry, including reference origin
 points. Explicit entity selections can still use construction points or circle centers.
 
-In Dutchman 0.5.0 to 0.6.0, FreeCAD fillets and chamfers keep their shape but not their editable
-feature. The report names each one.
+In Dutchman 0.5.0 to 0.6.0, FreeCAD fillets and chamfers keep only their shape. They aren't
+editable, and the report names each one.
 
 Fillets and chamfers need resolved named edges of their base feature's stored shape,
 before the blend.
