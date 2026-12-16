@@ -2356,6 +2356,7 @@ impl SolidCraftWriter {
                 );
             }
         }
+        opened
     }
 }
 

@@ -250,25 +250,6 @@ fn judge(source: &Source, opened: &Opened) -> MissingGeometry {
     }
 }
 
-/// Records an assembly's parts that SolidCraft itself says it did not open whole.
-pub(crate) fn lost_on_opening(features: &[String], report: &mut Report) {
-    for name in features {
-        if report.missing_geometry().any(|known| known.name == *name) {
-            continue;
-        }
-        report.record_missing_geometry(MissingGeometry {
-            name: name.clone(),
-            bodies_missing: 1,
-            ..MissingGeometry::default()
-        });
-    }
-}
-
-/// What the whole design's expected bodies are, for callers that compare counts.
-pub(crate) fn expects_bodies(expected: Expected) -> bool {
-    expected.solids > 0 || expected.sheets > 0
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
