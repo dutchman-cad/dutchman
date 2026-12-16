@@ -29,6 +29,10 @@ the private folder when there is none. A conversion that failed is then narrowed
 first failing feature, as `diagnose --narrow` does. Everything goes into one private folder,
 `design.f3d.investigate` beside the design unless `--out` names another.
 
+The summary starts with what failed and what to do next in plain words. It stays under
+16 KiB, keeps its sections, and leaves technical diagnostics and overflow in the private
+conversion report.
+
 The one file made to be shared is `summary.md`: versions, format, and outcome, the replays that
 may be wrong (a kept feature whose profile the check did not confirm, or a profile region that
 doesn't match the source), the first blocked feature of each kind with its place in the
@@ -157,6 +161,14 @@ or remove otherwise retainable history. `--no-memory-check` forces the requested
 ```sh
 dutchman diagnose big.f3z --out findings [--time-limit 5m] [--memory-limit 16] [--json]
 ```
+
+Time options (`--time-limit`, `--step-time-limit`, and `--compare-time-limit`) accept
+positive seconds (`90`, `0.5`) or a number with `s`, `m`, or `h` (`30s`, `1.5m`,
+`2h`). Units are case-insensitive. Surrounding spaces and spaces before the unit
+are allowed; quote spaced CLI values, for example `--time-limit " 1.5 M "`.
+Zero, negative values, nonfinite values, overflow, and unrecognized text are refused
+with an accepted example. MCP `time_limit` accepts the same strings or positive
+JSON numbers in seconds. Existing accepted values keep their meaning.
 
 Reads the design once, converts each part on its own under a time and memory limit, and
 writes `findings/diagnose/report.json` (schema [`dutchman.diagnose/1`](json.md#dutchmandiagnose1)),
@@ -350,8 +362,9 @@ A PDM or a script runs one file at a time:
 dutchman convert in.ipt out.sc --json --quiet
 ```
 
-- **Exit code:** `0` when the design was written; `1` when it was not (missing or unreadable
-  file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
+- **Exit code:** `0` when the design was written; `3` when it was written but some parts
+  couldn't be placed (the JSON report says which); `1` when it was not written (missing or
+  unreadable file, a format Dutchman cannot read, a decode refusal). Check the exit code first.
 - **stdout:** exactly one JSON line, schema `dutchman.convert/1` (see
   [the JSON report](json.md)). With `--quiet`, stderr has no progress lines; without it,
   stderr carries `dutchman.progress/1` lines, which a script can ignore.
@@ -554,7 +567,8 @@ and duration. `--json` prints one `dutchman.watch-event/1` object per line inste
 `--once` scans once, drains all ready work, then exits 0 if no attempted conversions failed,
 or 1 otherwise. A previous failure remembered in state does not fail a new run. Ctrl-C or
 SIGTERM stops scanning and starting queued work, gives running conversions up to 30 seconds
-to finish (their per-file limits still apply), saves state and exits. Inputs changed during
+to finish (their per-file limits still apply), saves state, and exits 0 (with `--once`, 1 if a file failed). Conversions interrupted
+by the shutdown grace limit are retried on restart. Inputs changed during
 a conversion are skipped without recording that hash, then settled again on a later scan.
 
 ## Assembly workers
@@ -732,3 +746,71 @@ A forced kill, including Windows TerminateProcess, may leave a hidden
 `.dutchman-*.tmp` file, but never a half-written destination. A cancellation
 racing publication may leave a complete output. Companion outputs and reports
 are published individually, so cancellation is not a multi-file rollback.
+
+## Command inventory
+
+This list covers the built-in commands. Pilot has its own versioned command
+reference; run `dutchman pilot --help` for its options. Installed external tools
+are described above. Run `dutchman help COMMAND` or add `--help` for usage.
+
+| Command | Purpose |
+|---|---|
+| `dutchman version` | Print build identity, report schemas, and input formats. |
+| `dutchman from-solidcraft` | Open a received design in the desktop app. |
+| `dutchman batch-report` | Summarize saved reports as Markdown and CSV. |
+| `dutchman preflight` | Scan and plan an input within budgets without writing a design. |
+| `dutchman onshape` | Manage an Onshape connection and fetch snapshots. |
+| `dutchman onshape login` | Save and test your Onshape API keys. |
+| `dutchman onshape logout` | Forget saved Onshape API keys. |
+| `dutchman onshape status` | Show the connection status without revealing keys. |
+| `dutchman onshape fetch` | Save a private offline document snapshot. |
+| `dutchman report` | Review a local problem report and optionally send its anonymous summary. |
+| `dutchman doctor` | Check a folder or project ZIP locally and resume completed checks. |
+| `dutchman investigate` | Investigate a conversion and prepare a shareable summary. |
+| `dutchman repro` | Prepare a private reproduction kit. |
+| `dutchman diagnose` | Rank parts and isolate a conversion failure. |
+| `dutchman watch` | Convert settled files from an inbox. |
+| `dutchman sync` | Refresh converted designs whose sources changed. |
+| `dutchman pilot` | Run Pilot; see its own help for options. |
+| `dutchman convert` | Convert one design or project. |
+| `dutchman convert-all` | Convert several files or projects. |
+| `dutchman formats` | List supported native formats. |
+| `dutchman layers` | List board source layers and drawing roles. |
+| `dutchman contents` | List bodies, features, and parameters without converting. |
+| `dutchman inspect` | Preview what conversion would carry across. |
+| `dutchman help` | Show help for a command. |
+
+## Additional command options
+
+These options supplement the examples above. Options belong to the commands
+shown by their help; shared conversion options also apply to `doctor` and
+`investigate`. Global options can appear before or after a command.
+
+| Option | Meaning |
+|---|---|
+| `--assembly-step` | Also capture an assembly STEP (2 to 22 more API calls, depending on how long Onshape takes). |
+| `--bearer-token-file` | Read an OAuth bearer token from a private file (or set DUTCHMAN_ONSHAPE_BEARER_TOKEN). |
+| `--board` | Select a named circuit board from the file. |
+| `--board-bodies` | Circuit board part bodies: file (default), standard packages, or none (needs module support). |
+| `--board-mask` | Solder mask shape: conformal or flat. |
+| `--board-variant` | Convert a named circuit board variant. |
+| `--folder` | Folder holding prepared.json, or a fresh folder for a summary-only report. |
+| `--host` | Company Onshape host or HTTPS address (Enterprise only). |
+| `--layer` | Map a board source layer to a drawing role (repeatable SOURCE=ROLE). |
+| `--markdown` | Print the listing as a Markdown table, as the README and docs/formats.md show it. |
+| `--max-calls` | Maximum HTTP attempts, including metadata, polling, retries, and downloads. Without it the limit grows with the document's elements and parts, up to a fixed ceiling. |
+| `--memory-mb` | Total converter memory budget in MiB, shared across jobs. |
+| `--models-dir` | Folder containing circuit board 3D models. |
+| `--output` | Output path (an alternative to the positional output). |
+| `--page` | Select one TechDraw page by object name (requires --to dxf). |
+| `--public-test` | Allow this report to be used in a public test case. |
+| `--report-id` | Reuse the anonymous file id from the diagnostic log or report key. |
+| `--send-summary` | Send only the anonymous summary after reviewing it; also requires --yes. |
+| `--signature` | Use converted-with-problem for a converted file with a wrong result. |
+| `--source-format` | Source CAD format for a new summary-only report. |
+| `--step` | Matching STEP for a project with one design; otherwise discovered beside each file. |
+| `--verify` | Check FreeCAD macro output by running FreeCAD headlessly. |
+| `-V` | Print the build version. |
+| `-h` | Show help for the command. |
+| `--bundle` | Used with `diagnose`: builds a private reproduction bundle to check; the bundle is not narrowed or sent. |
+| `--report-counts` | With `convert` or `convert-all`, write only counts and fixed categories to the anonymous report; requires `--report-anon` and conflicts with `--report-salt` and `--report-key`. |

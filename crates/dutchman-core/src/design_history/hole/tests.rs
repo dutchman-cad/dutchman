@@ -623,7 +623,7 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
                 "value":"test:design:sketch-entity#21"}}]}}});
         v["targets"] = json!({"kind":"selected","at":{"kind":"input"},
             "picks":{"kind":"named","value":[{"target":{"kind":"native",
-                "within":{"kind":"feature","value":feature_id(1)}},
+                "value":{"within":{"kind":"feature","value":feature_id(1)}}},
                 "native":{"codec":"onshape","value":{"kind":"text","value":"body"}}}]}});
     });
     let project = |plan: &super::Plan, operation: &Value| {
@@ -642,12 +642,12 @@ fn a_native_target_can_name_the_only_earlier_extrusion_without_evaluation() {
         row["value"]["profile"]["value"]["entities"],
         json!(["test:design:sketch-entity#21"])
     );
-    operation["value"]["targets"]["picks"]["value"][0]["target"]["within"]["value"] =
+    operation["value"]["targets"]["picks"]["value"][0]["target"]["value"]["within"]["value"] =
         json!(feature_id(2));
     assert!(project(&plan, &operation)
         .unwrap_err()
         .contains("unique earlier"));
-    operation["value"]["targets"]["picks"]["value"][0]["target"]["within"]["value"] =
+    operation["value"]["targets"]["picks"]["value"][0]["target"]["value"]["within"]["value"] =
         json!(feature_id(1));
     plan.features.insert(
         feature_id(3),
