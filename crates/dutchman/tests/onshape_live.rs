@@ -19,9 +19,7 @@ fn live_part_studio_fetch_converts_with_history_within_budget() {
     dutchman::onshape::check_key_host(credentials.host(), &source.host)
         .expect("Use credentials for the URL's Onshape host");
     // A cold cache makes the count meaningful and keeps captured data out of the shared cache.
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.lane");
-    std::fs::create_dir_all(&root).unwrap();
-    let dir = tempfile::tempdir_in(root).unwrap();
+    let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
     let bundle = dir.path().join("live.onshape-bundle");
     const BUDGET: u32 = 50;
     let result = fetch_gated(
